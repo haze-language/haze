@@ -1,0 +1,61 @@
+type List[T] =
+    | Nil
+    | Cons(head T, tail List[T])
+
+interface Ord {
+    fn lt(self Self, other Self) bool
+}
+
+impl Ord with i32 {
+    fn lt(self i32, other i32) bool => self < other
+}
+
+pure fn len[T](xs List[T]) i32 => match xs {
+    Nil        => 0
+    Cons(_, t) => 1 + len(t)
+}
+
+pure fn sorted[T Ord](xs List[T]) bool => match xs {
+    Cons(a, Cons(b, _) as rest) => !b.lt(a) && sorted(rest)
+    _                           => true
+}
+
+contract Inserted[T Ord](x T, xs List[T]) {
+    pre sorted(xs)
+    post r => {
+        sorted(r)
+        len(r) == len(xs) + 1
+    }
+}
+
+// Do some stuff...
+fn insert[T Ord](x T, xs List[T]) List[T] : Inserted(x, xs) => match xs {
+    Nil => Cons(x, Nil)
+    Cons(h, t) => {
+        if x.lt(h) {
+            return Cons(x, xs)
+        }
+        return Cons(h, insert(x, t))
+    }
+}
+
+fn sort[T Ord](xs List[T]) List[T] : { post r => sorted(r) && len(r) == len(xs) } => match xs {
+    Nil        => Nil
+    Cons(h, t) => insert(h, sort(t))
+}
+
+fn print_list(xs List[i32]) {
+    match xs {
+        Nil        => print("end")
+        Cons(h, t) => {
+            print(h)
+            print_list(t)
+        }
+    }
+}
+
+fn main() {
+    const xs = Cons(3, Cons(1, Cons(2, Nil)))
+    const ys = sort(xs)
+    print_list(ys)
+}
