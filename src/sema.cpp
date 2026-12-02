@@ -339,14 +339,10 @@ public:
                 if (t->base->kind == Type::Kind::Void)
                     throw Error(t->pos, "refinement base type cannot be void");
                 if (t->base->kind == Type::Kind::Record ||
-                    t->base->kind == Type::Kind::ExternRecord ||
-                    t->base->kind == Type::Kind::Sum ||
-                    t->base->kind == Type::Kind::Enum ||
-                    t->base->kind == Type::Kind::Option ||
-                    t->base->kind == Type::Kind::Result ||
-                    t->base->kind == Type::Kind::Function ||
-                    t->base->kind == Type::Kind::GenericRef ||
-                    t->base->kind == Type::Kind::Param)
+                    t->base->kind == Type::Kind::ExternRecord || t->base->kind == Type::Kind::Sum ||
+                    t->base->kind == Type::Kind::Enum || t->base->kind == Type::Kind::Option ||
+                    t->base->kind == Type::Kind::Result || t->base->kind == Type::Kind::Function ||
+                    t->base->kind == Type::Kind::GenericRef || t->base->kind == Type::Kind::Param)
                     throw Error(t->pos, "refinement base type must be a scalar or pointer type");
             }
             if (t->kind == Type::Kind::Record || t->kind == Type::Kind::ExternRecord) {
@@ -442,8 +438,8 @@ public:
             TypePtr t = check_expr(*g.expr);
             if (g.type) {
                 if (!value_assignable(g.type, t, *g.expr))
-                    throw Error(g.pos, "cannot initialise " + type_name(g.type) + " with " +
-                                           type_name(t));
+                    throw Error(g.pos,
+                                "cannot initialise " + type_name(g.type) + " with " + type_name(t));
             } else {
                 g.type = t;
             }
@@ -502,8 +498,7 @@ private:
             if (e.lhs && e.lhs->kind == Expr::Kind::Var) {
                 auto it = functions_by_name_.find(e.lhs->text);
                 if (it != functions_by_name_.end() && !it->second->pure)
-                    throw Error(e.pos, "invariant calls impure function '" +
-                                           e.lhs->text + "'");
+                    throw Error(e.pos, "invariant calls impure function '" + e.lhs->text + "'");
             }
             if (e.lhs)
                 check_pure_invariant(*e.lhs);
@@ -603,8 +598,7 @@ private:
                 validate_type(arg, p);
             if (t->base && t->base->type_params.size() != t->params.size())
                 throw Error(p, "generic type '" + t->base->name + "' expects " +
-                                   std::to_string(t->base->type_params.size()) +
-                                   " type arguments");
+                                   std::to_string(t->base->type_params.size()) + " type arguments");
         }
         if (t->kind == Type::Kind::List) {
             if (t->elem && t->elem->kind == Type::Kind::ExternRecord)
@@ -624,8 +618,7 @@ private:
         }
     }
 
-    std::vector<Contract> contract_clauses(ContractDecl& decl,
-                                           std::vector<ContractDecl*>& stack) {
+    std::vector<Contract> contract_clauses(ContractDecl& decl, std::vector<ContractDecl*>& stack) {
         if (std::find(stack.begin(), stack.end(), &decl) != stack.end())
             throw Error(decl.pos, "recursive contract composition involving '" + decl.name + "'");
         stack.push_back(&decl);
@@ -698,8 +691,8 @@ private:
     }
 
     static bool printable(const TypePtr& t) {
-        return t && (is_int(t) || is_float(t) || is_rune(t) ||
-                     t->kind == Type::Kind::Bool || t->kind == Type::Kind::Str);
+        return t && (is_int(t) || is_float(t) || is_rune(t) || t->kind == Type::Kind::Bool ||
+                     t->kind == Type::Kind::Str);
     }
 
     TypePtr unify_int(const TypePtr& a, const TypePtr& b, Pos p) {
@@ -846,8 +839,7 @@ private:
         case Expr::Kind::Unary:
             return e.lhs && provably_constant(*e.lhs);
         case Expr::Kind::Binary:
-            return e.lhs && e.rhs && provably_constant(*e.lhs) &&
-                   provably_constant(*e.rhs);
+            return e.lhs && e.rhs && provably_constant(*e.lhs) && provably_constant(*e.rhs);
         case Expr::Kind::Cast:
             return e.lhs && provably_constant(*e.lhs);
         case Expr::Kind::Call: {
@@ -992,34 +984,33 @@ private:
         if (is_int(type)) {
             if (parsed.precision >= 0)
                 throw Error(p, "integer formats do not support precision");
-            if (parsed.type && parsed.type != 'x' && parsed.type != 'X' &&
-                parsed.type != 'b' && parsed.type != 'o')
-                throw Error(p, "unsupported integer format type '" +
-                                   std::string(1, parsed.type) + "'");
+            if (parsed.type && parsed.type != 'x' && parsed.type != 'X' && parsed.type != 'b' &&
+                parsed.type != 'o')
+                throw Error(p, "unsupported integer format type '" + std::string(1, parsed.type) +
+                                   "'");
             return;
         }
         if (is_float(type)) {
-            if (parsed.type && parsed.type != 'f' && parsed.type != 'e' &&
-                parsed.type != 'g')
-                throw Error(p, "unsupported float format type '" +
-                                   std::string(1, parsed.type) + "'");
+            if (parsed.type && parsed.type != 'f' && parsed.type != 'e' && parsed.type != 'g')
+                throw Error(p,
+                            "unsupported float format type '" + std::string(1, parsed.type) + "'");
             return;
         }
         if (is_rune(type)) {
             if (parsed.precision >= 0)
                 throw Error(p, "rune formats do not support precision");
-            if (parsed.type && parsed.type != 'x' && parsed.type != 'X' &&
-                parsed.type != 'b' && parsed.type != 'o' && parsed.type != 'u')
-                throw Error(p, "unsupported rune format type '" +
-                                   std::string(1, parsed.type) + "'");
+            if (parsed.type && parsed.type != 'x' && parsed.type != 'X' && parsed.type != 'b' &&
+                parsed.type != 'o' && parsed.type != 'u')
+                throw Error(p,
+                            "unsupported rune format type '" + std::string(1, parsed.type) + "'");
             return;
         }
         if (type->kind == Type::Kind::Bool || type->kind == Type::Kind::Str) {
             if (parsed.precision >= 0)
                 throw Error(p, "text formats do not support precision");
             if (parsed.type && parsed.type != 's')
-                throw Error(p, "unsupported text format type '" +
-                                   std::string(1, parsed.type) + "'");
+                throw Error(p,
+                            "unsupported text format type '" + std::string(1, parsed.type) + "'");
             return;
         }
         throw Error(p, "cannot interpolate " + type_name(type));
@@ -1063,13 +1054,12 @@ private:
         } else if (fn.body) {
             TypePtr last = check_block(*fn.body);
             if (fn.ret->kind != Type::Kind::Void) {
-                bool implicit_ok = last && last->kind != Type::Kind::Void &&
-                                   assignable(fn.ret, last);
+                bool implicit_ok =
+                    last && last->kind != Type::Kind::Void && assignable(fn.ret, last);
                 if (implicit_ok && !fn.body->stmts.empty() &&
                     fn.body->stmts.back()->kind == Stmt::Kind::Expr &&
                     fn.body->stmts.back()->expr) {
-                    implicit_ok = value_assignable(fn.ret, last,
-                                                   *fn.body->stmts.back()->expr);
+                    implicit_ok = value_assignable(fn.ret, last, *fn.body->stmts.back()->expr);
                 }
                 if (implicit_ok) {
                     /* The final expression is the implicit return value. */
@@ -1185,10 +1175,9 @@ private:
                 if (s.expr->kind == Expr::Kind::Field && s.expr->lhs->ty &&
                     s.expr->lhs->ty->kind == Type::Kind::Record &&
                     s.expr->lhs->ty->has_invariants())
-                    throw Error(s.pos,
-                                "cannot assign to a field of '" +
-                                    type_name(s.expr->lhs->ty) +
-                                    "' because it has invariants; replace the whole value");
+                    throw Error(s.pos, "cannot assign to a field of '" +
+                                           type_name(s.expr->lhs->ty) +
+                                           "' because it has invariants; replace the whole value");
                 if (s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
                     s.expr->lhs->ty->kind == Type::Kind::Str)
                     throw Error(s.pos, "str values are immutable");
@@ -1215,22 +1204,20 @@ private:
                                 "cannot assign " + type_name(rhs) + " to " + type_name(v->type));
                 }
             } else if (s.op == "+=" && v->type->kind == Type::Kind::List &&
-                       rhs->kind == Type::Kind::List &&
-                       same_type(v->type->elem, rhs->elem)) {
+                       rhs->kind == Type::Kind::List && same_type(v->type->elem, rhs->elem)) {
                 /* list append via concatenation */
             } else {
                 if (v->type->refinement)
                     throw Error(s.pos, "compound assignment on refinement type '" +
-                                           type_name(v->type) +
-                                           "' requires explicit construction");
+                                           type_name(v->type) + "' requires explicit construction");
                 if (!is_int(v->type) || !is_int(rhs))
                     throw Error(s.pos, "compound assignment requires integers");
                 if (is_narrow_int(v->type))
                     throw Error(s.pos, "compound assignment on " + type_name(v->type) +
                                            " requires an explicit trunc");
                 if (int_rank(rhs) > int_rank(v->type))
-                    throw Error(s.pos, "cannot narrow " + type_name(rhs) + " to " +
-                                           type_name(v->type));
+                    throw Error(s.pos,
+                                "cannot narrow " + type_name(rhs) + " to " + type_name(v->type));
             }
             return t_void();
         }
@@ -1352,8 +1339,7 @@ private:
             return;
         }
         if (pattern->kind == Type::Kind::GenericRef && pattern->base && actual->base &&
-            pattern->base == actual->base &&
-            pattern->params.size() == actual->params.size()) {
+            pattern->base == actual->base && pattern->params.size() == actual->params.size()) {
             for (size_t i = 0; i < pattern->params.size(); i++)
                 infer_type(pattern->params[i], actual->params[i], subst, p);
             return;
@@ -1416,8 +1402,8 @@ private:
             if (!pt && exp_fn)
                 pt = exp_fn->params[i];
             if (!pt || pt->kind == Type::Kind::Param)
-                throw Error(e.params[i].pos, "cannot infer the type of lambda parameter '" +
-                                                 e.params[i].name + "'");
+                throw Error(e.params[i].pos,
+                            "cannot infer the type of lambda parameter '" + e.params[i].name + "'");
             param_types.push_back(pt);
         }
 
@@ -1483,16 +1469,16 @@ private:
             if (ft->kind != Type::Kind::Function)
                 throw Error(e.pos, "called expression is not a function");
             if (e.args.size() != ft->params.size())
-                throw Error(e.pos, "function expects " + std::to_string(ft->params.size()) +
-                                       " arguments");
+                throw Error(e.pos,
+                            "function expects " + std::to_string(ft->params.size()) + " arguments");
             for (size_t i = 0; i < e.args.size(); i++) {
                 TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
                                  ? check_lambda(*e.args[i], ft->params[i])
                                  : check_expr(*e.args[i]);
                 if (!value_assignable(ft->params[i], at, *e.args[i]))
-                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
-                                                    " has type " + type_name(at) +
-                                                    ", expected " + type_name(ft->params[i]));
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) + " has type " +
+                                                    type_name(at) + ", expected " +
+                                                    type_name(ft->params[i]));
             }
             return ft->ret;
         }
@@ -1503,23 +1489,24 @@ private:
         if (local && local->type->kind == Type::Kind::Function) {
             TypePtr ft = local->type;
             if (e.args.size() != ft->params.size())
-                throw Error(e.pos, "function expects " + std::to_string(ft->params.size()) +
-                                       " arguments");
+                throw Error(e.pos,
+                            "function expects " + std::to_string(ft->params.size()) + " arguments");
             for (size_t i = 0; i < e.args.size(); i++) {
                 TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
                                  ? check_lambda(*e.args[i], ft->params[i])
                                  : check_expr(*e.args[i]);
                 if (!value_assignable(ft->params[i], at, *e.args[i]))
-                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
-                                                    " has type " + type_name(at) +
-                                                    ", expected " + type_name(ft->params[i]));
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) + " has type " +
+                                                    type_name(at) + ", expected " +
+                                                    type_name(ft->params[i]));
             }
             e.lhs->ty = ft;
             return ft->ret;
         }
 
         if (!ctors_.count(name) && !generic_ctors_.count(name) &&
-            (name == "Some" || name == "Success" || name == "Error")) {            if (e.args.size() != 1)
+            (name == "Some" || name == "Success" || name == "Error")) {
+            if (e.args.size() != 1)
                 throw Error(e.pos, name + " expects exactly one argument");
             TypePtr at = check_expr(*e.args[0]);
             if (name == "Some")
@@ -1538,9 +1525,8 @@ private:
             for (size_t i = 0; i < e.args.size(); i++) {
                 TypePtr at = check_expr(*e.args[i]);
                 if (!value_assignable(v.fields[i].type, at, *e.args[i]))
-                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
-                                                    " has type " + type_name(at) +
-                                                    ", expected " +
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) + " has type " +
+                                                    type_name(at) + ", expected " +
                                                     type_name(v.fields[i].type));
             }
             return ctor->second.sum;
@@ -1566,9 +1552,9 @@ private:
                 TypePtr expected = substitute_type(v.fields[i].type, subst);
                 if (!contains_type_param(expected) &&
                     !value_assignable(expected, arg_types[i], *e.args[i]))
-                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
-                                                    " has type " + type_name(arg_types[i]) +
-                                                    ", expected " + type_name(expected));
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) + " has type " +
+                                                    type_name(arg_types[i]) + ", expected " +
+                                                    type_name(expected));
             }
             std::vector<TypePtr> targs;
             for (auto& param : info.tmpl->type_params) {
@@ -1591,23 +1577,20 @@ private:
             if (e.args.size() != 1)
                 throw Error(e.pos, "hash expects exactly one argument");
             TypePtr t = check_expr(*e.args[0]);
-            if (!(is_int(t) || is_float(t) || is_rune(t) ||
-                  t->kind == Type::Kind::Bool || t->kind == Type::Kind::Str ||
-                  t->kind == Type::Kind::Enum))
+            if (!(is_int(t) || is_float(t) || is_rune(t) || t->kind == Type::Kind::Bool ||
+                  t->kind == Type::Kind::Str || t->kind == Type::Kind::Enum))
                 throw Error(e.pos, "cannot hash " + type_name(t));
             return t_u64();
         }
 
-        if (name == "cstr::from_str" || name == "cstr::to_str" ||
-            name == "cstr::to_bytes" || name == "cstr::is_null" || name == "cstr::null" ||
-            name == "cstr::from_ptr" || name == "ptr::null" || name == "ptr::add" ||
-            name == "ptr::from_cstr") {
+        if (name == "cstr::from_str" || name == "cstr::to_str" || name == "cstr::to_bytes" ||
+            name == "cstr::is_null" || name == "cstr::null" || name == "cstr::from_ptr" ||
+            name == "ptr::null" || name == "ptr::add" || name == "ptr::from_cstr") {
             for (auto& a : e.args)
                 check_expr(*a);
             auto require = [&](size_t count) {
                 if (e.args.size() != count)
-                    throw Error(e.pos, name + " expects " + std::to_string(count) +
-                                           " arguments");
+                    throw Error(e.pos, name + " expects " + std::to_string(count) + " arguments");
             };
             if (name == "cstr::from_str") {
                 require(1);
@@ -1667,8 +1650,7 @@ private:
                 check_expr(*a);
             auto require = [&](size_t count) {
                 if (e.args.size() != count)
-                    throw Error(e.pos, name + " expects " + std::to_string(count) +
-                                           " arguments");
+                    throw Error(e.pos, name + " expects " + std::to_string(count) + " arguments");
             };
             if (name == "rune::from_u32") {
                 require(1);
@@ -1721,8 +1703,7 @@ private:
                 check_expr(*a);
             auto require = [&](size_t count) {
                 if (e.args.size() != count)
-                    throw Error(e.pos, name + " expects " + std::to_string(count) +
-                                           " arguments");
+                    throw Error(e.pos, name + " expects " + std::to_string(count) + " arguments");
             };
             if (name == "bytes::new") {
                 require(1);
@@ -1838,13 +1819,11 @@ private:
             FuncSig& instantiated = sigs_[instance];
             if (e.args.size() != instantiated.params.size())
                 throw Error(e.pos, "function '" + name + "' expects " +
-                                       std::to_string(instantiated.params.size()) +
-                                       " arguments");
+                                       std::to_string(instantiated.params.size()) + " arguments");
             for (size_t i = 0; i < e.args.size(); i++) {
                 if (!value_assignable(instantiated.params[i], arg_types[i], *e.args[i]))
-                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
-                                                    " has type " + type_name(arg_types[i]) +
-                                                    ", expected " +
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) + " has type " +
+                                                    type_name(arg_types[i]) + ", expected " +
                                                     type_name(instantiated.params[i]));
             }
             e.lhs->text = instance;
@@ -1905,15 +1884,15 @@ private:
                 s->name.substr(s->name.size() - type_part.size()) == type_part)
                 matches = true;
             if (!matches)
-                throw Error(pat.pos, "pattern '" + pat.ctor + "' does not belong to " +
-                                         type_name(s));
+                throw Error(pat.pos,
+                            "pattern '" + pat.ctor + "' does not belong to " + type_name(s));
             bool found = false;
             for (auto& v : s->variants)
                 if (v.name == variant)
                     found = true;
             if (!found)
-                throw Error(pat.pos, "enum '" + type_name(s) + "' has no variant '" +
-                                         variant + "'");
+                throw Error(pat.pos,
+                            "enum '" + type_name(s) + "' has no variant '" + variant + "'");
             if (!pat.binders.empty())
                 throw Error(pat.pos, "enum variants take no bindings");
             return;
@@ -1923,8 +1902,7 @@ private:
             if (v.name == pat.ctor)
                 variant = &v;
         if (!variant)
-            throw Error(pat.pos, "pattern '" + pat.ctor + "' does not belong to " +
-                                     type_name(s));
+            throw Error(pat.pos, "pattern '" + pat.ctor + "' does not belong to " + type_name(s));
         if (pat.binders.size() != variant->fields.size())
             throw Error(pat.pos, "pattern '" + pat.ctor + "' expects " +
                                      std::to_string(variant->fields.size()) + " bindings");
@@ -2000,11 +1978,11 @@ private:
             if (f != sigs_.end()) {
                 Function* fn = functions_by_name_[e.text];
                 if (fn && fn->is_extern)
-                    throw Error(e.pos, "extern function '" + e.text +
-                                           "' cannot be used as a value");
+                    throw Error(e.pos,
+                                "extern function '" + e.text + "' cannot be used as a value");
                 if (fn && !fn->type_params.empty())
-                    throw Error(e.pos, "generic function '" + e.text +
-                                           "' cannot be used as a value");
+                    throw Error(e.pos,
+                                "generic function '" + e.text + "' cannot be used as a value");
                 t = function_type(f->second);
                 break;
             }
@@ -2038,14 +2016,12 @@ private:
             TypePtr b = check_expr(*e.rhs);
             if (e.op == "+" && a->kind == Type::Kind::List && b->kind == Type::Kind::List) {
                 if (!same_type(a->elem, b->elem))
-                    throw Error(e.pos, "cannot concatenate " + type_name(a) + " and " +
-                                           type_name(b));
+                    throw Error(e.pos,
+                                "cannot concatenate " + type_name(a) + " and " + type_name(b));
                 t = a;
-            } else if (e.op == "+" && a->kind == Type::Kind::Str &&
-                       b->kind == Type::Kind::Str) {
+            } else if (e.op == "+" && a->kind == Type::Kind::Str && b->kind == Type::Kind::Str) {
                 t = t_str();
-            } else if (e.op == "+" || e.op == "-" || e.op == "*" || e.op == "/" ||
-                       e.op == "%") {
+            } else if (e.op == "+" || e.op == "-" || e.op == "*" || e.op == "/" || e.op == "%") {
                 TypePtr common;
                 numeric_pair(a, b, common, e.pos);
                 if (common) {
@@ -2109,8 +2085,7 @@ private:
             if (rit != types_.end() && rit->second->refinement) {
                 TypePtr rt = rit->second;
                 if (!same_underlying(rt, s))
-                    throw Error(e.pos, "cannot test " + type_name(s) + " as " +
-                                           type_name(rt));
+                    throw Error(e.pos, "cannot test " + type_name(s) + " as " + type_name(rt));
                 if (e.pattern.binders.size() > 1)
                     throw Error(e.pattern.pos, "refinement pattern '" + e.pattern.ctor +
                                                    "' takes at most one binding");
@@ -2192,9 +2167,8 @@ private:
             if (trunc && (!is_int(src) || !is_int(e.ty)))
                 throw Error(e.pos, "trunc requires integer source and target");
             if (trunc && int_rank(e.ty) >= int_rank(src))
-                throw Error(e.pos, "trunc target " + type_name(e.ty) +
-                                       " must be narrower than " + type_name(src) +
-                                       "; use cast for widening");
+                throw Error(e.pos, "trunc target " + type_name(e.ty) + " must be narrower than " +
+                                       type_name(src) + "; use cast for widening");
             if (!trunc && is_int(src) && is_int(e.ty) && int_rank(e.ty) < int_rank(src))
                 throw Error(e.pos, "narrowing cast from " + type_name(src) + " to " +
                                        type_name(e.ty) + " requires trunc");
@@ -2213,9 +2187,8 @@ private:
                 scope_->push();
                 for (size_t i = 0; i < e.cond->pattern.binders.size(); i++)
                     if (e.cond->pattern.binders[i] != "_")
-                        scope_->declare(e.cond->pattern.binders[i],
-                                        e.cond->pattern.binder_types[i], true,
-                                        e.cond->pattern.pos);
+                        scope_->declare(e.cond->pattern.binders[i], e.cond->pattern.binder_types[i],
+                                        true, e.cond->pattern.pos);
                 a = e.then_e->kind == Expr::Kind::Block ? check_block(*e.then_e->block)
                                                         : check_expr(*e.then_e);
                 scope_->pop();
@@ -2340,8 +2313,8 @@ private:
                 if (!ok && e.checked_construction && same_underlying(rt, at))
                     ok = true;
                 if (!ok)
-                    throw Error(e.args[0]->pos, "cannot construct " + type_name(rt) +
-                                                    " from " + type_name(at) +
+                    throw Error(e.args[0]->pos, "cannot construct " + type_name(rt) + " from " +
+                                                    type_name(at) +
                                                     "; use checked construction '?'");
                 e.names.clear();
                 e.text = rt->name;
@@ -2388,8 +2361,8 @@ private:
                         if (v.name == e.text)
                             found = true;
                     if (!found)
-                        throw Error(e.pos, "enum '" + et->name + "' has no variant '" +
-                                               e.text + "'");
+                        throw Error(e.pos,
+                                    "enum '" + et->name + "' has no variant '" + e.text + "'");
                     e.lhs->ty = et;
                     t = et;
                     break;

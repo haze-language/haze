@@ -250,8 +250,7 @@ TypePtr substitute_generic_type(const TypePtr& t, const GenericSubst& subst,
         std::vector<TypePtr> params;
         for (auto& p : t->params)
             params.push_back(substitute_generic_type(p, subst, cache));
-        return t_function(std::move(params),
-                          substitute_generic_type(t->ret, subst, cache));
+        return t_function(std::move(params), substitute_generic_type(t->ret, subst, cache));
     }
     case Type::Kind::GenericRef: {
         std::vector<TypePtr> args;
@@ -333,23 +332,21 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
         a->kind == Type::Kind::ExternRecord || a->kind == Type::Kind::Sum ||
         a->kind == Type::Kind::Enum || a->kind == Type::Kind::Param)
         return a->name == b->name;
-    if (a->kind == Type::Kind::Void || a->kind == Type::Kind::I8 ||
-        a->kind == Type::Kind::I16 || a->kind == Type::Kind::I32 ||
-        a->kind == Type::Kind::I64 || a->kind == Type::Kind::U8 ||
-        a->kind == Type::Kind::U16 || a->kind == Type::Kind::U32 ||
-        a->kind == Type::Kind::U64 || a->kind == Type::Kind::F64 ||
-        a->kind == Type::Kind::Bool || a->kind == Type::Kind::Str ||
-        a->kind == Type::Kind::Rune || a->kind == Type::Kind::CStr ||
-        a->kind == Type::Kind::Ptr || a->kind == Type::Kind::Bytes)
+    if (a->kind == Type::Kind::Void || a->kind == Type::Kind::I8 || a->kind == Type::Kind::I16 ||
+        a->kind == Type::Kind::I32 || a->kind == Type::Kind::I64 || a->kind == Type::Kind::U8 ||
+        a->kind == Type::Kind::U16 || a->kind == Type::Kind::U32 || a->kind == Type::Kind::U64 ||
+        a->kind == Type::Kind::F64 || a->kind == Type::Kind::Bool || a->kind == Type::Kind::Str ||
+        a->kind == Type::Kind::Rune || a->kind == Type::Kind::CStr || a->kind == Type::Kind::Ptr ||
+        a->kind == Type::Kind::Bytes)
         return a->name == b->name;
     return true;
 }
 
 bool is_int(const TypePtr& t) {
-    return t && (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16 ||
-                 t->kind == Type::Kind::I32 || t->kind == Type::Kind::I64 ||
-                 t->kind == Type::Kind::U8 || t->kind == Type::Kind::U16 ||
-                 t->kind == Type::Kind::U32 || t->kind == Type::Kind::U64);
+    return t &&
+           (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16 || t->kind == Type::Kind::I32 ||
+            t->kind == Type::Kind::I64 || t->kind == Type::Kind::U8 || t->kind == Type::Kind::U16 ||
+            t->kind == Type::Kind::U32 || t->kind == Type::Kind::U64);
 }
 
 bool is_signed_int(const TypePtr& t) {
@@ -578,8 +575,7 @@ bool assignable(const TypePtr& to, const TypePtr& from) {
         return same_type(to->elem, from->elem) || from->elem->kind == Type::Kind::Unknown ||
                to->elem->kind == Type::Kind::Unknown;
     if (to->kind == Type::Kind::Result && from->kind == Type::Kind::Result)
-        return (same_type(to->elem, from->elem) ||
-                from->elem->kind == Type::Kind::Unknown ||
+        return (same_type(to->elem, from->elem) || from->elem->kind == Type::Kind::Unknown ||
                 to->elem->kind == Type::Kind::Unknown) &&
                (same_type(to->err, from->err) || from->err->kind == Type::Kind::Unknown ||
                 to->err->kind == Type::Kind::Unknown);

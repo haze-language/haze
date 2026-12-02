@@ -62,8 +62,7 @@ private:
 
     void skip() {
         while (i_ < text_.size() &&
-               (text_[i_] == ' ' || text_[i_] == '\t' || text_[i_] == '\r' ||
-                text_[i_] == '\n'))
+               (text_[i_] == ' ' || text_[i_] == '\t' || text_[i_] == '\r' || text_[i_] == '\n'))
             i_++;
     }
 
@@ -599,12 +598,9 @@ private:
     void fallback_index(ModuleInfo& module) {
         std::vector<std::string> lines = split(module.text);
         std::regex use_re(R"(^\s*use\s+([^\s{]+)\s*(?:\{([^}]*)\})?)");
-        std::regex fn_re(
-            R"(^\s*(pub\s+)?(pure\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\))");
-        std::regex contract_re(
-            R"(^\s*(pub\s+)?contract\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\))");
-        std::regex type_re(
-            R"(^\s*(pub\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)\s*([={].*)?$)");
+        std::regex fn_re(R"(^\s*(pub\s+)?(pure\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\))");
+        std::regex contract_re(R"(^\s*(pub\s+)?contract\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\))");
+        std::regex type_re(R"(^\s*(pub\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)\s*([={].*)?$)");
         std::regex global_re(
             R"(^\s*(pub\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*\s*(?:\[[^\]]*\])?))");
         std::regex field_re(R"(^\s*([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][^\s]*)\s*$)");
@@ -642,8 +638,8 @@ private:
                 d.signature = "fn " + d.name + "(" + m[4].str() + ")";
                 std::string rest = line.substr(static_cast<size_t>(m.position() + m.length()));
                 size_t a = rest.find_first_not_of(" \t");
-                if (a != std::string::npos && rest[a] != ':' && rest[a] != '{' &&
-                    rest[a] != '=' && rest[a] != '-') {
+                if (a != std::string::npos && rest[a] != ':' && rest[a] != '{' && rest[a] != '=' &&
+                    rest[a] != '-') {
                     size_t b = rest.find_first_of(" \t:{=", a);
                     d.signature += " " + rest.substr(a, b == std::string::npos ? b : b - a);
                 }
@@ -799,9 +795,8 @@ private:
 
         for (auto& use : saved->uses) {
             std::error_code use_ec;
-            fs::path target = fs::weakly_canonical(path.parent_path() /
-                                                        fs::path(use.module + ".hz"),
-                                                    use_ec);
+            fs::path target =
+                fs::weakly_canonical(path.parent_path() / fs::path(use.module + ".hz"), use_ec);
             if (use_ec)
                 target = path.parent_path() / fs::path(use.module + ".hz");
             if (fs::is_regular_file(target) || documents_.count(target.generic_string()))
@@ -885,9 +880,7 @@ private:
         if (line.empty())
             return "";
         int i = std::clamp(character, 0, static_cast<int>(line.size()));
-        auto ident = [](char c) {
-            return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
-        };
+        auto ident = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
         int start = i;
         while (start > 0 && ident(line[start - 1]))
             start--;
@@ -902,12 +895,12 @@ private:
         int col = d.pos.col > 0 ? d.pos.col - 1 : 0;
         return "{\"uri\":" + json_string(path_to_uri(d.file)) +
                ",\"range\":{\"start\":{\"line\":" + std::to_string(line) +
-               ",\"character\":" + std::to_string(col) + "},\"end\":{\"line\":" +
-               std::to_string(line) + ",\"character\":" + std::to_string(col) + "}}}";
+               ",\"character\":" + std::to_string(col) +
+               "},\"end\":{\"line\":" + std::to_string(line) +
+               ",\"character\":" + std::to_string(col) + "}}}";
     }
 
-    std::vector<DeclInfo*> lookup(Index& index, const std::string& name,
-                                  ModuleInfo* current) {
+    std::vector<DeclInfo*> lookup(Index& index, const std::string& name, ModuleInfo* current) {
         std::vector<DeclInfo*> result;
         if (current) {
             for (auto& d : current->decls)
@@ -975,11 +968,9 @@ private:
         return nullptr;
     }
 
-    static std::string receiver_type(Index& index, ModuleInfo* current,
-                                     const std::string& document,
+    static std::string receiver_type(Index& index, ModuleInfo* current, const std::string& document,
                                      const std::string& receiver) {
-        std::regex local("\\b(?:var|const)\\s+" + receiver +
-                         "\\s+([A-Za-z_][A-Za-z0-9_]*)");
+        std::regex local("\\b(?:var|const)\\s+" + receiver + "\\s+([A-Za-z_][A-Za-z0-9_]*)");
         std::smatch match;
         if (std::regex_search(document, match, local))
             return match[1].str();
@@ -1003,9 +994,8 @@ private:
         DocContext ctx = context(params, *index);
         Position pos = position_of(params);
         std::string line = line_at(ctx.lines, pos.line);
-        std::string prefix = line.substr(0, static_cast<size_t>(
-                                                std::clamp(pos.character, 0,
-                                                           static_cast<int>(line.size()))));
+        std::string prefix = line.substr(
+            0, static_cast<size_t>(std::clamp(pos.character, 0, static_cast<int>(line.size()))));
 
         std::vector<std::string> items;
         if (prefix.size() >= 2 && prefix.compare(prefix.size() - 2, 2, "::") == 0) {
@@ -1042,8 +1032,7 @@ private:
                 size_t start = before.size();
                 while (start > 0) {
                     char c = before[start - 1];
-                    if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' ||
-                        c == '.')
+                    if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.')
                         start--;
                     else
                         break;
@@ -1059,9 +1048,8 @@ private:
                         for (auto& field : type->fields) {
                             if (!field.type)
                                 continue;
-                            items.push_back(completion_item(field.name, 5,
-                                                            field.name + " " +
-                                                                type_text(field.type)));
+                            items.push_back(completion_item(
+                                field.name, 5, field.name + " " + type_text(field.type)));
                         }
                     }
                 }
@@ -1114,8 +1102,8 @@ private:
             else
                 break;
         }
-        std::string callee = line.substr(static_cast<size_t>(start),
-                                         static_cast<size_t>(end - start));
+        std::string callee =
+            line.substr(static_cast<size_t>(start), static_cast<size_t>(end - start));
         size_t sep = callee.find_last_of(':');
         if (sep != std::string::npos)
             callee = callee.substr(sep + 1);
@@ -1183,10 +1171,9 @@ private:
         }
         parameters += "]";
 
-        std::string result = "{\"signatures\":[{\"label\":" + json_string(label) +
-                             ",\"parameters\":" + parameters +
-                             "}],\"activeSignature\":0,\"activeParameter\":" +
-                             std::to_string(active) + "}";
+        std::string result =
+            "{\"signatures\":[{\"label\":" + json_string(label) + ",\"parameters\":" + parameters +
+            "}],\"activeSignature\":0,\"activeParameter\":" + std::to_string(active) + "}";
         respond(id, result);
     }
 
@@ -1209,8 +1196,7 @@ private:
             return;
         }
 
-        std::regex local("\\b(?:var|const)\\s+" + name +
-                         "\\s+([A-Za-z_][A-Za-z0-9_]*)");
+        std::regex local("\\b(?:var|const)\\s+" + name + "\\s+([A-Za-z_][A-Za-z0-9_]*)");
         std::smatch match;
         if (std::regex_search(ctx.text, match, local)) {
             std::string value = name + " " + match[1].str();
@@ -1241,12 +1227,11 @@ private:
             int col = static_cast<int>(ctx.lines[i].find(name));
             if (col < 0)
                 col = 0;
-            std::string result =
-                "{\"uri\":" + json_string(path_to_uri(ctx.path)) +
-                ",\"range\":{\"start\":{\"line\":" + std::to_string(i) +
-                ",\"character\":" + std::to_string(col) + "},\"end\":{\"line\":" +
-                std::to_string(i) + ",\"character\":" +
-                std::to_string(col + static_cast<int>(name.size())) + "}}}";
+            std::string result = "{\"uri\":" + json_string(path_to_uri(ctx.path)) +
+                                 ",\"range\":{\"start\":{\"line\":" + std::to_string(i) +
+                                 ",\"character\":" + std::to_string(col) +
+                                 "},\"end\":{\"line\":" + std::to_string(i) + ",\"character\":" +
+                                 std::to_string(col + static_cast<int>(name.size())) + "}}}";
             respond(id, result);
             return;
         }

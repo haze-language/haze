@@ -85,7 +85,9 @@ struct Type {
     Pos pos;
     std::string module;
 
-    bool has_invariants() const { return !invariants.empty(); }
+    bool has_invariants() const {
+        return !invariants.empty();
+    }
 };
 
 TypePtr t_void();

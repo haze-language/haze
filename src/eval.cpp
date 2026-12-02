@@ -205,9 +205,8 @@ private:
                 if (a->kind == ConstValue::Kind::Float)
                     return *a;
                 if (is_int(*a)) {
-                    double v = a->kind == ConstValue::Kind::UInt
-                                   ? static_cast<double>(a->uinteger)
-                                   : static_cast<double>(a->integer);
+                    double v = a->kind == ConstValue::Kind::UInt ? static_cast<double>(a->uinteger)
+                                                                 : static_cast<double>(a->integer);
                     return ConstValue::from_float(v);
                 }
                 return std::nullopt;
@@ -220,10 +219,8 @@ private:
             }
             if (!is_int(*a) || !haze::is_int(e.ty))
                 return std::nullopt;
-            bool target_unsigned = e.ty->kind == Type::Kind::U8 ||
-                                   e.ty->kind == Type::Kind::U16 ||
-                                   e.ty->kind == Type::Kind::U32 ||
-                                   e.ty->kind == Type::Kind::U64;
+            bool target_unsigned = e.ty->kind == Type::Kind::U8 || e.ty->kind == Type::Kind::U16 ||
+                                   e.ty->kind == Type::Kind::U32 || e.ty->kind == Type::Kind::U64;
             unsigned long long raw = a->kind == ConstValue::Kind::UInt
                                          ? a->uinteger
                                          : static_cast<unsigned long long>(a->integer);
@@ -346,21 +343,20 @@ private:
                 }
             } else if ((is_int(*a) || a->kind == ConstValue::Kind::Float) &&
                        (is_int(*b) || b->kind == ConstValue::Kind::Float)) {
-                double x = a->kind == ConstValue::Kind::Float
-                               ? a->floating
-                               : (a->kind == ConstValue::Kind::UInt
-                                      ? static_cast<double>(a->uinteger)
-                                      : static_cast<double>(a->integer));
-                double y = b->kind == ConstValue::Kind::Float
-                               ? b->floating
-                               : (b->kind == ConstValue::Kind::UInt
-                                      ? static_cast<double>(b->uinteger)
-                                      : static_cast<double>(b->integer));
+                double x =
+                    a->kind == ConstValue::Kind::Float
+                        ? a->floating
+                        : (a->kind == ConstValue::Kind::UInt ? static_cast<double>(a->uinteger)
+                                                             : static_cast<double>(a->integer));
+                double y =
+                    b->kind == ConstValue::Kind::Float
+                        ? b->floating
+                        : (b->kind == ConstValue::Kind::UInt ? static_cast<double>(b->uinteger)
+                                                             : static_cast<double>(b->integer));
                 eq = x == y;
             } else if (is_bool(*a) && is_bool(*b))
                 eq = a->boolean == b->boolean;
-            else if (a->kind == ConstValue::Kind::String &&
-                     b->kind == ConstValue::Kind::String)
+            else if (a->kind == ConstValue::Kind::String && b->kind == ConstValue::Kind::String)
                 eq = a->string == b->string;
             else
                 return std::nullopt;
@@ -372,14 +368,12 @@ private:
             (is_int(*b) || b->kind == ConstValue::Kind::Float)) {
             double x = a->kind == ConstValue::Kind::Float
                            ? a->floating
-                           : (a->kind == ConstValue::Kind::UInt
-                                  ? static_cast<double>(a->uinteger)
-                                  : static_cast<double>(a->integer));
+                           : (a->kind == ConstValue::Kind::UInt ? static_cast<double>(a->uinteger)
+                                                                : static_cast<double>(a->integer));
             double y = b->kind == ConstValue::Kind::Float
                            ? b->floating
-                           : (b->kind == ConstValue::Kind::UInt
-                                  ? static_cast<double>(b->uinteger)
-                                  : static_cast<double>(b->integer));
+                           : (b->kind == ConstValue::Kind::UInt ? static_cast<double>(b->uinteger)
+                                                                : static_cast<double>(b->integer));
             if (e.op == "+")
                 return ConstValue::from_float(x + y);
             if (e.op == "-")
@@ -490,10 +484,8 @@ private:
                 return std::nullopt;
             for (size_t i = 0; i < e.args.size() && i < fn.params.size(); i++) {
                 const TypePtr& pt = fn.params[i].type;
-                if (pt && pt->refinement &&
-                    !(e.args[i]->ty && same_type(pt, e.args[i]->ty)))
-                    throw Error(e.args[i]->pos, "normal construction of '" +
-                                                    type_name(pt) +
+                if (pt && pt->refinement && !(e.args[i]->ty && same_type(pt, e.args[i]->ty)))
+                    throw Error(e.args[i]->pos, "normal construction of '" + type_name(pt) +
                                                     "' requires a compile-time "
                                                     "constant; use checked "
                                                     "construction '?'");
@@ -515,11 +507,10 @@ private:
             inv_env["self"] = args[i];
             auto result = eval_type_invariants(pt, inv_env);
             if (result && !*result)
-                throw Error(e.args[i]->pos, "invariant for '" + type_name(pt) +
-                                                "' failed at compile time");
+                throw Error(e.args[i]->pos,
+                            "invariant for '" + type_name(pt) + "' failed at compile time");
             if (!result && !(e.args[i]->ty && same_type(pt, e.args[i]->ty)))
-                throw Error(e.args[i]->pos, "cannot verify invariant for '" +
-                                                type_name(pt) +
+                throw Error(e.args[i]->pos, "cannot verify invariant for '" + type_name(pt) +
                                                 "' at compile time; use checked "
                                                 "construction '?'");
         }
@@ -540,7 +531,9 @@ private:
         struct FnGuard {
             Function** slot;
             Function* saved;
-            ~FnGuard() { *slot = saved; }
+            ~FnGuard() {
+                *slot = saved;
+            }
         } guard{&current_fn_, current_fn_};
         current_fn_ = &fn;
 
@@ -640,8 +633,12 @@ private:
     std::optional<bool> eval_type_invariants(const TypePtr& type, const Env& env) {
         struct DepthGuard {
             int& depth;
-            explicit DepthGuard(int& d) : depth(d) { ++depth; }
-            ~DepthGuard() { --depth; }
+            explicit DepthGuard(int& d) : depth(d) {
+                ++depth;
+            }
+            ~DepthGuard() {
+                --depth;
+            }
         } guard(invariant_depth_);
         bool unknown = false;
         for (auto& inv : type->invariants) {
@@ -658,8 +655,8 @@ private:
         return true;
     }
 
-    void check_refined_value(const TypePtr& type, const Expr& value, const Env& env,
-                             Pos p, bool checked) {
+    void check_refined_value(const TypePtr& type, const Expr& value, const Env& env, Pos p,
+                             bool checked) {
         if (!type || !type->refinement || type->invariants.empty())
             return;
         auto v = eval_expr(value, env);
@@ -676,8 +673,7 @@ private:
         inv_env["self"] = *v;
         auto result = eval_type_invariants(type, inv_env);
         if (result && !*result)
-            throw Error(p, "invariant for '" + type_name(type) +
-                               "' failed at compile time");
+            throw Error(p, "invariant for '" + type_name(type) + "' failed at compile time");
         if (!result && !checked && !(value.ty && same_type(type, value.ty)))
             throw Error(p, "cannot verify invariant for '" + type_name(type) +
                                "' at compile time; use checked construction '?'");
@@ -703,25 +699,21 @@ private:
                 inv_env["self"] = *v;
                 auto result = eval_type_invariants(e.ty, inv_env);
                 if (result && !*result)
-                    throw Error(e.pos, "invariant for '" + type_name(e.ty) +
-                                           "' failed at compile time");
+                    throw Error(e.pos,
+                                "invariant for '" + type_name(e.ty) + "' failed at compile time");
                 if (result)
                     e.const_verified = true;
                 else if (!e.checked_construction)
-                    throw Error(e.pos, "cannot verify invariant for '" +
-                                           type_name(e.ty) +
+                    throw Error(e.pos, "cannot verify invariant for '" + type_name(e.ty) +
                                            "' at compile time; use checked "
                                            "construction '?'");
             } else if (!e.checked_construction) {
-                if (!(e.args.size() == 1 && e.args[0]->ty &&
-                      same_type(e.ty, e.args[0]->ty)))
-                    throw Error(e.pos, "normal construction of '" +
-                                           type_name(e.ty) +
+                if (!(e.args.size() == 1 && e.args[0]->ty && same_type(e.ty, e.args[0]->ty)))
+                    throw Error(e.pos, "normal construction of '" + type_name(e.ty) +
                                            "' requires a compile-time constant; use "
                                            "checked construction '?'");
                 e.const_verified = true;
-            } else if (e.args.size() == 1 && e.args[0]->ty &&
-                       same_type(e.ty, e.args[0]->ty)) {
+            } else if (e.args.size() == 1 && e.args[0]->ty && same_type(e.ty, e.args[0]->ty)) {
                 e.const_verified = true;
             }
             if (e.checked_construction && e.const_verified)
@@ -749,21 +741,19 @@ private:
                 inv_env["self"] = it->second;
                 auto result = eval_type_invariants(field->type, inv_env);
                 if (result && !*result)
-                    throw Error(e.args[i]->pos, "invariant for '" +
-                                                    type_name(field->type) +
+                    throw Error(e.args[i]->pos, "invariant for '" + type_name(field->type) +
                                                     "' failed at compile time");
                 if (!result && !e.checked_construction && !already)
-                    throw Error(e.args[i]->pos,
-                                "cannot verify invariant for field '" +
-                                    field->name + "' at compile time; use checked "
-                                    "construction '?'");
+                    throw Error(e.args[i]->pos, "cannot verify invariant for field '" +
+                                                    field->name +
+                                                    "' at compile time; use checked "
+                                                    "construction '?'");
                 if (!result && e.checked_construction && !already)
                     field_check_pending = true;
             } else if (!already && !e.checked_construction) {
                 throw Error(e.args[i]->pos, "normal construction requires a "
                                             "compile-time constant for field '" +
-                                                field->name +
-                                                "'; use checked construction '?'");
+                                                field->name + "'; use checked construction '?'");
             } else if (!already) {
                 field_check_pending = true;
             }
@@ -772,8 +762,7 @@ private:
         if (e.ty->has_invariants()) {
             if (!all_known) {
                 if (!e.checked_construction)
-                    throw Error(e.pos, "normal construction of '" +
-                                           type_name(e.ty) +
+                    throw Error(e.pos, "normal construction of '" + type_name(e.ty) +
                                            "' requires compile-time constant fields; "
                                            "use checked construction '?'");
             } else {
@@ -782,13 +771,12 @@ private:
                     inv_env[entry.first] = entry.second;
                 auto result = eval_type_invariants(e.ty, inv_env);
                 if (result && !*result)
-                    throw Error(e.pos, "invariant for '" + type_name(e.ty) +
-                                           "' failed at compile time");
+                    throw Error(e.pos,
+                                "invariant for '" + type_name(e.ty) + "' failed at compile time");
                 if (result)
                     e.const_verified = true;
                 else if (!e.checked_construction)
-                    throw Error(e.pos, "cannot verify invariant for '" +
-                                           type_name(e.ty) +
+                    throw Error(e.pos, "cannot verify invariant for '" + type_name(e.ty) +
                                            "' at compile time; use checked "
                                            "construction '?'");
             }
@@ -800,8 +788,7 @@ private:
         for (auto& f : e.ty->fields)
             if (f.type->has_invariants())
                 has_checks = true;
-        if (e.checked_construction && has_checks && !e.const_verified &&
-            !e.needs_runtime_check)
+        if (e.checked_construction && has_checks && !e.const_verified && !e.needs_runtime_check)
             throw Error(e.pos, "cannot verify invariant at compile time; move the "
                                "checked construction into a Result-returning "
                                "function so it can run at runtime");

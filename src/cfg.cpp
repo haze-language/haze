@@ -82,8 +82,7 @@ CfgValue eval_cfg_expr(const Expr& e, const TargetInfo& target) {
         if (e.op == "&&" || e.op == "||") {
             if (a.kind != CfgValue::Kind::Bool || b.kind != CfgValue::Kind::Bool)
                 throw Error(e.pos, "cfg logical operands must be boolean");
-            return cfg_bool(e.op == "&&" ? (a.boolean && b.boolean)
-                                          : (a.boolean || b.boolean));
+            return cfg_bool(e.op == "&&" ? (a.boolean && b.boolean) : (a.boolean || b.boolean));
         }
         if (e.op == "==" || e.op == "!=") {
             bool equal = false;
@@ -183,7 +182,7 @@ TargetInfo host_target() {
     target.arch = "unknown";
 #endif
 
-#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) && \
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) &&                                    \
     __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
     target.endian = "big";
 #else

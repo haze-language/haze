@@ -86,7 +86,8 @@ public:
                 is_ident("import"))
                 throw Error(cur().pos, "'" + cur().text +
                                            "' declarations are not supported by this milestone");
-            throw Error(cur().pos, "expected 'fn', 'type', 'const', 'contract', or 'use' at top level");
+            throw Error(cur().pos,
+                        "expected 'fn', 'type', 'const', 'contract', or 'use' at top level");
         }
         return p;
     }
@@ -156,8 +157,8 @@ private:
     }
 
     static bool is_reserved_word(const std::string& s) {
-        return s == "List" || s == "Option" || s == "Result" || s == "Some" ||
-               s == "None" || s == "Success" || s == "Error";
+        return s == "List" || s == "Option" || s == "Result" || s == "Some" || s == "None" ||
+               s == "Success" || s == "Error";
     }
 
     std::string expect_decl_ident(const std::string& what = "identifier") {
@@ -239,8 +240,8 @@ private:
                     break;
             }
             expect(Tok::RParen, "')' after function type parameters");
-            TypePtr ret = (at(Tok::Arrow) || at(Tok::LBrace) || at(Tok::Comma) ||
-                           at(Tok::RParen) || at(Tok::RBracket) || at(Tok::End))
+            TypePtr ret = (at(Tok::Arrow) || at(Tok::LBrace) || at(Tok::Comma) || at(Tok::RParen) ||
+                           at(Tok::RBracket) || at(Tok::End))
                               ? t_void()
                               : parse_type();
             return t_function(std::move(params), std::move(ret));
@@ -289,11 +290,10 @@ private:
                     throw Error(cur().pos, "unterminated generic parameter list");
                 std::string param = expect_decl_ident("type parameter name");
                 if (param == "i8" || param == "i16" || param == "i32" || param == "i64" ||
-                    param == "bool" || param == "str" || param == "ptr" ||
-                    param == "void" || param == "List" || param == "Option" ||
-                    param == "Result" || param == "fn")
-                    throw Error(cur().pos, "type parameter name '" + param +
-                                               "' shadows a builtin type");
+                    param == "bool" || param == "str" || param == "ptr" || param == "void" ||
+                    param == "List" || param == "Option" || param == "Result" || param == "fn")
+                    throw Error(cur().pos,
+                                "type parameter name '" + param + "' shadows a builtin type");
                 for (auto& existing : generic_params)
                     if (existing == param)
                         throw Error(cur().pos, "duplicate type parameter '" + param + "'");
@@ -369,8 +369,7 @@ private:
                 TypePtr base = parse_type();
                 if (!at(Tok::Colon)) {
                     restore();
-                    throw Error(cur().pos,
-                                "expected ': invariant' after refinement base type");
+                    throw Error(cur().pos, "expected ': invariant' after refinement base type");
                 }
                 auto t = std::make_shared<Type>();
                 t->kind = base->kind;
@@ -1316,9 +1315,8 @@ private:
                 std::string expr_text =
                     spec_at == std::string::npos ? content : content.substr(0, spec_at);
                 InterpPart part;
-                part.spec = spec_at == std::string::npos
-                                ? ""
-                                : trim_copy(content.substr(spec_at + 1));
+                part.spec =
+                    spec_at == std::string::npos ? "" : trim_copy(content.substr(spec_at + 1));
                 expr_text = trim_copy(expr_text);
                 if (expr_text.empty())
                     throw Error(p, "empty interpolation expression");
@@ -1433,12 +1431,11 @@ private:
                 return parse_lambda();
             if (record_lit_ahead()) {
                 auto rt = named_types_.find(cur().text);
-                bool uppercase = !cur().text.empty() &&
-                                 std::isupper(static_cast<unsigned char>(cur().text[0]));
+                bool uppercase =
+                    !cur().text.empty() && std::isupper(static_cast<unsigned char>(cur().text[0]));
                 if (at(1).kind == Tok::LBracket ||
-                    (rt != named_types_.end() &&
-                     (rt->second->kind == Type::Kind::Record ||
-                      rt->second->kind == Type::Kind::ExternRecord)) ||
+                    (rt != named_types_.end() && (rt->second->kind == Type::Kind::Record ||
+                                                  rt->second->kind == Type::Kind::ExternRecord)) ||
                     uppercase || imported_names_.count(cur().text))
                     return parse_record_lit();
             }
