@@ -2,8 +2,8 @@ trait Ord {
     fn lt(self Self, other Self) bool
 }
 
-impl i32 : Ord {
-    fn lt(self i32, other i32) bool => self < other
+impl Ord of i32 {
+    fn lt(self, other Self) bool => self < other
 }
 
 type Counter {
