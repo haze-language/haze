@@ -30,11 +30,21 @@ public:
                 p.functions.push_back(parse_fn(pure, pub));
                 continue;
             }
-            if (is_ident("type") || is_ident("contract") || is_ident("interface") ||
-                is_ident("trait") || is_ident("impl") || is_ident("use") || is_ident("import"))
+            if (pure || pub)
+                throw Error(cur().pos, "expected 'fn' after modifier");
+            if (is_ident("type")) {
+                p.types.push_back(parse_type_decl());
+                continue;
+            }
+            if (is_ident("contract")) {
+                p.contracts.push_back(parse_contract_decl());
+                continue;
+            }
+            if (is_ident("interface") || is_ident("trait") || is_ident("impl") || is_ident("use") ||
+                is_ident("import"))
                 throw Error(cur().pos, "'" + cur().text +
                                            "' declarations are not supported by this milestone");
-            throw Error(cur().pos, "expected 'fn' at top level");
+            throw Error(cur().pos, "expected 'fn', 'type', or 'contract' at top level");
         }
         return p;
     }
@@ -42,6 +52,7 @@ public:
 private:
     std::vector<Token> tokens_;
     size_t i_ = 0;
+    std::unordered_map<std::string, TypePtr> named_types_;
 
     const Token& cur() const {
         return tokens_[i_];
@@ -115,7 +126,137 @@ private:
             (void)p;
             throw Error(p, "function types are not supported by this milestone");
         }
+        auto it = named_types_.find(name);
+        if (it != named_types_.end())
+            return it->second;
         return t_unknown(name);
+    }
+
+    TypePtr parse_type_decl() {
+        Pos p = cur().pos;
+        expect_ident("type");
+        std::string name = expect_ident("type name");
+        if (named_types_.count(name))
+            throw Error(p, "duplicate type '" + name + "'");
+
+        bool is_sum = match(Tok::Assign);
+        if (!is_sum && at(Tok::Pipe))
+            is_sum = true;
+        if (!is_sum && !at(Tok::LBrace) && !at(Tok::Pipe))
+            throw Error(cur().pos, "expected '{' or '=' after type name");
+
+        TypePtr t = is_sum ? t_sum(name) : t_record(name);
+        named_types_[name] = t;
+
+        if (is_sum) {
+            if (!at(Tok::Pipe))
+                throw Error(cur().pos, "expected '|' in sum type declaration");
+            while (match(Tok::Pipe)) {
+                Variant v;
+                v.pos = cur().pos;
+                v.name = expect_ident("variant name");
+                if (match(Tok::LParen)) {
+                    while (!at(Tok::RParen)) {
+                        Field f;
+                        f.pos = cur().pos;
+                        f.name = expect_ident("field name");
+                        f.type = parse_type();
+                        v.fields.push_back(std::move(f));
+                        if (!match(Tok::Comma))
+                            break;
+                    }
+                    expect(Tok::RParen, "')' after variant fields");
+                }
+                t->variants.push_back(std::move(v));
+            }
+            return t;
+        }
+
+        expect(Tok::LBrace, "'{' in record declaration");
+        while (!at(Tok::RBrace)) {
+            if (at(Tok::End))
+                throw Error(cur().pos, "unterminated type declaration");
+            Field f;
+            f.pos = cur().pos;
+            f.name = expect_ident("field name");
+            f.type = parse_type();
+            t->fields.push_back(std::move(f));
+            match(Tok::Comma);
+        }
+        expect(Tok::RBrace, "'}' after record fields");
+        return t;
+    }
+
+    std::vector<Param> parse_params() {
+        std::vector<Param> params;
+        expect(Tok::LParen, "'('");
+        while (!at(Tok::RParen)) {
+            Param param;
+            param.pos = cur().pos;
+            param.name = expect_ident("parameter name");
+            param.type = parse_type();
+            params.push_back(std::move(param));
+            if (!match(Tok::Comma))
+                break;
+        }
+        expect(Tok::RParen, "')' after parameters");
+        return params;
+    }
+
+    std::vector<Contract> parse_contract_body(bool decl) {
+        std::vector<Contract> clauses;
+        while (!at(Tok::RBrace)) {
+            if (at(Tok::End))
+                throw Error(cur().pos, "unterminated contract");
+            Pos p = cur().pos;
+            Contract c;
+            c.pos = p;
+            if (match_ident("pre")) {
+                c.kind = Contract::Kind::Pre;
+            } else if (match_ident("post")) {
+                c.kind = Contract::Kind::Post;
+                if (cur().kind == Tok::Ident && at(1).kind == Tok::Arrow) {
+                    c.result_name = cur().text;
+                    advance();
+                    advance();
+                }
+            } else if (decl) {
+                throw Error(cur().pos, "expected 'pre' or 'post' in contract body");
+            } else {
+                break;
+            }
+
+            if (match(Tok::LBrace)) {
+                while (!at(Tok::RBrace)) {
+                    if (at(Tok::End))
+                        throw Error(cur().pos, "unterminated contract block");
+                    Contract item;
+                    item.kind = c.kind;
+                    item.pos = c.pos;
+                    item.result_name = c.result_name;
+                    item.expr = parse_expr();
+                    clauses.push_back(std::move(item));
+                }
+                expect(Tok::RBrace, "'}' after contract block");
+            } else {
+                c.expr = parse_expr();
+                clauses.push_back(std::move(c));
+            }
+        }
+        return clauses;
+    }
+
+    std::unique_ptr<ContractDecl> parse_contract_decl() {
+        Pos p = cur().pos;
+        expect_ident("contract");
+        auto c = std::make_unique<ContractDecl>();
+        c->pos = p;
+        c->name = expect_ident("contract name");
+        c->params = parse_params();
+        expect(Tok::LBrace, "'{' in contract declaration");
+        c->clauses = parse_contract_body(true);
+        expect(Tok::RBrace, "'}' after contract declaration");
+        return c;
     }
 
     ExprPtr make_block_expr(BlockPtr b, Pos p) {
@@ -169,13 +310,18 @@ private:
             auto s = std::make_unique<Stmt>();
             s->pos = p;
             if (cur().kind == Tok::Ident && at(1).kind == Tok::Ident && at(1).text == "in") {
-                s->kind = Stmt::Kind::ForRange;
                 s->name = cur().text;
                 advance();
                 advance();
-                s->lo = parse_expr();
-                expect(Tok::DotDot, "'..' in for range");
-                s->hi = parse_expr();
+                ExprPtr first = parse_expr();
+                if (match(Tok::DotDot)) {
+                    s->kind = Stmt::Kind::ForRange;
+                    s->lo = std::move(first);
+                    s->hi = parse_expr();
+                } else {
+                    s->kind = Stmt::Kind::ForIn;
+                    s->expr = std::move(first);
+                }
                 s->block = parse_block();
                 return s;
             }
@@ -311,16 +457,21 @@ private:
                 Contract c;
                 c.kind = Contract::Kind::Post;
                 c.pos = p;
-                if (cur().kind == Tok::Ident)
+                if (cur().kind == Tok::Ident && at(1).kind == Tok::Arrow) {
                     c.result_name = cur().text;
-                if (c.result_name.size() && at(1).kind == Tok::Arrow) {
                     advance();
                     advance();
                 }
                 c.expr = parse_expr();
                 fn->contracts.push_back(std::move(c));
+            } else if (cur().kind == Tok::Ident) {
+                Contract c;
+                c.pos = p;
+                c.name = expect_ident("contract name");
+                c.args = parse_args();
+                fn->contracts.push_back(std::move(c));
             } else {
-                throw Error(cur().pos, "named contracts are not supported by this milestone");
+                throw Error(cur().pos, "expected a contract name after ':'");
             }
         }
 
@@ -362,6 +513,60 @@ private:
         return e;
     }
 
+    ExprPtr parse_match_expr() {
+        Pos p = cur().pos;
+        expect_ident("match");
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::Match;
+        e->pos = p;
+        e->lhs = parse_expr();
+        expect(Tok::LBrace, "'{' after match value");
+        while (!at(Tok::RBrace)) {
+            if (at(Tok::End))
+                throw Error(cur().pos, "unterminated match");
+            MatchArm arm;
+            arm.pat.pos = cur().pos;
+            if (is_ident("_")) {
+                arm.pat.wildcard = true;
+                advance();
+            } else {
+                arm.pat.ctor = expect_ident("pattern constructor");
+                if (match(Tok::LParen)) {
+                    while (!at(Tok::RParen)) {
+                        arm.pat.binders.push_back(expect_ident("pattern binding"));
+                        if (!match(Tok::Comma))
+                            break;
+                    }
+                    expect(Tok::RParen, "')' after pattern bindings");
+                }
+            }
+            expect(Tok::Arrow, "'=>' in match arm");
+            arm.body = parse_expr();
+            e->arms.push_back(std::move(arm));
+        }
+        expect(Tok::RBrace, "'}' after match arms");
+        return e;
+    }
+
+    ExprPtr parse_record_lit() {
+        Pos p = cur().pos;
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::RecordLit;
+        e->pos = p;
+        e->text = expect_ident("type name");
+        expect(Tok::LBrace, "'{' in record literal");
+        while (!at(Tok::RBrace)) {
+            if (at(Tok::End))
+                throw Error(cur().pos, "unterminated record literal");
+            e->names.push_back(expect_ident("field name"));
+            expect(Tok::Assign, "'=' after field name");
+            e->args.push_back(parse_expr());
+            match(Tok::Comma);
+        }
+        expect(Tok::RBrace, "'}' after record fields");
+        return e;
+    }
+
     ExprPtr parse_primary() {
         Pos p = cur().pos;
         if (at(Tok::Int)) {
@@ -391,6 +596,13 @@ private:
             }
             if (is_ident("if"))
                 return parse_if_expr();
+            if (is_ident("match"))
+                return parse_match_expr();
+            if (at(1).kind == Tok::LBrace) {
+                auto rt = named_types_.find(cur().text);
+                if (rt != named_types_.end() && rt->second->kind == Type::Kind::Record)
+                    return parse_record_lit();
+            }
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Kind::Var;
             e->pos = p;

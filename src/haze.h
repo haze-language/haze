@@ -24,11 +24,25 @@ struct Error : std::runtime_error {
 struct Type;
 using TypePtr = std::shared_ptr<Type>;
 
+struct Field {
+    std::string name;
+    TypePtr type;
+    Pos pos;
+};
+
+struct Variant {
+    std::string name;
+    std::vector<Field> fields;
+    Pos pos;
+};
+
 struct Type {
-    enum class Kind { Void, I32, I64, Bool, Str, Ptr, List, Unknown };
+    enum class Kind { Void, I32, I64, Bool, Str, Ptr, List, Record, Sum, Unknown };
     Kind kind = Kind::Unknown;
     TypePtr elem;
     std::string name;
+    std::vector<Field> fields;
+    std::vector<Variant> variants;
 };
 
 TypePtr t_void();
@@ -38,6 +52,8 @@ TypePtr t_bool();
 TypePtr t_str();
 TypePtr t_ptr();
 TypePtr t_list(TypePtr elem);
+TypePtr t_record(const std::string& name);
+TypePtr t_sum(const std::string& name);
 TypePtr t_unknown(const std::string& name);
 bool same_type(const TypePtr& a, const TypePtr& b);
 bool is_int(const TypePtr& t);
@@ -103,6 +119,18 @@ using ExprPtr = std::unique_ptr<Expr>;
 struct Block;
 using BlockPtr = std::unique_ptr<Block>;
 
+struct Pattern {
+    bool wildcard = false;
+    std::string ctor;
+    std::vector<std::string> binders;
+    Pos pos;
+};
+
+struct MatchArm {
+    Pattern pat;
+    ExprPtr body;
+};
+
 struct Expr {
     enum class Kind {
         Int,
@@ -113,8 +141,10 @@ struct Expr {
         Binary,
         Call,
         If,
+        Match,
         Block,
         List,
+        RecordLit,
         Field,
         Index,
         Assign,
@@ -132,6 +162,8 @@ struct Expr {
     ExprPtr then_e;
     ExprPtr else_e;
     std::vector<ExprPtr> args;
+    std::vector<std::string> names;
+    std::vector<MatchArm> arms;
     BlockPtr block;
 };
 
@@ -145,6 +177,7 @@ struct Stmt {
         Assign,
         Return,
         ForRange,
+        ForIn,
         ForCond,
         Break,
         Continue,
@@ -179,7 +212,16 @@ struct Contract {
     enum class Kind { Pre, Post };
     Kind kind = Kind::Pre;
     std::string result_name;
+    std::string name;
+    std::vector<ExprPtr> args;
     ExprPtr expr;
+    Pos pos;
+};
+
+struct ContractDecl {
+    std::string name;
+    std::vector<Param> params;
+    std::vector<Contract> clauses;
     Pos pos;
 };
 
@@ -197,6 +239,8 @@ struct Function {
 
 struct Program {
     std::vector<std::unique_ptr<Function>> functions;
+    std::vector<TypePtr> types;
+    std::vector<std::unique_ptr<ContractDecl>> contracts;
 };
 
 Program parse_program(const std::string& src);

@@ -8,6 +8,44 @@ namespace haze {
 
 namespace {
 
+constexpr size_t kObjectHeader = 8;
+
+size_t slot_size(const TypePtr& t) {
+    return qbe_type(t) == "l" ? 8 : 4;
+}
+
+size_t align_up(size_t n, size_t a) {
+    return (n + a - 1) / a * a;
+}
+
+struct FieldLayout {
+    size_t size = 0;
+    std::vector<size_t> offsets;
+};
+
+FieldLayout layout_fields(const std::vector<Field>& fields, size_t start) {
+    FieldLayout out;
+    size_t at = start;
+    for (auto& f : fields) {
+        size_t sz = slot_size(f.type);
+        at = align_up(at, sz);
+        out.offsets.push_back(at);
+        at += sz;
+    }
+    out.size = at;
+    return out;
+}
+
+size_t sum_payload_size(const TypePtr& t) {
+    size_t size = 8;
+    for (auto& v : t->variants) {
+        FieldLayout lay = layout_fields(v.fields, 8);
+        if (lay.size > size)
+            size = lay.size;
+    }
+    return align_up(size, 8);
+}
+
 struct Value {
     TypePtr ty;
     std::string s;
@@ -34,6 +72,12 @@ struct BlockOut {
 class Gen {
 public:
     Gen(Program& p, std::string source_name) : program_(p), source_name_(std::move(source_name)) {
+        for (auto& t : program_.types) {
+            types_[t->name] = t;
+            if (t->kind == Type::Kind::Sum)
+                for (auto& v : t->variants)
+                    ctors_[v.name] = CtorInfo{t, &v};
+        }
         for (auto& fn : program_.functions) {
             FuncSig sig;
             sig.ret = fn->ret;
@@ -55,9 +99,16 @@ public:
     }
 
 private:
+    struct CtorInfo {
+        TypePtr sum;
+        const Variant* variant;
+    };
+
     Program& program_;
     std::string source_name_;
     SigMap sigs_;
+    std::unordered_map<std::string, TypePtr> types_;
+    std::unordered_map<std::string, CtorInfo> ctors_;
     std::ostringstream data_;
     std::ostringstream funcs_;
     std::unordered_map<std::string, std::string> string_syms_;
@@ -138,6 +189,27 @@ private:
     Value load_slot(const std::string& slot, TypePtr ty) {
         std::string t = new_temp();
         emit(t + " =" + qbe_type(ty) + " load" + (qbe_type(ty) == "l" ? "l" : "w") + " " + slot);
+        return Value{ty, t, true};
+    }
+
+    Value alloc_object(size_t payload) {
+        std::string t = new_temp();
+        emit(t + " =l call $haze_alloc_slow(w " + std::to_string(payload) + ", w 0)");
+        return Value{t_ptr(), t, true};
+    }
+
+    void store_at(const Value& base, size_t offset, Value v, const TypePtr& ty) {
+        v = coerce(std::move(v), ty);
+        std::string addr = new_temp();
+        emit(addr + " =l add " + base.s + ", " + std::to_string(offset));
+        emit("store" + store_suffix(ty) + " " + v.s + ", " + addr);
+    }
+
+    Value load_at(const Value& base, size_t offset, const TypePtr& ty) {
+        std::string addr = new_temp();
+        emit(addr + " =l add " + base.s + ", " + std::to_string(offset));
+        std::string t = new_temp();
+        emit(t + " =" + qbe_type(ty) + " load" + (qbe_type(ty) == "l" ? "l" : "w") + " " + addr);
         return Value{ty, t, true};
     }
 
@@ -299,6 +371,8 @@ private:
                 if (is_managed(t))
                     return true;
             }
+            if (s->kind == Stmt::Kind::ForIn)
+                return true;
             if ((s->kind == Stmt::Kind::ForRange || s->kind == Stmt::Kind::ForCond ||
                  s->kind == Stmt::Kind::Block) &&
                 s->block && block_has_managed(*s->block))
@@ -315,6 +389,10 @@ private:
         for (auto& p : fn.params)
             if (is_managed(p.type))
                 return true;
+        if (is_managed(fn.ret))
+            return true;
+        if (fn.arrow && expr_has_managed(*fn.arrow))
+            return true;
         if (fn.body && block_has_managed(*fn.body))
             return true;
         return false;
@@ -540,9 +618,12 @@ private:
         }
         case Expr::Kind::Var: {
             Local* l = lookup_local(e.text);
-            if (!l)
-                throw Error(e.pos, "undefined variable '" + e.text + "'");
-            return load_slot(l->slot, l->ty);
+            if (l)
+                return load_slot(l->slot, l->ty);
+            auto c = ctors_.find(e.text);
+            if (c != ctors_.end())
+                return gen_construct(e.text, {});
+            throw Error(e.pos, "undefined variable '" + e.text + "'");
         }
         case Expr::Kind::Unary:
             return gen_unary(e);
@@ -552,11 +633,179 @@ private:
             return gen_call(e);
         case Expr::Kind::If:
             return gen_if(e);
+        case Expr::Kind::Match:
+            return gen_match(e);
         case Expr::Kind::Block:
             return gen_block_value(*e.block);
+        case Expr::Kind::List:
+            return gen_list_lit(e);
+        case Expr::Kind::RecordLit:
+            return gen_record_lit(e);
+        case Expr::Kind::Field:
+            return gen_field(e);
+        case Expr::Kind::Index:
+            return gen_index(e);
         default:
             throw Error(e.pos, "unsupported expression");
         }
+    }
+
+    Value gen_construct(const std::string& name, std::vector<Value> args) {
+        auto it = ctors_.find(name);
+        if (it == ctors_.end())
+            throw Error(Pos{}, "unknown constructor '" + name + "'");
+        const TypePtr& sum = it->second.sum;
+        const Variant& v = *it->second.variant;
+        size_t index = 0;
+        for (size_t i = 0; i < sum->variants.size(); i++)
+            if (&sum->variants[i] == &v)
+                index = i;
+        FieldLayout lay = layout_fields(v.fields, 8);
+        Value obj = alloc_object(sum_payload_size(sum));
+        store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(index), true}, t_i32());
+        for (size_t i = 0; i < args.size(); i++)
+            store_at(obj, kObjectHeader + lay.offsets[i], args[i], v.fields[i].type);
+        return Value{sum, obj.s, true};
+    }
+
+    Value gen_record_lit(Expr& e) {
+        auto it = types_.find(e.text);
+        if (it == types_.end() || it->second->kind != Type::Kind::Record)
+            throw Error(e.pos, "unknown record type '" + e.text + "'");
+        TypePtr rt = it->second;
+        std::vector<Value> args;
+        for (auto& a : e.args)
+            args.push_back(gen_expr(*a));
+        FieldLayout lay = layout_fields(rt->fields, 0);
+        Value obj = alloc_object(align_up(lay.size, 8));
+        for (size_t i = 0; i < e.args.size(); i++) {
+            for (size_t j = 0; j < rt->fields.size(); j++) {
+                if (rt->fields[j].name == e.names[i]) {
+                    store_at(obj, kObjectHeader + lay.offsets[j], args[i], rt->fields[j].type);
+                    break;
+                }
+            }
+        }
+        return Value{rt, obj.s, true};
+    }
+
+    Value gen_list_lit(Expr& e) {
+        TypePtr lt = e.ty;
+        TypePtr elem = lt->elem;
+        size_t stride = slot_size(elem);
+        std::vector<Value> args;
+        for (auto& a : e.args)
+            args.push_back(gen_expr(*a));
+        size_t payload = align_up(8 + args.size() * stride, 8);
+        Value obj = alloc_object(payload);
+        store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(args.size()), true}, t_i32());
+        for (size_t i = 0; i < args.size(); i++)
+            store_at(obj, kObjectHeader + 8 + i * stride, args[i], elem);
+        return Value{lt, obj.s, true};
+    }
+
+    Value gen_field(Expr& e) {
+        Value base = gen_expr(*e.lhs);
+        if (base.ty->kind == Type::Kind::List && e.text == "len")
+            return load_at(base, kObjectHeader, t_i32());
+        if (base.ty->kind != Type::Kind::Record)
+            throw Error(e.pos, "field access requires a record");
+        const TypePtr& rt = base.ty;
+        FieldLayout lay = layout_fields(rt->fields, 0);
+        for (size_t i = 0; i < rt->fields.size(); i++)
+            if (rt->fields[i].name == e.text)
+                return load_at(base, kObjectHeader + lay.offsets[i], rt->fields[i].type);
+        throw Error(e.pos, "record '" + type_name(rt) + "' has no field '" + e.text + "'");
+    }
+
+    Value gen_index(Expr& e) {
+        Value base = gen_expr(*e.lhs);
+        Value idx = gen_expr(*e.rhs);
+        TypePtr elem = base.ty->elem;
+        size_t stride = slot_size(elem);
+        Value off_idx = coerce(idx, t_i64());
+        std::string off = new_temp();
+        emit(off + " =l mul " + off_idx.s + ", " + std::to_string(stride));
+        std::string addr = new_temp();
+        emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 8));
+        std::string final_addr = new_temp();
+        emit(final_addr + " =l add " + addr + ", " + off);
+        std::string t = new_temp();
+        emit(t + " =" + qbe_type(elem) + " load" + (qbe_type(elem) == "l" ? "l" : "w") + " " +
+             final_addr);
+        return Value{elem, t, true};
+    }
+
+    Value gen_match(Expr& e) {
+        Value scrutinee = gen_expr(*e.lhs);
+        Value tag = load_at(scrutinee, kObjectHeader, t_i32());
+        TypePtr rt = e.ty;
+        bool want = rt && rt->kind != Type::Kind::Void;
+        std::string slot;
+        if (want)
+            slot = alloc_slot(rt);
+        std::string end = new_label("match.end");
+
+        std::vector<std::string> labels(e.arms.size());
+        std::string fallback;
+        for (size_t i = 0; i < e.arms.size(); i++) {
+            labels[i] = new_label("match.arm");
+            if (e.arms[i].pat.wildcard && fallback.empty())
+                fallback = labels[i];
+        }
+        bool has_wildcard = !fallback.empty();
+        if (!has_wildcard)
+            fallback = new_label("match.fail");
+
+        for (size_t i = 0; i < e.arms.size(); i++) {
+            if (e.arms[i].pat.wildcard)
+                continue;
+            auto c = ctors_.find(e.arms[i].pat.ctor);
+            size_t index = 0;
+            for (size_t k = 0; k < c->second.sum->variants.size(); k++)
+                if (&c->second.sum->variants[k] == c->second.variant)
+                    index = k;
+            std::string cmp = new_temp();
+            emit(cmp + " =w ceqw " + tag.s + ", " + std::to_string(index));
+            std::string next = new_label("match.next");
+            emit("jnz " + cmp + ", " + labels[i] + ", " + next);
+            blocks_[cur_].terminated = true;
+            start_block(next);
+        }
+        jump(fallback);
+
+        for (size_t i = 0; i < e.arms.size(); i++) {
+            start_block(labels[i]);
+            push_scope();
+            if (!e.arms[i].pat.wildcard) {
+                auto c = ctors_.find(e.arms[i].pat.ctor);
+                const Variant& v = *c->second.variant;
+                FieldLayout lay = layout_fields(v.fields, 8);
+                for (size_t j = 0; j < e.arms[i].pat.binders.size(); j++) {
+                    if (e.arms[i].pat.binders[j] == "_")
+                        continue;
+                    Value fv = load_at(scrutinee, kObjectHeader + lay.offsets[j], v.fields[j].type);
+                    declare_local(e.arms[i].pat.binders[j], v.fields[j].type, fv);
+                }
+            }
+            Value bv = gen_branch_value(*e.arms[i].body);
+            if (!terminated()) {
+                if (want) {
+                    bv = coerce(bv, rt);
+                    store_local(Local{rt, slot, -1}, bv);
+                }
+                jump(end);
+            }
+            pop_scope();
+        }
+        if (!has_wildcard) {
+            start_block(fallback);
+            panic_block("match: no arm matched");
+        }
+        start_block(end);
+        if (want)
+            return load_slot(slot, rt);
+        return Value{};
     }
 
     Value gen_unary(Expr& e) {
@@ -732,6 +981,9 @@ private:
         for (auto& a : e.args)
             args.push_back(gen_expr(*a));
 
+        if (ctors_.count(name))
+            return gen_construct(name, std::move(args));
+
         auto call = [&](const std::string& sym, const std::vector<TypePtr>& types,
                         TypePtr ret) -> Value {
             std::ostringstream s;
@@ -876,6 +1128,9 @@ private:
         case Stmt::Kind::ForRange:
             gen_for_range(s);
             break;
+        case Stmt::Kind::ForIn:
+            gen_for_in(s);
+            break;
         case Stmt::Kind::ForCond:
             gen_for_cond(s);
             break;
@@ -939,6 +1194,68 @@ private:
         std::string n = new_temp();
         emit(n + " =" + qbe_type(it) + " add " + iv.s + ", " + one);
         emit("store" + store_suffix(it) + " " + n + ", " + i_slot);
+        jump(cond);
+
+        start_block(end);
+        pop_scope();
+    }
+
+    void gen_for_in(Stmt& s) {
+        Value listv = gen_expr(*s.expr);
+        TypePtr lt = listv.ty;
+        TypePtr elem = lt->elem;
+        size_t stride = slot_size(elem);
+
+        push_scope();
+        std::string hidden = "$iter" + std::to_string(next_slot_);
+        Local listl = declare_local(hidden, lt, listv);
+
+        std::string i_slot = alloc_slot(t_i32());
+        emit("storew 0, " + i_slot);
+        Value len = load_at(listv, kObjectHeader, t_i32());
+        std::string len_slot = alloc_slot(t_i32());
+        emit("storew " + len.s + ", " + len_slot);
+
+        Value zero{elem, "0", true};
+        Local eleml = declare_local(s.name, elem, zero);
+
+        std::string cond = new_label("forin.cond");
+        std::string body = new_label("forin.body");
+        std::string incr = new_label("forin.incr");
+        std::string end = new_label("forin.end");
+
+        start_block(cond);
+        Value iv = load_slot(i_slot, t_i32());
+        Value lv = load_slot(len_slot, t_i32());
+        std::string c = new_temp();
+        emit(c + " =w csltw " + iv.s + ", " + lv.s);
+        branch(Value{t_bool(), c, true}, body, end);
+
+        start_block(body);
+        Value base = load_slot(listl.slot, lt);
+        Value idx = coerce(iv, t_i64());
+        std::string off = new_temp();
+        emit(off + " =l mul " + idx.s + ", " + std::to_string(stride));
+        std::string addr = new_temp();
+        emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 8));
+        std::string final_addr = new_temp();
+        emit(final_addr + " =l add " + addr + ", " + off);
+        std::string ev = new_temp();
+        emit(ev + " =" + qbe_type(elem) + " load" + (qbe_type(elem) == "l" ? "l" : "w") + " " +
+             final_addr);
+        store_local(eleml, Value{elem, ev, true});
+
+        loops_.push_back(LoopCtx{end, incr});
+        gen_block_stmt(*s.block);
+        loops_.pop_back();
+        if (!terminated())
+            jump(incr);
+
+        start_block(incr);
+        iv = load_slot(i_slot, t_i32());
+        std::string n = new_temp();
+        emit(n + " =w add " + iv.s + ", 1");
+        emit("storew " + n + ", " + i_slot);
         jump(cond);
 
         start_block(end);
