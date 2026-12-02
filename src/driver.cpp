@@ -45,6 +45,7 @@ struct Options {
     bool release = false;
     bool format_write = false;
     bool format_check = false;
+    bool format_stdin = false;
     std::vector<std::string> link_dirs;
     std::vector<std::string> link_libs;
 };
@@ -63,6 +64,7 @@ void usage(FILE* f) {
                     "  -release      omit runtime contract and invariant checks\n"
                     "  -w            write formatted output back to the file\n"
                     "  -check        fail if the file is not formatted\n"
+                    "  -stdin        read source from standard input (fmt)\n"
                     "  -keep         keep temporary files\n"
                     "  -cc path      C compiler used for assembly/linking\n"
                     "  -runtime path path to libhazert.a\n"
@@ -73,6 +75,7 @@ void usage(FILE* f) {
                     "\n"
                     "subcommands:\n"
                     "  hz fmt file.hz   pretty-print a source file\n"
+                    "  hz fmt -stdin    pretty-print standard input\n"
                     "  hz test path     run tests in a file or directory\n"
                     "  hz lsp           run the language server on stdio\n");
 }
@@ -674,6 +677,10 @@ int main(int argc, char** argv) {
             opt.format_check = true;
             continue;
         }
+        if (a == "-stdin") {
+            opt.format_stdin = true;
+            continue;
+        }
         if (a == "-verbose") {
             opt.verbose = true;
             continue;
@@ -744,6 +751,31 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (first == "fmt") {
+            if (opt.format_stdin) {
+                if (positional.size() != 1) {
+                    std::fprintf(stderr, "hz: fmt -stdin takes no file argument\n");
+                    return 2;
+                }
+                if (opt.format_write) {
+                    std::fprintf(stderr, "hz: -w cannot be used with -stdin\n");
+                    return 2;
+                }
+                std::string source;
+                char buffer[8192];
+                size_t count = 0;
+                while ((count = std::fread(buffer, 1, sizeof(buffer), stdin)) > 0)
+                    source.append(buffer, count);
+                std::string formatted = haze::format_source(source);
+                if (opt.format_check) {
+                    if (formatted != source) {
+                        std::fprintf(stderr, "hz: stdin is not formatted\n");
+                        return 1;
+                    }
+                    return 0;
+                }
+                std::fwrite(formatted.data(), 1, formatted.size(), stdout);
+                return 0;
+            }
             if (positional.size() != 2) {
                 std::fprintf(stderr, "hz: fmt expects one .hz file\n");
                 return 2;
@@ -793,6 +825,11 @@ int main(int argc, char** argv) {
                 opt.emit_asm = true;
             positional.erase(positional.begin());
         }
+    }
+
+    if (opt.format_stdin) {
+        std::fprintf(stderr, "hz: -stdin is only valid with fmt\n");
+        return 2;
     }
 
     if (positional.size() != 1) {
