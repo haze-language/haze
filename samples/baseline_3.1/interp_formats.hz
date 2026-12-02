@@ -24,7 +24,7 @@ fn main() {
 
     const r = rune::from_u32(0x263A)
     match r {
-        OK(v) => {
+        Success(v) => {
             print($"rune={v} hex={v:x} dec={v:u}")
         }
         Error(e) => print("rune error")

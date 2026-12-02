@@ -4,7 +4,7 @@ fn check(ok bool)
 }
 
 fn build_sum() i32 {
-    var xs list[i32] = []
+    var xs List[i32] = []
     for i in 0..100
         xs += [i]
     var total = 0
@@ -14,7 +14,7 @@ fn build_sum() i32 {
 }
 
 fn wide_sum() i64 {
-    var xs list[i64] = []
+    var xs List[i64] = []
     for i in 0..100
         xs += [cast[i64](i)]
     var total i64 = 0

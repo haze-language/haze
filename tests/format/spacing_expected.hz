@@ -20,3 +20,8 @@ fn invariant(limit i32) i32 {
     }
     return total
 }
+
+fn propagate(ok bool) Result[i32, str] {
+    var h = hello()?
+    return h
+}

@@ -29,7 +29,7 @@ fn main() {
     print(total)
 }
 
-fn chain(xs list[i32]) i32 {
+fn chain(xs List[i32]) i32 {
     var total = 0
     for x in xs
         : invariant total >= 0

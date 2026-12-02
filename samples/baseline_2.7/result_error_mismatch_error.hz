@@ -8,11 +8,11 @@ type SecondError enum {
     B
 }
 
-fn inner() Result[i32, FirstError] => OK(1)
+fn inner() Result[i32, FirstError] => Success(1)
 
 fn outer() Result[i32, SecondError] {
     const value = inner()?
-    return OK(value)
+    return Success(value)
 }
 
 fn main() {

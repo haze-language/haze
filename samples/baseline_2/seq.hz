@@ -13,31 +13,31 @@
 
 pub pure fn min(a i32, b i32) i32 => if a < b { a } else { b }
 
-pub fn range(lo i32, hi i32) list[i32]
+pub fn range(lo i32, hi i32) List[i32]
     : pre lo >= 0                    // keeps `hi - lo` from overflowing
     : pre lo <= hi
     : post r => r.len == hi - lo
 {
-    var out list[i32] = []
+    var out List[i32] = []
     for i in lo..hi : invariant out.len == i - lo{
         out = out + [i]
     }
     return out
 }
 
-pub fn map[T, U](xs list[T], f fn(T) U) list[U]
+pub fn map[T, U](xs List[T], f fn(T) U) List[U]
     : post r => r.len == xs.len
 {
-    var out list[U] = []
+    var out List[U] = []
     for i in 0..xs.len : invariant out.len == i
         out += [f(xs[i])]
     return out
 }
 
-pub fn filter[T](xs list[T], keep fn(T) bool) list[T]
+pub fn filter[T](xs List[T], keep fn(T) bool) List[T]
     : post r => r.len <= xs.len
 {
-    var out list[T] = []
+    var out List[T] = []
     for i in 0..xs.len
         : invariant out.len <= i
     {
@@ -48,7 +48,7 @@ pub fn filter[T](xs list[T], keep fn(T) bool) list[T]
     return out
 }
 
-pub fn fold[T, A](xs list[T], init A, f fn(A, T) A) A {
+pub fn fold[T, A](xs List[T], init A, f fn(A, T) A) A {
     var acc = init
     for x in xs {
         acc = f(acc, x)
@@ -56,19 +56,19 @@ pub fn fold[T, A](xs list[T], init A, f fn(A, T) A) A {
     return acc
 }
 
-pub fn take[T](xs list[T], n i32) list[T]
+pub fn take[T](xs List[T], n i32) List[T]
     : pre n >= 0
     : post r => r.len == min(n, xs.len)
 {
     const count = min(n, xs.len)
-    var out list[T] = []
+    var out List[T] = []
     for i in 0..count : invariant out.len == i {
         out += [xs[i]]
     }
     return out
 }
 
-pub fn all[T](xs list[T], ok fn(T) bool) bool {
+pub fn all[T](xs List[T], ok fn(T) bool) bool {
     for x in xs {
         if !ok(x)
             return false

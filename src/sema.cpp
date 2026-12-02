@@ -1281,12 +1281,12 @@ private:
         }
 
         if (!ctors_.count(name) && !generic_ctors_.count(name) &&
-            (name == "Some" || name == "OK" || name == "Error")) {            if (e.args.size() != 1)
+            (name == "Some" || name == "Success" || name == "Error")) {            if (e.args.size() != 1)
                 throw Error(e.pos, name + " expects exactly one argument");
             TypePtr at = check_expr(*e.args[0]);
             if (name == "Some")
                 return t_option(at);
-            if (name == "OK")
+            if (name == "Success")
                 return t_result(at, t_unknown("?"));
             return t_result(t_unknown("?"), at);
         }
@@ -1646,12 +1646,12 @@ private:
             return;
         }
         if (s->kind == Type::Kind::Result) {
-            if (pat.ctor == "OK" || pat.ctor == "Error") {
+            if (pat.ctor == "Success" || pat.ctor == "Error") {
                 if (pat.binders.size() != 1)
                     throw Error(pat.pos, pat.ctor + " expects one binding");
-                pat.binder_types.push_back(pat.ctor == "OK" ? s->elem : s->err);
+                pat.binder_types.push_back(pat.ctor == "Success" ? s->elem : s->err);
             } else {
-                throw Error(pat.pos, "Result pattern must be OK or Error");
+                throw Error(pat.pos, "Result pattern must be Success or Error");
             }
             return;
         }

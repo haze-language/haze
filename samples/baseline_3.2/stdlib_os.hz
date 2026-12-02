@@ -17,29 +17,29 @@ fn main() {
     const text_path = "/tmp/haze_stdlib_text.txt"
 
     match write_file(text_path, "hello") {
-        OK(ok) => print(ok)
+        Success(ok) => print(ok)
         Error(err) => print("write failed")
     }
     append_file(text_path, " world")
     match read_file(text_path) {
-        OK(text) => print(text)
+        Success(text) => print(text)
         Error(err) => print("read failed")
     }
     print(exists(text_path))
     match file_size(text_path) {
-        OK(size) => print(size)
+        Success(size) => print(size)
         Error(err) => print(-1)
     }
     print(basename(text_path))
     print(dirname(text_path))
     print(join(dir, "x"))
     match list_dir(dir) {
-        OK(names) => print(names.len > 0)
+        Success(names) => print(names.len > 0)
         Error(err) => print(false)
     }
 
     match open(path, "w") {
-        OK(file) => {
+        Success(file) => {
             file_write_line(file, "file line")
             close(file)
             true
@@ -47,9 +47,9 @@ fn main() {
         Error(err) => false
     }
     match open(path, "r") {
-        OK(file) => {
+        Success(file) => {
             match file_read_line(file) {
-                OK(line) => print(line)
+                Success(line) => print(line)
                 Error(err) => print("read failed")
             }
             close(file)
@@ -59,12 +59,12 @@ fn main() {
     }
 
     match write_line(STDOUT, "io line") {
-        OK(ok) => print(ok)
+        Success(ok) => print(ok)
         Error(err) => print(false)
     }
 
     match set("HAZE_STDLIB_TEST", "yes") {
-        OK(ok) => print(ok)
+        Success(ok) => print(ok)
         Error(err) => print(false)
     }
     print(get_or("HAZE_STDLIB_TEST", "missing"))
@@ -73,23 +73,23 @@ fn main() {
     print(has("HAZE_STDLIB_TEST"))
 
     match cwd() {
-        OK(path) => print(path.len > 0)
+        Success(path) => print(path.len > 0)
         Error(err) => print(false)
     }
 
     match run("exit 7") {
-        OK(code) => print(code)
+        Success(code) => print(code)
         Error(err) => print(-1)
     }
     match output("printf hello") {
-        OK(text) => print(text)
+        Success(text) => print(text)
         Error(err) => print("process failed")
     }
 
     match spawn("exit 4") {
-        OK(process) => {
+        Success(process) => {
             match wait(process) {
-                OK(code) => print(code)
+                Success(code) => print(code)
                 Error(err) => print(-1)
             }
         }
@@ -97,13 +97,13 @@ fn main() {
     }
 
     match spawn("sleep 5") {
-        OK(process) => {
+        Success(process) => {
             match kill(process, 15) {
-                OK(ok) => print(ok)
+                Success(ok) => print(ok)
                 Error(err) => print(false)
             }
             match wait(process) {
-                OK(code) => print(code)
+                Success(code) => print(code)
                 Error(err) => print(-4)
             }
         }

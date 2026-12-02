@@ -4,7 +4,7 @@ fn maybe() Option[i32] => Some(1)
 
 fn main() {
     const value = maybe()
-    if value is OK(v) {
+    if value is Success(v) {
         print(v)
     }
 }

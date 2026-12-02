@@ -1,6 +1,6 @@
 // 06: list literals, .len, indexing, for-in.
 
-fn sum(xs list[i32]) i32 {
+fn sum(xs List[i32]) i32 {
     var total = 0
     for x in xs {
         total += x
@@ -8,7 +8,7 @@ fn sum(xs list[i32]) i32 {
     return total
 }
 
-fn count_above(xs list[i32], limit i32) i32 {
+fn count_above(xs List[i32], limit i32) i32 {
     var n = 0
     for x in xs {
         if x > limit {

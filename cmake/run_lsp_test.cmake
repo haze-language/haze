@@ -52,7 +52,7 @@ foreach(needle
         "\"signatureHelpProvider\""
         "\"hoverProvider\":true"
         "\"definitionProvider\":true"
-        "\"detail\":\"fn range(a i32, b i32) list[i32]\""
+        "\"detail\":\"fn range(a i32, b i32) List[i32]\""
         "\"label\":\"left\""
         "\"label\":\"right\""
         "\"signatures\""

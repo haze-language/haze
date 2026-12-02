@@ -155,6 +155,19 @@ private:
         return s;
     }
 
+    static bool is_reserved_word(const std::string& s) {
+        return s == "List" || s == "Option" || s == "Result" || s == "Some" ||
+               s == "None" || s == "Success" || s == "Error";
+    }
+
+    std::string expect_decl_ident(const std::string& what = "identifier") {
+        Pos p = cur().pos;
+        std::string s = expect_ident(what);
+        if (is_reserved_word(s))
+            throw Error(p, "'" + s + "' is a reserved word");
+        return s;
+    }
+
     TypePtr parse_type() {
         if (cur().kind != Tok::Ident)
             throw Error(cur().pos, "expected a type");
@@ -197,19 +210,19 @@ private:
             return t_bytes();
         if (name == "void")
             return t_void();
-        if (name == "list") {
-            expect(Tok::LBracket, "'[' after list");
+        if (name == "List") {
+            expect(Tok::LBracket, "'[' after List");
             TypePtr elem = parse_type();
-            expect(Tok::RBracket, "']' after list element type");
+            expect(Tok::RBracket, "']' after List element type");
             return t_list(std::move(elem));
         }
-        if (name == "option" || name == "Option") {
+        if (name == "Option") {
             expect(Tok::LBracket, "'[' after Option");
             TypePtr elem = parse_type();
             expect(Tok::RBracket, "']' after Option element type");
             return t_option(std::move(elem));
         }
-        if (name == "result" || name == "Result") {
+        if (name == "Result") {
             expect(Tok::LBracket, "'[' after Result");
             TypePtr ok = parse_type();
             expect(Tok::Comma, "',' between Result types");
@@ -257,7 +270,7 @@ private:
     TypePtr parse_type_decl(bool pub) {
         Pos p = cur().pos;
         expect_ident("type");
-        std::string name = expect_ident("type name");
+        std::string name = expect_decl_ident("type name");
         if (named_types_.count(name))
             throw Error(p, "duplicate type '" + name + "'");
 
@@ -266,12 +279,11 @@ private:
             while (!at(Tok::RBracket)) {
                 if (at(Tok::End))
                     throw Error(cur().pos, "unterminated generic parameter list");
-                std::string param = expect_ident("type parameter name");
+                std::string param = expect_decl_ident("type parameter name");
                 if (param == "i8" || param == "i16" || param == "i32" || param == "i64" ||
                     param == "bool" || param == "str" || param == "ptr" ||
-                    param == "void" || param == "list" || param == "option" ||
-                    param == "Option" || param == "result" || param == "Result" ||
-                    param == "fn")
+                    param == "void" || param == "List" || param == "Option" ||
+                    param == "Result" || param == "fn")
                     throw Error(cur().pos, "type parameter name '" + param +
                                                "' shadows a builtin type");
                 for (auto& existing : generic_params)
@@ -306,7 +318,7 @@ private:
                 }
                 Field f;
                 f.pos = cur().pos;
-                f.name = expect_ident("field name");
+                f.name = expect_decl_ident("field name");
                 f.type = parse_type();
                 t->fields.push_back(std::move(f));
                 match(Tok::Comma);
@@ -334,7 +346,7 @@ private:
                 }
                 Variant v;
                 v.pos = cur().pos;
-                v.name = expect_ident("enum variant");
+                v.name = expect_decl_ident("enum variant");
                 t->variants.push_back(std::move(v));
                 match(Tok::Comma);
             }
@@ -364,12 +376,12 @@ private:
             while (match(Tok::Pipe)) {
                 Variant v;
                 v.pos = cur().pos;
-                v.name = expect_ident("variant name");
+                v.name = expect_decl_ident("variant name");
                 if (match(Tok::LParen)) {
                     while (!at(Tok::RParen)) {
                         Field f;
                         f.pos = cur().pos;
-                        f.name = expect_ident("field name");
+                        f.name = expect_decl_ident("field name");
                         f.type = parse_type();
                         v.fields.push_back(std::move(f));
                         if (!match(Tok::Comma))
@@ -391,7 +403,7 @@ private:
             }
             Field f;
             f.pos = cur().pos;
-            f.name = expect_ident("field name");
+            f.name = expect_decl_ident("field name");
             f.type = parse_type();
             t->fields.push_back(std::move(f));
             match(Tok::Comma);
@@ -407,7 +419,7 @@ private:
         Global g;
         g.pos = p;
         g.pub = pub;
-        g.name = expect_ident("constant name");
+        g.name = expect_decl_ident("constant name");
         if (!at(Tok::Assign))
             g.type = parse_type();
         expect(Tok::Assign, "'=' in constant declaration");
@@ -509,7 +521,7 @@ private:
         while (!at(Tok::RParen)) {
             Param param;
             param.pos = cur().pos;
-            param.name = expect_ident("parameter name");
+            param.name = expect_decl_ident("parameter name");
             param.type = parse_type();
             params.push_back(std::move(param));
             if (!match(Tok::Comma))
@@ -568,7 +580,7 @@ private:
         auto c = std::make_unique<ContractDecl>();
         c->pos = p;
         c->pub = pub;
-        c->name = expect_ident("contract name");
+        c->name = expect_decl_ident("contract name");
         c->params = parse_params();
         while (match(Tok::Colon)) {
             do {
@@ -711,7 +723,7 @@ private:
             auto s = std::make_unique<Stmt>();
             s->kind = is_const ? Stmt::Kind::Let : Stmt::Kind::Var;
             s->pos = p;
-            s->name = expect_ident("variable name");
+            s->name = expect_decl_ident("variable name");
             if (match(Tok::Colon))
                 s->decl_type = parse_type();
             else if (!at(Tok::Assign))
@@ -857,7 +869,7 @@ private:
         fn->pos = p;
         fn->pub = pub;
         fn->is_extern = true;
-        fn->name = expect_ident("extern function name");
+        fn->name = expect_decl_ident("extern function name");
         fn->params = parse_params();
         fn->ret = at(Tok::Assign) ? t_void() : parse_type();
         expect(Tok::Assign, "'=' before extern symbol");
@@ -875,14 +887,14 @@ private:
         fn->pos = p;
         fn->pure = pure;
         fn->pub = pub;
-        fn->name = expect_ident("function name");
+        fn->name = expect_decl_ident("function name");
 
         std::vector<std::string> type_params;
         if (match(Tok::LBracket)) {
             while (!at(Tok::RBracket)) {
                 if (at(Tok::End))
                     throw Error(cur().pos, "unterminated generic parameter list");
-                type_params.push_back(expect_ident("type parameter name"));
+                type_params.push_back(expect_decl_ident("type parameter name"));
                 while (!at(Tok::Comma) && !at(Tok::RBracket) && !at(Tok::End))
                     advance();
                 match(Tok::Comma);
@@ -899,7 +911,7 @@ private:
         while (!at(Tok::RParen)) {
             Param param;
             param.pos = cur().pos;
-            param.name = expect_ident("parameter name");
+            param.name = expect_decl_ident("parameter name");
             param.type = parse_type();
             fn->params.push_back(std::move(param));
             if (!match(Tok::Comma))
@@ -1004,7 +1016,7 @@ private:
             pat.ctor += "." + expect_ident("variant name after '.'");
         if (match(Tok::LParen)) {
             while (!at(Tok::RParen)) {
-                pat.binders.push_back(expect_ident("pattern binding"));
+                pat.binders.push_back(expect_decl_ident("pattern binding"));
                 if (!match(Tok::Comma))
                     break;
             }
@@ -1077,7 +1089,7 @@ private:
         while (!at(Tok::RParen)) {
             Param param;
             param.pos = cur().pos;
-            param.name = expect_ident("parameter name");
+            param.name = expect_decl_ident("parameter name");
             if (!at(Tok::Comma) && !at(Tok::RParen))
                 param.type = parse_type();
             e->params.push_back(std::move(param));

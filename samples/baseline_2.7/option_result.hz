@@ -10,14 +10,14 @@ type FsError = | NotFound(path str) | Denied(path str)
 
 fn inner(ok bool) Result[i32, FsError] {
     if ok {
-        return OK(10)
+        return Success(10)
     }
     return Error(NotFound("/missing"))
 }
 
 fn outer(ok bool) Result[i32, FsError] {
     const value = inner(ok)?
-    return OK(value + 1)
+    return Success(value + 1)
 }
 
 fn maybe(ok bool) Option[i32] {
@@ -33,15 +33,15 @@ type Point {
 }
 
 fn main() {
-    const some = maybe(true)
-    if some is Some(value) {
+    const present = maybe(true)
+    if present is Some(value) {
         print(value)
     } else {
         print(-1)
     }
 
-    const none = maybe(false)
-    match none {
+    const absent = maybe(false)
+    match absent {
         Some(value) => print(value)
         None => print(0)
     }
@@ -58,7 +58,7 @@ fn main() {
     }
 
     const good = outer(true)
-    if good is OK(value) {
+    if good is Success(value) {
         print(value)
     } else {
         print(-2)
@@ -66,7 +66,7 @@ fn main() {
 
     const bad = outer(false)
     match bad {
-        OK(value) => print(value)
+        Success(value) => print(value)
         Error(err) => match err {
             NotFound(path) => print(path)
             Denied(path) => print(path)

@@ -16,7 +16,7 @@ fn factorial(n i32) i32 : FactorialCond(n) {
     return n * factorial(n - 1)
 }
 
-fn main(args list[str]) {
+fn main(args List[str]) {
     for arg in args {
         print(arg)
     }
