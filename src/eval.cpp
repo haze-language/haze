@@ -266,12 +266,12 @@ private:
             return ConstValue::from_int(x * y);
         if (e.op == "/") {
             if (y == 0)
-                return std::nullopt;
+                throw Error(e.pos, "division by zero");
             return ConstValue::from_int(x / y);
         }
         if (e.op == "%") {
             if (y == 0)
-                return std::nullopt;
+                throw Error(e.pos, "remainder by zero");
             return ConstValue::from_int(x % y);
         }
         if (e.op == "<")
