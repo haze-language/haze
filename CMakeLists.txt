@@ -113,6 +113,8 @@ add_executable(hz
     ${UQBE_SOURCES})
 add_dependencies(hz haze-version)
 add_custom_target(haze-hazelib ALL
+    COMMAND "${CMAKE_COMMAND}" -E remove_directory
+        "${CMAKE_CURRENT_BINARY_DIR}/hazelib"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/hazelib"
         "${CMAKE_CURRENT_BINARY_DIR}/hazelib"
@@ -232,6 +234,15 @@ add_test(
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/unformatted.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-test.hz"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
+
+add_test(
+    NAME format_braceless
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:hz>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/braceless.hz"
+        "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/braceless_expected.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-braceless-test.hz"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
 
 add_test(

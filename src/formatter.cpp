@@ -19,6 +19,7 @@ struct FmtLine {
     std::vector<FmtToken> tokens;
     bool raw = false;
     bool removed = false;
+    int orig_col = 0;
 };
 
 bool is_wordlike(const FmtToken& t) {
@@ -30,7 +31,7 @@ bool is_operator(const std::string& s) {
     static const std::vector<std::string> ops = {
         "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "=",  "+=", "-=", "*=",
         "/=", "%=", "+",  "-",  "*",  "/",  "%",  "<",  ">",  "&",  "|",  "^",  "~",
-        "..", "++", "--"};
+        "!",  "..", "++", "--"};
     for (auto& op : ops)
         if (s == op)
             return true;
@@ -238,6 +239,10 @@ std::vector<FmtLine> scan_lines(const std::string& src) {
 
     for (auto& source_line : raw) {
         FmtLine line;
+        while (line.orig_col < static_cast<int>(source_line.size()) &&
+               (source_line[static_cast<size_t>(line.orig_col)] == ' ' ||
+                source_line[static_cast<size_t>(line.orig_col)] == '\t'))
+            line.orig_col++;
         std::string text = rstrip(source_line);
         std::string trimmed = lstrip(text);
 
@@ -295,6 +300,66 @@ bool has_code(const FmtLine& line) {
         if (t.kind != FmtToken::Kind::Comment)
             return true;
     return false;
+}
+
+std::string first_code_text(const FmtLine& line) {
+    for (auto& t : line.tokens)
+        if (t.kind != FmtToken::Kind::Comment)
+            return t.text;
+    return {};
+}
+
+std::string second_code_text(const FmtLine& line) {
+    bool seen = false;
+    for (auto& t : line.tokens) {
+        if (t.kind == FmtToken::Kind::Comment)
+            continue;
+        if (seen)
+            return t.text;
+        seen = true;
+    }
+    return {};
+}
+
+std::string last_code_text(const FmtLine& line) {
+    size_t i = last_code_index(line);
+    if (i >= line.tokens.size())
+        return {};
+    return line.tokens[i].text;
+}
+
+bool has_code_token(const FmtLine& line, const std::string& text) {
+    for (auto& t : line.tokens)
+        if (t.kind != FmtToken::Kind::Comment && t.text == text)
+            return true;
+    return false;
+}
+
+bool is_brace_only(const FmtLine& line) {
+    bool found = false;
+    for (auto& t : line.tokens) {
+        if (t.kind == FmtToken::Kind::Comment)
+            continue;
+        if (!found && t.text == "{") {
+            found = true;
+            continue;
+        }
+        return false;
+    }
+    return found;
+}
+
+bool is_control_line(const FmtLine& line) {
+    std::string first = first_code_text(line);
+    return first == "for" || first == "if" || first == "else";
+}
+
+bool is_braceless_header(const FmtLine& line) {
+    if (last_code_text(line) == "=>")
+        return true;
+    if (!is_control_line(line))
+        return false;
+    return !has_code_token(line, "{");
 }
 
 void join_open_braces(std::vector<FmtLine>& lines) {
@@ -418,7 +483,8 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i) {
     if (cur == "(")
         return is_control_keyword(prev);
     if (cur == "[")
-        return !(is_wordlike(tokens[i - 1]) || prev == ")" || prev == "]");
+        return prev == "in" || is_control_keyword(prev) ||
+               !(is_wordlike(tokens[i - 1]) || prev == ")" || prev == "]");
     if (cur == "{")
         return prev != "{";
     if (cur == "}")
@@ -477,12 +543,67 @@ std::string format_source(const std::string& source) {
     join_else_lines(lines);
     move_braces_after_chains(lines);
 
+    struct Braceless {
+        std::string keyword;
+        int header_orig = 0;
+        int header_depth = 0;
+        int base_depth = 0;
+        bool arrow = false;
+        bool body_started = false;
+        bool body_braced = false;
+        bool child_is_body = false;
+        bool awaiting_else = false;
+    };
+
+    std::vector<Braceless> braceless;
+
+    auto next_code_line_is_else = [&](size_t index) {
+        for (size_t j = index + 1; j < lines.size(); j++) {
+            if (lines[j].removed || lines[j].raw || !has_code(lines[j]))
+                continue;
+            return first_code_text(lines[j]) == "else";
+        }
+        return false;
+    };
+
+    auto finish_top = [&](size_t index) {
+        if (braceless.empty())
+            return;
+        if (braceless.back().keyword == "if" && next_code_line_is_else(index)) {
+            braceless.back().body_started = false;
+            braceless.back().body_braced = false;
+            braceless.back().awaiting_else = true;
+            return;
+        }
+        bool propagate = braceless.back().child_is_body;
+        braceless.pop_back();
+        while (propagate && !braceless.empty()) {
+            if (braceless.back().keyword == "if" && next_code_line_is_else(index)) {
+                braceless.back().body_started = false;
+                braceless.back().body_braced = false;
+                braceless.back().awaiting_else = true;
+                return;
+            }
+            propagate = braceless.back().child_is_body;
+            braceless.pop_back();
+        }
+    };
+
+    auto active_body_depth = [&]() {
+        int count = 0;
+        for (auto& ctx : braceless)
+            if (ctx.body_started)
+                count++;
+        return count;
+    };
+
     std::vector<std::string> output;
     int depth = 0;
     int bracket_depth = 0;
     bool previous_blank = false;
 
-    for (auto& line : lines) {
+    for (size_t index = 0; index < lines.size(); index++) {
+        auto& line = lines[index];
         if (line.removed)
             continue;
 
@@ -507,8 +628,43 @@ std::string format_source(const std::string& source) {
 
         if (line.raw) {
             std::string text = line.tokens.empty() ? "" : line.tokens[0].text;
-            output.push_back(rstrip(indent(depth) + text));
+            int raw_depth = depth + active_body_depth();
+            if (!braceless.empty() && !braceless.back().body_started &&
+                !braceless.back().awaiting_else)
+                raw_depth = braceless.back().header_depth + 1;
+            output.push_back(rstrip(indent(raw_depth) + text));
             continue;
+        }
+
+        bool code_line = has_code(line);
+        bool started_body = false;
+        bool else_line = false;
+        bool discard_pending = false;
+        size_t started_ctx_index = 0;
+
+        if (code_line) {
+            if (!braceless.empty() && braceless.back().awaiting_else) {
+                if (first_code_text(line) == "else")
+                    else_line = true;
+                else
+                    braceless.pop_back();
+            }
+
+            if (!else_line && !braceless.empty() && !braceless.back().body_started) {
+                auto& ctx = braceless.back();
+                if (line_starts_with(line, ":")) {
+                    // Contract or invariant chain belonging to this header.
+                } else if (is_brace_only(line)) {
+                    discard_pending = true;
+                } else if (ctx.arrow || line.orig_col > ctx.header_orig) {
+                    ctx.body_started = true;
+                    ctx.base_depth = depth;
+                    started_body = true;
+                    started_ctx_index = braceless.size() - 1;
+                } else {
+                    braceless.pop_back();
+                }
+            }
         }
 
         int leading_closers = 0;
@@ -537,11 +693,18 @@ std::string format_source(const std::string& source) {
                 continuation = 1;
         }
 
-        int line_depth = depth - leading_closers + continuation;
+        int line_depth = depth - leading_closers + continuation + active_body_depth();
         if (line_depth < 0)
             line_depth = 0;
-        if (line_starts_with(line, ":"))
+        if (line_starts_with(line, ":") && !braceless.empty() &&
+            !braceless.back().body_started) {
+            line_depth = braceless.back().header_depth + 1;
+        } else if (line_starts_with(line, ":")) {
             line_depth = depth + 1;
+        }
+        if (!code_line && !braceless.empty() && !braceless.back().body_started &&
+            !braceless.back().awaiting_else)
+            line_depth = braceless.back().header_depth + 1;
 
         std::string text = format_tokens(line.tokens);
         output.push_back(rstrip(indent(line_depth) + text));
@@ -561,6 +724,58 @@ std::string format_source(const std::string& source) {
             depth = 0;
         if (bracket_depth < 0)
             bracket_depth = 0;
+
+        if (!code_line)
+            continue;
+
+        if (discard_pending) {
+            if (braceless.back().child_is_body && braceless.size() >= 2)
+                braceless[braceless.size() - 2].body_braced = true;
+            braceless.pop_back();
+        } else if (else_line) {
+            if (has_code_token(line, "{")) {
+                if (braceless.back().child_is_body && braceless.size() >= 2)
+                    braceless[braceless.size() - 2].body_braced = true;
+                braceless.pop_back();
+            } else {
+                bool else_if = second_code_text(line) == "if";
+                auto& ctx = braceless.back();
+                ctx.keyword = else_if ? "if" : "else";
+                ctx.arrow = false;
+                ctx.header_orig = line.orig_col;
+                ctx.header_depth = line_depth;
+                ctx.base_depth = depth;
+                ctx.body_started = false;
+                ctx.body_braced = false;
+                ctx.awaiting_else = false;
+            }
+        } else if (is_braceless_header(line) && first_code_text(line) != "else") {
+            Braceless ctx;
+            ctx.keyword = is_control_line(line) ? first_code_text(line) : "arrow";
+            ctx.arrow = last_code_text(line) == "=>";
+            ctx.header_orig = line.orig_col;
+            ctx.header_depth = line_depth;
+            ctx.base_depth = depth;
+            ctx.child_is_body = started_body;
+            braceless.push_back(ctx);
+        }
+
+        if (started_body && started_ctx_index < braceless.size() &&
+            depth > braceless[started_ctx_index].base_depth)
+            braceless[started_ctx_index].body_braced = true;
+
+        if (!braceless.empty() && braceless.back().body_started) {
+            auto& ctx = braceless.back();
+            bool complete = false;
+            if (ctx.body_braced) {
+                complete = depth <= ctx.base_depth;
+            } else if (depth <= ctx.base_depth && bracket_depth == 0) {
+                std::string last = last_code_text(line);
+                complete = last != "," && !is_operator(last);
+            }
+            if (complete)
+                finish_top(index);
+        }
     }
 
     while (!output.empty() && output.back().empty())

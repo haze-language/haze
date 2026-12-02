@@ -1,0 +1,43 @@
+fn main() {
+for x in [1, 2, 3]
+    // each value
+    print(x)
+}
+
+fn nested(xs list[i32]) {
+for x in xs
+    if x > 0
+        print(x)
+    print("done")
+}
+
+fn factorial(n i32) i32 {
+if n <= 1
+    return 1
+return n * factorial(n - 1)
+}
+
+fn pick(c bool) i32 {
+if c
+    return 1
+else
+    return 0
+}
+
+fn whatever() i32 =>
+12
+
+pure fn fib(n i32) i32 =>
+    if n < 2 {
+    n
+    } else {
+    fib(n - 1) + fib(n - 2)
+    }
+
+fn with_invariant(n i32) {
+for i in 0..n
+    : invariant i >= 0
+    print(i)
+}
+
+fn inline_arrow() i32 => 12
