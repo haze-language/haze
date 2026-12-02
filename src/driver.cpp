@@ -1,5 +1,5 @@
-#include "libqbe.h"
 #include "haze.h"
+#include "libqbe.h"
 
 #include <cctype>
 #include <cstdio>
@@ -315,7 +315,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (a == "-v") {
-            std::printf("haze 0.1 (UQBE target %s)\n", qbe_default_target());
+            std::printf("haze 0.0.1 (uqbe target %s)\n", qbe_default_target());
             return 0;
         }
         if (a == "-S") {
