@@ -693,6 +693,72 @@ std::string indent(int depth) {
     return std::string(static_cast<size_t>(depth < 0 ? 0 : depth) * 4, ' ');
 }
 
+void wrap_long_arrow_lines(std::vector<FmtLine>& lines) {
+    int depth = 0;
+    int bracket_depth = 0;
+
+    for (size_t i = 0; i < lines.size(); i++) {
+        auto& line = lines[i];
+        if (line.removed)
+            continue;
+        if (line.raw)
+            continue;
+
+        size_t indent_width = static_cast<size_t>(depth + (bracket_depth > 0 ? 1 : 0)) * 4;
+        if (indent_width + format_tokens(line.tokens).size() > 100) {
+            int braces = 0;
+            int brackets = 0;
+            size_t arrow = line.tokens.size();
+            for (size_t k = 0; k < line.tokens.size(); k++) {
+                const FmtToken& token = line.tokens[k];
+                if (token.kind == FmtToken::Kind::Comment)
+                    break;
+                if (token.text == ":" && braces == 0 && brackets == 0)
+                    break;
+                if (token.text == "=>" && braces == 0 && brackets == 0) {
+                    arrow = k;
+                    break;
+                }
+                if (token.text == "{")
+                    braces++;
+                else if (token.text == "}")
+                    braces--;
+                else if (token.text == "(" || token.text == "[")
+                    brackets++;
+                else if (token.text == ")" || token.text == "]")
+                    brackets--;
+            }
+
+            if (arrow + 1 < line.tokens.size()) {
+                FmtLine body;
+                body.orig_col = line.orig_col + 4;
+                body.tokens.assign(line.tokens.begin() + arrow + 1, line.tokens.end());
+                if (has_code(body)) {
+                    line.tokens.erase(line.tokens.begin() + arrow + 1, line.tokens.end());
+                    lines.insert(lines.begin() + i + 1, std::move(body));
+                }
+            }
+        }
+
+        for (auto& token : line.tokens) {
+            if (token.kind == FmtToken::Kind::Comment)
+                continue;
+            if (token.text == "{")
+                depth++;
+            else if (token.text == "}")
+                depth--;
+            else if (token.text == "(" || token.text == "[")
+                bracket_depth++;
+            else if (token.text == ")" || token.text == "]")
+                bracket_depth--;
+        }
+        if (depth < 0)
+            depth = 0;
+        if (bracket_depth < 0)
+            bracket_depth = 0;
+    }
+}
+
 } // namespace
 
 std::string format_source(const std::string& source) {
@@ -702,6 +768,7 @@ std::string format_source(const std::string& source) {
     join_else_lines(lines);
     move_braces_after_chains(lines);
     flatten_single_return_functions(lines);
+    wrap_long_arrow_lines(lines);
 
     struct Braceless {
         std::string keyword;
