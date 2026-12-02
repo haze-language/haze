@@ -639,8 +639,13 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i) {
         return false;
     if (prev == ":")
         return true;
-    if (cur == "(")
-        return is_control_keyword(prev);
+    if (cur == "(") {
+        if (is_control_keyword(prev))
+            return true;
+        if (is_operator(prev))
+            return !token_is_unary(tokens, i - 1);
+        return false;
+    }
     if (cur == "[")
         return prev == "in" || is_control_keyword(prev) ||
                !(is_wordlike(tokens[i - 1]) || prev == ")" || prev == "]");

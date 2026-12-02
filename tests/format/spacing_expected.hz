@@ -1,0 +1,8 @@
+fn rotr(x u32, n u32) u32 => (x >> n) | (x << (32 - n))
+
+fn arithmetic(x i32) i32 {
+    var y = (x + 1)
+    return x * (y + 2)
+}
+
+fn lambda() fn(i32) i32 => (fn(a i32) => a + 1)
