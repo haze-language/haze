@@ -101,6 +101,7 @@ public:
                 p.type = resolve_type(p.type, p.pos);
                 declare(p.name);
             }
+            fn->ret = resolve_type(fn->ret, fn->pos);
             for (auto& c : fn->contracts) {
                 if (!c.name.empty())
                     c.name = resolve_contract_name(c.name, c.pos);
@@ -325,6 +326,10 @@ private:
         }
         case Type::Kind::List:
             return t_list(resolve_type(t->elem, p));
+        case Type::Kind::Option:
+            return t_option(resolve_type(t->elem, p));
+        case Type::Kind::Result:
+            return t_result(resolve_type(t->elem, p), resolve_type(t->err, p));
         case Type::Kind::Function: {
             std::vector<TypePtr> params;
             for (auto& param : t->params)
@@ -391,6 +396,19 @@ private:
         }
     }
 
+    void resolve_enum_pattern(Pattern& pat) {
+        if (pat.wildcard)
+            return;
+        size_t dot = pat.ctor.rfind('.');
+        if (dot == std::string::npos)
+            return;
+        std::string prefix = pat.ctor.substr(0, dot);
+        std::string variant = pat.ctor.substr(dot + 1);
+        TypePtr t = resolve_type_name(prefix, pat.pos);
+        if (t && t->kind == Type::Kind::Enum)
+            pat.ctor = t->name + "." + variant;
+    }
+
     void resolve_expr(Expr& e) {
         switch (e.kind) {
         case Expr::Kind::Var:
@@ -421,6 +439,7 @@ private:
                 for (auto& binder : arm.pat.binders)
                     if (binder != "_")
                         declare(binder);
+                resolve_enum_pattern(arm.pat);
                 resolve_expr(*arm.body);
                 pop();
             }
@@ -442,6 +461,11 @@ private:
         }
         case Expr::Kind::Field:
             resolve_expr(*e.lhs);
+            if (e.lhs->kind == Expr::Kind::Var) {
+                TypePtr t = resolve_type_name(e.lhs->text, e.pos);
+                if (t && t->kind == Type::Kind::Enum)
+                    e.lhs->text = t->name;
+            }
             break;
         case Expr::Kind::Index:
             resolve_expr(*e.lhs);
@@ -450,6 +474,13 @@ private:
         case Expr::Kind::Cast:
             if (e.ty)
                 e.ty = resolve_type(e.ty, e.pos);
+            resolve_expr(*e.lhs);
+            break;
+        case Expr::Kind::Is:
+            resolve_expr(*e.lhs);
+            resolve_enum_pattern(e.pattern);
+            break;
+        case Expr::Kind::Try:
             resolve_expr(*e.lhs);
             break;
         case Expr::Kind::Lambda:

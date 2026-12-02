@@ -53,6 +53,25 @@ TypePtr t_sum(const std::string& name) {
     return t;
 }
 
+TypePtr t_enum(const std::string& name) {
+    auto t = make(Type::Kind::Enum);
+    t->name = name;
+    return t;
+}
+
+TypePtr t_option(TypePtr elem) {
+    auto t = make(Type::Kind::Option);
+    t->elem = std::move(elem);
+    return t;
+}
+
+TypePtr t_result(TypePtr ok, TypePtr err) {
+    auto t = make(Type::Kind::Result);
+    t->elem = std::move(ok);
+    t->err = std::move(err);
+    return t;
+}
+
 TypePtr t_function(std::vector<TypePtr> params, TypePtr ret) {
     auto t = make(Type::Kind::Function);
     t->params = std::move(params);
@@ -79,6 +98,10 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
         return false;
     if (a->kind == Type::Kind::List)
         return same_type(a->elem, b->elem);
+    if (a->kind == Type::Kind::Option)
+        return same_type(a->elem, b->elem);
+    if (a->kind == Type::Kind::Result)
+        return same_type(a->elem, b->elem) && same_type(a->err, b->err);
     if (a->kind == Type::Kind::Function) {
         if (!same_type(a->ret, b->ret) || a->params.size() != b->params.size())
             return false;
@@ -88,7 +111,8 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
         return true;
     }
     if (a->kind == Type::Kind::Unknown || a->kind == Type::Kind::Record ||
-        a->kind == Type::Kind::Sum || a->kind == Type::Kind::Param)
+        a->kind == Type::Kind::Sum || a->kind == Type::Kind::Enum ||
+        a->kind == Type::Kind::Param)
         return a->name == b->name;
     return true;
 }
@@ -137,6 +161,7 @@ long long truncate_int(long long v, const TypePtr& t) {
 bool is_managed(const TypePtr& t) {
     return t && (t->kind == Type::Kind::Ptr || t->kind == Type::Kind::List ||
                  t->kind == Type::Kind::Record || t->kind == Type::Kind::Sum ||
+                 t->kind == Type::Kind::Option || t->kind == Type::Kind::Result ||
                  t->kind == Type::Kind::Function);
 }
 
@@ -162,6 +187,10 @@ std::string type_name(const TypePtr& t) {
         return "ptr";
     case Type::Kind::List:
         return "list[" + type_name(t->elem) + "]";
+    case Type::Kind::Option:
+        return "Option[" + type_name(t->elem) + "]";
+    case Type::Kind::Result:
+        return "Result[" + type_name(t->elem) + ", " + type_name(t->err) + "]";
     case Type::Kind::Function: {
         std::string s = "fn(";
         for (size_t i = 0; i < t->params.size(); i++) {
@@ -174,6 +203,7 @@ std::string type_name(const TypePtr& t) {
     }
     case Type::Kind::Record:
     case Type::Kind::Sum:
+    case Type::Kind::Enum:
     case Type::Kind::Param:
         return t->name.empty() ? "?" : t->name;
     case Type::Kind::Unknown:
@@ -192,6 +222,8 @@ std::string qbe_type(const TypePtr& t) {
     case Type::Kind::List:
     case Type::Kind::Record:
     case Type::Kind::Sum:
+    case Type::Kind::Option:
+    case Type::Kind::Result:
     case Type::Kind::Function:
     case Type::Kind::Param:
         return "l";
@@ -207,6 +239,15 @@ bool assignable(const TypePtr& to, const TypePtr& from) {
         return true;
     if (is_int(to) && is_int(from) && int_rank(to) > int_rank(from))
         return true;
+    if (to->kind == Type::Kind::Option && from->kind == Type::Kind::Option)
+        return same_type(to->elem, from->elem) || from->elem->kind == Type::Kind::Unknown ||
+               to->elem->kind == Type::Kind::Unknown;
+    if (to->kind == Type::Kind::Result && from->kind == Type::Kind::Result)
+        return (same_type(to->elem, from->elem) ||
+                from->elem->kind == Type::Kind::Unknown ||
+                to->elem->kind == Type::Kind::Unknown) &&
+               (same_type(to->err, from->err) || from->err->kind == Type::Kind::Unknown ||
+                to->err->kind == Type::Kind::Unknown);
     if (to->kind == Type::Kind::Unknown || from->kind == Type::Kind::Unknown)
         return true;
     return false;

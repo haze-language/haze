@@ -300,6 +300,10 @@ private:
             return tok(Tok::Lt, p);
         case '>':
             return tok(Tok::Gt, p);
+        case '?':
+            return tok(Tok::Question, p);
+        case '@':
+            return tok(Tok::At, p);
         default:
             throw Error(p, std::string("unexpected character '") + c + "'");
         }
