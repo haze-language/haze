@@ -371,6 +371,10 @@ private:
         if (match_ident("for")) {
             auto s = std::make_unique<Stmt>();
             s->pos = p;
+            size_t boundary = find_indented_body(p);
+            size_t saved_limit = limit_;
+            if (boundary != kNoLimit)
+                limit_ = boundary;
             if (cur().kind == Tok::Ident && at(1).kind == Tok::Ident && at(1).text == "in") {
                 s->name = cur().text;
                 advance();
@@ -384,12 +388,12 @@ private:
                     s->kind = Stmt::Kind::ForIn;
                     s->expr = std::move(first);
                 }
-                s->block = parse_block();
-                return s;
+            } else {
+                s->kind = Stmt::Kind::ForCond;
+                s->cond = parse_expr();
             }
-            s->kind = Stmt::Kind::ForCond;
-            s->cond = parse_expr();
-            s->block = parse_block();
+            limit_ = saved_limit;
+            s->block = parse_control_body(p);
             return s;
         }
 
