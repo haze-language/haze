@@ -1,12 +1,4 @@
 // Functional chains and modules.
-//
-// Module rules used here:
-//   - one file is one module, named after the file (no declaration line)
-//   - items are private unless marked `pub`
-//   - `import m`          gives qualified access only:       m::name
-//   - `import m::{a, b}`  brings names into scope unqualified, so they work
-//                         as plain calls and as dot-calls (UFCS): xs.a(...)
-//   - `::` is for module paths; `.` stays for fields and UFCS
 
 use seq
 use seq {range, map, filter, fold, take, all}
