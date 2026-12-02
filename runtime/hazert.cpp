@@ -1621,6 +1621,262 @@ void* haze_bytes_ptr(void* object) {
     return haze_bytes_data(object);
 }
 
+static void* haze_result_ok_w(uint32_t value) {
+    uint8_t* object = static_cast<uint8_t*>(haze_alloc_slow(16, 0));
+    *reinterpret_cast<uint32_t*>(object + 8) = 0;
+    *reinterpret_cast<uint32_t*>(object + 16) = value;
+    return object;
+}
+
+static void* haze_result_ok_l(uint64_t value) {
+    uint8_t* object = static_cast<uint8_t*>(haze_alloc_slow(16, 0));
+    *reinterpret_cast<uint32_t*>(object + 8) = 0;
+    *reinterpret_cast<uint64_t*>(object + 16) = value;
+    return object;
+}
+
+static void* haze_result_error(uint32_t tag) {
+    uint8_t* object = static_cast<uint8_t*>(haze_alloc_slow(16, 0));
+    *reinterpret_cast<uint32_t*>(object + 8) = 1;
+    *reinterpret_cast<uint32_t*>(object + 16) = tag;
+    return object;
+}
+
+static bool haze_valid_scalar(uint32_t cp) {
+    return cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff);
+}
+
+static bool haze_utf8_next(const uint8_t* s, size_t len, size_t& index, uint32_t& cp) {
+    if (index >= len)
+        return false;
+    uint8_t b0 = s[index];
+    if (b0 < 0x80) {
+        cp = b0;
+        index += 1;
+        return true;
+    }
+    int extra = 0;
+    uint32_t value = 0;
+    uint32_t minimum = 0;
+    if (b0 >= 0xc2 && b0 <= 0xdf) {
+        extra = 1;
+        value = b0 & 0x1f;
+        minimum = 0x80;
+    } else if (b0 >= 0xe0 && b0 <= 0xef) {
+        extra = 2;
+        value = b0 & 0x0f;
+        minimum = 0x800;
+    } else if (b0 >= 0xf0 && b0 <= 0xf4) {
+        extra = 3;
+        value = b0 & 0x07;
+        minimum = 0x10000;
+    } else {
+        return false;
+    }
+    if (index + static_cast<size_t>(extra) >= len)
+        return false;
+    for (int i = 1; i <= extra; i++) {
+        uint8_t b = s[index + static_cast<size_t>(i)];
+        if ((b & 0xc0) != 0x80)
+            return false;
+        value = (value << 6) | (b & 0x3f);
+    }
+    if (value < minimum || !haze_valid_scalar(value))
+        return false;
+    cp = value;
+    index += static_cast<size_t>(extra + 1);
+    return true;
+}
+
+void* haze_rune_from_u32(uint32_t value) {
+    if (!haze_valid_scalar(value))
+        return haze_result_error(0);
+    return haze_result_ok_w(value);
+}
+
+uint32_t haze_rune_to_u32(uint32_t rune) {
+    return rune;
+}
+
+void* haze_str_rune_count(const char* text) {
+    if (!text)
+        return haze_result_ok_l(0);
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(text);
+    size_t len = std::strlen(text);
+    size_t index = 0;
+    uint64_t count = 0;
+    while (index < len) {
+        uint32_t cp = 0;
+        if (!haze_utf8_next(s, len, index, cp))
+            return haze_result_error(0);
+        count++;
+    }
+    return haze_result_ok_l(count);
+}
+
+uint64_t haze_str_rune_count_lossy(const char* text) {
+    if (!text)
+        return 0;
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(text);
+    size_t len = std::strlen(text);
+    size_t index = 0;
+    uint64_t count = 0;
+    while (index < len) {
+        uint32_t cp = 0;
+        if (!haze_utf8_next(s, len, index, cp))
+            index++;
+        count++;
+    }
+    return count;
+}
+
+void* haze_str_rune_at(const char* text, uint64_t target) {
+    if (!text)
+        return haze_result_error(1);
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(text);
+    size_t len = std::strlen(text);
+    size_t index = 0;
+    uint64_t ordinal = 0;
+    while (index < len) {
+        uint32_t cp = 0;
+        if (!haze_utf8_next(s, len, index, cp))
+            return haze_result_error(0);
+        if (ordinal == target)
+            return haze_result_ok_w(cp);
+        ordinal++;
+    }
+    return haze_result_error(1);
+}
+
+static void* haze_rune_list(const uint8_t* s, size_t len, bool lossy) {
+    if (lossy) {
+        uint64_t count = 0;
+        size_t index = 0;
+        while (index < len) {
+            uint32_t cp = 0;
+            if (!haze_utf8_next(s, len, index, cp))
+                index++;
+            count++;
+        }
+        uint8_t* list = static_cast<uint8_t*>(
+            haze_alloc_slow(static_cast<uint32_t>(8 + count * 4), 0));
+        *reinterpret_cast<uint32_t*>(list + 8) = static_cast<uint32_t>(count);
+        index = 0;
+        uint32_t slot = 0;
+        while (index < len) {
+            uint32_t cp = 0;
+            if (!haze_utf8_next(s, len, index, cp)) {
+                cp = 0xfffd;
+                index++;
+            }
+            *reinterpret_cast<uint32_t*>(list + 16 + slot * 4) = cp;
+            slot++;
+        }
+        return list;
+    }
+
+    uint64_t count = 0;
+    size_t index = 0;
+    while (index < len) {
+        uint32_t cp = 0;
+        if (!haze_utf8_next(s, len, index, cp))
+            return nullptr;
+        count++;
+    }
+    uint8_t* list = static_cast<uint8_t*>(
+        haze_alloc_slow(static_cast<uint32_t>(8 + count * 4), 0));
+    *reinterpret_cast<uint32_t*>(list + 8) = static_cast<uint32_t>(count);
+    index = 0;
+    for (uint64_t i = 0; i < count; i++) {
+        uint32_t cp = 0;
+        haze_utf8_next(s, len, index, cp);
+        *reinterpret_cast<uint32_t*>(list + 16 + i * 4) = cp;
+    }
+    return list;
+}
+
+void* haze_str_runes(const char* text) {
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(text ? text : "");
+    size_t len = text ? std::strlen(text) : 0;
+    void* list = haze_rune_list(s, len, false);
+    if (!list)
+        return haze_result_error(0);
+    return haze_result_ok_l(reinterpret_cast<uint64_t>(list));
+}
+
+void* haze_str_runes_lossy(const char* text) {
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(text ? text : "");
+    size_t len = text ? std::strlen(text) : 0;
+    return haze_rune_list(s, len, true);
+}
+
+void* haze_str_slice_runes(const char* text, uint64_t start, uint64_t end) {
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(text ? text : "");
+    size_t len = text ? std::strlen(text) : 0;
+    size_t index = 0;
+    uint64_t count = 0;
+    while (index < len) {
+        uint32_t cp = 0;
+        if (!haze_utf8_next(s, len, index, cp))
+            return haze_result_error(0);
+        count++;
+    }
+    if (start > end || end > count)
+        return haze_result_error(1);
+
+    index = 0;
+    uint64_t ordinal = 0;
+    size_t begin_byte = 0;
+    size_t end_byte = len;
+    while (index < len) {
+        if (ordinal == start)
+            begin_byte = index;
+        if (ordinal == end) {
+            end_byte = index;
+            break;
+        }
+        uint32_t cp = 0;
+        haze_utf8_next(s, len, index, cp);
+        ordinal++;
+    }
+    if (ordinal == start)
+        begin_byte = index;
+    if (ordinal == end)
+        end_byte = index;
+    return haze_result_ok_l(
+        reinterpret_cast<uint64_t>(haze_str_slice(text ? text : "", begin_byte, end_byte)));
+}
+
+const char* haze_str_slice_runes_lossy(const char* text, uint64_t start, uint64_t end) {
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(text ? text : "");
+    size_t len = text ? std::strlen(text) : 0;
+    if (start > end)
+        return "";
+    size_t index = 0;
+    uint64_t ordinal = 0;
+    size_t begin_byte = len;
+    size_t end_byte = len;
+    while (index < len) {
+        if (ordinal == start && begin_byte == len)
+            begin_byte = index;
+        if (ordinal == end) {
+            end_byte = index;
+            break;
+        }
+        uint32_t cp = 0;
+        if (!haze_utf8_next(s, len, index, cp))
+            index++;
+        ordinal++;
+    }
+    if (ordinal == start && begin_byte == len)
+        begin_byte = index;
+    if (ordinal == end)
+        end_byte = index;
+    if (begin_byte > end_byte)
+        begin_byte = end_byte;
+    return haze_str_slice(text ? text : "", begin_byte, end_byte);
+}
+
 void haze_print_bool(int32_t value) {
     std::fputs(value ? "true\n" : "false\n", stdout);
 }

@@ -1,7 +1,7 @@
 // Managed bytes buffers and UTF-8 byte-oriented string operations.
 
 fn main() {
-    var buffer = bytes_new(4)
+    var buffer = bytes::new(4)
     buffer[0] = 65
     buffer[1] = 66
     buffer[2] = 67
@@ -10,22 +10,22 @@ fn main() {
     print(buffer[0])
     print(buffer[3])
 
-    buffer = bytes_append(buffer, 69)
+    buffer = bytes::append(buffer, 69)
     print(buffer.len)
-    print(bytes_to_str(buffer))
+    print(bytes::to_str(buffer))
 
-    var copy = bytes_from_str("hello")
+    var copy = bytes::from_str("hello")
     print(copy.len)
     copy[0] = 72
-    print(bytes_to_str(copy))
+    print(bytes::to_str(copy))
 
-    var slice = bytes_slice(copy, 1, 4)
-    print(bytes_to_str(slice))
+    var slice = bytes::slice(copy, 1, 4)
+    print(bytes::to_str(slice))
 
     var text = "hello"
     print(text.len)
     print(text[1])
     print(text + " world")
-    print(str_slice(text, 1, 4))
+    print(str::slice(text, 1, 4))
     print(text == "hello")
 }

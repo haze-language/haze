@@ -498,6 +498,8 @@ int main(int argc, char** argv) {
             throw std::runtime_error("unknown target '" + target +
                                      "'; supported: " + qbe_target_list());
 
+        haze::set_compile_target(haze::target_for_qbe(target));
+
         haze::Program program = haze::load_program(input.string());
         program.release = opt.release;
         haze::check_program(program);

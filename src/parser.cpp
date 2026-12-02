@@ -15,6 +15,9 @@ public:
     Program program() {
         Program p;
         while (!at(Tok::End)) {
+            ExprPtr cfg;
+            if (at(Tok::At))
+                cfg = parse_cfg_attribute();
             bool pure = false;
             bool pub = false;
             for (;;) {
@@ -28,28 +31,41 @@ public:
                     break;
                 }
             }
+            if (!cfg && at(Tok::At))
+                cfg = parse_cfg_attribute();
+            bool enabled = !cfg || eval_cfg_condition(*cfg);
             if (is_ident("fn")) {
-                p.functions.push_back(parse_fn(pure, pub));
+                auto fn = parse_fn(pure, pub);
+                if (enabled)
+                    p.functions.push_back(std::move(fn));
                 continue;
             }
             if (is_ident("type")) {
-                p.types.push_back(parse_type_decl(pub));
+                auto type = parse_type_decl(pub);
+                if (enabled)
+                    p.types.push_back(std::move(type));
                 continue;
             }
             if (is_ident("const")) {
                 if (pure)
                     throw Error(cur().pos, "'pure' is only valid on functions");
-                p.globals.push_back(parse_global(pub));
+                auto global = parse_global(pub);
+                if (enabled)
+                    p.globals.push_back(std::move(global));
                 continue;
             }
             if (pure)
                 throw Error(cur().pos, "expected 'fn' after modifier");
             if (is_ident("contract")) {
-                p.contracts.push_back(parse_contract_decl(pub));
+                auto contract = parse_contract_decl(pub);
+                if (enabled)
+                    p.contracts.push_back(std::move(contract));
                 continue;
             }
             if (is_ident("use")) {
-                p.uses.push_back(parse_use());
+                auto use = parse_use();
+                if (enabled)
+                    p.uses.push_back(std::move(use));
                 continue;
             }
             if (is_ident("interface") || is_ident("trait") || is_ident("impl") ||
@@ -145,6 +161,10 @@ private:
             return t_bool();
         if (name == "str")
             return t_str();
+        if (name == "rune")
+            return t_rune();
+        if (name == "Utf8Error")
+            return t_utf8_error();
         if (name == "ptr")
             return t_ptr();
         if (name == "bytes")
@@ -340,6 +360,43 @@ private:
         expect(Tok::Assign, "'=' in constant declaration");
         g.expr = parse_expr();
         return g;
+    }
+
+    ExprPtr parse_cfg_attribute() {
+        Pos p = cur().pos;
+        expect(Tok::At, "'@'");
+        expect_ident("cfg");
+        expect(Tok::LParen, "'(' after @cfg");
+        ExprPtr cond = parse_expr();
+        expect(Tok::RParen, "')' after cfg condition");
+        if (!cond)
+            throw Error(p, "empty cfg condition");
+        return cond;
+    }
+
+    ExprPtr parse_cfg_value() {
+        Pos p = cur().pos;
+        expect(Tok::At, "'@'");
+        expect_ident("cfg");
+        expect(Tok::LBrace, "'{' after @cfg");
+        struct Arm {
+            ExprPtr condition;
+            ExprPtr value;
+        };
+        std::vector<Arm> arms;
+        while (!at(Tok::RBrace)) {
+            if (at(Tok::End))
+                throw Error(cur().pos, "unterminated @cfg expression");
+            ExprPtr condition = parse_expr();
+            expect(Tok::Arrow, "'=>' in @cfg arm");
+            ExprPtr value = parse_expr();
+            arms.push_back(Arm{std::move(condition), std::move(value)});
+        }
+        expect(Tok::RBrace, "'}' after @cfg arms");
+        for (auto& arm : arms)
+            if (eval_cfg_condition(*arm.condition))
+                return std::move(arm.value);
+        throw Error(p, "no @cfg arm matches the target");
     }
 
     Use parse_use() {
@@ -559,6 +616,17 @@ private:
 
     StmtPtr parse_stmt() {
         Pos p = cur().pos;
+
+        if (at(Tok::At)) {
+            ExprPtr cfg = parse_cfg_attribute();
+            auto s = std::make_unique<Stmt>();
+            s->kind = Stmt::Kind::Block;
+            s->pos = p;
+            s->block = parse_block();
+            if (!eval_cfg_condition(*cfg))
+                s->block->stmts.clear();
+            return s;
+        }
 
         if (match_ident("const") || match_ident("var")) {
             bool is_const = tokens_[i_ - 1].text == "const";
@@ -969,6 +1037,8 @@ private:
 
     ExprPtr parse_primary() {
         Pos p = cur().pos;
+        if (at(Tok::At))
+            return parse_cfg_value();
         if (at(Tok::Int)) {
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Kind::Int;

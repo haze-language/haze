@@ -1,0 +1,46 @@
+// Nominal rune values and strict/lossy UTF-8 decoding.
+
+fn main() {
+    const text = "aé日"
+    print(text.len)
+
+    match str::rune_count(text) {
+        OK(count) => print(count)
+        Error(err) => print(-1)
+    }
+
+    match str::rune_at(text, 2) {
+        OK(r) => print(rune::to_u32(r))
+        Error(err) => print(-2)
+    }
+
+    const lossy = str::runes_lossy("a\xFFb")
+    print(lossy.len)
+    print(rune::to_u32(lossy[0]))
+    print(rune::to_u32(lossy[1]))
+    print(rune::to_u32(lossy[2]))
+    print(str::rune_count_lossy("a\xFFb"))
+
+    match str::runes("a\xFFb") {
+        OK(runes) => print(runes.len)
+        Error(err) => match err {
+            Utf8Error.InvalidEncoding => print(-3)
+            Utf8Error.OutOfBounds => print(-4)
+        }
+    }
+
+    match str::slice_runes(text, 1, 3) {
+        OK(slice) => print(slice)
+        Error(err) => print(-5)
+    }
+    print(str::slice_runes_lossy("a\xFFb", 1, 3))
+
+    match rune::from_u32(0xD800) {
+        OK(r) => print(1)
+        Error(err) => print(-6)
+    }
+    match rune::from_u32(0x1F600) {
+        OK(r) => print(rune::to_u32(r))
+        Error(err) => print(-7)
+    }
+}

@@ -308,6 +308,8 @@ public:
         if (program_.functions.empty())
             throw Error(Pos{}, "program contains no functions");
 
+        types_["Utf8Error"] = t_utf8_error();
+
         for (auto& t : program_.types) {
             if (types_.count(t->name))
                 throw Error(Pos{}, "duplicate type '" + t->name + "'");
@@ -530,8 +532,8 @@ private:
     }
 
     static bool printable(const TypePtr& t) {
-        return t && (is_int(t) || is_float(t) || t->kind == Type::Kind::Bool ||
-                     t->kind == Type::Kind::Str);
+        return t && (is_int(t) || is_float(t) || is_rune(t) ||
+                     t->kind == Type::Kind::Bool || t->kind == Type::Kind::Str);
     }
 
     TypePtr unify_int(const TypePtr& a, const TypePtr& b, Pos p) {
@@ -1202,9 +1204,10 @@ private:
             return inst;
         }
 
-        if (name == "bytes_new" || name == "bytes_from_str" || name == "bytes_to_str" ||
-            name == "bytes_append" || name == "bytes_slice" || name == "str_slice" ||
-            name == "bytes_ptr") {
+        if (name == "rune::from_u32" || name == "rune::to_u32" || name == "str::rune_count" ||
+            name == "str::rune_count_lossy" || name == "str::rune_at" || name == "str::runes" ||
+            name == "str::runes_lossy" || name == "str::slice_runes" ||
+            name == "str::slice_runes_lossy") {
             for (auto& a : e.args)
                 check_expr(*a);
             auto require = [&](size_t count) {
@@ -1212,47 +1215,101 @@ private:
                     throw Error(e.pos, name + " expects " + std::to_string(count) +
                                            " arguments");
             };
-            if (name == "bytes_new") {
+            if (name == "rune::from_u32") {
                 require(1);
                 if (!is_int(e.args[0]->ty))
-                    throw Error(e.pos, "bytes_new expects an integer length");
-                return t_bytes();
+                    throw Error(e.pos, "rune::from_u32 expects u32");
+                return t_result(t_rune(), t_utf8_error());
             }
-            if (name == "bytes_from_str") {
+            if (name == "rune::to_u32") {
+                require(1);
+                if (!is_rune(e.args[0]->ty))
+                    throw Error(e.pos, "rune::to_u32 expects rune");
+                return t_u32();
+            }
+            if (name == "str::rune_count" || name == "str::rune_count_lossy") {
                 require(1);
                 if (e.args[0]->ty->kind != Type::Kind::Str)
-                    throw Error(e.pos, "bytes_from_str expects str");
+                    throw Error(e.pos, name + " expects str");
+                if (name == "str::rune_count")
+                    return t_result(t_u64(), t_utf8_error());
+                return t_u64();
+            }
+            if (name == "str::rune_at") {
+                require(2);
+                if (e.args[0]->ty->kind != Type::Kind::Str || !is_int(e.args[1]->ty))
+                    throw Error(e.pos, "str::rune_at expects (str, u64)");
+                return t_result(t_rune(), t_utf8_error());
+            }
+            if (name == "str::runes" || name == "str::runes_lossy") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::Str)
+                    throw Error(e.pos, name + " expects str");
+                TypePtr list = t_list(t_rune());
+                if (name == "str::runes")
+                    return t_result(list, t_utf8_error());
+                return list;
+            }
+            require(3);
+            if (e.args[0]->ty->kind != Type::Kind::Str || !is_int(e.args[1]->ty) ||
+                !is_int(e.args[2]->ty))
+                throw Error(e.pos, name + " expects (str, u64, u64)");
+            if (name == "str::slice_runes")
+                return t_result(t_str(), t_utf8_error());
+            return t_str();
+        }
+
+        if (name == "bytes::new" || name == "bytes::from_str" || name == "bytes::to_str" ||
+            name == "bytes::append" || name == "bytes::slice" || name == "str::slice" ||
+            name == "bytes::ptr") {
+            for (auto& a : e.args)
+                check_expr(*a);
+            auto require = [&](size_t count) {
+                if (e.args.size() != count)
+                    throw Error(e.pos, name + " expects " + std::to_string(count) +
+                                           " arguments");
+            };
+            if (name == "bytes::new") {
+                require(1);
+                if (!is_int(e.args[0]->ty))
+                    throw Error(e.pos, "bytes::new expects an integer length");
                 return t_bytes();
             }
-            if (name == "bytes_to_str") {
+            if (name == "bytes::from_str") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::Str)
+                    throw Error(e.pos, "bytes::from_str expects str");
+                return t_bytes();
+            }
+            if (name == "bytes::to_str") {
                 require(1);
                 if (e.args[0]->ty->kind != Type::Kind::Bytes)
-                    throw Error(e.pos, "bytes_to_str expects bytes");
+                    throw Error(e.pos, "bytes::to_str expects bytes");
                 return t_str();
             }
-            if (name == "bytes_append") {
+            if (name == "bytes::append") {
                 require(2);
                 if (e.args[0]->ty->kind != Type::Kind::Bytes || !is_int(e.args[1]->ty))
-                    throw Error(e.pos, "bytes_append expects (bytes, u8)");
+                    throw Error(e.pos, "bytes::append expects (bytes, u8)");
                 return t_bytes();
             }
-            if (name == "bytes_slice") {
+            if (name == "bytes::slice") {
                 require(3);
                 if (e.args[0]->ty->kind != Type::Kind::Bytes || !is_int(e.args[1]->ty) ||
                     !is_int(e.args[2]->ty))
-                    throw Error(e.pos, "bytes_slice expects (bytes, u64, u64)");
+                    throw Error(e.pos, "bytes::slice expects (bytes, u64, u64)");
                 return t_bytes();
             }
-            if (name == "str_slice") {
+            if (name == "str::slice") {
                 require(3);
                 if (e.args[0]->ty->kind != Type::Kind::Str || !is_int(e.args[1]->ty) ||
                     !is_int(e.args[2]->ty))
-                    throw Error(e.pos, "str_slice expects (str, u64, u64)");
+                    throw Error(e.pos, "str::slice expects (str, u64, u64)");
                 return t_str();
             }
             require(1);
             if (e.args[0]->ty->kind != Type::Kind::Bytes)
-                throw Error(e.pos, "bytes_ptr expects bytes");
+                throw Error(e.pos, "bytes::ptr expects bytes");
             return t_ptr();
         }
 

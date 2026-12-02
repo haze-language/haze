@@ -1,0 +1,38 @@
+// Target-dependent items, statements, and expressions.
+
+@cfg(family == unix)
+fn platform_value() i32 => 1
+
+@cfg(family == windows)
+fn platform_value() i32 => 2
+
+@cfg(any(os == linux, os == macos, os == freebsd, os == dragonflybsd,
+         os == netbsd, os == openbsd, os == windows))
+fn known_platform() i32 => 3
+
+@cfg(not(os == windows))
+const NOT_WINDOWS i32 = 4
+
+@cfg(ptr_width == 64)
+fn wide_pointer() i32 => 5
+
+fn main() {
+    print(platform_value())
+    print(known_platform())
+    print(wide_pointer())
+
+    @cfg(family == unix) {
+        print(10)
+        print(NOT_WINDOWS)
+    }
+
+    @cfg(family == windows) {
+        print(20)
+    }
+
+    const separator = @cfg {
+        family == windows => "\\"
+        family == unix => "/"
+    }
+    print(separator)
+}

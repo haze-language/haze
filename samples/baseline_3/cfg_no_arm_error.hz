@@ -1,0 +1,8 @@
+// An expression-level @cfg must have a matching arm for the target.
+
+fn main() {
+    const value = @cfg {
+        os == plan9 => 1
+    }
+    print(value)
+}

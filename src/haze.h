@@ -50,6 +50,7 @@ struct Type {
         F64,
         Bool,
         Str,
+        Rune,
         Ptr,
         Bytes,
         List,
@@ -89,8 +90,10 @@ TypePtr t_u64();
 TypePtr t_f64();
 TypePtr t_bool();
 TypePtr t_str();
+TypePtr t_rune();
 TypePtr t_ptr();
 TypePtr t_bytes();
+TypePtr t_utf8_error();
 TypePtr t_list(TypePtr elem);
 TypePtr t_record(const std::string& name);
 TypePtr t_sum(const std::string& name);
@@ -108,6 +111,7 @@ bool is_int(const TypePtr& t);
 bool is_signed_int(const TypePtr& t);
 bool is_unsigned_int(const TypePtr& t);
 bool is_float(const TypePtr& t);
+bool is_rune(const TypePtr& t);
 bool is_narrow_int(const TypePtr& t);
 int int_rank(const TypePtr& t);
 long long truncate_int(long long v, const TypePtr& t);
@@ -116,6 +120,22 @@ bool is_managed(const TypePtr& t);
 std::string type_name(const TypePtr& t);
 std::string qbe_type(const TypePtr& t);
 bool assignable(const TypePtr& to, const TypePtr& from);
+
+struct Expr;
+
+struct TargetInfo {
+    std::string os = "linux";
+    std::string arch = "x86_64";
+    std::string family = "unix";
+    std::string endian = "little";
+    int ptr_width = 64;
+};
+
+TargetInfo host_target();
+TargetInfo target_for_qbe(const std::string& target);
+void set_compile_target(const TargetInfo& target);
+const TargetInfo& compile_target();
+bool eval_cfg_condition(const Expr& expr);
 
 enum class Tok {
     End,
