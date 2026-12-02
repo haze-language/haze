@@ -1,0 +1,14 @@
+type Snake {
+    age          u16
+    annoyingness u64
+    name         str
+}
+
+pub fn receiving_function(s Snake) {
+    print(s.age)
+}
+
+fn main() {
+    var s = Snake { age = 12, annoyingness = 1000, name = "Hector" }
+    s.receiving_function()
+}
