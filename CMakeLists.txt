@@ -277,6 +277,15 @@ add_test(
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
 
 add_test(
+    NAME format_contract_colon
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:hz>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/contract_colon.hz"
+        "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/contract_colon_expected.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-contract-colon-test.hz"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
+
+add_test(
     NAME format_alignment
     COMMAND "${CMAKE_COMMAND}"
         "-DHZ=$<TARGET_FILE:hz>"
