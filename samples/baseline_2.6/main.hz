@@ -1,0 +1,11 @@
+// Deep and relative module paths.
+
+use a/b/c/deeper {deeper_value}
+use path/to/more/nested/module {nested_value}
+use whatever/some_mod
+
+fn main() {
+    print(deeper_value())
+    print(nested_value())
+    print(some_value())
+}

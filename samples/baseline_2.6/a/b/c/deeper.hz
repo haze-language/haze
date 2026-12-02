@@ -1,0 +1,4 @@
+use ../deep {deep_value}
+use ../../../modules/some_module {ROOT}
+
+pub fn deeper_value() i32 => deep_value() + ROOT

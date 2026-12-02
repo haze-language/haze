@@ -1,0 +1,9 @@
+use seq {range, Pair}
+
+fn helper(p Pair) i32 => p.left + p.right
+
+fn main() {
+    var p Pair = Pair{ left = 1, right = 2 }
+    var xs = range(1, 10)
+    print(helper(p))
+}

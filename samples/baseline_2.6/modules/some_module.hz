@@ -1,0 +1,5 @@
+pub const ROOT i32 = 5
+
+pub fn root_value() i32 => ROOT
+
+pub pure fn root_double(x i32) i32 => x * 2
