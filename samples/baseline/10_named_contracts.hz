@@ -8,8 +8,7 @@ contract Even(n i32) {
 
 fn half(n i32) i32
     : Even(n)
-    : post r => r * 2 == n
-{
+    : post r => r * 2 == n {
     return n / 2
 }
 
@@ -24,9 +23,7 @@ contract FactorialCond(n i32) {
     post r => r >= 1
 }
 
-fn factorial(n i32) i32
-    : FactorialCond(n)
-{
+fn factorial(n i32) i32 : FactorialCond(n) {
     if n <= 1 {
         return 1
     }
