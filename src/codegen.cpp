@@ -395,15 +395,15 @@ private:
         const Expr& e = *g.expr;
         TypePtr ty = g.type ? g.type : e.ty;
         if (e.kind == Expr::Kind::Int) {
-            std::string value = e.unsigned_literal ? std::to_string(e.uval) : std::to_string(e.ival);
+            std::string value =
+                e.unsigned_literal ? std::to_string(e.uval) : std::to_string(e.ival);
             return Value{ty, value, true};
         }
         if (e.kind == Expr::Kind::Bool)
             return Value{ty, e.bval ? "1" : "0", true};
         if (e.kind == Expr::Kind::String)
             return Value{ty, "$" + intern_string(e.text), true};
-        if (e.kind == Expr::Kind::Unary && e.op == "-" && e.lhs &&
-            e.lhs->kind == Expr::Kind::Int)
+        if (e.kind == Expr::Kind::Unary && e.op == "-" && e.lhs && e.lhs->kind == Expr::Kind::Int)
             return Value{ty, std::to_string(-e.lhs->ival), true};
         throw Error(g.pos, "unsupported global initializer for '" + g.name + "'");
     }
@@ -1204,8 +1204,8 @@ private:
             if (type->err->kind == Type::Kind::Unknown)
                 emit_fmt_text(builder, "?");
             else
-                emit_format_value(builder, load_at(value, kObjectHeader + 8, type->err),
-                                  type->err, "");
+                emit_format_value(builder, load_at(value, kObjectHeader + 8, type->err), type->err,
+                                  "");
             emit_fmt_text(builder, ")");
             jump(done_label);
             start_block(done_label);
@@ -1213,17 +1213,14 @@ private:
         }
         if (type->kind == Type::Kind::Enum) {
             std::string table = enum_format_table(type);
-            emit("call $haze_fmt_enum(l " + builder + ", w " + value.s + ", l $" + table +
-                 ", w " + std::to_string(type->variants.size()) + ", l " +
-                 fmt_spec_symbol(spec) + ")");
+            emit("call $haze_fmt_enum(l " + builder + ", w " + value.s + ", l $" + table + ", w " +
+                 std::to_string(type->variants.size()) + ", l " + fmt_spec_symbol(spec) + ")");
             return;
         }
         if (is_int(type)) {
-            Value converted = is_signed_int(type) ? coerce(value, t_i64())
-                                                  : coerce(value, t_u64());
+            Value converted = is_signed_int(type) ? coerce(value, t_i64()) : coerce(value, t_u64());
             emit("call $" + std::string(is_signed_int(type) ? "haze_fmt_i64" : "haze_fmt_u64") +
-                 "(l " + builder + ", l " + converted.s + ", l " + fmt_spec_symbol(spec) +
-                 ")");
+                 "(l " + builder + ", l " + converted.s + ", l " + fmt_spec_symbol(spec) + ")");
             return;
         }
         if (is_float(type)) {
@@ -1435,8 +1432,8 @@ private:
 
         if (rt->refinement) {
             if (args.size() != 1)
-                throw Error(e.pos, "refinement type '" + type_name(rt) +
-                                       "' expects exactly one value");
+                throw Error(e.pos,
+                            "refinement type '" + type_name(rt) + "' expects exactly one value");
             Value self = coerce(args[0], unrefined(rt));
             Value cond = gen_type_invariants(rt, {{"self", self}});
             return finish_invariant_check(built, cond, rt);
@@ -1547,8 +1544,7 @@ private:
                 for (size_t i = 0; i < base.ty->fields.size(); i++) {
                     if (base.ty->fields[i].name == e.text) {
                         std::string addr = new_temp();
-                        emit(addr + " =l add " + base.s + ", " +
-                             std::to_string(lay.offsets[i]));
+                        emit(addr + " =l add " + base.s + ", " + std::to_string(lay.offsets[i]));
                         return Value{base.ty->fields[i].type, addr, true};
                     }
                 }
@@ -1594,9 +1590,8 @@ private:
 
     Value gen_match_builtin(Expr& e, const TypePtr& s) {
         Value scrutinee = gen_expr(*e.lhs);
-        Value tag = s->kind == Type::Kind::Enum
-                        ? scrutinee
-                        : load_at(scrutinee, kObjectHeader, t_i32());
+        Value tag =
+            s->kind == Type::Kind::Enum ? scrutinee : load_at(scrutinee, kObjectHeader, t_i32());
         TypePtr rt = e.ty;
         bool want = rt && rt->kind != Type::Kind::Void;
         std::string slot;
@@ -1700,8 +1695,8 @@ private:
         }
         if (rt->refinement) {
             if (args.size() != 1)
-                throw Error(e.pos, "refinement type '" + type_name(rt) +
-                                       "' expects exactly one value");
+                throw Error(e.pos,
+                            "refinement type '" + type_name(rt) + "' expects exactly one value");
             Value v = coerce(args[0], unrefined(rt));
             return Value{rt, v.s, v.valid};
         }
@@ -1829,9 +1824,9 @@ private:
     }
 
     Value gen_match(Expr& e) {
-        if (e.lhs->ty && (e.lhs->ty->kind == Type::Kind::Option ||
-                          e.lhs->ty->kind == Type::Kind::Result ||
-                          e.lhs->ty->kind == Type::Kind::Enum))
+        if (e.lhs->ty &&
+            (e.lhs->ty->kind == Type::Kind::Option || e.lhs->ty->kind == Type::Kind::Result ||
+             e.lhs->ty->kind == Type::Kind::Enum))
             return gen_match_builtin(e, e.lhs->ty);
         Value scrutinee = gen_expr(*e.lhs);
         Value tag = load_at(scrutinee, kObjectHeader, t_i32());
@@ -1917,9 +1912,8 @@ private:
                 return Value{to, v.s, true};
             if (is_int(v.ty)) {
                 bool wide = qbe_type(v.ty) == "l";
-                std::string op = is_unsigned_int(v.ty)
-                                     ? (wide ? "ultof" : "uwtof")
-                                     : (wide ? "sltof" : "swtof");
+                std::string op =
+                    is_unsigned_int(v.ty) ? (wide ? "ultof" : "uwtof") : (wide ? "sltof" : "swtof");
                 std::string t = new_temp();
                 emit(t + " =d " + op + " " + v.s);
                 return Value{to, t, true};
@@ -2143,12 +2137,11 @@ private:
                 a = coerce(a, ty);
                 b = coerce(b, ty);
                 std::string t = new_temp();
-                emit(t + " =w " + (e.op == "==" ? "ceq" : "cne") + qbe_type(ty) + " " +
-                     a.s + ", " + b.s);
+                emit(t + " =w " + (e.op == "==" ? "ceq" : "cne") + qbe_type(ty) + " " + a.s + ", " +
+                     b.s);
                 return Value{t_bool(), t, true};
             }
-            if (a.ty && b.ty && a.ty->kind == Type::Kind::Str &&
-                b.ty->kind == Type::Kind::Str) {
+            if (a.ty && b.ty && a.ty->kind == Type::Kind::Str && b.ty->kind == Type::Kind::Str) {
                 std::string t = new_temp();
                 emit(t + " =w call $strcmp(l " + a.s + ", l " + b.s + ")");
                 std::string q = new_temp();
@@ -2178,7 +2171,7 @@ private:
         if (ty && ty->kind == Type::Kind::F64) {
             a = coerce(a, t_f64());
             b = coerce(b, t_f64());
-            std::string ins = e.op == "<"   ? "cltd"
+            std::string ins = e.op == "<"    ? "cltd"
                               : e.op == "<=" ? "cled"
                               : e.op == ">"  ? "cgtd"
                                              : "cged";
@@ -2193,10 +2186,10 @@ private:
         a = coerce(a, ty);
         b = coerce(b, ty);
         std::string prefix = is_unsigned_int(ty) ? "cu" : "cs";
-        std::string ins = e.op == "<"   ? prefix + "lt"
+        std::string ins = e.op == "<"    ? prefix + "lt"
                           : e.op == "<=" ? prefix + "le"
                           : e.op == ">"  ? prefix + "gt"
-                                        : prefix + "ge";
+                                         : prefix + "ge";
         std::string t = new_temp();
         emit(t + " =w " + ins + qbe_type(ty) + " " + a.s + ", " + b.s);
         return Value{t_bool(), t, true};
@@ -2261,9 +2254,8 @@ private:
             Value cond = gen_refinement_test(refinement, subject);
             branch(cond, then_l, else_l);
         } else {
-            Value tag = s->kind == Type::Kind::Enum
-                            ? subject
-                            : load_at(subject, kObjectHeader, t_i32());
+            Value tag =
+                s->kind == Type::Kind::Enum ? subject : load_at(subject, kObjectHeader, t_i32());
             std::string cmp = new_temp();
             emit(cmp + " =w ceqw " + tag.s + ", " +
                  std::to_string(builtin_pattern_tag(s, e.cond->pattern)));
@@ -2497,11 +2489,9 @@ private:
             return Value{t_ptr(), value.s, true};
         }
         if (name == "cstr::to_str")
-            return call("haze_cstr_to_str", {t_cstr()},
-                        t_result(t_str(), t_cstr_error()));
+            return call("haze_cstr_to_str", {t_cstr()}, t_result(t_str(), t_cstr_error()));
         if (name == "cstr::to_bytes")
-            return call("haze_cstr_to_bytes", {t_cstr()},
-                        t_result(t_bytes(), t_cstr_error()));
+            return call("haze_cstr_to_bytes", {t_cstr()}, t_result(t_bytes(), t_cstr_error()));
         if (name == "cstr::is_null") {
             std::string t = new_temp();
             emit(t + " =w ceql " + args[0].s + ", 0");
@@ -2521,11 +2511,9 @@ private:
         if (name == "str::rune_count_lossy")
             return call("haze_str_rune_count_lossy", {t_str()}, t_u64());
         if (name == "str::rune_at")
-            return call("haze_str_rune_at", {t_str(), t_u64()},
-                        t_result(t_rune(), t_utf8_error()));
+            return call("haze_str_rune_at", {t_str(), t_u64()}, t_result(t_rune(), t_utf8_error()));
         if (name == "str::runes")
-            return call("haze_str_runes", {t_str()},
-                        t_result(t_list(t_rune()), t_utf8_error()));
+            return call("haze_str_runes", {t_str()}, t_result(t_list(t_rune()), t_utf8_error()));
         if (name == "str::runes_lossy")
             return call("haze_str_runes_lossy", {t_str()}, t_list(t_rune()));
         if (name == "str::slice_runes")
@@ -2616,16 +2604,15 @@ private:
         const FuncSig& sig = it->second;
         std::ostringstream s;
         if (sig.ret->kind != Type::Kind::Void)
-            s << new_temp() << " =" << (sig.is_extern ? c_abi_type(sig.ret)
-                                                     : signature_type(sig.ret))
-              << " ";
+            s << new_temp() << " ="
+              << (sig.is_extern ? c_abi_type(sig.ret) : signature_type(sig.ret)) << " ";
         s << "call $" << (sig.is_extern ? sig.extern_symbol : func_sym(name)) << "(";
         for (size_t i = 0; i < args.size(); i++) {
             if (i)
                 s << ", ";
             Value v = coerce(args[i], sig.params[i]);
-            s << (sig.is_extern ? c_abi_type(sig.params[i]) : signature_type(sig.params[i]))
-              << " " << v.s;
+            s << (sig.is_extern ? c_abi_type(sig.params[i]) : signature_type(sig.params[i])) << " "
+              << v.s;
         }
         s << ")";
         emit(s.str());
@@ -2654,8 +2641,8 @@ private:
                 v = coerce(v, s.expr->ty);
                 bool byte_store = s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
                                   s.expr->lhs->ty->kind == Type::Kind::Bytes;
-                emit(std::string("store") + (byte_store ? "b" : store_suffix(s.expr->ty)) +
-                     " " + v.s + ", " + addr.s);
+                emit(std::string("store") + (byte_store ? "b" : store_suffix(s.expr->ty)) + " " +
+                     v.s + ", " + addr.s);
                 break;
             }
             Local* l = lookup_local(s.expr->text);
@@ -2681,14 +2668,14 @@ private:
                             bits = widened;
                         }
                         std::string t = new_temp();
-                        emit(t + " =l call $haze_list_push(l " + old.s + ", l " + bits +
-                             ", w " + std::to_string(stride) + ")");
+                        emit(t + " =l call $haze_list_push(l " + old.s + ", l " + bits + ", w " +
+                             std::to_string(stride) + ")");
                         store_local(*l, Value{l->ty, t, true});
                     } else {
                         Value rhs = coerce(gen_expr(*s.rhs), l->ty);
                         std::string t = new_temp();
-                        emit(t + " =l call $haze_list_extend(l " + old.s + ", l " + rhs.s +
-                             ", w " + std::to_string(stride) + ")");
+                        emit(t + " =l call $haze_list_extend(l " + old.s + ", l " + rhs.s + ", w " +
+                             std::to_string(stride) + ")");
                         store_local(*l, Value{l->ty, t, true});
                     }
                     break;
@@ -2776,8 +2763,7 @@ private:
         Value lo = gen_expr(*s.lo);
         Value hi = gen_expr(*s.hi);
         TypePtr it;
-        if ((lo.ty && lo.ty->kind == Type::Kind::U64) ||
-            (hi.ty && hi.ty->kind == Type::Kind::U64))
+        if ((lo.ty && lo.ty->kind == Type::Kind::U64) || (hi.ty && hi.ty->kind == Type::Kind::U64))
             it = t_u64();
         else if ((lo.ty && lo.ty->kind == Type::Kind::I64) ||
                  (hi.ty && hi.ty->kind == Type::Kind::I64))

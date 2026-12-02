@@ -152,8 +152,7 @@ private:
         return false;
     }
 
-    static bool split_qualified(const std::string& name, std::string& module,
-                                std::string& symbol) {
+    static bool split_qualified(const std::string& name, std::string& module, std::string& symbol) {
         auto pos = name.find("::");
         if (pos == std::string::npos)
             return false;
@@ -357,8 +356,7 @@ private:
             std::string base_name = base ? base->name : t->name;
             if (base && base->type_params.size() != args.size())
                 throw Error(p, "generic type '" + base->name + "' expects " +
-                                   std::to_string(base->type_params.size()) +
-                                   " type arguments");
+                                   std::to_string(base->type_params.size()) + " type arguments");
             if (base && !contains_type_param(t_generic_ref(base_name, args)))
                 return instantiate_generic_type(base, args);
             auto ref = t_generic_ref(base_name, std::move(args));
@@ -583,8 +581,7 @@ Program load_program(const std::string& entry_path) {
             if (rel_ec)
                 root = fs::absolute(g_stdlib_root);
             fs::path candidate = fs::relative(resolved, root, rel_ec);
-            if (!rel_ec && !candidate.empty() &&
-                candidate.generic_string().rfind("..", 0) != 0)
+            if (!rel_ec && !candidate.empty() && candidate.generic_string().rfind("..", 0) != 0)
                 rel = candidate;
         }
         if (rel.empty()) {

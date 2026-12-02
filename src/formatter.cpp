@@ -32,10 +32,10 @@ bool is_wordlike(const FmtToken& t) {
 }
 
 bool is_operator(const std::string& s) {
-    static const std::vector<std::string> ops = {
-        "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "=",  "+=", "-=", "*=",
-        "/=", "%=", "+",  "-",  "*",  "/",  "%",  "<",  ">",  "&",  "|",  "^",  "~",
-        "!",  "..", "++", "--"};
+    static const std::vector<std::string> ops = {"=>", "==", "!=", "<=", ">=", "&&", "||", "<<",
+                                                 ">>", "=",  "+=", "-=", "*=", "/=", "%=", "+",
+                                                 "-",  "*",  "/",  "%",  "<",  ">",  "&",  "|",
+                                                 "^",  "~",  "!",  "..", "++", "--"};
     for (auto& op : ops)
         if (s == op)
             return true;
@@ -184,8 +184,7 @@ std::vector<FmtToken> tokenize_line(const std::string& line, bool& block_comment
         }
         if (std::isdigit(static_cast<unsigned char>(c))) {
             size_t start = i;
-            if (c == '0' && i + 1 < line.size() &&
-                (line[i + 1] == 'x' || line[i + 1] == 'X')) {
+            if (c == '0' && i + 1 < line.size() && (line[i + 1] == 'x' || line[i + 1] == 'X')) {
                 i += 2;
                 while (i < line.size() &&
                        (std::isxdigit(static_cast<unsigned char>(line[i])) || line[i] == '_'))
@@ -206,17 +205,15 @@ std::vector<FmtToken> tokenize_line(const std::string& line, bool& block_comment
                     if (i < line.size() && (line[i] == '+' || line[i] == '-'))
                         i++;
                     while (i < line.size() &&
-                           (std::isdigit(static_cast<unsigned char>(line[i])) ||
-                            line[i] == '_'))
+                           (std::isdigit(static_cast<unsigned char>(line[i])) || line[i] == '_'))
                         i++;
                 }
             }
             out.push_back(FmtToken{FmtToken::Kind::Number, line.substr(start, i - start)});
             continue;
         }
-        static const char* multi[] = {"=>", "==", "!=", "<=", ">=", "&&", "||",
-                                      "+=", "-=", "*=", "/=", "%=", "++", "--",
-                                      "<<", ">>", "..", "::"};
+        static const char* multi[] = {"=>", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=",
+                                      "*=", "/=", "%=", "++", "--", "<<", ">>", "..", "::"};
         bool matched = false;
         for (auto op : multi) {
             size_t n = std::char_traits<char>::length(op);
@@ -409,8 +406,7 @@ void join_else_lines(std::vector<FmtLine>& lines) {
         if (prev == 0)
             continue;
         size_t last = last_code_index(lines[prev - 1]);
-        if (last >= lines[prev - 1].tokens.size() ||
-            lines[prev - 1].tokens[last].text != "}")
+        if (last >= lines[prev - 1].tokens.size() || lines[prev - 1].tokens[last].text != "}")
             continue;
         for (auto& t : lines[i].tokens)
             lines[prev - 1].tokens.push_back(t);
@@ -583,8 +579,8 @@ void flatten_single_return_functions(std::vector<FmtLine>& lines) {
             if (expression_braces < 0 || expression_brackets < 0)
                 break;
             std::string last = last_code_text(lines[k]);
-            bool continues = expression_braces > 0 || expression_brackets > 0 ||
-                             last == "," || last == "." || is_operator(last);
+            bool continues = expression_braces > 0 || expression_brackets > 0 || last == "," ||
+                             last == "." || is_operator(last);
             if (!continues) {
                 expression_end = k;
                 break;
@@ -713,8 +709,7 @@ std::string format_use_tokens(const std::vector<FmtToken>& tokens) {
 
 std::string format_tokens(const std::vector<FmtToken>& tokens,
                           size_t align_pad_after = static_cast<size_t>(-1),
-                          size_t align_pad_before = static_cast<size_t>(-1),
-                          size_t align_pad = 0) {
+                          size_t align_pad_before = static_cast<size_t>(-1), size_t align_pad = 0) {
     if (!tokens.empty() && tokens[0].kind == FmtToken::Kind::Word && tokens[0].text == "use")
         return format_use_tokens(tokens);
 
@@ -962,8 +957,7 @@ void align_declarations(std::vector<FmtLine>& lines) {
             }
             if (arrow == lines[j].tokens.size())
                 continue;
-            std::vector<FmtToken> prefix(lines[j].tokens.begin(),
-                                         lines[j].tokens.begin() + arrow);
+            std::vector<FmtToken> prefix(lines[j].tokens.begin(), lines[j].tokens.begin() + arrow);
             size_t width = format_tokens(prefix).size();
             arms.emplace_back(j, width);
             max_width = std::max(max_width, width);
@@ -1068,10 +1062,9 @@ std::string format_source(const std::string& source) {
             blank = line.tokens.empty() || line.tokens[0].text.empty();
         } else {
             blank = !has_code(line) &&
-                    std::none_of(line.tokens.begin(), line.tokens.end(),
-                                 [](const FmtToken& t) {
-                                     return t.kind == FmtToken::Kind::Comment;
-                                 });
+                    std::none_of(line.tokens.begin(), line.tokens.end(), [](const FmtToken& t) {
+                        return t.kind == FmtToken::Kind::Comment;
+                    });
         }
         if (blank) {
             if (!output.empty() && !previous_blank) {
@@ -1152,8 +1145,7 @@ std::string format_source(const std::string& source) {
         int line_depth = depth - leading_closers + continuation + active_body_depth();
         if (line_depth < 0)
             line_depth = 0;
-        if (line_starts_with(line, ":") && !braceless.empty() &&
-            !braceless.back().body_started) {
+        if (line_starts_with(line, ":") && !braceless.empty() && !braceless.back().body_started) {
             line_depth = braceless.back().header_depth + 1;
         } else if (line_starts_with(line, ":")) {
             line_depth = depth + 1;
@@ -1162,8 +1154,8 @@ std::string format_source(const std::string& source) {
             !braceless.back().awaiting_else)
             line_depth = braceless.back().header_depth + 1;
 
-        std::string text = format_tokens(line.tokens, line.align_pad_after,
-                                         line.align_pad_before, line.align_pad);
+        std::string text =
+            format_tokens(line.tokens, line.align_pad_after, line.align_pad_before, line.align_pad);
         output.push_back(rstrip(indent(line_depth) + text));
 
         for (auto& t : line.tokens)
