@@ -515,6 +515,7 @@ int main(int argc, char** argv) {
 #if !defined(_WIN32)
         if (!opt.dynamic)
             cmd.push_back("-static");
+        cmd.push_back("-pthread");
 #endif
         cmd.push_back(asmpath.string());
         cmd.push_back(runtime);

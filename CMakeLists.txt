@@ -119,7 +119,7 @@ target_include_directories(hz PRIVATE
 target_link_libraries(hz PRIVATE hazert)
 
 find_package(Threads REQUIRED)
-add_executable(hazert_test EXCLUDE_FROM_ALL tests/runtime_test.cpp)
+add_executable(hazert_test tests/runtime_test.cpp)
 target_link_libraries(hazert_test PRIVATE hazert Threads::Threads)
 
 add_custom_target(clean-samples
@@ -183,6 +183,10 @@ foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
     add_haze_sample_test("${source}")
 endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
+
+add_test(NAME runtime COMMAND hazert_test)
+set_tests_properties(runtime PROPERTIES
+    ENVIRONMENT "HAZE_GC_WORKERS=4;HAZE_GC_VERIFY=1")
 
 add_custom_target(check-samples
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure
