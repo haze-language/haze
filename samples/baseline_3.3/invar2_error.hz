@@ -1,0 +1,17 @@
+// ===== F2: constant violates a cross-field invariant =====
+// EXPECT: compile error. Each field is a valid Positive, but y > 10 fails.
+
+type Positive = i32 : invariant self > 0
+
+// note that a function called by an invariant must be pure, compile error if its not
+pure fn balanced(a i32, b i32) bool => a == b && a > 0
+
+type Pair : invariant balanced(x, y) && y > 10 {
+    x Positive
+    y Positive
+}
+
+fn main() {
+    const p = Pair { x = 5, y = 5 }
+    print(p.x)
+}

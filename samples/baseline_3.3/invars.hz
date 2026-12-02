@@ -1,0 +1,136 @@
+// spec: invariants and checked construction
+//
+// RULES
+//   1. A type may declare invariants: pure boolean predicates on its values.
+//   2. Normal construction (`Pair{ x = 12, y = 12 }`, `const n Positive = 5`)
+//      is allowed only when
+//        a) every input is a compile-time constant, in which case the
+//           compiler evaluates the invariants at compile time, or
+//        b) the value already has the target type.
+//      A constant that provably violates an invariant is a compile error.
+//   3. Everything else uses checked construction: `T{ ... }?`. It checks the
+//      invariants at runtime. On success the expression has type T, and on
+//      failure the enclosing function returns the Error. It is only valid in
+//      a function that returns Result[_, str].
+//   4. There is no unwrap and no panic. To handle a failure locally, put the
+//      construction in a function that returns Result and match on the call.
+//      For a single refinement value, `x is Positive(p)` tests and binds
+//      without a Result.
+//   5. Arithmetic on refinement values yields the base type (i32), so
+//      assigning it back to a refinement-typed field needs `T{ ... }?`.
+//      The compiler does no range or relational reasoning.
+//   6. Invariants are only ever established at construction, never repaired
+//      later. So a field of a type with a cross-field invariant cannot be
+//      assigned individually, since that could break the invariant. Replace
+//      the whole value instead: `p = Pair{ ... }?`. A single refinement-typed
+//      field of a type with no cross-field invariant may be assigned directly.
+//   7. `?` on a construction the compiler could already verify is a lint
+//      (redundant check).
+//
+// WHY
+//   Normal construction has type T, so it must never fail and its type must
+//   never depend on a runtime value. If the compiler turned an unverifiable
+//   `Pair{ ... }` into a Result, replacing a constant with a variable would
+//   silently change the expression's type. Forcing `?` keeps every failure
+//   point visible at the call site, and the type stays T either way.
+//
+//   Failure is always a value (Result), never a crash, so the caller decides
+//   what it means. Rule 6 follows from that. With no panic to catch a
+//   broken invariant after the fact, the only sound design is to make a
+//   broken value impossible to build, which means whole-value replacement
+//   for anything with a cross-field invariant. It also makes the update
+//   atomic: either the new value is built and assigned, or nothing changes.
+//
+//   Rule 2 is deliberately small. Anything beyond constants and existing
+//   types (range analysis, etc...) makes "does this compile?" depend on how
+//   clever the compiler is, and an upgrade could change the answer.
+//   Widening it later only makes some `?` redundant. It breaks nothing.
+//
+//   `Pair{ x = 0, y = 5 }?` has the same shape as `Pair{ x = 0, y = 5 }`,
+//   so moving between them is a one-character edit.
+
+type Positive = i32 : invariant self > 0
+
+fn balanced(a i32, b i32) bool => a == b && a > 0
+
+type Pair : invariant balanced(x, y) && y > 10 {
+    x Positive
+    y Positive
+}
+
+type Counter {
+    n Positive
+}
+
+// Rule 2a: constants, checked at compile time.
+const origin = Pair { x = 12, y = 12 }
+// const bad = Pair{ x = 5, y = 5 }      // compile error: y > 10 fails
+
+// Rule 3: runtime values use `?`. Success(...) re-wraps the unwrapped value.
+fn build_pair(n i32) Result[Pair, str] {
+    const x = Positive { n }?
+    const y = Positive { n }?
+    // return Success(Pair { x = x, y = y })   // compile error: balanced(x, y) not constant
+    return Success(Pair { x = x, y = y }?)
+}
+
+// Rule 4: to handle failure locally, a function returns the Result.
+fn to_positive(n i32) Result[Positive, str] => Success(Positive { n }?)
+
+// Rule 2b: a value that already has the type needs no check.
+fn copy(p Pair) Pair => p
+
+// Rules 5 and 6: Pair has a cross-field invariant, so grow builds a whole new
+// Pair and assigns it once. Nothing changes if any step fails.
+fn grow(p Pair, by i32) Result[bool, str] {
+    // p.x = Positive { p.x + by }?       // compile error: Pair has a cross-field invariant
+    const x = Positive { p.x + by }?
+    const y = Positive { p.y + by }?
+    p = Pair { x = x, y = y }?
+    return Success(true)
+}
+
+// Rule 6: Counter has no cross-field invariant, so a direct field assignment is fine.
+fn bump(c Counter) Result[bool, str] {
+    c.n = Positive { c.n + 1 }?
+    return Success(true)
+}
+
+fn report[T](r Result[T, str]) {
+    match r {
+        Success(_) => print("ok")
+        Error(msg) => print(msg)
+    }
+}
+
+fn main() {
+    print(origin.x)
+
+    report(build_pair(12))  // ok
+    report(build_pair(5))  // error: y > 10 fails
+    report(build_pair(-3))  // error: Positive fails
+
+    match build_pair(12) {
+        Success(p) => {
+            report(grow(p, 8))  // ok: x == y == 20
+            report(grow(p, -9))  // error: y > 10 fails (x == y == 3), p unchanged
+            report(grow(p, -50))  // error: Positive fails, p unchanged
+        }
+        Error(msg) => print(msg)
+    }
+
+    // Rule 4: refinement types work as patterns, with no Result needed.
+    const raw = 42
+    if raw is Positive(p) {
+        print(p)
+    } else {
+        print("not positive")
+    }
+}
+
+test "checked construction enforces invariants" {
+    assert build_pair(10) is Error(_)
+    assert build_pair(11) is Success(_)
+    assert to_positive(0) is Error(_)
+    assert to_positive(1) is Success(_)
+}
