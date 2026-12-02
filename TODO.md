@@ -1,6 +1,0 @@
-- [x] General user-defined generic type declarations (type Map[K, V] ...)
-- [x] u8/u16/u32/u64, bitwise operators, f64, bytes, UTF-8 string operations
-- [x] @cfg conditional compilation
-- [x] extern (C) functions and C-layout extern type
-- [x] String interpolation and format specs
-- [x] hazelib standard library modules and native OS bindings
