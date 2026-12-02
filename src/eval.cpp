@@ -54,11 +54,19 @@ public:
     }
 
     void run() {
-        for (auto& g : program_.globals) {
-            fold_expr(*g.expr, globals_);
-            if (auto v = eval_expr(*g.expr, globals_)) {
-                globals_[g.name] = *v;
-                set_const(*g.expr, *v);
+        bool progress = true;
+        while (progress) {
+            progress = false;
+            for (auto& g : program_.globals) {
+                if (globals_.count(g.name))
+                    continue;
+                Env env = globals_;
+                fold_expr(*g.expr, env);
+                if (auto v = eval_expr(*g.expr, env)) {
+                    globals_[g.name] = *v;
+                    set_const(*g.expr, *v);
+                    progress = true;
+                }
             }
         }
 
@@ -482,18 +490,36 @@ private:
             break;
         case Expr::Kind::Binary:
             fold_expr(*e.lhs, env);
-            fold_expr(*e.rhs, env);
+            if (e.op == "&&" || e.op == "||") {
+                auto lhs = eval_expr(*e.lhs, env);
+                bool needs_rhs = true;
+                if (lhs && is_bool(*lhs))
+                    needs_rhs = e.op == "&&" ? lhs->boolean : !lhs->boolean;
+                if (needs_rhs)
+                    fold_expr(*e.rhs, env);
+            } else {
+                fold_expr(*e.rhs, env);
+            }
             break;
         case Expr::Kind::Call:
             for (auto& a : e.args)
                 fold_expr(*a, env);
             break;
-        case Expr::Kind::If:
+        case Expr::Kind::If: {
             fold_expr(*e.cond, env);
-            fold_expr(*e.then_e, env);
-            if (e.else_e)
-                fold_expr(*e.else_e, env);
+            auto cond = eval_expr(*e.cond, env);
+            if (cond && is_bool(*cond)) {
+                if (cond->boolean)
+                    fold_expr(*e.then_e, env);
+                else if (e.else_e)
+                    fold_expr(*e.else_e, env);
+            } else {
+                fold_expr(*e.then_e, env);
+                if (e.else_e)
+                    fold_expr(*e.else_e, env);
+            }
             break;
+        }
         case Expr::Kind::Match:
             fold_expr(*e.lhs, env);
             for (auto& arm : e.arms) {
@@ -536,12 +562,31 @@ private:
     }
 
     Flow eval_block(const Block& b, Env& env, int depth) {
+        struct Saved {
+            std::string name;
+            bool present = false;
+            ConstValue value;
+        };
+        std::vector<Saved> saved;
+        for (auto& s : b.stmts) {
+            if (s->kind != Stmt::Kind::Let && s->kind != Stmt::Kind::Var)
+                continue;
+            Saved entry;
+            entry.name = s->name;
+            auto it = env.find(s->name);
+            if (it != env.end()) {
+                entry.present = true;
+                entry.value = it->second;
+            }
+            saved.push_back(std::move(entry));
+        }
+
         Flow flow;
         for (auto& s : b.stmts) {
             Flow stmt = eval_stmt(*s, env, depth + 1);
             if (!stmt.known) {
                 flow.known = false;
-                return flow;
+                break;
             }
             if (stmt.value)
                 flow.value = stmt.value;
@@ -549,8 +594,15 @@ private:
                 flow.returned = stmt.returned;
                 flow.broke = stmt.broke;
                 flow.continued = stmt.continued;
-                return flow;
+                break;
             }
+        }
+
+        for (auto it = saved.rbegin(); it != saved.rend(); ++it) {
+            if (it->present)
+                env[it->name] = it->value;
+            else
+                env.erase(it->name);
         }
         return flow;
     }
@@ -665,16 +717,17 @@ private:
                 if (inner.continued)
                     continue;
             }
-            (void)exited;
-            for (auto& inv : s.invariants) {
-                env[s.name] = ConstValue::from_int(hi->integer);
-                auto v = eval_expr(*inv, env, depth + 1);
-                if (!v || !is_bool(*v)) {
-                    flow.known = false;
-                    return flow;
+            if (!exited) {
+                for (auto& inv : s.invariants) {
+                    env[s.name] = ConstValue::from_int(hi->integer);
+                    auto v = eval_expr(*inv, env, depth + 1);
+                    if (!v || !is_bool(*v)) {
+                        flow.known = false;
+                        return flow;
+                    }
+                    if (!v->boolean)
+                        throw Error(inv->pos, "loop invariant failed at compile time");
                 }
-                if (!v->boolean)
-                    throw Error(inv->pos, "loop invariant failed at compile time");
             }
             if (previous)
                 env[s.name] = *previous;

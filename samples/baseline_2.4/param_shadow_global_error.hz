@@ -1,0 +1,9 @@
+const n i32 = 1
+
+fn below_ten(n i32) i32
+    : pre n < 10
+    => n
+
+fn main() {
+    print(below_ten(12))
+}

@@ -118,8 +118,9 @@ target_include_directories(hz PRIVATE
     "${UQBE_DIR}/rv64")
 target_link_libraries(hz PRIVATE hazert)
 
+find_package(Threads REQUIRED)
 add_executable(hazert_test EXCLUDE_FROM_ALL tests/runtime_test.cpp)
-target_link_libraries(hazert_test PRIVATE hazert)
+target_link_libraries(hazert_test PRIVATE hazert Threads::Threads)
 
 add_custom_target(clean-samples
     COMMAND "${CMAKE_COMMAND}"
@@ -169,13 +170,16 @@ file(GLOB baseline_22_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2.2/*.hz")
 file(GLOB baseline_23_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2.3/*.hz")
+file(GLOB baseline_24_samples CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2.4/*.hz")
 list(SORT baseline_samples)
 list(SORT baseline_21_samples)
 list(SORT baseline_22_samples)
 list(SORT baseline_23_samples)
+list(SORT baseline_24_samples)
 
 foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
-        baseline_23_samples)
+        baseline_23_samples baseline_24_samples)
     add_haze_sample_test("${source}")
 endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")

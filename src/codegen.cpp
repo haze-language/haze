@@ -723,6 +723,8 @@ private:
             }
         }
 
+        gen_gc_poll();
+
         for (auto& c : fn.contracts) {
             if (c.kind != Contract::Kind::Post)
                 continue;
@@ -1528,6 +1530,10 @@ private:
         }
     }
 
+    void gen_gc_poll() {
+        emit("call $haze_gc_poll()");
+    }
+
     void gen_invariants(Stmt& s) {
         if (program_.release)
             return;
@@ -1568,6 +1574,7 @@ private:
         scopes_.back()[s.name] = loopvar;
 
         start_block(cond);
+        gen_gc_poll();
         gen_invariants(s);
         Value iv = load_slot(i_slot, it);
         Value hv = load_slot(hi_slot, it);
@@ -1619,6 +1626,7 @@ private:
         std::string end = new_label("forin.end");
 
         start_block(cond);
+        gen_gc_poll();
         gen_invariants(s);
         Value iv = load_slot(i_slot, t_i32());
         Value lv = load_slot(len_slot, t_i32());
@@ -1663,6 +1671,7 @@ private:
         std::string end = new_label("while.end");
 
         start_block(cond);
+        gen_gc_poll();
         gen_invariants(s);
         Value c = gen_expr(*s.cond);
         branch(c, body, end);

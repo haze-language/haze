@@ -1,0 +1,16 @@
+pure fn stop_early(n i32) i32 {
+    var seen = 0
+    for i in 0..n
+        : invariant i <= 2
+    {
+        seen = i
+        if i == 2 {
+            break
+        }
+    }
+    return seen
+}
+
+fn main() {
+    print(stop_early(100))
+}

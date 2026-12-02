@@ -1,0 +1,16 @@
+contract IsEven(n i32) {
+    pre n % 2 == 0
+}
+
+contract SomeContract(n i32) : IsEven(n) {
+    post r => r > 0
+}
+
+fn some_function(n i32) : SomeContract(n) {
+    print(n)
+    print("this should work :)")
+}
+
+fn main() {
+    some_function(10)
+}

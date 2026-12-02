@@ -1,0 +1,40 @@
+const LIMIT i32 = 10
+const n i32 = 100
+const v i32 = 99
+const i i32 = 42
+
+type Box = | Empty | Full(v i32)
+
+pure fn keep(n i32) i32 {
+    const x = n
+    {
+        const x = 1000
+    }
+    return x
+}
+
+fn below_limit(n i32) i32
+    : pre n < LIMIT
+    => n
+
+fn main() {
+    const n = 3
+    {
+        const n = 9
+        print(below_limit(n))
+    }
+    print(below_limit(n))
+    print(keep(7))
+
+    for i in 0..3
+        : invariant i <= 3
+    {
+        print(i)
+    }
+
+    const box = Full(5)
+    match box {
+        Full(v) => print(v)
+        Empty => print(0)
+    }
+}

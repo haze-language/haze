@@ -1,0 +1,7 @@
+fn main() {
+    const text = \\quotes: "hello" and 'bye'
+        \\backslashes: \ and \\ stay literal
+        \\  two leading spaces
+        \\trailing punctuation!?
+    print(text)
+}
