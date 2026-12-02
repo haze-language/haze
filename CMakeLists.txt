@@ -302,4 +302,5 @@ add_custom_target(check-samples
 
 include(GNUInstallDirs)
 install(TARGETS hz RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(CODE "execute_process(COMMAND \"${CMAKE_COMMAND}\" -E remove_directory \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/hazelib\")")
 install(DIRECTORY hazelib DESTINATION "${CMAKE_INSTALL_BINDIR}")

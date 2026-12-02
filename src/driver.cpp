@@ -569,7 +569,22 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
 
     haze::set_compile_target(haze::target_for_qbe(target));
     fs::path exe_dir = executable_dir(argv0);
-    haze::set_stdlib_root((exe_dir / "hazelib").string());
+    fs::path stdlib_root = exe_dir / "hazelib";
+
+    std::error_code ec;
+    fs::path probe = fs::is_directory(root, ec) ? root : root.parent_path();
+    fs::path probe_abs = fs::weakly_canonical(fs::absolute(probe, ec), ec);
+    if (!ec) {
+        for (fs::path p = probe_abs; !p.empty(); p = p.parent_path()) {
+            if (p.filename() == "hazelib") {
+                stdlib_root = p;
+                break;
+            }
+            if (p == p.parent_path())
+                break;
+        }
+    }
+    haze::set_stdlib_root(stdlib_root.string());
 
     size_t tests = 0;
     size_t tested_files = 0;

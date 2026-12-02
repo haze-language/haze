@@ -2,7 +2,7 @@
 // while the immutable API preserves insertion order for all map variants.
 
 pub type Entry[K, V] {
-    key K
+    key   K
     value V
 }
 
@@ -92,13 +92,13 @@ pub fn map_put[K, V](container Map[K, V], key K, value V) Map[K, V] =>
 pub fn map_get[K, V](container Map[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
-        None => None
+        None        => None
     }
 
 pub fn map_contains[K, V](container Map[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
-        None => false
+        None        => false
     }
 
 pub fn map_remove[K, V](container Map[K, V], key K) Map[K, V] =>
@@ -119,13 +119,13 @@ pub fn hash_map_put[K, V](container HashMap[K, V], key K, value V) HashMap[K, V]
 pub fn hash_map_get[K, V](container HashMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
-        None => None
+        None        => None
     }
 
 pub fn hash_map_contains[K, V](container HashMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
-        None => false
+        None        => false
     }
 
 pub fn hash_map_remove[K, V](container HashMap[K, V], key K) HashMap[K, V] =>
@@ -146,13 +146,13 @@ pub fn dict_put[K, V](container Dictionary[K, V], key K, value V) Dictionary[K, 
 pub fn dict_get[K, V](container Dictionary[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
-        None => None
+        None        => None
     }
 
 pub fn dict_contains[K, V](container Dictionary[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
-        None => false
+        None        => false
     }
 
 pub fn dict_remove[K, V](container Dictionary[K, V], key K) Dictionary[K, V] =>
@@ -173,13 +173,13 @@ pub fn index_map_put[K, V](container IndexMap[K, V], key K, value V) IndexMap[K,
 pub fn index_map_get[K, V](container IndexMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
-        None => None
+        None        => None
     }
 
 pub fn index_map_contains[K, V](container IndexMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
-        None => false
+        None        => false
     }
 
 pub fn index_map_remove[K, V](container IndexMap[K, V], key K) IndexMap[K, V] =>
@@ -200,13 +200,13 @@ pub fn mut_map_put[K, V](container MutMap[K, V], key K, value V) MutMap[K, V] =>
 pub fn mut_map_get[K, V](container MutMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
-        None => None
+        None        => None
     }
 
 pub fn mut_map_contains[K, V](container MutMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
-        None => false
+        None        => false
     }
 
 pub fn mut_map_remove[K, V](container MutMap[K, V], key K) MutMap[K, V] =>
@@ -227,13 +227,13 @@ pub fn mut_hash_map_put[K, V](container MutHashMap[K, V], key K, value V) MutHas
 pub fn mut_hash_map_get[K, V](container MutHashMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
-        None => None
+        None        => None
     }
 
 pub fn mut_hash_map_contains[K, V](container MutHashMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
-        None => false
+        None        => false
     }
 
 pub fn mut_hash_map_remove[K, V](container MutHashMap[K, V], key K) MutHashMap[K, V] =>
@@ -255,13 +255,13 @@ pub fn mut_dict_put[K, V](container MutDictionary[K, V], key K, value V) MutDict
 pub fn mut_dict_get[K, V](container MutDictionary[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
-        None => None
+        None        => None
     }
 
 pub fn mut_dict_contains[K, V](container MutDictionary[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
-        None => false
+        None        => false
     }
 
 pub fn mut_dict_remove[K, V](container MutDictionary[K, V], key K) MutDictionary[K, V] =>
@@ -283,13 +283,13 @@ pub fn mut_index_map_put[K, V](container MutIndexMap[K, V], key K, value V) MutI
 pub fn mut_index_map_get[K, V](container MutIndexMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
-        None => None
+        None        => None
     }
 
 pub fn mut_index_map_contains[K, V](container MutIndexMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
-        None => false
+        None        => false
     }
 
 pub fn mut_index_map_remove[K, V](container MutIndexMap[K, V], key K) MutIndexMap[K, V] =>
@@ -312,13 +312,13 @@ test "map basics" {
     assert !map_contains(m2, 3)
     assert match map_get(m2, 2) {
         Some(value) => value == "two"
-        None => false
+        None        => false
     }
     const m3 = map_put(m2, 2, "TWO")
     assert map_len(m3) == 2
     assert match map_get(m3, 2) {
         Some(value) => value == "TWO"
-        None => false
+        None        => false
     }
     const m4 = map_remove(m3, 1)
     assert map_len(m4) == 1
@@ -334,7 +334,7 @@ test "hash map basics" {
     assert hash_map_contains(m2, 7)
     assert match hash_map_get(m2, 8) {
         Some(value) => value == 80
-        None => false
+        None        => false
     }
     const m3 = hash_map_remove(m2, 7)
     assert hash_map_len(m3) == 1
