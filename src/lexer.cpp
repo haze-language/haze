@@ -1,10 +1,10 @@
-#include "xyz.h"
+#include "haze.h"
 
 #include <cctype>
 #include <cerrno>
 #include <cstdlib>
 
-namespace xyz {
+namespace haze {
 
 namespace {
 class Lexer {
@@ -272,4 +272,4 @@ std::vector<Token> lex(const std::string& src) {
     return Lexer(src).run();
 }
 
-} // namespace xyz
+} // namespace haze

@@ -1,4 +1,4 @@
-# xyz Immix Collector Specification
+# Haze Immix Collector Specification
 
 *Draft 0.2 · C++23 runtime · UQBE backend*
 
@@ -21,7 +21,7 @@
 - Conservative scanning.
 - Finalizers.
 - Interior pointers stored in heap objects.
-- Pointer tagging exposed to xyz programs.
+- Pointer tagging exposed to Haze programs.
 - Incremental collection.
 - Concurrent evacuation.
 - General-purpose weak references.
@@ -39,7 +39,7 @@
 
 ## 2. The key bet: immutability removes the write barrier
 
-xyz heap objects are immutable after construction.
+Haze heap objects are immutable after construction.
 
 An object can only reference objects that already existed when it was constructed. Consequently, an older object can never acquire a reference to a younger object.
 
@@ -71,9 +71,9 @@ The collector is permitted to modify object storage internally when rewriting re
 
 ### Future mutable objects
 
-If xyz eventually introduces mutable heap cells, such as `Ref` or lazy thunk updates, they must use an explicit mutation API:
+If Haze eventually introduces mutable heap cells, such as `Ref` or lazy thunk updates, they must use an explicit mutation API:
 
-`xyz_wb(obj, slot, value)`
+`haze_wb(obj, slot, value)`
 
 This operation will:
 
@@ -434,7 +434,9 @@ A thread may be excluded from the rendezvous only if it has entered a GC-safe na
 
 Otherwise, the collector must wait for it to reach a safepoint.
 
-A native thread holding managed references must either:# xyz Immix Collector Specification
+A native thread holding managed references must either:
+
+# Haze Immix Collector Specification
 
 *Draft 0.1 · C++23 runtime · LLVM statepoint backend*
 
@@ -446,12 +448,12 @@ A native thread holding managed references must either:# xyz Immix Collector Spe
 
 ## 2. The key bet: immutability removes the barrier
 
-xyz heap data is immutable (no `mut`), so an object can only point to objects that existed before it. Old objects therefore never point to young ones. This gives two things for free:
+Haze heap data is immutable (no `mut`), so an object can only point to objects that existed before it. Old objects therefore never point to young ones. This gives two things for free:
 
 - no write barrier and no remembered set;
 - sticky-mark-bit minor collections (section 6) that trace only from roots and stop at any already-marked object.
 
-Any future mutable heap cell (`Ref`, lazy thunk update) must go through `xyz_wb(obj)`, which sets a `REMEMBERED` header bit and appends to a per-thread buffer. Nothing else in the design changes.
+Any future mutable heap cell (`Ref`, lazy thunk update) must go through `haze_wb(obj)`, which sets a `REMEMBERED` header bit and appends to a per-thread buffer. Nothing else in the design changes.
 
 ## 3. Heap layout
 
@@ -509,7 +511,7 @@ The compiler emits this inline as IR (about 6 instructions). The slow path, in o
 
 ## 5. Collection (parallel, stop-the-world)
 
-1. **Rendezvous:** polls and handshakes bring mutators to safepoints. Threads in native code are marked `IN_NATIVE` with their last Xyz frame published, so the GC does not wait for them.
+1. **Rendezvous:** polls and handshakes bring mutators to safepoints. Threads in native code are marked `IN_NATIVE` with their last Haze frame published, so the GC does not wait for them.
 2. **Choose evacuation set** (only if fragmented): from last cycle's histogram, take blocks with the most holes and least live data, until their live bytes fit in the reserved target space (≥ 2% of heap, minimum 8 blocks).
 3. **Roots:** stack maps (section 7), the global root table, and the pinned set.
 4. **Trace + evacuate in one pass.** Per-thread mark stacks (1K-entry chunks) with Chase-Lev work stealing, and an 8-entry prefetch FIFO between popping a reference and scanning the object.
@@ -531,27 +533,27 @@ A collection is triggered when free + recyclable blocks are exhausted and the gr
 ## 7. LLVM integration
 
 - **Managed pointers** are `ptr addrspace(1)`. Functions carry `gc "statepoint-example"`, and the `RewriteStatepointsForGC` pass converts calls to `gc.statepoint` with `gc.relocate` / `gc.result`. Derived pointers are handled by LLVM as (base, derived) pairs.
-- **Safepoint polls:** the frontend inserts them at loop back-edges and on entry to recursive functions: `if (tls->poll) xyz_gc_poll()`. A guard-page poll is a later optimization.
+- **Safepoint polls:** the frontend inserts them at loop back-edges and on entry to recursive functions: `if (tls->poll) haze_gc_poll()`. A guard-page poll is a later optimization.
 - **Stack maps:** parse `.llvm_stackmaps` (v3) once at startup into an open-addressing hash from return address to record. Per statepoint record: skip the 3 leading constants and the deopt operands, then read the (base, derived) location pairs. After relocation, rewrite `derived = new_base + (derived - old_base)`.
 - **Roots are stack slots only.** Keep the default of no GC pointers in callee-saved registers (`fixup-statepoint-caller-saved`), so every root is a spill slot.
 - **Stack walking:** frame-pointer chain (`"frame-pointer"="all"` on every function). The caller's SP at a call site is `callee_FP + 16`; resolve `Indirect [SP + off]` locations from that.
-- **Allocation calls:** declare `@xyz_alloc_slow` with `allockind("alloc,zeroed")`, `allocsize(0)` and `noalias` return, so LLVM can delete dead allocations and forward stores. Do escape analysis in the frontend and stack-allocate non-escaping values.
+- **Allocation calls:** declare `@haze_alloc_slow` with `allockind("alloc,zeroed")`, `allocsize(0)` and `noalias` return, so LLVM can delete dead allocations and forward stores. Do escape analysis in the frontend and stack-allocate non-escaping values.
 - **Runtime entry points that can GC** (`alloc_slow`, `poll`) are ordinary statepoint calls. On entry they record the caller's FP and return address in `Mutator`, so the collector can start walking.
-- **Dev builds:** LLVM is linked dynamically into the *compiler only*. The runtime is a static `libxyzrt.a` built without LLVM headers, and it parses the stack-map format itself.
+- **Dev builds:** LLVM is linked dynamically into the *compiler only*. The runtime is a static `libhazert.a` built without LLVM headers, and it parses the stack-map format itself.
 - **Pin the LLVM version.** The statepoint intrinsics are still documented as experimental.
 
 ## 8. Runtime ABI
 
 | Symbol | Purpose |
 | --- | --- |
-| `xyz_alloc_slow(size, type_id)` | slow path allocation, may GC |
-| `xyz_alloc_large(size, type_id)` | LOS allocation |
-| `xyz_gc_poll()` | safepoint slow path |
-| `xyz_thread_attach/detach()` | register a mutator |
-| `xyz_native_enter/exit()` | publish frame, set `IN_NATIVE` |
-| `xyz_pin(obj)` / `xyz_unpin(obj)` | set `PINNED`, for FFI |
-| `xyz_root_add/remove(slot*)` | global roots |
-| `xyz_wb(obj)` | only if mutable cells exist |
+| `haze_alloc_slow(size, type_id)` | slow path allocation, may GC |
+| `haze_alloc_large(size, type_id)` | LOS allocation |
+| `haze_gc_poll()` | safepoint slow path |
+| `haze_thread_attach/detach()` | register a mutator |
+| `haze_native_enter/exit()` | publish frame, set `IN_NATIVE` |
+| `haze_pin(obj)` / `haze_unpin(obj)` | set `PINNED`, for FFI |
+| `haze_root_add/remove(slot*)` | global roots |
+| `haze_wb(obj)` | only if mutable cells exist |
 
 ## 9. C++23 coding rules
 
@@ -564,7 +566,7 @@ A collection is triggered when free + recyclable blocks are exhausted and the gr
 
 ## 10. Verification and milestones
 
-**Debug modes:** `XYZ_GC_STRESS=n` (collect every n allocations), poison freed lines (`0xDD`) and ASan-poison them, a heap verifier run before and after every GC (every reachable reference points into a live line, no dangling forwards, line marks cover all live objects), and a deterministic seed for work-stealing order.
+**Debug modes:** `HAZE_GC_STRESS=n` (collect every n allocations), poison freed lines (`0xDD`) and ASan-poison them, a heap verifier run before and after every GC (every reachable reference points into a live line, no dangling forwards, line marks cover all live objects), and a deterministic seed for work-stealing order.
 
 | Milestone | Scope |
 | --- | --- |
@@ -800,7 +802,7 @@ Generational mode is optional and should not complicate the initial implementati
 
 This replaces the entire LLVM integration section.
 
-UQBE is responsible for generating machine code and ordinary calls into the xyz runtime.
+UQBE is responsible for generating machine code and ordinary calls into the Haze runtime.
 
 The collector does not depend on LLVM.
 
@@ -809,13 +811,13 @@ The collector does not depend on LLVM.
 The compilation pipeline is:
 
 ```text
-xyz source
+Haze source
     |
     v
-xyz frontend
+Haze frontend
     |
     v
-xyz IR
+Haze IR
     |
     +---- Type descriptors
     |
@@ -835,10 +837,10 @@ UQBE backend
 Native object code
     |
     v
-xyz linker
+Haze linker
     |
     v
-Executable + xyz runtime
+Executable + Haze runtime
 ```
 
 UQBE continues to handle:
@@ -866,7 +868,7 @@ Architecture-specific optimizations remain inside UQBE or the C++ runtime.
 
 ### 7.3 Shadow-stack root frames
 
-Instead of parsing LLVM stack maps or attempting to reconstruct roots from arbitrary machine instructions, xyz uses explicit shadow-stack frames.
+Instead of parsing LLVM stack maps or attempting to reconstruct roots from arbitrary machine instructions, Haze uses explicit shadow-stack frames.
 
 Each managed function that can participate in collection receives a compiler-generated root frame.
 
@@ -887,13 +889,13 @@ The frame is linked into the current mutator's root chain.
 On function entry:
 
 ```cpp
-xyz_root_enter(&frame);
+haze_root_enter(&frame);
 ```
 
 On function exit:
 
 ```cpp
-xyz_root_leave(&frame);
+haze_root_leave(&frame);
 ```
 
 The runtime maintains the root-frame chain in thread-local mutator state.
@@ -913,7 +915,7 @@ Conceptually:
 ```text
 store managed_pointer, root_slot
 
-call xyz_alloc_slow
+call haze_alloc_slow
 
 managed_pointer = load root_slot
 ```
@@ -928,7 +930,7 @@ Dead references need not be published.
 
 ### 7.5 Root-map descriptors
 
-Root maps are generated by the xyz frontend.
+Root maps are generated by the Haze frontend.
 
 A descriptor contains:
 
@@ -972,7 +974,7 @@ The UQBE optimizer must preserve the required memory dependencies.
 The frontend inserts ordinary calls to:
 
 ```cpp
-xyz_gc_poll()
+haze_gc_poll()
 ```
 
 Polls are required at:
@@ -1017,7 +1019,7 @@ The generated code initializes the object header and returns the managed pointer
 The frontend emits an ordinary call:
 
 ```cpp
-extern "C" void* xyz_alloc_slow(
+extern "C" void* haze_alloc_slow(
     u32 size,
     u32 type_id
 );
@@ -1066,9 +1068,9 @@ The collector must not depend on a particular register assignment or machine sta
 
 The collector runtime is a static library:
 
-`libxyzrt.a`
+`libhazert.a`
 
-The executable links against it using the normal xyz linking pipeline.
+The executable links against it using the normal Haze linking pipeline.
 
 The runtime does not link against UQBE.
 
@@ -1084,21 +1086,21 @@ The runtime exposes a small C-compatible interface.
 
 | Symbol | Purpose |
 |---|---|
-| `xyz_alloc_slow(size, type_id)` | Slow managed allocation |
-| `xyz_alloc_large(size, type_id)` | LOS allocation |
-| `xyz_gc_poll()` | Safepoint poll |
-| `xyz_gc_collect()` | Explicit collection request |
-| `xyz_thread_attach()` | Register a mutator |
-| `xyz_thread_detach()` | Unregister a mutator |
-| `xyz_root_enter(frame)` | Register a shadow-stack frame |
-| `xyz_root_leave(frame)` | Unregister a shadow-stack frame |
-| `xyz_root_add(slot)` | Register a global root |
-| `xyz_root_remove(slot)` | Remove a global root |
-| `xyz_native_enter()` | Enter a GC-safe native region |
-| `xyz_native_exit()` | Leave a GC-safe native region |
-| `xyz_pin(obj)` | Pin a managed object |
-| `xyz_unpin(obj)` | Unpin a managed object |
-| `xyz_wb(obj, slot, value)` | Future mutable-object barrier |
+| `haze_alloc_slow(size, type_id)` | Slow managed allocation |
+| `haze_alloc_large(size, type_id)` | LOS allocation |
+| `haze_gc_poll()` | Safepoint poll |
+| `haze_gc_collect()` | Explicit collection request |
+| `haze_thread_attach()` | Register a mutator |
+| `haze_thread_detach()` | Unregister a mutator |
+| `haze_root_enter(frame)` | Register a shadow-stack frame |
+| `haze_root_leave(frame)` | Unregister a shadow-stack frame |
+| `haze_root_add(slot)` | Register a global root |
+| `haze_root_remove(slot)` | Remove a global root |
+| `haze_native_enter()` | Enter a GC-safe native region |
+| `haze_native_exit()` | Leave a GC-safe native region |
+| `haze_pin(obj)` | Pin a managed object |
+| `haze_unpin(obj)` | Unpin a managed object |
+| `haze_wb(obj, slot, value)` | Future mutable-object barrier |
 
 All public entry points use C linkage.
 
@@ -1201,21 +1203,21 @@ Thread-local allocation state must be isolated to avoid false sharing.
 Environment variables:
 
 ```text
-XYZ_GC_STRESS=1
-XYZ_GC_VERIFY=1
-XYZ_GC_POISON=1
-XYZ_GC_LOG=1
-XYZ_GC_DISABLE_EVAC=1
-XYZ_GC_DISABLE_GENERATIONAL=1
+HAZE_GC_STRESS=1
+HAZE_GC_VERIFY=1
+HAZE_GC_POISON=1
+HAZE_GC_LOG=1
+HAZE_GC_DISABLE_EVAC=1
+HAZE_GC_DISABLE_GENERATIONAL=1
 ```
 
-`XYZ_GC_STRESS` forces collection after a configurable number of allocations.
+`HAZE_GC_STRESS` forces collection after a configurable number of allocations.
 
-`XYZ_GC_VERIFY` enables heap verification before and after collection.
+`HAZE_GC_VERIFY` enables heap verification before and after collection.
 
-`XYZ_GC_POISON` poisons reclaimed memory.
+`HAZE_GC_POISON` poisons reclaimed memory.
 
-`XYZ_GC_LOG` prints collection statistics.
+`HAZE_GC_LOG` prints collection statistics.
 
 ### 10.2 Heap verification
 
@@ -1320,7 +1322,7 @@ No evacuation or generational mode.
 
 ### M1 — UQBE integration
 
-Implement root-frame generation in the xyz frontend.
+Implement root-frame generation in the Haze frontend.
 
 Generate ordinary UQBE stack-slot operations and calls to the runtime.
 

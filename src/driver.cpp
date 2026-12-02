@@ -1,5 +1,5 @@
 #include "libqbe.h"
-#include "xyz.h"
+#include "haze.h"
 
 #include <cctype>
 #include <cstdio>
@@ -38,7 +38,7 @@ struct Options {
 };
 
 void usage(FILE* f) {
-    std::fprintf(f, "usage: xyz [options] file.xyz\n"
+    std::fprintf(f, "usage: hz [options] file.hz\n"
                     "\n"
                     "  -o file       output path\n"
                     "  -target name  UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
@@ -49,7 +49,7 @@ void usage(FILE* f) {
                     "  -run          run the produced executable\n"
                     "  -keep         keep temporary files\n"
                     "  -cc path      C compiler used for assembly/linking\n"
-                    "  -runtime path path to libxyzrt.a\n"
+                    "  -runtime path path to libhazert.a\n"
                     "  -v            print version\n"
                     "  -h            print this help\n");
 }
@@ -192,7 +192,7 @@ std::string find_in_path(const std::string& name) {
 
 fs::path executable_dir(const char* argv0) {
     std::error_code ec;
-    fs::path p = argv0 && *argv0 ? fs::path(argv0) : fs::path("xyz");
+    fs::path p = argv0 && *argv0 ? fs::path(argv0) : fs::path("hz");
     if (!p.has_parent_path()) {
         std::string found = find_in_path(p.string());
         if (!found.empty())
@@ -200,7 +200,7 @@ fs::path executable_dir(const char* argv0) {
     }
     p = fs::absolute(p, ec);
     if (ec)
-        p = fs::path(argv0 ? argv0 : "xyz");
+        p = fs::path(argv0 ? argv0 : "hz");
     p = fs::weakly_canonical(p, ec);
     return p.parent_path();
 }
@@ -211,13 +211,13 @@ std::string find_runtime(const Options& o, const fs::path& exe_dir) {
             throw std::runtime_error("runtime archive not found: " + o.runtime);
         return fs::absolute(o.runtime).string();
     }
-    if (const char* env = std::getenv("XYZ_RUNTIME")) {
+    if (const char* env = std::getenv("HAZE_RUNTIME")) {
         if (*env && is_executable_file(env))
             return fs::absolute(env).string();
     }
-    std::vector<fs::path> dirs = {exe_dir, exe_dir / ".." / "lib", exe_dir / ".." / "lib" / "xyz",
+    std::vector<fs::path> dirs = {exe_dir, exe_dir / ".." / "lib", exe_dir / ".." / "lib" / "haze",
                                   fs::current_path()};
-    const char* names[] = {"libxyzrt.a", "xyzrt.lib", "libxyzrt.lib", "xyzrt.o"};
+    const char* names[] = {"libhazert.a", "hazert.lib", "libhazert.lib", "hazert.o"};
     for (auto& d : dirs) {
         for (const char* n : names) {
             fs::path p = d / n;
@@ -226,7 +226,7 @@ std::string find_runtime(const Options& o, const fs::path& exe_dir) {
                 return fs::weakly_canonical(p, ec).string();
         }
     }
-    throw std::runtime_error("cannot find libxyzrt.a; build it with xmake or pass -runtime path");
+    throw std::runtime_error("cannot find libhazert.a; build it with xmake or pass -runtime path");
 }
 
 std::string find_cc(const Options& o) {
@@ -236,7 +236,7 @@ std::string find_cc(const Options& o) {
             throw std::runtime_error("C compiler not found: " + o.cc);
         return p;
     }
-    if (const char* env = std::getenv("XYZ_CC")) {
+    if (const char* env = std::getenv("HAZE_CC")) {
         if (*env) {
             std::string p = find_in_path(env);
             if (!p.empty())
@@ -286,7 +286,7 @@ fs::path make_temp_dir() {
     fs::path base = fs::temp_directory_path(ec);
     if (ec)
         base = fs::current_path();
-    base /= "xyz";
+    base /= "haze";
     fs::create_directories(base, ec);
     for (int i = 0; i < 1000; i++) {
         fs::path p = base / ("work-" + std::to_string(process_id()) + "-" + std::to_string(i));
@@ -296,7 +296,7 @@ fs::path make_temp_dir() {
     throw std::runtime_error("cannot create temporary directory");
 }
 
-std::string format_error(const std::string& file, const xyz::Error& e) {
+std::string format_error(const std::string& file, const haze::Error& e) {
     std::ostringstream ss;
     ss << file << ':' << e.pos.line << ':' << e.pos.col << ": error: " << e.what();
     return ss.str();
@@ -315,7 +315,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (a == "-v") {
-            std::printf("xyz 0.1 (UQBE target %s)\n", qbe_default_target());
+            std::printf("haze 0.1 (UQBE target %s)\n", qbe_default_target());
             return 0;
         }
         if (a == "-S") {
@@ -344,7 +344,7 @@ int main(int argc, char** argv) {
         }
         if (a == "-o" || a == "-target" || a == "-cc" || a == "-runtime") {
             if (i + 1 >= argc) {
-                std::fprintf(stderr, "xyz: missing value after %s\n", a.c_str());
+                std::fprintf(stderr, "hz: missing value after %s\n", a.c_str());
                 return 1;
             }
             std::string v = argv[++i];
@@ -369,12 +369,12 @@ int main(int argc, char** argv) {
         else if (!a.empty() && a[0] == '-') {
             if (a.size() > 1 && a[1] == '-') {
                 std::fprintf(stderr,
-                             "xyz: GNU-style flag '%s' rejected; use single-dash "
+                             "hz: GNU-style flag '%s' rejected; use single-dash "
                              "Plan 9 flags such as -target\n",
                              a.c_str());
                 return 1;
             }
-            std::fprintf(stderr, "xyz: unknown flag '%s' (try -h)\n", a.c_str());
+            std::fprintf(stderr, "hz: unknown flag '%s' (try -h)\n", a.c_str());
             return 1;
         } else {
             positional.push_back(a);
@@ -405,8 +405,8 @@ int main(int argc, char** argv) {
         fs::path input(opt.input);
         if (!fs::is_regular_file(input))
             throw std::runtime_error("input file not found: " + opt.input);
-        if (lower(input.extension().string()) != ".xyz")
-            throw std::runtime_error("xyz expects a .xyz source file");
+        if (lower(input.extension().string()) != ".hz")
+            throw std::runtime_error("hz expects a .hz source file");
 
         std::string target =
             opt.target.empty() ? qbe_default_target() : canonical_target(opt.target);
@@ -415,9 +415,9 @@ int main(int argc, char** argv) {
                                      "'; supported: " + qbe_target_list());
 
         std::string source = read_file(input);
-        xyz::Program program = xyz::parse_program(source);
-        xyz::check_program(program);
-        std::string il = xyz::generate_qbe(program, input.filename().string());
+        haze::Program program = haze::parse_program(source);
+        haze::check_program(program);
+        std::string il = haze::generate_qbe(program, input.filename().string());
 
         if (opt.emit_il) {
             std::string out = opt.output.empty() ? default_output(opt.input, ".ssa") : opt.output;
@@ -426,7 +426,7 @@ int main(int argc, char** argv) {
             else {
                 write_file(out, il);
                 if (opt.verbose)
-                    std::fprintf(stderr, "xyz: wrote %s\n", out.c_str());
+                    std::fprintf(stderr, "hz: wrote %s\n", out.c_str());
             }
             return 0;
         }
@@ -447,7 +447,7 @@ int main(int argc, char** argv) {
             else
                 fs::copy_file(asmpath, out, fs::copy_options::overwrite_existing);
             if (opt.keep)
-                std::fprintf(stderr, "xyz: kept %s\n", tmp.string().c_str());
+                std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
             else
                 fs::remove_all(tmp);
             return 0;
@@ -464,7 +464,7 @@ int main(int argc, char** argv) {
             if (rc != 0)
                 throw std::runtime_error("assembler failed");
             if (opt.keep)
-                std::fprintf(stderr, "xyz: kept %s\n", tmp.string().c_str());
+                std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
             else
                 fs::remove_all(tmp);
             return 0;
@@ -485,7 +485,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("linker failed");
 
         if (opt.keep)
-            std::fprintf(stderr, "xyz: kept %s\n", tmp.string().c_str());
+            std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
         else
             fs::remove_all(tmp);
 
@@ -498,11 +498,11 @@ int main(int argc, char** argv) {
             return run_tool({runpath}, opt.verbose);
         }
         return 0;
-    } catch (const xyz::Error& e) {
+    } catch (const haze::Error& e) {
         std::fprintf(stderr, "%s\n", format_error(opt.input, e).c_str());
         return 1;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "xyz: %s\n", e.what());
+        std::fprintf(stderr, "hz: %s\n", e.what());
         return 1;
     }
 }
