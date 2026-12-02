@@ -124,3 +124,28 @@ pub fn args() list[str] {
     }
     return out
 }
+
+test "environment variables" {
+    const name = "HAZE_STDLIB_TEST_ENV"
+    assert match set(name, "value") {
+        OK(ok) => ok
+        Error(_) => false
+    }
+    assert has(name)
+    assert get_or(name, "fallback") == "value"
+    assert match get(name) {
+        OK(value) => value == "value"
+        Error(_) => false
+    }
+    assert match unset(name) {
+        OK(ok) => ok
+        Error(_) => false
+    }
+    assert !has(name)
+    assert get_or(name, "fallback") == "fallback"
+    assert pid() > 0
+    assert match cwd() {
+        OK(path) => path.len > 0
+        Error(_) => false
+    }
+}

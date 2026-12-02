@@ -314,3 +314,49 @@ pub fn mut_index_map_len[K, V](container MutIndexMap[K, V]) i32 => container.ent
 pub fn mut_index_map_keys[K, V](container MutIndexMap[K, V]) list[K] => entry_keys(container.entries)
 
 pub fn mut_index_map_values[K, V](container MutIndexMap[K, V]) list[V] => entry_values(container.entries)
+
+test "map basics" {
+    const m = map_of(1, "one")
+    const m2 = map_put(m, 2, "two")
+    assert map_len(m2) == 2
+    assert map_contains(m2, 1)
+    assert map_contains(m2, 2)
+    assert !map_contains(m2, 3)
+    assert match map_get(m2, 2) {
+        Some(value) => value == "two"
+        None => false
+    }
+    const m3 = map_put(m2, 2, "TWO")
+    assert map_len(m3) == 2
+    assert match map_get(m3, 2) {
+        Some(value) => value == "TWO"
+        None => false
+    }
+    const m4 = map_remove(m3, 1)
+    assert map_len(m4) == 1
+    assert !map_contains(m4, 1)
+    assert map_keys(m3).len == 2
+    assert map_values(m3).len == 2
+}
+
+test "hash map basics" {
+    const m = hash_map_of(7, 70)
+    const m2 = hash_map_put(m, 8, 80)
+    assert hash_map_len(m2) == 2
+    assert hash_map_contains(m2, 7)
+    assert match hash_map_get(m2, 8) {
+        Some(value) => value == 80
+        None => false
+    }
+    const m3 = hash_map_remove(m2, 7)
+    assert hash_map_len(m3) == 1
+    assert !hash_map_contains(m3, 7)
+}
+
+test "mutable map aliases" {
+    const m = mut_map_of(1, "one")
+    const m2 = mut_map_put(m, 2, "two")
+    assert mut_map_len(m2) == 2
+    assert mut_map_keys(m2).len == 2
+    assert mut_map_values(m2).len == 2
+}

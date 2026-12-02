@@ -217,3 +217,33 @@ pub fn base64_decode(text str) Result[bytes, EncodingError] {
     }
     return OK(out)
 }
+
+test "integer encoding" {
+    var data = bytes::new(8)
+    data = write_u16_le(data, 0, 0x1234)
+    assert read_u16_le(data, 0) == 0x1234
+    data = write_u16_be(data, 2, 0x1234)
+    assert read_u16_be(data, 2) == 0x1234
+    data = write_u32_le(data, 0, 0x11223344)
+    assert read_u32_le(data, 0) == 0x11223344
+    data = write_u32_be(data, 4, 0x11223344)
+    assert read_u32_be(data, 4) == 0x11223344
+    data = write_u64_le(data, 0, 0x0102030405060708)
+    assert read_u64_le(data, 0) == 0x0102030405060708
+    data = write_u64_be(data, 0, 0x0102030405060708)
+    assert read_u64_be(data, 0) == 0x0102030405060708
+}
+
+test "hex and base64" {
+    const data = bytes::from_str("hello")
+    assert hex_encode(data) == "68656c6c6f"
+    assert base64_encode(data) == "aGVsbG8="
+    assert match hex_decode("68656c6c6f") {
+        OK(value) => bytes::to_str(value) == "hello"
+        Error(_) => false
+    }
+    assert match base64_decode("aGVsbG8=") {
+        OK(value) => bytes::to_str(value) == "hello"
+        Error(_) => false
+    }
+}

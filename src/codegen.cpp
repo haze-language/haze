@@ -857,6 +857,8 @@ private:
                 return true;
             if (s->kind == Stmt::Kind::Expr && s->expr && expr_has_managed(*s->expr))
                 return true;
+            if (s->kind == Stmt::Kind::Assert && s->expr && expr_has_managed(*s->expr))
+                return true;
             if (s->kind == Stmt::Kind::Assign && s->expr && expr_has_managed(*s->expr))
                 return true;
         }
@@ -2575,6 +2577,20 @@ private:
             } else {
                 emit_ret_void();
             }
+            break;
+        }
+        case Stmt::Kind::Assert: {
+            Value v = gen_expr(*s.expr);
+            std::string ok = new_label("assert.ok");
+            std::string fail = new_label("assert.fail");
+            branch(v, ok, fail);
+            start_block(fail);
+            std::string message = "assertion failed";
+            if (!fn_->test_name.empty())
+                message += " in test \"" + fn_->test_name + "\"";
+            message += " (" + source_name_ + ":" + std::to_string(s.pos.line) + ")";
+            panic_block(message);
+            start_block(ok);
             break;
         }
         case Stmt::Kind::ForRange:

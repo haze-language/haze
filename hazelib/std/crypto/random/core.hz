@@ -56,3 +56,25 @@ pub fn u32_below(limit u32) Result[u32, RandomError]
     const value = u32()?
     return OK(value % limit)
 }
+
+test "random bytes length" {
+    assert match bytes(16) {
+        OK(data) => data.len == 16
+        Error(_) => false
+    }
+}
+
+test "random bounded values" {
+    assert match u32() {
+        OK(_) => true
+        Error(_) => false
+    }
+    assert match u64() {
+        OK(_) => true
+        Error(_) => false
+    }
+    assert match u32_below(10) {
+        OK(value) => value < 10
+        Error(_) => false
+    }
+}

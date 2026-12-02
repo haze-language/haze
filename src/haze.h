@@ -301,6 +301,7 @@ struct Stmt {
         Var,
         Assign,
         Return,
+        Assert,
         ForRange,
         ForIn,
         ForCond,
@@ -378,6 +379,15 @@ struct Function {
     bool pure = false;
     bool pub = false;
     bool is_lambda = false;
+    bool is_test = false;
+    std::string test_name;
+    Pos pos;
+};
+
+struct Test {
+    std::string name;
+    BlockPtr body;
+    std::string module;
     Pos pos;
 };
 
@@ -387,6 +397,7 @@ struct Program {
     std::vector<std::unique_ptr<ContractDecl>> contracts;
     std::vector<Global> globals;
     std::vector<Use> uses;
+    std::vector<std::unique_ptr<Test>> tests;
     std::string module;
     bool release = false;
 };

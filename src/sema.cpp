@@ -1011,6 +1011,12 @@ private:
             }
             return t_void();
         }
+        case Stmt::Kind::Assert: {
+            TypePtr t = check_expr(*s.expr);
+            if (t->kind != Type::Kind::Bool)
+                throw Error(s.expr->pos, "assert condition must be bool");
+            return t_void();
+        }
         case Stmt::Kind::ForRange: {
             TypePtr lo = check_expr(*s.lo);
             TypePtr hi = check_expr(*s.hi);

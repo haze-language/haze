@@ -255,6 +255,10 @@ add_test(
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
 
 add_test(
+    NAME stdlib_tests
+    COMMAND $<TARGET_FILE:hz> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib")
+
+add_test(
     NAME lsp
     COMMAND "${CMAKE_COMMAND}"
         "-DHZ=$<TARGET_FILE:hz>"
