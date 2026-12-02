@@ -44,6 +44,8 @@ StmtPtr clone_stmt(const Stmt& src, const Subst& subst) {
         s->lo = clone_expr(*src.lo, subst);
     if (src.hi)
         s->hi = clone_expr(*src.hi, subst);
+    for (auto& inv : src.invariants)
+        s->invariants.push_back(clone_expr(*inv, subst));
     if (src.block)
         s->block = clone_block(*src.block, subst);
     return s;
@@ -137,6 +139,8 @@ void substitute_block_types(Block& b, const TypeSubst& subst) {
             substitute_expr_types(*s->lo, subst);
         if (s->hi)
             substitute_expr_types(*s->hi, subst);
+        for (auto& inv : s->invariants)
+            substitute_expr_types(*inv, subst);
         if (s->block)
             substitute_block_types(*s->block, subst);
     }
@@ -598,6 +602,11 @@ private:
             scope_->push();
             scope_->declare(s.name, it, false, s.pos);
             loop_depth_++;
+            for (auto& inv : s.invariants) {
+                TypePtr t = check_expr(*inv);
+                if (t->kind != Type::Kind::Bool)
+                    throw Error(inv->pos, "loop invariant must be bool");
+            }
             check_block(*s.block);
             loop_depth_--;
             scope_->pop();
@@ -610,6 +619,11 @@ private:
             scope_->push();
             scope_->declare(s.name, it->elem, false, s.pos);
             loop_depth_++;
+            for (auto& inv : s.invariants) {
+                TypePtr t = check_expr(*inv);
+                if (t->kind != Type::Kind::Bool)
+                    throw Error(inv->pos, "loop invariant must be bool");
+            }
             check_block(*s.block);
             loop_depth_--;
             scope_->pop();
@@ -619,6 +633,11 @@ private:
             TypePtr c = check_expr(*s.cond);
             if (c->kind != Type::Kind::Bool)
                 throw Error(s.pos, "for condition must be bool");
+            for (auto& inv : s.invariants) {
+                TypePtr t = check_expr(*inv);
+                if (t->kind != Type::Kind::Bool)
+                    throw Error(inv->pos, "loop invariant must be bool");
+            }
             loop_depth_++;
             check_block(*s.block);
             loop_depth_--;
@@ -1192,6 +1211,7 @@ private:
 void check_program(Program& program) {
     Checker c(program);
     c.run();
+    fold_program(program);
 }
 
 } // namespace haze

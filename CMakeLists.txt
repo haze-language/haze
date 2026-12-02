@@ -100,6 +100,7 @@ add_custom_target(haze-version
 add_executable(hz
     src/codegen.cpp
     src/driver.cpp
+    src/eval.cpp
     src/lexer.cpp
     src/module.cpp
     src/parser.cpp
@@ -125,6 +126,57 @@ add_custom_target(clean-samples
         "-DSAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/samples"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/clean_samples.cmake"
     COMMENT "Removing generated sample binaries"
+    VERBATIM)
+
+enable_testing()
+
+function(add_haze_sample_test source)
+    file(RELATIVE_PATH relative "${CMAKE_CURRENT_SOURCE_DIR}/samples" "${source}")
+    string(REPLACE "/" "_" test_name "${relative}")
+
+    if(relative MATCHES "_error\\.hz$")
+        set(expect_fail TRUE)
+    else()
+        set(expect_fail FALSE)
+    endif()
+
+    foreach(mode debug release)
+        set(release FALSE)
+        if(mode STREQUAL "release")
+            set(release TRUE)
+        endif()
+        set(output "${CMAKE_CURRENT_BINARY_DIR}/sample-tests/${test_name}_${mode}")
+        if(WIN32)
+            string(APPEND output ".exe")
+        endif()
+        add_test(
+            NAME "${test_name}_${mode}"
+            COMMAND "${CMAKE_COMMAND}"
+                "-DHZ=$<TARGET_FILE:hz>"
+                "-DSOURCE=${source}"
+                "-DOUTPUT=${output}"
+                "-DEXPECT_FAIL=${expect_fail}"
+                "-DRELEASE=${release}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_sample_test.cmake")
+    endforeach()
+endfunction()
+
+file(GLOB baseline_samples CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline/*.hz")
+file(GLOB baseline_21_samples CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2.1/*.hz")
+list(SORT baseline_samples)
+list(SORT baseline_21_samples)
+
+foreach(source IN LISTS baseline_samples baseline_21_samples)
+    add_haze_sample_test("${source}")
+endforeach()
+add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
+
+add_custom_target(check-samples
+    COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure
+    DEPENDS hz
+    COMMENT "Compiling and running Haze sample tests"
     VERBATIM)
 
 include(GNUInstallDirs)

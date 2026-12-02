@@ -1,0 +1,13 @@
+pure fn checked_sum(n i32) i32 {
+    var total = 0
+    for i in 0..n
+        : invariant i < 4
+    {
+        total += i
+    }
+    return total
+}
+
+fn main() {
+    print(checked_sum(6))
+}

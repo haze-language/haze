@@ -511,6 +511,8 @@ private:
     }
 
     void gen_pre_checks() {
+        if (program_.release)
+            return;
         for (auto& c : fn_->contracts) {
             if (c.kind != Contract::Kind::Pre)
                 continue;
@@ -525,6 +527,8 @@ private:
     }
 
     void gen_post_checks(Value v) {
+        if (program_.release)
+            return;
         for (auto& entry : post_slots_)
             store_local(Local{fn_->ret, entry.second, -1}, v);
         for (auto& c : fn_->contracts) {
@@ -1524,6 +1528,20 @@ private:
         }
     }
 
+    void gen_invariants(Stmt& s) {
+        if (program_.release)
+            return;
+        for (auto& inv : s.invariants) {
+            Value v = gen_expr(*inv);
+            std::string ok = new_label("invariant.ok");
+            std::string fail = new_label("invariant.fail");
+            branch(v, ok, fail);
+            start_block(fail);
+            panic_block("loop invariant failed");
+            start_block(ok);
+        }
+    }
+
     void gen_for_range(Stmt& s) {
         Value lo = gen_expr(*s.lo);
         Value hi = gen_expr(*s.hi);
@@ -1550,6 +1568,7 @@ private:
         scopes_.back()[s.name] = loopvar;
 
         start_block(cond);
+        gen_invariants(s);
         Value iv = load_slot(i_slot, it);
         Value hv = load_slot(hi_slot, it);
         std::string c = new_temp();
@@ -1600,6 +1619,7 @@ private:
         std::string end = new_label("forin.end");
 
         start_block(cond);
+        gen_invariants(s);
         Value iv = load_slot(i_slot, t_i32());
         Value lv = load_slot(len_slot, t_i32());
         std::string c = new_temp();
@@ -1643,6 +1663,7 @@ private:
         std::string end = new_label("while.end");
 
         start_block(cond);
+        gen_invariants(s);
         Value c = gen_expr(*s.cond);
         branch(c, body, end);
 

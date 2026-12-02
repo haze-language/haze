@@ -1,0 +1,8 @@
+fn main() {
+    const floor = 10
+    for i in 0..3
+        : invariant floor > 5
+    {
+        print(i)
+    }
+}
