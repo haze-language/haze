@@ -1,0 +1,107 @@
+pub type ProcessError =
+    | ProcessSpawnFailed(command str)
+    | ProcessIo(command str)
+
+pub type ProcessResult {
+    code i32
+    output str
+}
+
+pub type Process {
+    pid i64
+}
+
+extern (C) haze_process_spawn(command cstr) i64 = "haze_process_spawn"
+extern (C) haze_process_wait(pid i64) i32 = "haze_process_wait"
+extern (C) haze_process_kill(pid i64, signal i32) i32 = "haze_process_kill"
+
+extern (C) system(command cstr) i32 = "system"
+
+@cfg(family == unix)
+extern (C) popen(command cstr, mode cstr) ptr = "popen"
+
+@cfg(family == unix)
+extern (C) pclose(stream ptr) i32 = "pclose"
+
+@cfg(family == windows)
+extern (C) _popen(command cstr, mode cstr) ptr = "_popen"
+
+@cfg(family == windows)
+extern (C) _pclose(stream ptr) i32 = "_pclose"
+
+extern (C) fgetc(file ptr) i32 = "fgetc"
+
+fn decode_status(status i32) i32 {
+    @cfg(family == unix) {
+        return (status >> 8) & 255
+    }
+    @cfg(family == windows) {
+        return status
+    }
+    return status
+}
+
+pub fn spawn(command str) Result[Process, ProcessError] {
+    const pid = haze_process_spawn(cstr::from_str(command))
+    if pid < 0
+        return Error(ProcessSpawnFailed(command))
+    return OK(Process{ pid = pid })
+}
+
+pub fn wait(process Process) Result[i32, ProcessError] {
+    const code = haze_process_wait(process.pid)
+    if code < 0
+        return Error(ProcessIo("wait"))
+    return OK(code)
+}
+
+pub fn kill(process Process, signal i32) Result[bool, ProcessError] {
+    if haze_process_kill(process.pid, signal) != 0
+        return Error(ProcessIo("kill"))
+    return OK(true)
+}
+
+pub fn run_in(directory str, command str) Result[i32, ProcessError] =>
+    run("cd " + directory + " && " + command)
+
+pub fn output_in(directory str, command str) Result[str, ProcessError] =>
+    output("cd " + directory + " && " + command)
+
+pub fn run(command str) Result[i32, ProcessError] {
+    const status = system(cstr::from_str(command))
+    if status == -1
+        return Error(ProcessSpawnFailed(command))
+    return OK(decode_status(status))
+}
+
+pub fn output(command str) Result[str, ProcessError] {
+    @cfg(family == unix) {
+        const stream = popen(cstr::from_str(command), cstr::from_str("r"))
+        if stream == ptr::null()
+            return Error(ProcessSpawnFailed(command))
+        var data = bytes::new(0)
+        for true {
+            const ch = fgetc(stream)
+            if ch < 0
+                break
+            data = bytes::append(data, trunc[u8](ch))
+        }
+        pclose(stream)
+        return OK(bytes::to_str(data))
+    }
+    @cfg(family == windows) {
+        const stream = _popen(cstr::from_str(command), cstr::from_str("r"))
+        if stream == ptr::null()
+            return Error(ProcessSpawnFailed(command))
+        var data = bytes::new(0)
+        for true {
+            const ch = fgetc(stream)
+            if ch < 0
+                break
+            data = bytes::append(data, trunc[u8](ch))
+        }
+        _pclose(stream)
+        return OK(bytes::to_str(data))
+    }
+    return Error(ProcessSpawnFailed(command))
+}

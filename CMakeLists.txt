@@ -112,6 +112,12 @@ add_executable(hz
     ${EMBEDDED_RUNTIME}
     ${UQBE_SOURCES})
 add_dependencies(hz haze-version)
+add_custom_target(haze-hazelib ALL
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/hazelib"
+        "${CMAKE_CURRENT_BINARY_DIR}/hazelib"
+    COMMENT "Copying hazelib next to hz")
+add_dependencies(hz haze-hazelib)
 target_include_directories(hz PRIVATE
     src
     "${CMAKE_CURRENT_BINARY_DIR}"
@@ -191,6 +197,8 @@ file(GLOB baseline_3_language_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3/extern*.hz")
 file(GLOB baseline_31_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.1/*.hz")
+file(GLOB baseline_32_samples CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.2/*.hz")
 list(SORT baseline_samples)
 list(SORT baseline_21_samples)
 list(SORT baseline_22_samples)
@@ -203,11 +211,12 @@ list(SORT baseline_28_samples)
 list(SORT baseline_29_samples)
 list(SORT baseline_3_language_samples)
 list(SORT baseline_31_samples)
+list(SORT baseline_32_samples)
 
 foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
         baseline_23_samples baseline_24_samples baseline_25_samples baseline_26_samples
         baseline_27_samples baseline_28_samples baseline_29_samples
-        baseline_3_language_samples baseline_31_samples)
+        baseline_3_language_samples baseline_31_samples baseline_32_samples)
     add_haze_sample_test("${source}")
 endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
@@ -242,3 +251,4 @@ add_custom_target(check-samples
 
 include(GNUInstallDirs)
 install(TARGETS hz RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(DIRECTORY hazelib DESTINATION "${CMAKE_INSTALL_BINDIR}")

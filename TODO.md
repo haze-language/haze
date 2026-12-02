@@ -3,4 +3,4 @@
 - [x] @cfg conditional compilation
 - [x] extern (C) functions and C-layout extern type
 - [x] String interpolation and format specs
-- [ ] hazelib standard library modules and native OS bindings
+- [x] hazelib standard library modules and native OS bindings

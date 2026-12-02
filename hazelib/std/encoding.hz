@@ -1,0 +1,219 @@
+pub type EncodingError enum {
+    InvalidHex
+    InvalidBase64
+}
+
+pub fn read_u16_le(data bytes, offset u64) u16 {
+    const a = cast[u16](data[offset])
+    const b = cast[u16](data[offset + 1])
+    return trunc[u16](a | (b << 8))
+}
+
+pub fn read_u16_be(data bytes, offset u64) u16 {
+    const a = cast[u16](data[offset])
+    const b = cast[u16](data[offset + 1])
+    return trunc[u16]((a << 8) | b)
+}
+
+pub fn read_u32_le(data bytes, offset u64) u32 {
+    const a = cast[u32](data[offset])
+    const b = cast[u32](data[offset + 1])
+    const c = cast[u32](data[offset + 2])
+    const d = cast[u32](data[offset + 3])
+    return a | (b << 8) | (c << 16) | (d << 24)
+}
+
+pub fn read_u32_be(data bytes, offset u64) u32 {
+    const a = cast[u32](data[offset])
+    const b = cast[u32](data[offset + 1])
+    const c = cast[u32](data[offset + 2])
+    const d = cast[u32](data[offset + 3])
+    return (a << 24) | (b << 16) | (c << 8) | d
+}
+
+pub fn read_u64_le(data bytes, offset u64) u64 {
+    const a = cast[u64](read_u32_le(data, offset))
+    const b = cast[u64](read_u32_le(data, offset + 4))
+    return a | (b << 32)
+}
+
+pub fn read_u64_be(data bytes, offset u64) u64 {
+    const a = cast[u64](read_u32_be(data, offset))
+    const b = cast[u64](read_u32_be(data, offset + 4))
+    return (a << 32) | b
+}
+
+pub fn write_u16_le(data bytes, offset u64, value u16) bytes {
+    var out = data
+    out[offset] = trunc[u8](value)
+    out[offset + 1] = trunc[u8](value >> 8)
+    return out
+}
+
+pub fn write_u16_be(data bytes, offset u64, value u16) bytes {
+    var out = data
+    out[offset] = trunc[u8](value >> 8)
+    out[offset + 1] = trunc[u8](value)
+    return out
+}
+
+pub fn write_u32_le(data bytes, offset u64, value u32) bytes {
+    var out = data
+    out[offset] = trunc[u8](value)
+    out[offset + 1] = trunc[u8](value >> 8)
+    out[offset + 2] = trunc[u8](value >> 16)
+    out[offset + 3] = trunc[u8](value >> 24)
+    return out
+}
+
+pub fn write_u32_be(data bytes, offset u64, value u32) bytes {
+    var out = data
+    out[offset] = trunc[u8](value >> 24)
+    out[offset + 1] = trunc[u8](value >> 16)
+    out[offset + 2] = trunc[u8](value >> 8)
+    out[offset + 3] = trunc[u8](value)
+    return out
+}
+
+pub fn write_u64_le(data bytes, offset u64, value u64) bytes {
+    var out = write_u32_le(data, offset, trunc[u32](value))
+    out = write_u32_le(out, offset + 4, trunc[u32](value >> 32))
+    return out
+}
+
+pub fn write_u64_be(data bytes, offset u64, value u64) bytes {
+    var out = write_u32_be(data, offset, trunc[u32](value >> 32))
+    out = write_u32_be(out, offset + 4, trunc[u32](value))
+    return out
+}
+
+fn hex_digit(nibble u8) u8 {
+    const value = cast[u32](nibble)
+    if value < 10
+        return trunc[u8](48 + value)
+    return trunc[u8](87 + value)
+}
+
+fn hex_value(ch u8) i32 {
+    const c = cast[u32](ch)
+    if c >= 48 && c <= 57
+        return trunc[i32](c - 48)
+    if c >= 97 && c <= 102
+        return trunc[i32](c - 87)
+    if c >= 65 && c <= 70
+        return trunc[i32](c - 55)
+    return -1
+}
+
+pub fn hex_encode(data bytes) str {
+    var out = bytes::new(data.len * 2)
+    for i in 0..data.len {
+        const value = cast[u32](data[i])
+        out[i * 2] = hex_digit(trunc[u8](value >> 4))
+        out[i * 2 + 1] = hex_digit(trunc[u8](value & 15))
+    }
+    return bytes::to_str(out)
+}
+
+pub fn hex_decode(text str) Result[bytes, EncodingError] {
+    if text.len % 2 != 0
+        return Error(EncodingError.InvalidHex)
+    const count = text.len / 2
+    var out = bytes::new(count)
+    for i in 0..count {
+        const hi = hex_value(text[i * 2])
+        const lo = hex_value(text[i * 2 + 1])
+        if hi < 0 || lo < 0
+            return Error(EncodingError.InvalidHex)
+        out[i] = trunc[u8](hi * 16 + lo)
+    }
+    return OK(out)
+}
+
+fn base64_char(index u32) u8 {
+    if index < 26
+        return trunc[u8](65 + index)
+    if index < 52
+        return trunc[u8](97 + index - 26)
+    if index < 62
+        return trunc[u8](48 + index - 52)
+    if index == 62
+        return 43
+    return 47
+}
+
+fn base64_value(ch u8) i32 {
+    const c = cast[u32](ch)
+    if c >= 65 && c <= 90
+        return trunc[i32](c - 65)
+    if c >= 97 && c <= 122
+        return trunc[i32](c - 97 + 26)
+    if c >= 48 && c <= 57
+        return trunc[i32](c - 48 + 52)
+    if c == 43
+        return 62
+    if c == 47
+        return 63
+    if c == 61
+        return -2
+    return -1
+}
+
+pub fn base64_encode(data bytes) str {
+    const groups = (data.len + 2) / 3
+    var out = bytes::new(groups * 4)
+    var oi = 0
+    var i = 0
+    for i < data.len {
+        const a = cast[u32](data[i])
+        const has_b = i + 1 < data.len
+        const has_c = i + 2 < data.len
+        const b = if has_b { cast[u32](data[i + 1]) } else { cast[u32](0) }
+        const c = if has_c { cast[u32](data[i + 2]) } else { cast[u32](0) }
+        const triple = (a << 16) | (b << 8) | c
+        out[oi] = base64_char((triple >> 18) & cast[u32](63))
+        out[oi + 1] = base64_char((triple >> 12) & cast[u32](63))
+        out[oi + 2] = if has_b { base64_char((triple >> 6) & cast[u32](63)) } else { trunc[u8](61) }
+        out[oi + 3] = if has_c { base64_char(triple & cast[u32](63)) } else { trunc[u8](61) }
+        oi = oi + 4
+        i = i + 3
+    }
+    return bytes::to_str(out)
+}
+
+pub fn base64_decode(text str) Result[bytes, EncodingError] {
+    if text.len % 4 != 0
+        return Error(EncodingError.InvalidBase64)
+    var count = text.len / 4 * 3
+    if text.len > 0 {
+        if text[text.len - 1] == 61
+            count = count - 1
+        if text.len > 1 && text[text.len - 2] == 61
+            count = count - 1
+    }
+    var out = bytes::new(count)
+    var oi = 0
+    var i = 0
+    for i < text.len {
+        const a = base64_value(text[i])
+        const b = base64_value(text[i + 1])
+        const c = base64_value(text[i + 2])
+        const d = base64_value(text[i + 3])
+        if a < 0 || b < 0 || c == -1 || d == -1
+            return Error(EncodingError.InvalidBase64)
+        const av = cast[u32](a)
+        const bv = cast[u32](b)
+        const cv = if c == -2 { cast[u32](0) } else { cast[u32](c) }
+        const dv = if d == -2 { cast[u32](0) } else { cast[u32](d) }
+        const triple = (av << 18) | (bv << 12) | (cv << 6) | dv
+        if oi < count
+            out[oi] = trunc[u8](triple >> 16)
+        if oi + 1 < count
+            out[oi + 1] = trunc[u8](triple >> 8)
+        if oi + 2 < count
+            out[oi + 2] = trunc[u8](triple)
+        oi = oi + 3
+        i = i + 4
+    }
+    return OK(out)
+}

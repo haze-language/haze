@@ -14,6 +14,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
+fs::path g_stdlib_root;
+
 std::string read_source(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in)
@@ -543,6 +545,10 @@ private:
 
 } // namespace
 
+void set_stdlib_root(const std::string& path) {
+    g_stdlib_root = fs::path(path);
+}
+
 Program load_program(const std::string& entry_path) {
     std::unordered_map<std::string, ModuleCtx> modules;
     std::vector<std::string> order;
@@ -588,6 +594,16 @@ Program load_program(const std::string& entry_path) {
                 path.parent_path() / fs::path(use.module + ".hz"), use_ec);
             if (use_ec)
                 target = path.parent_path() / fs::path(use.module + ".hz");
+            if (!fs::is_regular_file(target) && !g_stdlib_root.empty() &&
+                use.module.rfind("std/", 0) == 0) {
+                std::error_code std_ec;
+                fs::path std_target = fs::weakly_canonical(
+                    g_stdlib_root / fs::path(use.module + ".hz"), std_ec);
+                if (std_ec)
+                    std_target = g_stdlib_root / fs::path(use.module + ".hz");
+                if (fs::is_regular_file(std_target))
+                    target = std_target;
+            }
             std::string dep_name = module_name(target);
             use.module = dep_name;
             pending.push_back(Pending{target, dep_name, use.pos});

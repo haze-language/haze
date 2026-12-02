@@ -1,0 +1,5 @@
+use std/does_not_exist
+
+fn main() {
+    print(1)
+}

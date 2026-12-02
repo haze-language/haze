@@ -816,6 +816,8 @@ private:
     }
 
     bool expr_has_managed(const Expr& e) {
+        if (is_managed(e.ty))
+            return true;
         if (e.kind == Expr::Kind::If) {
             if (e.then_e && e.then_e->kind == Expr::Kind::Block && e.then_e->block &&
                 block_has_managed(*e.then_e->block))
@@ -825,6 +827,15 @@ private:
                 return true;
             if (e.else_e && e.else_e->kind == Expr::Kind::If && expr_has_managed(*e.else_e))
                 return true;
+        }
+        if (e.kind == Expr::Kind::Match) {
+            for (auto& arm : e.arms) {
+                for (auto& type : arm.pat.binder_types)
+                    if (is_managed(type))
+                        return true;
+                if (arm.body && expr_has_managed(*arm.body))
+                    return true;
+            }
         }
         if (e.kind == Expr::Kind::Block && e.block && block_has_managed(*e.block))
             return true;
@@ -936,6 +947,9 @@ private:
         push_scope();
         start_block("@start");
 
+        if (fn.name == "main")
+            emit("call $haze_set_args(w %argc, l %argv)");
+
         if (has_root_frame_)
             emit_root_frame_init();
 
@@ -1045,6 +1059,10 @@ private:
                 f << "l %env";
                 first_param = false;
             }
+        }
+        if (fn.name == "main") {
+            f << "w %argc, l %argv";
+            first_param = false;
         }
         for (size_t i = 0; i < fn.params.size(); i++) {
             if (!first_param)
@@ -2009,6 +2027,13 @@ private:
                 emit(t + " =w " + (e.op == "==" ? "ceql " : "cnel ") + a.s + ", " + b.s);
                 return Value{t_bool(), t, true};
             }
+            if (a.ty && b.ty &&
+                ((a.ty->kind == Type::Kind::Enum && b.ty->kind == Type::Kind::Enum) ||
+                 (is_rune(a.ty) && is_rune(b.ty)))) {
+                std::string t = new_temp();
+                emit(t + " =w " + (e.op == "==" ? "ceqw " : "cnew ") + a.s + ", " + b.s);
+                return Value{t_bool(), t, true};
+            }
             std::string t = new_temp();
             emit(t + " =w " + (e.op == "==" ? "ceqw " : "cnew ") + a.s + ", " + b.s);
             return Value{t_bool(), t, true};
@@ -2288,9 +2313,46 @@ private:
             return Value{};
         };
 
+        if (name == "hash") {
+            Value value = args[0];
+            if (value.ty->kind == Type::Kind::Str) {
+                std::string t = new_temp();
+                emit(t + " =l call $haze_hash_str(l " + value.s + ")");
+                return Value{t_u64(), t, true};
+            }
+            std::string bits = value.s;
+            if (value.ty->kind == Type::Kind::F64) {
+                std::string casted = new_temp();
+                emit(casted + " =l cast " + value.s);
+                bits = casted;
+            } else if (qbe_type(value.ty) != "l") {
+                std::string widened = new_temp();
+                emit(widened + " =l extuw " + value.s);
+                bits = widened;
+            }
+            std::string t = new_temp();
+            emit(t + " =l call $haze_hash_u64(l " + bits + ")");
+            return Value{t_u64(), t, true};
+        }
+
         if (name == "cstr::from_str") {
             Value value = coerce(args[0], t_str());
             return Value{t_cstr(), value.s, true};
+        }
+        if (name == "cstr::from_ptr") {
+            Value value = coerce(args[0], t_ptr());
+            return Value{t_cstr(), value.s, true};
+        }
+        if (name == "ptr::add") {
+            Value base = coerce(args[0], t_ptr());
+            Value offset = index_to_long(args[1]);
+            std::string result = new_temp();
+            emit(result + " =l add " + base.s + ", " + offset.s);
+            return Value{t_ptr(), result, true};
+        }
+        if (name == "ptr::from_cstr") {
+            Value value = coerce(args[0], t_cstr());
+            return Value{t_ptr(), value.s, true};
         }
         if (name == "cstr::to_str")
             return call("haze_cstr_to_str", {t_cstr()},

@@ -1,0 +1,44 @@
+pub pure fn i32_to_str(value i32) str => $"{value}"
+
+pub pure fn i64_to_str(value i64) str => $"{value}"
+
+pub pure fn u32_to_str(value u32) str => $"{value}"
+
+pub pure fn u64_to_str(value u64) str => $"{value}"
+
+pub pure fn f64_to_str(value f64) str => $"{value}"
+
+pub pure fn bool_to_str(value bool) str => $"{value}"
+
+pub pure fn hex_u32(value u32) str => $"{value:x}"
+
+pub pure fn hex_u64(value u64) str => $"{value:x}"
+
+pub pure fn upper_hex_u32(value u32) str => $"{value:X}"
+
+pub pure fn bin_u32(value u32) str => $"{value:b}"
+
+pub fn repeat(text str, count i32) str
+    : pre count >= 0
+{
+    var out = ""
+    for i in 0..count
+        out = out + text
+    return out
+}
+
+pub fn join(parts list[str], separator str) str {
+    if parts.len == 0
+        return ""
+    var out = parts[0]
+    for i in 1..parts.len
+        out = out + separator + parts[i]
+    return out
+}
+
+pub fn join_i32(parts list[i32], separator str) str {
+    var rendered list[str] = []
+    for value in parts
+        rendered += [i32_to_str(value)]
+    return join(rendered, separator)
+}

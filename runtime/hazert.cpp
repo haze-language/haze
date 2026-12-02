@@ -18,7 +18,9 @@
 #else
 #include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
 #define MAP_ANONYMOUS MAP_ANON
@@ -1900,6 +1902,86 @@ void* haze_cstr_to_bytes(const char* value) {
     if (!value)
         return haze_result_error(0);
     return haze_result_ok_l(reinterpret_cast<uint64_t>(haze_bytes_from_str(value)));
+}
+
+uint64_t haze_hash_u64(uint64_t value) {
+    uint64_t hash = 1469598103934665603ULL;
+    for (int i = 0; i < 8; i++) {
+        hash ^= (value >> (i * 8)) & 0xff;
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+uint64_t haze_hash_str(const char* text) {
+    uint64_t hash = 1469598103934665603ULL;
+    if (text) {
+        for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; p++) {
+            hash ^= *p;
+            hash *= 1099511628211ULL;
+        }
+    }
+    return hash;
+}
+
+int64_t haze_process_spawn(const char* command) {
+#if defined(_WIN32)
+    (void)command;
+    return -1;
+#else
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0) {
+        execl("/bin/sh", "sh", "-c", command ? command : "", (char*)nullptr);
+        _exit(127);
+    }
+    return static_cast<int64_t>(pid);
+#endif
+}
+
+int32_t haze_process_wait(int64_t pid) {
+#if defined(_WIN32)
+    (void)pid;
+    return -1;
+#else
+    int status = 0;
+    if (waitpid(static_cast<pid_t>(pid), &status, 0) < 0)
+        return -1;
+    if (WIFEXITED(status))
+        return WEXITSTATUS(status);
+    if (WIFSIGNALED(status))
+        return 128 + WTERMSIG(status);
+    return -1;
+#endif
+}
+
+int32_t haze_process_kill(int64_t pid, int32_t signal_number) {
+#if defined(_WIN32)
+    (void)pid;
+    (void)signal_number;
+    return -1;
+#else
+    return kill(static_cast<pid_t>(pid), signal_number);
+#endif
+}
+
+static int g_argc = 0;
+static char** g_argv = nullptr;
+
+void haze_set_args(int32_t argc, char** argv) {
+    g_argc = argc;
+    g_argv = argv;
+}
+
+int32_t haze_argc(void) {
+    return g_argc;
+}
+
+const char* haze_arg(int32_t index) {
+    if (index < 0 || index >= g_argc || !g_argv)
+        return nullptr;
+    return g_argv[index];
 }
 
 struct FmtBuilder {

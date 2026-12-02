@@ -1,0 +1,115 @@
+use std/env {get, set, unset, has, get_or, cwd, pid, OS, ARCH, args}
+use std/fs {
+    write_file, append_file, read_file, exists, remove_file, file_size,
+    make_dir, remove_dir, list_dir, basename, dirname, join
+}
+use std/io {open, file_write_line, file_read_line, close, write_line, STDOUT}
+use std/process {run, output, spawn, wait, kill}
+
+fn main() {
+    print(OS)
+    print(ARCH)
+    print(pid() > 0)
+    print(args().len > 0)
+
+    const dir = "/tmp"
+    const path = "/tmp/haze_stdlib_io.txt"
+    const text_path = "/tmp/haze_stdlib_text.txt"
+
+    match write_file(text_path, "hello") {
+        OK(ok) => print(ok)
+        Error(err) => print("write failed")
+    }
+    append_file(text_path, " world")
+    match read_file(text_path) {
+        OK(text) => print(text)
+        Error(err) => print("read failed")
+    }
+    print(exists(text_path))
+    match file_size(text_path) {
+        OK(size) => print(size)
+        Error(err) => print(-1)
+    }
+    print(basename(text_path))
+    print(dirname(text_path))
+    print(join(dir, "x"))
+    match list_dir(dir) {
+        OK(names) => print(names.len > 0)
+        Error(err) => print(false)
+    }
+
+    match open(path, "w") {
+        OK(file) => {
+            file_write_line(file, "file line")
+            close(file)
+            true
+        }
+        Error(err) => false
+    }
+    match open(path, "r") {
+        OK(file) => {
+            match file_read_line(file) {
+                OK(line) => print(line)
+                Error(err) => print("read failed")
+            }
+            close(file)
+            true
+        }
+        Error(err) => false
+    }
+
+    match write_line(STDOUT, "io line") {
+        OK(ok) => print(ok)
+        Error(err) => print(false)
+    }
+
+    match set("HAZE_STDLIB_TEST", "yes") {
+        OK(ok) => print(ok)
+        Error(err) => print(false)
+    }
+    print(get_or("HAZE_STDLIB_TEST", "missing"))
+    print(has("HAZE_STDLIB_TEST"))
+    unset("HAZE_STDLIB_TEST")
+    print(has("HAZE_STDLIB_TEST"))
+
+    match cwd() {
+        OK(path) => print(path.len > 0)
+        Error(err) => print(false)
+    }
+
+    match run("exit 7") {
+        OK(code) => print(code)
+        Error(err) => print(-1)
+    }
+    match output("printf hello") {
+        OK(text) => print(text)
+        Error(err) => print("process failed")
+    }
+
+    match spawn("exit 4") {
+        OK(process) => {
+            match wait(process) {
+                OK(code) => print(code)
+                Error(err) => print(-1)
+            }
+        }
+        Error(err) => print(-2)
+    }
+
+    match spawn("sleep 5") {
+        OK(process) => {
+            match kill(process, 15) {
+                OK(ok) => print(ok)
+                Error(err) => print(false)
+            }
+            match wait(process) {
+                OK(code) => print(code)
+                Error(err) => print(-4)
+            }
+        }
+        Error(err) => print(-3)
+    }
+
+    remove_file(text_path)
+    remove_file(path)
+}

@@ -1,0 +1,36 @@
+use std/encoding {
+    hex_encode, hex_decode, base64_encode, base64_decode,
+    read_u16_le, read_u16_be, read_u32_le, read_u32_be,
+    read_u64_le, read_u64_be, write_u16_le, write_u32_be, write_u64_le
+}
+use std/crypto/core {sha256_hex, sha256_str_hex, fnv1a32_str, fnv1a64_str}
+
+fn main() {
+    const data = bytes::from_str("abc")
+    print(hex_encode(data))
+    print(base64_encode(data))
+    match hex_decode("616263") {
+        OK(value) => print(bytes::to_str(value))
+        Error(err) => print("bad hex")
+    }
+    match base64_decode("YWJj") {
+        OK(value) => print(bytes::to_str(value))
+        Error(err) => print("bad base64")
+    }
+
+    var endian = bytes::new(8)
+    endian = write_u16_le(endian, 0, 4660)
+    print(read_u16_le(endian, 0))
+    print(read_u16_be(endian, 0))
+    endian = write_u32_be(endian, 0, 305419896)
+    print(read_u32_be(endian, 0))
+    print(read_u32_le(endian, 0))
+    endian = write_u64_le(endian, 0, 1234605616436508552)
+    print(read_u64_le(endian, 0))
+    print(read_u64_be(endian, 0))
+
+    print(sha256_str_hex("abc"))
+    print(sha256_str_hex(""))
+    print(fnv1a32_str("hello"))
+    print(fnv1a64_str("hello"))
+}

@@ -1,0 +1,58 @@
+use std/encoding {read_u32_le, read_u64_le}
+
+pub type RandomError enum {
+    Unavailable
+}
+
+@cfg(os == linux)
+extern (C) getrandom(buffer ptr, length u64, flags u32) i64 = "getrandom"
+
+@cfg(any(os == macos, os == freebsd, os == dragonflybsd, os == netbsd, os == openbsd))
+extern (C) arc4random_buf(buffer ptr, length u64) void = "arc4random_buf"
+
+@cfg(family == windows)
+extern (C) BCryptGenRandom(algorithm ptr, buffer ptr, length u32, flags u32) i32 = "BCryptGenRandom"
+
+pub fn fill(data bytes) Result[bytes, RandomError] {
+    @cfg(os == linux) {
+        const result = getrandom(bytes::ptr(data), data.len, 0)
+        if result < 0
+            return Error(RandomError.Unavailable)
+        if cast[u64](result) != data.len
+            return Error(RandomError.Unavailable)
+        return OK(data)
+    }
+    @cfg(any(os == macos, os == freebsd, os == dragonflybsd, os == netbsd, os == openbsd)) {
+        arc4random_buf(bytes::ptr(data), data.len)
+        return OK(data)
+    }
+    @cfg(family == windows) {
+        const result = BCryptGenRandom(ptr::null(), bytes::ptr(data), trunc[u32](data.len), 2)
+        if result != 0
+            return Error(RandomError.Unavailable)
+        return OK(data)
+    }
+    return Error(RandomError.Unavailable)
+}
+
+pub fn bytes(length u64) Result[bytes, RandomError] {
+    const data = bytes::new(length)
+    return fill(data)
+}
+
+pub fn u32() Result[u32, RandomError] {
+    const data = bytes(4)?
+    return OK(read_u32_le(data, 0))
+}
+
+pub fn u64() Result[u64, RandomError] {
+    const data = bytes(8)?
+    return OK(read_u64_le(data, 0))
+}
+
+pub fn u32_below(limit u32) Result[u32, RandomError]
+    : pre limit > 0
+{
+    const value = u32()?
+    return OK(value % limit)
+}

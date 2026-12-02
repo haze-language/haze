@@ -1,0 +1,152 @@
+pub type IoError =
+    | IoClosed
+    | IoFailed(operation str)
+    | IoInvalidUtf8
+
+pub const STDIN i32 = 0
+pub const STDOUT i32 = 1
+pub const STDERR i32 = 2
+
+pub type File {
+    handle ptr
+}
+
+@cfg(family == unix)
+extern (C) write(fd i32, buffer ptr, count u64) i64 = "write"
+
+@cfg(family == windows)
+extern (C) _write(fd i32, buffer ptr, count u32) i32 = "_write"
+
+extern (C) getchar() i32 = "getchar"
+extern (C) fopen(path cstr, mode cstr) ptr = "fopen"
+extern (C) fclose(file ptr) i32 = "fclose"
+extern (C) fread(buffer ptr, size u64, count u64, file ptr) u64 = "fread"
+extern (C) fwrite(buffer ptr, size u64, count u64, file ptr) u64 = "fwrite"
+extern (C) fgetc(file ptr) i32 = "fgetc"
+extern (C) fflush(file ptr) i32 = "fflush"
+
+fn write_raw(fd i32, buffer ptr, count u64) Result[u64, IoError] {
+    @cfg(family == unix) {
+        var offset u64 = 0
+        for offset < count {
+            const written = write(fd, ptr::add(buffer, offset), count - offset)
+            if written <= 0
+                return Error(IoFailed("write"))
+            offset = offset + cast[u64](written)
+        }
+        return OK(offset)
+    }
+    @cfg(family == windows) {
+        if count > cast[u64](0xffffffff) {
+            return Error(IoFailed("write"))
+        }
+        const written = _write(fd, buffer, trunc[u32](count))
+        if written < 0
+            return Error(IoFailed("write"))
+        return OK(cast[u64](written))
+    }
+    return Error(IoFailed("write"))
+}
+
+pub fn write_bytes(fd i32, data bytes) Result[u64, IoError] =>
+    write_raw(fd, bytes::ptr(data), data.len)
+
+pub fn write_str(fd i32, text str) Result[u64, IoError] =>
+    write_raw(fd, ptr::from_cstr(cstr::from_str(text)), text.len)
+
+pub fn write_line(fd i32, text str) Result[bool, IoError] {
+    write_str(fd, text)?
+    write_str(fd, "\n")?
+    return OK(true)
+}
+
+pub fn print(text str) Result[bool, IoError] => write_line(STDOUT, text)
+
+pub fn eprint(text str) Result[bool, IoError] => write_line(STDERR, text)
+
+pub fn println(text str) Result[bool, IoError] => write_line(STDOUT, text)
+
+pub fn eprintln(text str) Result[bool, IoError] => write_line(STDERR, text)
+
+pub fn read_stdin_line() Result[str, IoError] {
+    var data = bytes::new(0)
+    for true {
+        const ch = getchar()
+        if ch < 0
+            break
+        if ch == 10
+            break
+        data = bytes::append(data, trunc[u8](ch))
+    }
+    return OK(bytes::to_str(data))
+}
+
+pub fn read_stdin_all() Result[str, IoError] {
+    var data = bytes::new(0)
+    for true {
+        const ch = getchar()
+        if ch < 0
+            break
+        data = bytes::append(data, trunc[u8](ch))
+    }
+    return OK(bytes::to_str(data))
+}
+
+pub fn open(path str, mode str) Result[File, IoError] {
+    const handle = fopen(cstr::from_str(path), cstr::from_str(mode))
+    if handle == ptr::null()
+        return Error(IoFailed("open"))
+    return OK(File{ handle = handle })
+}
+
+pub fn close(file File) bool => fclose(file.handle) == 0
+
+pub fn flush(file File) bool => fflush(file.handle) == 0
+
+pub fn file_read_line(file File) Result[str, IoError] {
+    var data = bytes::new(0)
+    for true {
+        const ch = fgetc(file.handle)
+        if ch < 0
+            break
+        if ch == 10
+            break
+        data = bytes::append(data, trunc[u8](ch))
+    }
+    return OK(bytes::to_str(data))
+}
+
+pub fn file_read_all(file File) Result[str, IoError] {
+    var data = bytes::new(0)
+    for true {
+        const ch = fgetc(file.handle)
+        if ch < 0
+            break
+        data = bytes::append(data, trunc[u8](ch))
+    }
+    return OK(bytes::to_str(data))
+}
+
+pub fn file_read_bytes(file File, count u64) Result[bytes, IoError] {
+    const buffer = bytes::new(count)
+    const read = fread(bytes::ptr(buffer), 1, count, file.handle)
+    return OK(bytes::slice(buffer, 0, read))
+}
+
+pub fn file_write_bytes(file File, data bytes) Result[u64, IoError] {
+    if data.len == 0
+        return OK(cast[u64](0))
+    const written = fwrite(bytes::ptr(data), 1, data.len, file.handle)
+    if written != data.len
+        return Error(IoFailed("fwrite"))
+    return OK(written)
+}
+
+pub fn file_write_str(file File, text str) Result[u64, IoError] =>
+    file_write_bytes(file, bytes::from_str(text))
+
+pub fn file_write_line(file File, text str) Result[bool, IoError] {
+    file_write_str(file, text)?
+    file_write_str(file, "\n")?
+    return OK(true)
+}

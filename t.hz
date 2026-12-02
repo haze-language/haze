@@ -1,1 +1,0 @@
-fn main(){ const a=str_rune_at("abc",9) match a { OK(x)=>print(1) Error(e)=>match e { Utf8Error.InvalidEncoding=>print(-1) Utf8Error.OutOfBounds=>print(-2) } } }
