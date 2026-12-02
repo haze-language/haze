@@ -1,0 +1,7 @@
+// Strings are immutable; mutate their bytes instead.
+
+fn main() {
+    var text = "hello"
+    text[0] = 72
+    print(text)
+}

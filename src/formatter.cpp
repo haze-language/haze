@@ -28,8 +28,9 @@ bool is_wordlike(const FmtToken& t) {
 
 bool is_operator(const std::string& s) {
     static const std::vector<std::string> ops = {
-        "=>", "==", "!=", "<=", ">=", "&&", "||", "=",  "+=", "-=", "*=", "/=",
-        "%=", "+",  "-",  "*",  "/",  "%",  "<",  ">",  "..", "++", "--"};
+        "=>", "==", "!=", "<=", ">=", "&&", "||", "<<", ">>", "=",  "+=", "-=", "*=",
+        "/=", "%=", "+",  "-",  "*",  "/",  "%",  "<",  ">",  "&",  "|",  "^",  "~",
+        "..", "++", "--"};
     for (auto& op : ops)
         if (s == op)
             return true;
@@ -128,16 +129,40 @@ std::vector<FmtToken> tokenize_line(const std::string& line, bool& block_comment
             continue;
         }
         if (std::isdigit(static_cast<unsigned char>(c))) {
-            size_t start = i++;
-            while (i < line.size() &&
-                   (std::isalnum(static_cast<unsigned char>(line[i])) || line[i] == '_'))
-                i++;
+            size_t start = i;
+            if (c == '0' && i + 1 < line.size() &&
+                (line[i + 1] == 'x' || line[i + 1] == 'X')) {
+                i += 2;
+                while (i < line.size() &&
+                       (std::isxdigit(static_cast<unsigned char>(line[i])) || line[i] == '_'))
+                    i++;
+            } else {
+                while (i < line.size() &&
+                       (std::isdigit(static_cast<unsigned char>(line[i])) || line[i] == '_'))
+                    i++;
+                if (i < line.size() && line[i] == '.' &&
+                    (i + 1 >= line.size() || line[i + 1] != '.')) {
+                    i++;
+                    while (i < line.size() &&
+                           (std::isdigit(static_cast<unsigned char>(line[i])) || line[i] == '_'))
+                        i++;
+                }
+                if (i < line.size() && (line[i] == 'e' || line[i] == 'E')) {
+                    i++;
+                    if (i < line.size() && (line[i] == '+' || line[i] == '-'))
+                        i++;
+                    while (i < line.size() &&
+                           (std::isdigit(static_cast<unsigned char>(line[i])) ||
+                            line[i] == '_'))
+                        i++;
+                }
+            }
             out.push_back(FmtToken{FmtToken::Kind::Number, line.substr(start, i - start)});
             continue;
         }
         static const char* multi[] = {"=>", "==", "!=", "<=", ">=", "&&", "||",
                                       "+=", "-=", "*=", "/=", "%=", "++", "--",
-                                      "..", "::"};
+                                      "<<", ">>", "..", "::"};
         bool matched = false;
         for (auto op : multi) {
             size_t n = std::char_traits<char>::length(op);
@@ -314,7 +339,9 @@ void move_braces_after_chains(std::vector<FmtLine>& lines) {
 }
 
 bool token_is_unary(const std::vector<FmtToken>& tokens, size_t i) {
-    if (!tokens[i].text.empty() && tokens[i].text == "!")
+    if (tokens[i].text == "!")
+        return true;
+    if (tokens[i].text == "~")
         return true;
     if (tokens[i].text != "-")
         return false;

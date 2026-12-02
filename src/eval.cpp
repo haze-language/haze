@@ -10,9 +10,11 @@ namespace haze {
 namespace {
 
 struct ConstValue {
-    enum class Kind { Int, Bool, String };
+    enum class Kind { Int, UInt, Float, Bool, String };
     Kind kind = Kind::Int;
     long long integer = 0;
+    unsigned long long uinteger = 0;
+    double floating = 0.0;
     bool boolean = false;
     std::string string;
 
@@ -20,6 +22,18 @@ struct ConstValue {
         ConstValue c;
         c.kind = Kind::Int;
         c.integer = v;
+        return c;
+    }
+    static ConstValue from_uint(unsigned long long v) {
+        ConstValue c;
+        c.kind = Kind::UInt;
+        c.uinteger = v;
+        return c;
+    }
+    static ConstValue from_float(double v) {
+        ConstValue c;
+        c.kind = Kind::Float;
+        c.floating = v;
         return c;
     }
     static ConstValue from_bool(bool v) {
@@ -93,7 +107,7 @@ private:
     Env globals_;
 
     static bool is_int(const ConstValue& v) {
-        return v.kind == ConstValue::Kind::Int;
+        return v.kind == ConstValue::Kind::Int || v.kind == ConstValue::Kind::UInt;
     }
     static bool is_bool(const ConstValue& v) {
         return v.kind == ConstValue::Kind::Bool;
@@ -115,6 +129,18 @@ private:
         case ConstValue::Kind::Int:
             e.kind = Expr::Kind::Int;
             e.ival = v.integer;
+            e.uval = static_cast<unsigned long long>(v.integer);
+            e.unsigned_literal = false;
+            break;
+        case ConstValue::Kind::UInt:
+            e.kind = Expr::Kind::Int;
+            e.uval = v.uinteger;
+            e.ival = static_cast<long long>(v.uinteger);
+            e.unsigned_literal = v.uinteger > static_cast<unsigned long long>(LLONG_MAX);
+            break;
+        case ConstValue::Kind::Float:
+            e.kind = Expr::Kind::Float;
+            e.fval = v.floating;
             break;
         case ConstValue::Kind::Bool:
             e.kind = Expr::Kind::Bool;
@@ -132,7 +158,11 @@ private:
             return std::nullopt;
         switch (e.kind) {
         case Expr::Kind::Int:
+            if (e.unsigned_literal)
+                return ConstValue::from_uint(e.uval);
             return ConstValue::from_int(e.ival);
+        case Expr::Kind::Float:
+            return ConstValue::from_float(e.fval);
         case Expr::Kind::Bool:
             return ConstValue::from_bool(e.bval);
         case Expr::Kind::String:
@@ -148,9 +178,11 @@ private:
             if (!a)
                 return std::nullopt;
             if (e.op == "-") {
-                if (!is_int(*a))
-                    return std::nullopt;
-                return ConstValue::from_int(-a->integer);
+                if (a->kind == ConstValue::Kind::Int)
+                    return ConstValue::from_int(-a->integer);
+                if (a->kind == ConstValue::Kind::Float)
+                    return ConstValue::from_float(-a->floating);
+                return std::nullopt;
             }
             if (!is_bool(*a))
                 return std::nullopt;
@@ -158,9 +190,44 @@ private:
         }
         case Expr::Kind::Cast: {
             auto a = eval_expr(*e.lhs, env, depth + 1);
-            if (!a || !is_int(*a) || !e.ty)
+            if (!a || !e.ty)
                 return std::nullopt;
-            return ConstValue::from_int(truncate_int(a->integer, e.ty));
+            if (e.ty->kind == Type::Kind::F64) {
+                if (a->kind == ConstValue::Kind::Float)
+                    return *a;
+                if (is_int(*a)) {
+                    double v = a->kind == ConstValue::Kind::UInt
+                                   ? static_cast<double>(a->uinteger)
+                                   : static_cast<double>(a->integer);
+                    return ConstValue::from_float(v);
+                }
+                return std::nullopt;
+            }
+            if (a->kind == ConstValue::Kind::Float) {
+                if (!haze::is_int(e.ty))
+                    return std::nullopt;
+                long long v = static_cast<long long>(a->floating);
+                return ConstValue::from_int(truncate_int(v, e.ty));
+            }
+            if (!is_int(*a) || !haze::is_int(e.ty))
+                return std::nullopt;
+            bool target_unsigned = e.ty->kind == Type::Kind::U8 ||
+                                   e.ty->kind == Type::Kind::U16 ||
+                                   e.ty->kind == Type::Kind::U32 ||
+                                   e.ty->kind == Type::Kind::U64;
+            unsigned long long raw = a->kind == ConstValue::Kind::UInt
+                                         ? a->uinteger
+                                         : static_cast<unsigned long long>(a->integer);
+            if (target_unsigned) {
+                if (e.ty->kind == Type::Kind::U8)
+                    raw = static_cast<unsigned char>(raw);
+                else if (e.ty->kind == Type::Kind::U16)
+                    raw = static_cast<unsigned short>(raw);
+                else if (e.ty->kind == Type::Kind::U32)
+                    raw = static_cast<unsigned int>(raw);
+                return ConstValue::from_uint(raw);
+            }
+            return ConstValue::from_int(truncate_int(static_cast<long long>(raw), e.ty));
         }
         case Expr::Kind::Binary:
             return eval_binary(e, env, depth + 1);
@@ -256,9 +323,32 @@ private:
 
         if (e.op == "==" || e.op == "!=") {
             bool eq = false;
-            if (is_int(*a) && is_int(*b))
-                eq = a->integer == b->integer;
-            else if (is_bool(*a) && is_bool(*b))
+            if (is_int(*a) && is_int(*b)) {
+                if (a->kind == ConstValue::Kind::UInt || b->kind == ConstValue::Kind::UInt) {
+                    unsigned long long x = a->kind == ConstValue::Kind::UInt
+                                               ? a->uinteger
+                                               : static_cast<unsigned long long>(a->integer);
+                    unsigned long long y = b->kind == ConstValue::Kind::UInt
+                                               ? b->uinteger
+                                               : static_cast<unsigned long long>(b->integer);
+                    eq = x == y;
+                } else {
+                    eq = a->integer == b->integer;
+                }
+            } else if ((is_int(*a) || a->kind == ConstValue::Kind::Float) &&
+                       (is_int(*b) || b->kind == ConstValue::Kind::Float)) {
+                double x = a->kind == ConstValue::Kind::Float
+                               ? a->floating
+                               : (a->kind == ConstValue::Kind::UInt
+                                      ? static_cast<double>(a->uinteger)
+                                      : static_cast<double>(a->integer));
+                double y = b->kind == ConstValue::Kind::Float
+                               ? b->floating
+                               : (b->kind == ConstValue::Kind::UInt
+                                      ? static_cast<double>(b->uinteger)
+                                      : static_cast<double>(b->integer));
+                eq = x == y;
+            } else if (is_bool(*a) && is_bool(*b))
                 eq = a->boolean == b->boolean;
             else if (a->kind == ConstValue::Kind::String &&
                      b->kind == ConstValue::Kind::String)
@@ -268,8 +358,75 @@ private:
             return ConstValue::from_bool(e.op == "==" ? eq : !eq);
         }
 
+        if ((a->kind == ConstValue::Kind::Float || b->kind == ConstValue::Kind::Float) &&
+            (is_int(*a) || a->kind == ConstValue::Kind::Float) &&
+            (is_int(*b) || b->kind == ConstValue::Kind::Float)) {
+            double x = a->kind == ConstValue::Kind::Float
+                           ? a->floating
+                           : (a->kind == ConstValue::Kind::UInt
+                                  ? static_cast<double>(a->uinteger)
+                                  : static_cast<double>(a->integer));
+            double y = b->kind == ConstValue::Kind::Float
+                           ? b->floating
+                           : (b->kind == ConstValue::Kind::UInt
+                                  ? static_cast<double>(b->uinteger)
+                                  : static_cast<double>(b->integer));
+            if (e.op == "+")
+                return ConstValue::from_float(x + y);
+            if (e.op == "-")
+                return ConstValue::from_float(x - y);
+            if (e.op == "*")
+                return ConstValue::from_float(x * y);
+            if (e.op == "/")
+                return ConstValue::from_float(x / y);
+            if (e.op == "<")
+                return ConstValue::from_bool(x < y);
+            if (e.op == "<=")
+                return ConstValue::from_bool(x <= y);
+            if (e.op == ">")
+                return ConstValue::from_bool(x > y);
+            if (e.op == ">=")
+                return ConstValue::from_bool(x >= y);
+            return std::nullopt;
+        }
+
         if (!is_int(*a) || !is_int(*b))
             return std::nullopt;
+
+        if (a->kind == ConstValue::Kind::UInt || b->kind == ConstValue::Kind::UInt) {
+            unsigned long long x = a->kind == ConstValue::Kind::UInt
+                                       ? a->uinteger
+                                       : static_cast<unsigned long long>(a->integer);
+            unsigned long long y = b->kind == ConstValue::Kind::UInt
+                                       ? b->uinteger
+                                       : static_cast<unsigned long long>(b->integer);
+            if (e.op == "+")
+                return ConstValue::from_uint(x + y);
+            if (e.op == "-")
+                return ConstValue::from_uint(x - y);
+            if (e.op == "*")
+                return ConstValue::from_uint(x * y);
+            if (e.op == "/") {
+                if (y == 0)
+                    throw Error(e.pos, "division by zero");
+                return ConstValue::from_uint(x / y);
+            }
+            if (e.op == "%") {
+                if (y == 0)
+                    throw Error(e.pos, "remainder by zero");
+                return ConstValue::from_uint(x % y);
+            }
+            if (e.op == "<")
+                return ConstValue::from_bool(x < y);
+            if (e.op == "<=")
+                return ConstValue::from_bool(x <= y);
+            if (e.op == ">")
+                return ConstValue::from_bool(x > y);
+            if (e.op == ">=")
+                return ConstValue::from_bool(x >= y);
+            return std::nullopt;
+        }
+
         long long x = a->integer;
         long long y = b->integer;
         if (e.op == "+")

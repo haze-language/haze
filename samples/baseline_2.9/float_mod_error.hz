@@ -1,0 +1,5 @@
+// Remainder is not defined for f64.
+
+fn main() {
+    print(1.5 % 1.0)
+}

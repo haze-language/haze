@@ -43,9 +43,15 @@ struct Type {
         I16,
         I32,
         I64,
+        U8,
+        U16,
+        U32,
+        U64,
+        F64,
         Bool,
         Str,
         Ptr,
+        Bytes,
         List,
         Record,
         Sum,
@@ -76,9 +82,15 @@ TypePtr t_i8();
 TypePtr t_i16();
 TypePtr t_i32();
 TypePtr t_i64();
+TypePtr t_u8();
+TypePtr t_u16();
+TypePtr t_u32();
+TypePtr t_u64();
+TypePtr t_f64();
 TypePtr t_bool();
 TypePtr t_str();
 TypePtr t_ptr();
+TypePtr t_bytes();
 TypePtr t_list(TypePtr elem);
 TypePtr t_record(const std::string& name);
 TypePtr t_sum(const std::string& name);
@@ -93,9 +105,13 @@ TypePtr t_param(const std::string& name);
 TypePtr t_unknown(const std::string& name);
 bool same_type(const TypePtr& a, const TypePtr& b);
 bool is_int(const TypePtr& t);
+bool is_signed_int(const TypePtr& t);
+bool is_unsigned_int(const TypePtr& t);
+bool is_float(const TypePtr& t);
 bool is_narrow_int(const TypePtr& t);
 int int_rank(const TypePtr& t);
 long long truncate_int(long long v, const TypePtr& t);
+bool int_constant_fits(long long v, const TypePtr& t);
 bool is_managed(const TypePtr& t);
 std::string type_name(const TypePtr& t);
 std::string qbe_type(const TypePtr& t);
@@ -105,6 +121,7 @@ enum class Tok {
     End,
     Ident,
     Int,
+    Float,
     Str,
     Arrow,
     EqEq,
@@ -118,6 +135,12 @@ enum class Tok {
     Star,
     Slash,
     Percent,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
     Assign,
     PlusEq,
     MinusEq,
@@ -137,7 +160,6 @@ enum class Tok {
     RBracket,
     Colon,
     ColonColon,
-    Pipe,
     Bang,
     Lt,
     Gt,
@@ -149,6 +171,8 @@ struct Token {
     Tok kind = Tok::End;
     std::string text;
     long long ival = 0;
+    unsigned long long uval = 0;
+    double fval = 0.0;
     Pos pos;
 };
 
@@ -182,6 +206,7 @@ struct MatchArm {
 struct Expr {
     enum class Kind {
         Int,
+        Float,
         Bool,
         String,
         Var,
@@ -205,6 +230,9 @@ struct Expr {
     Pos pos;
     TypePtr ty;
     long long ival = 0;
+    unsigned long long uval = 0;
+    double fval = 0.0;
+    bool unsigned_literal = false;
     bool bval = false;
     std::string text;
     std::string op;
@@ -223,6 +251,7 @@ struct Expr {
     Pattern pattern;
     TypePtr lit_type;
     TypePtr ctor_type;
+    TypePtr operand_type;
     const Variant* ctor_variant = nullptr;
     int ctor_index = -1;
 };

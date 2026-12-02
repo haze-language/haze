@@ -1,0 +1,5 @@
+// Bitwise operators require integers.
+
+fn main() {
+    print(1.5 & 1.0)
+}
