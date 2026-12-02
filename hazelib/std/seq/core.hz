@@ -141,15 +141,15 @@ test "range and transforms" {
     assert contains(xs, 4)
     assert match index_of(xs, 3) {
         Some(index) => index == 2
-        None => false
+        None        => false
     }
     assert match head(xs) {
         Some(value) => value == 1
-        None => false
+        None        => false
     }
     assert match last(xs) {
         Some(value) => value == 4
-        None => false
+        None        => false
     }
     assert take(xs, 2).len == 2
     assert drop(xs, 2).len == 2

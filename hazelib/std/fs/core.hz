@@ -93,11 +93,9 @@ pub fn read_bytes(path str) Result[bytes, FsError] {
     return Success(data)
 }
 
-pub fn read_file(path str) Result[str, FsError] {
-    return match read_bytes(path) {
-        Success(data) => Success(bytes::to_str(data))
-        Error(err) => Error(err)
-    }
+pub fn read_file(path str) Result[str, FsError] => match read_bytes(path) {
+    Success(data) => Success(bytes::to_str(data))
+    Error(err)    => Error(err)
 }
 
 pub fn write_bytes(path str, data bytes) Result[bool, FsError] {
@@ -194,7 +192,7 @@ pub fn cwd() Result[str, FsError] {
             return Error(FsIo("getcwd", "."))
         return match cstr::to_str(cstr::from_ptr(result)) {
             Success(path) => Success(path)
-            Error(err) => Error(FsIo("getcwd", "."))
+            Error(err)    => Error(FsIo("getcwd", "."))
         }
     }
     @cfg(family == windows) {
@@ -204,7 +202,7 @@ pub fn cwd() Result[str, FsError] {
             return Error(FsIo("getcwd", "."))
         return match cstr::to_str(cstr::from_ptr(result)) {
             Success(path) => Success(path)
-            Error(err) => Error(FsIo("getcwd", "."))
+            Error(err)    => Error(FsIo("getcwd", "."))
         }
     }
     return Error(FsUnsupported("."))
@@ -240,7 +238,7 @@ pub fn list_dir(path str) Result[List[str], FsError] {
                     if name != "." && name != ".."
                         names += [name]
                 }
-                Error(err) => {}
+                Error(err)    => {}
             }
         }
         closedir(directory)
@@ -252,11 +250,9 @@ pub fn list_dir(path str) Result[List[str], FsError] {
     return Error(FsUnsupported(path))
 }
 
-pub fn file_size(path str) Result[u64, FsError] {
-    return match read_bytes(path) {
-        Success(data) => Success(data.len)
-        Error(err) => Error(err)
-    }
+pub fn file_size(path str) Result[u64, FsError] => match read_bytes(path) {
+    Success(data) => Success(data.len)
+    Error(err)    => Error(err)
 }
 
 pub fn is_dir(path str) bool {
@@ -318,42 +314,42 @@ test "file round trip" {
         remove_file(path)
     assert match write_file(path, "hello") {
         Success(ok) => ok
-        Error(_) => false
+        Error(_)    => false
     }
     assert exists(path)
     assert is_file(path)
     assert !is_dir(path)
     assert match read_file(path) {
         Success(text) => text == "hello"
-        Error(_) => false
+        Error(_)      => false
     }
     assert match file_size(path) {
         Success(size) => size == 5
-        Error(_) => false
+        Error(_)      => false
     }
     assert match append_file(path, "!") {
         Success(ok) => ok
-        Error(_) => false
+        Error(_)    => false
     }
     assert match read_file(path) {
         Success(text) => text == "hello!"
-        Error(_) => false
+        Error(_)      => false
     }
     assert match rename_path(path, path + ".bak") {
         Success(ok) => ok
-        Error(_) => false
+        Error(_)    => false
     }
     assert !exists(path)
     assert exists(path + ".bak")
     assert match remove_file(path + ".bak") {
         Success(ok) => ok
-        Error(_) => false
+        Error(_)    => false
     }
     assert !exists(path + ".bak")
     assert is_dir(".")
     assert !is_file(".")
     assert match cwd() {
         Success(dir) => dir.len > 0
-        Error(_) => false
+        Error(_)     => false
     }
 }

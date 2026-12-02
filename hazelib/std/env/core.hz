@@ -42,18 +42,18 @@ pub fn get(name str) Result[str, EnvError] {
         return Error(EnvMissing(name))
     return match cstr::to_str(value) {
         Success(text) => Success(text)
-        Error(err) => Error(EnvInvalidUtf8(name))
+        Error(err)    => Error(EnvInvalidUtf8(name))
     }
 }
 
 pub fn has(name str) bool => match get(name) {
     Success(value) => true
-    Error(err) => false
+    Error(err)     => false
 }
 
 pub fn get_or(name str, fallback str) str => match get(name) {
     Success(value) => value
-    Error(err) => fallback
+    Error(err)     => fallback
 }
 
 pub fn set(name str, value str) Result[bool, EnvError] {
@@ -95,7 +95,7 @@ pub fn cwd() Result[str, EnvError] {
         return Error(EnvFailed("getcwd"))
     return match cstr::to_str(cstr::from_ptr(result)) {
         Success(path) => Success(path)
-        Error(err) => Error(EnvFailed("getcwd"))
+        Error(err)    => Error(EnvFailed("getcwd"))
     }
 }
 
@@ -118,7 +118,7 @@ pub fn args() List[str] {
                 Success(text) => {
                     out += [text]
                 }
-                Error(err) => {}
+                Error(err)    => {}
             }
         }
     }
@@ -129,23 +129,23 @@ test "environment variables" {
     const name = "HAZE_STDLIB_TEST_ENV"
     assert match set(name, "value") {
         Success(ok) => ok
-        Error(_) => false
+        Error(_)    => false
     }
     assert has(name)
     assert get_or(name, "fallback") == "value"
     assert match get(name) {
         Success(value) => value == "value"
-        Error(_) => false
+        Error(_)       => false
     }
     assert match unset(name) {
         Success(ok) => ok
-        Error(_) => false
+        Error(_)    => false
     }
     assert !has(name)
     assert get_or(name, "fallback") == "fallback"
     assert pid() > 0
     assert match cwd() {
         Success(path) => path.len > 0
-        Error(_) => false
+        Error(_)      => false
     }
 }

@@ -3,7 +3,7 @@ pub type ProcessError =
     | ProcessIo(command str)
 
 pub type ProcessResult {
-    code i32
+    code   i32
     output str
 }
 
@@ -45,7 +45,7 @@ pub fn spawn(command str) Result[Process, ProcessError] {
     const pid = haze_process_spawn(cstr::from_str(command))
     if pid < 0
         return Error(ProcessSpawnFailed(command))
-    return Success(Process{ pid = pid })
+    return Success(Process { pid = pid })
 }
 
 pub fn wait(process Process) Result[i32, ProcessError] {
@@ -110,18 +110,18 @@ pub fn output(command str) Result[str, ProcessError] {
 test "process commands" {
     assert match run("true") {
         Success(code) => code == 0
-        Error(_) => false
+        Error(_)      => false
     }
     assert match output("printf hello") {
         Success(text) => text == "hello"
-        Error(_) => false
+        Error(_)      => false
     }
     assert match spawn("true") {
         Success(process) => match wait(process) {
             Success(code) => code == 0
-            Error(_) => false
+            Error(_)      => false
         }
-        Error(_) => false
+        Error(_)         => false
     }
 }
 
@@ -129,6 +129,6 @@ test "process commands" {
 test "process commands" {
     assert match run("cmd /C exit 0") {
         Success(code) => code == 0
-        Error(_) => false
+        Error(_)      => false
     }
 }

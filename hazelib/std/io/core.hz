@@ -96,7 +96,7 @@ pub fn open(path str, mode str) Result[File, IoError] {
     const handle = fopen(cstr::from_str(path), cstr::from_str(mode))
     if handle == ptr::null()
         return Error(IoFailed("open"))
-    return Success(File{ handle = handle })
+    return Success(File { handle = handle })
 }
 
 pub fn close(file File) bool => fclose(file.handle) == 0
@@ -156,12 +156,12 @@ fn io_null_write(path str) bool {
         Success(file) => {
             const wrote = match file_write_line(file, "haze") {
                 Success(ok) => ok
-                Error(_) => false
+                Error(_)    => false
             }
             const closed = close(file)
             return wrote && closed
         }
-        Error(_) => {
+        Error(_)      => {
             return false
         }
     }
@@ -181,14 +181,14 @@ test "io null device" {
 test "io errors" {
     assert match open("haze_missing_file_for_test_zzz", "r") {
         Success(_) => false
-        Error(_) => true
+        Error(_)   => true
     }
     assert match write_str(-1, "x") {
         Success(_) => false
-        Error(_) => true
+        Error(_)   => true
     }
     assert match write_str(STDOUT, "") {
         Success(count) => count == 0
-        Error(_) => false
+        Error(_)       => false
     }
 }

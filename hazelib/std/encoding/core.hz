@@ -240,10 +240,10 @@ test "hex and base64" {
     assert base64_encode(data) == "aGVsbG8="
     assert match hex_decode("68656c6c6f") {
         Success(value) => bytes::to_str(value) == "hello"
-        Error(_) => false
+        Error(_)       => false
     }
     assert match base64_decode("aGVsbG8=") {
         Success(value) => bytes::to_str(value) == "hello"
-        Error(_) => false
+        Error(_)       => false
     }
 }
