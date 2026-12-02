@@ -99,6 +99,7 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
     e->pattern = src.pattern;
     e->lit_type = src.lit_type;
     e->ctor_type = src.ctor_type;
+    e->operand_type = src.operand_type;
     e->ctor_variant = src.ctor_variant;
     e->ctor_index = src.ctor_index;
     if (src.block)
@@ -194,6 +195,7 @@ void substitute_expr_types(Expr& e, const TypeSubst& subst) {
         bt = substitute_type(bt, subst);
     e.lit_type = substitute_type(e.lit_type, subst);
     e.ctor_type = substitute_type(e.ctor_type, subst);
+    e.operand_type = substitute_type(e.operand_type, subst);
     if (e.ctor_type && e.ctor_variant) {
         std::string ctor_name = e.ctor_variant->name;
         for (size_t i = 0; i < e.ctor_type->variants.size(); i++)
@@ -528,22 +530,58 @@ private:
     }
 
     static bool printable(const TypePtr& t) {
-        return t && (is_int(t) || t->kind == Type::Kind::Bool || t->kind == Type::Kind::Str);
+        return t && (is_int(t) || is_float(t) || t->kind == Type::Kind::Bool ||
+                     t->kind == Type::Kind::Str);
     }
 
     TypePtr unify_int(const TypePtr& a, const TypePtr& b, Pos p) {
         if (!is_int(a) || !is_int(b))
             throw Error(p, "integer operands required");
-        if (a->kind == Type::Kind::I64 || b->kind == Type::Kind::I64)
-            return t_i64();
-        if (is_narrow_int(a) || is_narrow_int(b))
-            return t_i32();
-        return t_i32();
+        bool as = is_signed_int(a);
+        bool bs = is_signed_int(b);
+        int ar = int_rank(a);
+        int br = int_rank(b);
+        if (as == bs) {
+            int rank = std::max(ar, br);
+            if (rank < 3)
+                rank = 3;
+            if (as)
+                return rank == 4 ? t_i64() : t_i32();
+            return rank == 4 ? t_u64() : t_u32();
+        }
+        int srank = as ? ar : br;
+        int urank = as ? br : ar;
+        if (srank > urank) {
+            if (srank < 3)
+                srank = 3;
+            return srank == 4 ? t_i64() : t_i32();
+        }
+        int needed = urank + 1;
+        if (needed < 3)
+            needed = 3;
+        if (needed > 4)
+            return t_u64();
+        return needed == 4 ? t_i64() : t_i32();
+    }
+
+    static void numeric_pair(const TypePtr& a, const TypePtr& b, TypePtr& out, Pos p) {
+        if (is_float(a) || is_float(b)) {
+            if ((is_float(a) || is_int(a)) && (is_float(b) || is_int(b))) {
+                out = t_f64();
+                return;
+            }
+            throw Error(p, "numeric operands required");
+        }
+        if (!is_int(a) || !is_int(b))
+            throw Error(p, "numeric operands required");
+        out = nullptr;
     }
 
     static bool constant_int(const Expr& e, long long& out) {
         switch (e.kind) {
         case Expr::Kind::Int:
+            if (e.unsigned_literal)
+                return false;
             out = e.ival;
             return true;
         case Expr::Kind::Unary: {
@@ -589,18 +627,34 @@ private:
         }
     }
 
+    static bool constant_unsigned(const Expr& e, unsigned long long& out) {
+        if (e.kind != Expr::Kind::Int)
+            return false;
+        out = e.uval;
+        return true;
+    }
+
     static bool value_assignable(const TypePtr& to, const TypePtr& from, const Expr& value) {
         if (assignable(to, from))
             return true;
-        if (is_int(to) && is_int(from) && int_rank(to) < int_rank(from)) {
+        if (is_int(to) && is_int(from)) {
+            if (to->kind == Type::Kind::U64) {
+                unsigned long long u = 0;
+                if (constant_unsigned(value, u))
+                    return true;
+            }
             long long v = 0;
-            return constant_int(value, v) && truncate_int(v, to) == v;
+            return constant_int(value, v) && int_constant_fits(v, to);
         }
         return false;
     }
 
     static bool constant_out_of_range(const TypePtr& to, const Expr& value, long long& v) {
-        return is_int(to) && constant_int(value, v) && truncate_int(v, to) != v;
+        if (!is_int(to))
+            return false;
+        if (to->kind == Type::Kind::U64)
+            return false;
+        return constant_int(value, v) && !int_constant_fits(v, to);
     }
 
     void check_function(Function& fn) {
@@ -759,6 +813,9 @@ private:
                         throw Error(s.pos, "cannot assign through const '" + root->text + "'");
                 }
                 TypePtr target = check_expr(*s.expr);
+                if (s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
+                    s.expr->lhs->ty->kind == Type::Kind::Str)
+                    throw Error(s.pos, "str values are immutable");
                 TypePtr rhs = check_expr(*s.rhs);
                 if (!value_assignable(target, rhs, *s.rhs))
                     throw Error(s.pos,
@@ -1145,6 +1202,60 @@ private:
             return inst;
         }
 
+        if (name == "bytes_new" || name == "bytes_from_str" || name == "bytes_to_str" ||
+            name == "bytes_append" || name == "bytes_slice" || name == "str_slice" ||
+            name == "bytes_ptr") {
+            for (auto& a : e.args)
+                check_expr(*a);
+            auto require = [&](size_t count) {
+                if (e.args.size() != count)
+                    throw Error(e.pos, name + " expects " + std::to_string(count) +
+                                           " arguments");
+            };
+            if (name == "bytes_new") {
+                require(1);
+                if (!is_int(e.args[0]->ty))
+                    throw Error(e.pos, "bytes_new expects an integer length");
+                return t_bytes();
+            }
+            if (name == "bytes_from_str") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::Str)
+                    throw Error(e.pos, "bytes_from_str expects str");
+                return t_bytes();
+            }
+            if (name == "bytes_to_str") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::Bytes)
+                    throw Error(e.pos, "bytes_to_str expects bytes");
+                return t_str();
+            }
+            if (name == "bytes_append") {
+                require(2);
+                if (e.args[0]->ty->kind != Type::Kind::Bytes || !is_int(e.args[1]->ty))
+                    throw Error(e.pos, "bytes_append expects (bytes, u8)");
+                return t_bytes();
+            }
+            if (name == "bytes_slice") {
+                require(3);
+                if (e.args[0]->ty->kind != Type::Kind::Bytes || !is_int(e.args[1]->ty) ||
+                    !is_int(e.args[2]->ty))
+                    throw Error(e.pos, "bytes_slice expects (bytes, u64, u64)");
+                return t_bytes();
+            }
+            if (name == "str_slice") {
+                require(3);
+                if (e.args[0]->ty->kind != Type::Kind::Str || !is_int(e.args[1]->ty) ||
+                    !is_int(e.args[2]->ty))
+                    throw Error(e.pos, "str_slice expects (str, u64, u64)");
+                return t_str();
+            }
+            require(1);
+            if (e.args[0]->ty->kind != Type::Kind::Bytes)
+                throw Error(e.pos, "bytes_ptr expects bytes");
+            return t_ptr();
+        }
+
         if (name == "print" || name == "__gc_alloc" || name == "__gc_store" ||
             name == "__gc_load" || name == "__gc_alive" || name == "__gc_collect" ||
             name == "__gc_verify" || name == "__gc_pin" || name == "__gc_unpin") {
@@ -1313,7 +1424,9 @@ private:
         TypePtr t;
         switch (e.kind) {
         case Expr::Kind::Int:
-            if (e.ival >= INT32_MIN && e.ival <= INT32_MAX)
+            if (e.unsigned_literal)
+                t = t_u64();
+            else if (e.ival >= INT32_MIN && e.ival <= INT32_MAX)
                 t = t_i32();
             else
                 t = t_i64();
@@ -1323,6 +1436,9 @@ private:
             break;
         case Expr::Kind::String:
             t = t_str();
+            break;
+        case Expr::Kind::Float:
+            t = t_f64();
             break;
         case Expr::Kind::Var: {
             if (e.text == "None" && !ctors_.count("None") && !generic_ctors_.count("None")) {
@@ -1382,9 +1498,19 @@ private:
         case Expr::Kind::Unary: {
             TypePtr a = check_expr(*e.lhs);
             if (e.op == "-") {
+                if (is_float(a)) {
+                    t = t_f64();
+                } else if (is_signed_int(a)) {
+                    t = is_narrow_int(a) ? t_i32() : a;
+                } else if (is_unsigned_int(a)) {
+                    throw Error(e.pos, "unary '-' requires a signed integer or f64");
+                } else {
+                    throw Error(e.pos, "unary '-' requires a signed integer or f64");
+                }
+            } else if (e.op == "~") {
                 if (!is_int(a))
-                    throw Error(e.pos, "unary '-' requires an integer");
-                t = is_narrow_int(a) ? t_i32() : a;
+                    throw Error(e.pos, "unary '~' requires an integer");
+                t = a;
             } else {
                 if (a->kind != Type::Kind::Bool)
                     throw Error(e.pos, "unary '!' requires bool");
@@ -1400,18 +1526,51 @@ private:
                     throw Error(e.pos, "cannot concatenate " + type_name(a) + " and " +
                                            type_name(b));
                 t = a;
+            } else if (e.op == "+" && a->kind == Type::Kind::Str &&
+                       b->kind == Type::Kind::Str) {
+                t = t_str();
             } else if (e.op == "+" || e.op == "-" || e.op == "*" || e.op == "/" ||
                        e.op == "%") {
-                t = unify_int(a, b, e.pos);
+                TypePtr common;
+                numeric_pair(a, b, common, e.pos);
+                if (common) {
+                    if (e.op == "%")
+                        throw Error(e.pos, "remainder requires integers");
+                    t = common;
+                } else {
+                    t = unify_int(a, b, e.pos);
+                }
+                e.operand_type = t;
             } else if (e.op == "<" || e.op == "<=" || e.op == ">" || e.op == ">=") {
-                unify_int(a, b, e.pos);
+                TypePtr common;
+                numeric_pair(a, b, common, e.pos);
+                if (!common)
+                    common = unify_int(a, b, e.pos);
+                e.operand_type = common;
                 t = t_bool();
             } else if (e.op == "==" || e.op == "!=") {
-                if (!(is_int(a) && is_int(b)) &&
-                    !(a->kind == Type::Kind::Bool && b->kind == Type::Kind::Bool) &&
-                    !(a->kind == Type::Kind::Str && b->kind == Type::Kind::Str))
+                if (is_int(a) && is_int(b)) {
+                    e.operand_type = unify_int(a, b, e.pos);
+                } else if ((is_float(a) || is_int(a)) && (is_float(b) || is_int(b))) {
+                    TypePtr common;
+                    numeric_pair(a, b, common, e.pos);
+                    e.operand_type = common;
+                } else if (!(a->kind == Type::Kind::Bool && b->kind == Type::Kind::Bool) &&
+                           !(a->kind == Type::Kind::Str && b->kind == Type::Kind::Str)) {
                     throw Error(e.pos, "operands are not comparable");
+                }
                 t = t_bool();
+            } else if (e.op == "&" || e.op == "|" || e.op == "^") {
+                t = unify_int(a, b, e.pos);
+                e.operand_type = t;
+            } else if (e.op == "<<" || e.op == ">>") {
+                if (!is_int(a) || !is_int(b))
+                    throw Error(e.pos, "shift operands must be integers");
+                if (is_narrow_int(a))
+                    t = is_signed_int(a) ? t_i32() : t_u32();
+                else
+                    t = a;
+                e.operand_type = t;
             } else if (e.op == "&&" || e.op == "||") {
                 if (a->kind != Type::Kind::Bool || b->kind != Type::Kind::Bool)
                     throw Error(e.pos, "logical operands must be bool");
@@ -1459,17 +1618,18 @@ private:
                 throw Error(e.pos, "cannot cast between str and " +
                                        type_name(src->kind == Type::Kind::Str ? e.ty : src) +
                                        ": strings are managed values");
-            if (!is_int(src) || !is_int(e.ty))
-                throw Error(e.pos, "cast requires integer source and target, got " +
-                                       type_name(src) + " and " + type_name(e.ty));
+            if (!is_int(src) && !is_float(src))
+                throw Error(e.pos, "cast requires numeric source, got " + type_name(src));
+            if (!is_int(e.ty) && !is_float(e.ty))
+                throw Error(e.pos, "cast requires numeric target, got " + type_name(e.ty));
             bool trunc = e.op == "trunc";
-            int from_rank = int_rank(src);
-            int to_rank = int_rank(e.ty);
-            if (trunc && to_rank >= from_rank)
+            if (trunc && (!is_int(src) || !is_int(e.ty)))
+                throw Error(e.pos, "trunc requires integer source and target");
+            if (trunc && int_rank(e.ty) >= int_rank(src))
                 throw Error(e.pos, "trunc target " + type_name(e.ty) +
                                        " must be narrower than " + type_name(src) +
                                        "; use cast for widening");
-            if (!trunc && to_rank < from_rank)
+            if (!trunc && is_int(src) && is_int(e.ty) && int_rank(e.ty) < int_rank(src))
                 throw Error(e.pos, "narrowing cast from " + type_name(src) + " to " +
                                        type_name(e.ty) + " requires trunc");
             t = e.ty;
@@ -1651,6 +1811,13 @@ private:
                 t = t_i32();
                 break;
             }
+            if ((base->kind == Type::Kind::Str || base->kind == Type::Kind::Bytes) &&
+                e.text == "len") {
+                t = t_u64();
+                break;
+            }
+            if (base->kind == Type::Kind::Str || base->kind == Type::Kind::Bytes)
+                throw Error(e.pos, "field access requires a record");
             if (base->kind != Type::Kind::Record)
                 throw Error(e.pos, "field access requires a record");
             const Field* field = nullptr;
@@ -1668,9 +1835,13 @@ private:
             TypePtr idx = check_expr(*e.rhs);
             if (!is_int(idx))
                 throw Error(e.rhs->pos, "list index must be an integer");
-            if (base->kind != Type::Kind::List)
-                throw Error(e.pos, "indexing requires a list");
-            t = base->elem;
+            if (base->kind == Type::Kind::List) {
+                t = base->elem;
+            } else if (base->kind == Type::Kind::Str || base->kind == Type::Kind::Bytes) {
+                t = t_u8();
+            } else {
+                throw Error(e.pos, "indexing requires a list, str, or bytes");
+            }
             break;
         }
         case Expr::Kind::Assign:

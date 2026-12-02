@@ -145,6 +145,7 @@ private:
         if (std::isdigit(static_cast<unsigned char>(c))) {
             std::string s;
             int base = 10;
+            bool is_float = false;
             if (c == '0' && (peek(1) == 'x' || peek(1) == 'X')) {
                 s.push_back(take());
                 s.push_back(take());
@@ -154,11 +155,37 @@ private:
             } else {
                 while (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_')
                     s.push_back(take());
+                if (peek() == '.' && peek(1) != '.') {
+                    is_float = true;
+                    s.push_back(take());
+                    while (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_')
+                        s.push_back(take());
+                }
+                if (peek() == 'e' || peek() == 'E') {
+                    is_float = true;
+                    s.push_back(take());
+                    if (peek() == '+' || peek() == '-')
+                        s.push_back(take());
+                    if (!std::isdigit(static_cast<unsigned char>(peek())))
+                        throw Error(p, "invalid floating-point literal");
+                    while (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_')
+                        s.push_back(take());
+                }
             }
             std::string clean;
             for (char ch : s)
                 if (ch != '_')
                     clean.push_back(ch);
+            if (is_float) {
+                errno = 0;
+                char* end = nullptr;
+                double v = std::strtod(clean.c_str(), &end);
+                if (errno || !end || *end)
+                    throw Error(p, "invalid floating-point literal");
+                Token t = tok(Tok::Float, p);
+                t.fval = v;
+                return t;
+            }
             errno = 0;
             char* end = nullptr;
             unsigned long long v = std::strtoull(clean.c_str(), &end, base);
@@ -166,6 +193,7 @@ private:
                 throw Error(p, "invalid integer literal");
             Token t = tok(Tok::Int, p);
             t.ival = static_cast<long long>(v);
+            t.uval = v;
             return t;
         }
 
@@ -241,6 +269,10 @@ private:
             return tok(Tok::AndAnd, p);
         if (match("||"))
             return tok(Tok::OrOr, p);
+        if (match("<<"))
+            return tok(Tok::Shl, p);
+        if (match(">>"))
+            return tok(Tok::Shr, p);
         if (match("+="))
             return tok(Tok::PlusEq, p);
         if (match("-="))
@@ -272,6 +304,12 @@ private:
             return tok(Tok::Slash, p);
         case '%':
             return tok(Tok::Percent, p);
+        case '&':
+            return tok(Tok::Amp, p);
+        case '^':
+            return tok(Tok::Caret, p);
+        case '~':
+            return tok(Tok::Tilde, p);
         case '=':
             return tok(Tok::Assign, p);
         case '.':

@@ -1,0 +1,29 @@
+// Unsigned integers, bitwise operators, shifts, and mixed-width casts.
+
+fn main() {
+    var a u8 = 255
+    var b u16 = 65535
+    var c u32 = 4294967295
+    var d u64 = 18446744073709551615
+
+    print(a)
+    print(b)
+    print(c)
+    print(d)
+
+    print(cast[u32](-1))
+    print(trunc[u8](300))
+    print(c / 3)
+    print(d >> 32)
+
+    print(a & 15)
+    print(a | 1)
+    print(a ^ 3)
+    print(a << 2)
+    print(a >> 2)
+    print(~a)
+
+    print(a < b)
+    print(c > b)
+    print(d == 18446744073709551615)
+}

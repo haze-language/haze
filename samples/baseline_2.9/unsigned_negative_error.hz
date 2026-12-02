@@ -1,0 +1,6 @@
+// Negative constants do not fit in unsigned types.
+
+fn main() {
+    var value u16 = -1
+    print(value)
+}

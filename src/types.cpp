@@ -1,5 +1,6 @@
 #include "haze.h"
 
+#include <climits>
 #include <unordered_map>
 
 namespace haze {
@@ -27,6 +28,21 @@ TypePtr t_i32() {
 TypePtr t_i64() {
     return make(Type::Kind::I64);
 }
+TypePtr t_u8() {
+    return make(Type::Kind::U8);
+}
+TypePtr t_u16() {
+    return make(Type::Kind::U16);
+}
+TypePtr t_u32() {
+    return make(Type::Kind::U32);
+}
+TypePtr t_u64() {
+    return make(Type::Kind::U64);
+}
+TypePtr t_f64() {
+    return make(Type::Kind::F64);
+}
 TypePtr t_bool() {
     return make(Type::Kind::Bool);
 }
@@ -35,6 +51,9 @@ TypePtr t_str() {
 }
 TypePtr t_ptr() {
     return make(Type::Kind::Ptr);
+}
+TypePtr t_bytes() {
+    return make(Type::Kind::Bytes);
 }
 
 TypePtr t_list(TypePtr elem) {
@@ -266,11 +285,28 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
 
 bool is_int(const TypePtr& t) {
     return t && (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16 ||
+                 t->kind == Type::Kind::I32 || t->kind == Type::Kind::I64 ||
+                 t->kind == Type::Kind::U8 || t->kind == Type::Kind::U16 ||
+                 t->kind == Type::Kind::U32 || t->kind == Type::Kind::U64);
+}
+
+bool is_signed_int(const TypePtr& t) {
+    return t && (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16 ||
                  t->kind == Type::Kind::I32 || t->kind == Type::Kind::I64);
 }
 
+bool is_unsigned_int(const TypePtr& t) {
+    return t && (t->kind == Type::Kind::U8 || t->kind == Type::Kind::U16 ||
+                 t->kind == Type::Kind::U32 || t->kind == Type::Kind::U64);
+}
+
+bool is_float(const TypePtr& t) {
+    return t && t->kind == Type::Kind::F64;
+}
+
 bool is_narrow_int(const TypePtr& t) {
-    return t && (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16);
+    return t && (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16 ||
+                 t->kind == Type::Kind::U8 || t->kind == Type::Kind::U16);
 }
 
 int int_rank(const TypePtr& t) {
@@ -278,12 +314,16 @@ int int_rank(const TypePtr& t) {
         return 0;
     switch (t->kind) {
     case Type::Kind::I8:
+    case Type::Kind::U8:
         return 1;
     case Type::Kind::I16:
+    case Type::Kind::U16:
         return 2;
     case Type::Kind::I32:
+    case Type::Kind::U32:
         return 3;
     case Type::Kind::I64:
+    case Type::Kind::U64:
         return 4;
     default:
         return 0;
@@ -300,16 +340,47 @@ long long truncate_int(long long v, const TypePtr& t) {
         return static_cast<int16_t>(static_cast<unsigned short>(v));
     case Type::Kind::I32:
         return static_cast<int32_t>(static_cast<unsigned int>(v));
+    case Type::Kind::U8:
+        return static_cast<unsigned char>(v);
+    case Type::Kind::U16:
+        return static_cast<unsigned short>(v);
+    case Type::Kind::U32:
+        return static_cast<unsigned int>(v);
     default:
         return v;
     }
 }
 
+bool int_constant_fits(long long v, const TypePtr& t) {
+    if (!t)
+        return false;
+    switch (t->kind) {
+    case Type::Kind::I8:
+        return v >= -128 && v <= 127;
+    case Type::Kind::I16:
+        return v >= -32768 && v <= 32767;
+    case Type::Kind::I32:
+        return v >= INT32_MIN && v <= INT32_MAX;
+    case Type::Kind::I64:
+        return true;
+    case Type::Kind::U8:
+        return v >= 0 && v <= 255;
+    case Type::Kind::U16:
+        return v >= 0 && v <= 65535;
+    case Type::Kind::U32:
+        return v >= 0 && v <= static_cast<long long>(UINT32_MAX);
+    case Type::Kind::U64:
+        return v >= 0;
+    default:
+        return false;
+    }
+}
+
 bool is_managed(const TypePtr& t) {
     return t && (t->kind == Type::Kind::Ptr || t->kind == Type::Kind::List ||
-                 t->kind == Type::Kind::Record || t->kind == Type::Kind::Sum ||
-                 t->kind == Type::Kind::Option || t->kind == Type::Kind::Result ||
-                 t->kind == Type::Kind::Function);
+                 t->kind == Type::Kind::Bytes || t->kind == Type::Kind::Record ||
+                 t->kind == Type::Kind::Sum || t->kind == Type::Kind::Option ||
+                 t->kind == Type::Kind::Result || t->kind == Type::Kind::Function);
 }
 
 std::string type_name(const TypePtr& t) {
@@ -326,12 +397,24 @@ std::string type_name(const TypePtr& t) {
         return "i32";
     case Type::Kind::I64:
         return "i64";
+    case Type::Kind::U8:
+        return "u8";
+    case Type::Kind::U16:
+        return "u16";
+    case Type::Kind::U32:
+        return "u32";
+    case Type::Kind::U64:
+        return "u64";
+    case Type::Kind::F64:
+        return "f64";
     case Type::Kind::Bool:
         return "bool";
     case Type::Kind::Str:
         return "str";
     case Type::Kind::Ptr:
         return "ptr";
+    case Type::Kind::Bytes:
+        return "bytes";
     case Type::Kind::List:
         return "list[" + type_name(t->elem) + "]";
     case Type::Kind::Option:
@@ -374,8 +457,10 @@ std::string qbe_type(const TypePtr& t) {
         return "w";
     switch (t->kind) {
     case Type::Kind::I64:
+    case Type::Kind::U64:
     case Type::Kind::Str:
     case Type::Kind::Ptr:
+    case Type::Kind::Bytes:
     case Type::Kind::List:
     case Type::Kind::Record:
     case Type::Kind::Sum:
@@ -384,6 +469,8 @@ std::string qbe_type(const TypePtr& t) {
     case Type::Kind::Function:
     case Type::Kind::Param:
         return "l";
+    case Type::Kind::F64:
+        return "d";
     default:
         return "w";
     }
@@ -395,6 +482,8 @@ bool assignable(const TypePtr& to, const TypePtr& from) {
     if (same_type(to, from))
         return true;
     if (is_int(to) && is_int(from) && int_rank(to) > int_rank(from))
+        return is_signed_int(to) == is_signed_int(from);
+    if (is_float(to) && is_float(from))
         return true;
     if (to->kind == Type::Kind::Option && from->kind == Type::Kind::Option)
         return same_type(to->elem, from->elem) || from->elem->kind == Type::Kind::Unknown ||

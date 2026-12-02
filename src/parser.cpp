@@ -1,6 +1,7 @@
 #include "haze.h"
 
 #include <cctype>
+#include <climits>
 #include <utility>
 
 namespace haze {
@@ -130,12 +131,24 @@ private:
             return t_i32();
         if (name == "i64")
             return t_i64();
+        if (name == "u8")
+            return t_u8();
+        if (name == "u16")
+            return t_u16();
+        if (name == "u32")
+            return t_u32();
+        if (name == "u64")
+            return t_u64();
+        if (name == "f64")
+            return t_f64();
         if (name == "bool")
             return t_bool();
         if (name == "str")
             return t_str();
         if (name == "ptr")
             return t_ptr();
+        if (name == "bytes")
+            return t_bytes();
         if (name == "void")
             return t_void();
         if (name == "list") {
@@ -961,6 +974,8 @@ private:
             e->kind = Expr::Kind::Int;
             e->pos = p;
             e->ival = cur().ival;
+            e->uval = cur().uval;
+            e->unsigned_literal = cur().uval > static_cast<unsigned long long>(LLONG_MAX);
             advance();
             return e;
         }
@@ -969,6 +984,14 @@ private:
             e->kind = Expr::Kind::String;
             e->pos = p;
             e->text = cur().text;
+            advance();
+            return e;
+        }
+        if (at(Tok::Float)) {
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::Kind::Float;
+            e->pos = p;
+            e->fval = cur().fval;
             advance();
             return e;
         }
@@ -1091,9 +1114,9 @@ private:
     }
 
     ExprPtr parse_unary() {
-        if (at(Tok::Minus) || at(Tok::Bang)) {
+        if (at(Tok::Minus) || at(Tok::Bang) || at(Tok::Tilde)) {
             Pos p = cur().pos;
-            std::string op = at(Tok::Minus) ? "-" : "!";
+            std::string op = at(Tok::Minus) ? "-" : (at(Tok::Bang) ? "!" : "~");
             advance();
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Kind::Unary;
@@ -1137,8 +1160,19 @@ private:
         return l;
     }
 
-    ExprPtr parse_comparison() {
+    ExprPtr parse_shift() {
         ExprPtr l = parse_additive();
+        while (at(Tok::Shl) || at(Tok::Shr)) {
+            Pos p = cur().pos;
+            std::string op = at(Tok::Shl) ? "<<" : ">>";
+            advance();
+            l = make_binary(op, std::move(l), parse_additive(), p);
+        }
+        return l;
+    }
+
+    ExprPtr parse_comparison() {
+        ExprPtr l = parse_shift();
         while (at(Tok::Lt) || at(Tok::Le) || at(Tok::Gt) || at(Tok::Ge)) {
             Pos p = cur().pos;
             std::string op;
@@ -1157,7 +1191,7 @@ private:
                 break;
             }
             advance();
-            l = make_binary(op, std::move(l), parse_additive(), p);
+            l = make_binary(op, std::move(l), parse_shift(), p);
         }
         return l;
     }
@@ -1186,12 +1220,42 @@ private:
         return l;
     }
 
-    ExprPtr parse_and() {
+    ExprPtr parse_bitand() {
         ExprPtr l = parse_equality();
+        while (at(Tok::Amp)) {
+            Pos p = cur().pos;
+            advance();
+            l = make_binary("&", std::move(l), parse_equality(), p);
+        }
+        return l;
+    }
+
+    ExprPtr parse_bitxor() {
+        ExprPtr l = parse_bitand();
+        while (at(Tok::Caret)) {
+            Pos p = cur().pos;
+            advance();
+            l = make_binary("^", std::move(l), parse_bitand(), p);
+        }
+        return l;
+    }
+
+    ExprPtr parse_bitor() {
+        ExprPtr l = parse_bitxor();
+        while (at(Tok::Pipe)) {
+            Pos p = cur().pos;
+            advance();
+            l = make_binary("|", std::move(l), parse_bitxor(), p);
+        }
+        return l;
+    }
+
+    ExprPtr parse_and() {
+        ExprPtr l = parse_bitor();
         while (at(Tok::AndAnd)) {
             Pos p = cur().pos;
             advance();
-            l = make_binary("&&", std::move(l), parse_equality(), p);
+            l = make_binary("&&", std::move(l), parse_bitor(), p);
         }
         return l;
     }

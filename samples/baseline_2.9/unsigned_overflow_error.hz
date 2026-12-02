@@ -1,0 +1,6 @@
+// 256 does not fit in u8.
+
+fn main() {
+    var value u8 = 256
+    print(value)
+}

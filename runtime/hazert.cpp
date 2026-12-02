@@ -1500,6 +1500,127 @@ void haze_print_i64(int64_t value) {
     std::printf("%lld\n", static_cast<long long>(value));
 }
 
+void haze_print_u32(uint32_t value) {
+    std::printf("%u\n", value);
+}
+
+void haze_print_u64(uint64_t value) {
+    std::printf("%llu\n", static_cast<unsigned long long>(value));
+}
+
+void haze_print_f64(double value) {
+    std::printf("%g\n", value);
+}
+
+uint64_t haze_str_len(const char* value) {
+    return value ? static_cast<uint64_t>(std::strlen(value)) : 0;
+}
+
+const char* haze_str_concat(const char* a, const char* b) {
+    size_t an = a ? std::strlen(a) : 0;
+    size_t bn = b ? std::strlen(b) : 0;
+    char* out = static_cast<char*>(std::malloc(an + bn + 1));
+    if (!out)
+        std::abort();
+    if (an)
+        std::memcpy(out, a, an);
+    if (bn)
+        std::memcpy(out + an, b, bn);
+    out[an + bn] = '\0';
+    return out;
+}
+
+const char* haze_str_slice(const char* value, uint64_t start, uint64_t end) {
+    uint64_t len = haze_str_len(value);
+    if (start > len)
+        start = len;
+    if (end > len)
+        end = len;
+    if (end < start)
+        end = start;
+    uint64_t n = end - start;
+    char* out = static_cast<char*>(std::malloc(static_cast<size_t>(n) + 1));
+    if (!out)
+        std::abort();
+    if (n)
+        std::memcpy(out, value + start, static_cast<size_t>(n));
+    out[n] = '\0';
+    return out;
+}
+
+static uint8_t* haze_bytes_data(void* object) {
+    return static_cast<uint8_t*>(object) + 24;
+}
+
+void* haze_bytes_new(uint64_t len) {
+    if (len > 0xffffffffu)
+        std::abort();
+    uint8_t* object = static_cast<uint8_t*>(
+        haze_alloc_slow(static_cast<uint32_t>(16 + len), 0));
+    *reinterpret_cast<uint64_t*>(object + 8) = len;
+    *reinterpret_cast<uint64_t*>(object + 16) = len;
+    return object;
+}
+
+void* haze_bytes_from_str(const char* value) {
+    uint64_t len = haze_str_len(value);
+    uint8_t* object = static_cast<uint8_t*>(haze_bytes_new(len));
+    if (len)
+        std::memcpy(haze_bytes_data(object), value, static_cast<size_t>(len));
+    return object;
+}
+
+const char* haze_bytes_to_str(void* object) {
+    uint64_t len = *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(object) + 8);
+    char* out = static_cast<char*>(std::malloc(static_cast<size_t>(len) + 1));
+    if (!out)
+        std::abort();
+    if (len)
+        std::memcpy(out, haze_bytes_data(object), static_cast<size_t>(len));
+    out[len] = '\0';
+    return out;
+}
+
+void* haze_bytes_append(void* object, uint32_t byte) {
+    uint8_t* bytes = static_cast<uint8_t*>(object);
+    uint64_t len = *reinterpret_cast<uint64_t*>(bytes + 8);
+    uint64_t cap = *reinterpret_cast<uint64_t*>(bytes + 16);
+    if (len < cap) {
+        haze_bytes_data(object)[len] = static_cast<uint8_t>(byte);
+        *reinterpret_cast<uint64_t*>(bytes + 8) = len + 1;
+        return object;
+    }
+    uint64_t next_cap = cap ? cap * 2 : 8;
+    uint8_t* grown = static_cast<uint8_t*>(haze_bytes_new(next_cap));
+    if (len)
+        std::memcpy(haze_bytes_data(grown), haze_bytes_data(object),
+                    static_cast<size_t>(len));
+    haze_bytes_data(grown)[len] = static_cast<uint8_t>(byte);
+    *reinterpret_cast<uint64_t*>(grown + 8) = len + 1;
+    return grown;
+}
+
+void* haze_bytes_slice(void* object, uint64_t start, uint64_t end) {
+    uint8_t* bytes = static_cast<uint8_t*>(object);
+    uint64_t len = *reinterpret_cast<uint64_t*>(bytes + 8);
+    if (start > len)
+        start = len;
+    if (end > len)
+        end = len;
+    if (end < start)
+        end = start;
+    uint64_t n = end - start;
+    uint8_t* out = static_cast<uint8_t*>(haze_bytes_new(n));
+    if (n)
+        std::memcpy(haze_bytes_data(out), haze_bytes_data(object) + start,
+                    static_cast<size_t>(n));
+    return out;
+}
+
+void* haze_bytes_ptr(void* object) {
+    return haze_bytes_data(object);
+}
+
 void haze_print_bool(int32_t value) {
     std::fputs(value ? "true\n" : "false\n", stdout);
 }

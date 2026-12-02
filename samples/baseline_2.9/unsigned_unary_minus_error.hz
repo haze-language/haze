@@ -1,0 +1,6 @@
+// Unsigned values cannot use unary minus.
+
+fn main() {
+    var value u32 = 1
+    print(-value)
+}
