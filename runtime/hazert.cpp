@@ -1877,6 +1877,30 @@ const char* haze_str_slice_runes_lossy(const char* text, uint64_t start, uint64_
     return haze_str_slice(text ? text : "", begin_byte, end_byte);
 }
 
+void* haze_cstr_to_str(const char* value) {
+    if (!value)
+        return haze_result_error(0);
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(value);
+    size_t len = std::strlen(value);
+    size_t index = 0;
+    while (index < len) {
+        uint32_t cp = 0;
+        if (!haze_utf8_next(s, len, index, cp))
+            return haze_result_error(1);
+    }
+    char* copy = static_cast<char*>(std::malloc(len + 1));
+    if (!copy)
+        std::abort();
+    std::memcpy(copy, value, len + 1);
+    return haze_result_ok_l(reinterpret_cast<uint64_t>(copy));
+}
+
+void* haze_cstr_to_bytes(const char* value) {
+    if (!value)
+        return haze_result_error(0);
+    return haze_result_ok_l(reinterpret_cast<uint64_t>(haze_bytes_from_str(value)));
+}
+
 void haze_print_bool(int32_t value) {
     std::fputs(value ? "true\n" : "false\n", stdout);
 }

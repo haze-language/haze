@@ -309,16 +309,28 @@ public:
             throw Error(Pos{}, "program contains no functions");
 
         types_["Utf8Error"] = t_utf8_error();
+        types_["CStrError"] = t_cstr_error();
 
         for (auto& t : program_.types) {
             if (types_.count(t->name))
                 throw Error(Pos{}, "duplicate type '" + t->name + "'");
             types_[t->name] = t;
-            if (t->kind == Type::Kind::Record) {
+            if (t->kind == Type::Kind::Record || t->kind == Type::Kind::ExternRecord) {
                 for (auto& f : t->fields) {
                     validate_type(f.type, f.pos);
                     if (f.type->kind == Type::Kind::Void)
                         throw Error(f.pos, "field cannot have type void");
+                    if (t->kind == Type::Kind::ExternRecord) {
+                        bool scalar = is_int(f.type) || is_float(f.type) ||
+                                      f.type->kind == Type::Kind::Bool ||
+                                      f.type->kind == Type::Kind::Ptr ||
+                                      f.type->kind == Type::Kind::CStr;
+                        if (!scalar)
+                            throw Error(f.pos, "extern field '" + f.name +
+                                                   "' must have a scalar, ptr, or cstr type");
+                    } else if (f.type->kind == Type::Kind::ExternRecord) {
+                        throw Error(f.pos, "extern values are not allowed inside records");
+                    }
                 }
             } else if (t->kind == Type::Kind::Sum) {
                 for (auto& v : t->variants) {
@@ -326,6 +338,8 @@ public:
                         validate_type(f.type, f.pos);
                         if (f.type->kind == Type::Kind::Void)
                             throw Error(f.pos, "field cannot have type void");
+                        if (f.type->kind == Type::Kind::ExternRecord)
+                            throw Error(f.pos, "extern values are not allowed inside sum types");
                     }
                     if (t->type_params.empty()) {
                         if (ctors_.count(v.name) || generic_ctors_.count(v.name))
@@ -354,8 +368,21 @@ public:
         for (auto& fn : program_.functions) {
             if (sigs_.count(fn->name))
                 throw Error(fn->pos, "duplicate function '" + fn->name + "'");
+            if (fn->is_extern) {
+                if (fn->extern_symbol.empty())
+                    throw Error(fn->pos, "extern function requires a symbol name");
+                if (fn->body || fn->arrow)
+                    throw Error(fn->pos, "extern function cannot have a body");
+                if (!fn->contracts.empty())
+                    throw Error(fn->pos, "extern function cannot have contracts");
+                validate_type(fn->ret, fn->pos);
+                for (auto& p : fn->params)
+                    validate_type(p.type, p.pos);
+            }
             FuncSig sig;
             sig.ret = fn->ret;
+            sig.is_extern = fn->is_extern;
+            sig.extern_symbol = fn->extern_symbol;
             for (auto& p : fn->params)
                 sig.params.push_back(p.type);
             sigs_.emplace(fn->name, std::move(sig));
@@ -393,7 +420,7 @@ public:
 
         for (size_t i = 0; i < program_.functions.size(); i++) {
             Function& fn = *program_.functions[i];
-            if (fn.is_lambda || !fn.type_params.empty())
+            if (fn.is_lambda || fn.is_extern || !fn.type_params.empty())
                 continue;
             check_function(fn);
         }
@@ -443,8 +470,11 @@ private:
                                    std::to_string(t->base->type_params.size()) +
                                    " type arguments");
         }
-        if (t->kind == Type::Kind::List)
+        if (t->kind == Type::Kind::List) {
+            if (t->elem && t->elem->kind == Type::Kind::ExternRecord)
+                throw Error(p, "extern values are not allowed inside lists");
             validate_type(t->elem, p);
+        }
         if (t->kind == Type::Kind::Option)
             validate_type(t->elem, p);
         if (t->kind == Type::Kind::Result) {
@@ -1204,6 +1234,48 @@ private:
             return inst;
         }
 
+        if (name == "cstr::from_str" || name == "cstr::to_str" ||
+            name == "cstr::to_bytes" || name == "cstr::is_null" || name == "cstr::null" ||
+            name == "ptr::null") {
+            for (auto& a : e.args)
+                check_expr(*a);
+            auto require = [&](size_t count) {
+                if (e.args.size() != count)
+                    throw Error(e.pos, name + " expects " + std::to_string(count) +
+                                           " arguments");
+            };
+            if (name == "cstr::from_str") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::Str)
+                    throw Error(e.pos, "cstr::from_str expects str");
+                return t_cstr();
+            }
+            if (name == "cstr::to_str") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::CStr)
+                    throw Error(e.pos, "cstr::to_str expects cstr");
+                return t_result(t_str(), t_cstr_error());
+            }
+            if (name == "cstr::to_bytes") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::CStr)
+                    throw Error(e.pos, "cstr::to_bytes expects cstr");
+                return t_result(t_bytes(), t_cstr_error());
+            }
+            if (name == "cstr::is_null") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::CStr)
+                    throw Error(e.pos, "cstr::is_null expects cstr");
+                return t_bool();
+            }
+            if (name == "cstr::null") {
+                require(0);
+                return t_cstr();
+            }
+            require(0);
+            return t_ptr();
+        }
+
         if (name == "rune::from_u32" || name == "rune::to_u32" || name == "str::rune_count" ||
             name == "str::rune_count_lossy" || name == "str::rune_at" || name == "str::runes" ||
             name == "str::runes_lossy" || name == "str::slice_runes" ||
@@ -1544,6 +1616,9 @@ private:
             auto f = sigs_.find(e.text);
             if (f != sigs_.end()) {
                 Function* fn = functions_by_name_[e.text];
+                if (fn && fn->is_extern)
+                    throw Error(e.pos, "extern function '" + e.text +
+                                           "' cannot be used as a value");
                 if (fn && !fn->type_params.empty())
                     throw Error(e.pos, "generic function '" + e.text +
                                            "' cannot be used as a value");
@@ -1613,7 +1688,9 @@ private:
                     numeric_pair(a, b, common, e.pos);
                     e.operand_type = common;
                 } else if (!(a->kind == Type::Kind::Bool && b->kind == Type::Kind::Bool) &&
-                           !(a->kind == Type::Kind::Str && b->kind == Type::Kind::Str)) {
+                           !(a->kind == Type::Kind::Str && b->kind == Type::Kind::Str) &&
+                           !(a->kind == Type::Kind::Ptr && b->kind == Type::Kind::Ptr) &&
+                           !(a->kind == Type::Kind::CStr && b->kind == Type::Kind::CStr)) {
                     throw Error(e.pos, "operands are not comparable");
                 }
                 t = t_bool();
@@ -1801,6 +1878,8 @@ private:
                                                     type_name(elem) + " and " + type_name(bt));
                 }
             }
+            if (elem->kind == Type::Kind::ExternRecord)
+                throw Error(e.pos, "extern values are not allowed inside lists");
             t = t_list(elem);
             break;
         }
@@ -1820,7 +1899,7 @@ private:
             }
             if (!rt->type_params.empty())
                 throw Error(e.pos, "generic type '" + rt->name + "' requires type arguments");
-            if (rt->kind != Type::Kind::Record)
+            if (rt->kind != Type::Kind::Record && rt->kind != Type::Kind::ExternRecord)
                 throw Error(e.pos, "unknown record type '" + type_name(rt) + "'");
             e.text = rt->name;
             std::unordered_set<std::string> seen;
@@ -1875,7 +1954,7 @@ private:
             }
             if (base->kind == Type::Kind::Str || base->kind == Type::Kind::Bytes)
                 throw Error(e.pos, "field access requires a record");
-            if (base->kind != Type::Kind::Record)
+            if (base->kind != Type::Kind::Record && base->kind != Type::Kind::ExternRecord)
                 throw Error(e.pos, "field access requires a record");
             const Field* field = nullptr;
             for (auto& f : base->fields)

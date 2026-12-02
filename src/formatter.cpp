@@ -39,7 +39,7 @@ bool is_operator(const std::string& s) {
 
 bool is_control_keyword(const std::string& s) {
     return s == "if" || s == "else" || s == "for" || s == "while" || s == "match" ||
-           s == "return";
+           s == "return" || s == "extern";
 }
 
 std::string rstrip(std::string s) {

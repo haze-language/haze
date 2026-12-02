@@ -51,10 +51,12 @@ struct Type {
         Bool,
         Str,
         Rune,
+        CStr,
         Ptr,
         Bytes,
         List,
         Record,
+        ExternRecord,
         Sum,
         Enum,
         Option,
@@ -91,11 +93,14 @@ TypePtr t_f64();
 TypePtr t_bool();
 TypePtr t_str();
 TypePtr t_rune();
+TypePtr t_cstr();
 TypePtr t_ptr();
 TypePtr t_bytes();
 TypePtr t_utf8_error();
+TypePtr t_cstr_error();
 TypePtr t_list(TypePtr elem);
 TypePtr t_record(const std::string& name);
+TypePtr t_extern_record(const std::string& name);
 TypePtr t_sum(const std::string& name);
 TypePtr t_enum(const std::string& name);
 TypePtr t_option(TypePtr elem);
@@ -112,6 +117,7 @@ bool is_signed_int(const TypePtr& t);
 bool is_unsigned_int(const TypePtr& t);
 bool is_float(const TypePtr& t);
 bool is_rune(const TypePtr& t);
+bool is_extern_record(const TypePtr& t);
 bool is_narrow_int(const TypePtr& t);
 int int_rank(const TypePtr& t);
 long long truncate_int(long long v, const TypePtr& t);
@@ -357,6 +363,8 @@ struct Function {
     std::vector<std::string> type_params;
     std::vector<Param> captures;
     std::string module;
+    std::string extern_symbol;
+    bool is_extern = false;
     bool pure = false;
     bool pub = false;
     bool is_lambda = false;
@@ -384,6 +392,8 @@ void run_lsp_server();
 struct FuncSig {
     TypePtr ret;
     std::vector<TypePtr> params;
+    std::string extern_symbol;
+    bool is_extern = false;
 };
 
 using SigMap = std::unordered_map<std::string, FuncSig>;

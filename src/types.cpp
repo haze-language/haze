@@ -52,11 +52,29 @@ TypePtr t_str() {
 TypePtr t_rune() {
     return make(Type::Kind::Rune);
 }
+TypePtr t_cstr() {
+    return make(Type::Kind::CStr);
+}
 TypePtr t_ptr() {
     return make(Type::Kind::Ptr);
 }
 TypePtr t_bytes() {
     return make(Type::Kind::Bytes);
+}
+
+TypePtr t_cstr_error() {
+    static TypePtr type = [] {
+        auto t = make(Type::Kind::Enum);
+        t->name = "CStrError";
+        Variant null_pointer;
+        null_pointer.name = "NullPointer";
+        Variant invalid;
+        invalid.name = "InvalidUtf8";
+        t->variants.push_back(std::move(null_pointer));
+        t->variants.push_back(std::move(invalid));
+        return t;
+    }();
+    return type;
 }
 
 TypePtr t_utf8_error() {
@@ -82,6 +100,12 @@ TypePtr t_list(TypePtr elem) {
 
 TypePtr t_record(const std::string& name) {
     auto t = make(Type::Kind::Record);
+    t->name = name;
+    return t;
+}
+
+TypePtr t_extern_record(const std::string& name) {
+    auto t = make(Type::Kind::ExternRecord);
     t->name = name;
     return t;
 }
@@ -295,8 +319,8 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
         return true;
     }
     if (a->kind == Type::Kind::Unknown || a->kind == Type::Kind::Record ||
-        a->kind == Type::Kind::Sum || a->kind == Type::Kind::Enum ||
-        a->kind == Type::Kind::Param)
+        a->kind == Type::Kind::ExternRecord || a->kind == Type::Kind::Sum ||
+        a->kind == Type::Kind::Enum || a->kind == Type::Kind::Param)
         return a->name == b->name;
     return true;
 }
@@ -324,6 +348,10 @@ bool is_float(const TypePtr& t) {
 
 bool is_rune(const TypePtr& t) {
     return t && t->kind == Type::Kind::Rune;
+}
+
+bool is_extern_record(const TypePtr& t) {
+    return t && t->kind == Type::Kind::ExternRecord;
 }
 
 bool is_narrow_int(const TypePtr& t) {
@@ -435,6 +463,8 @@ std::string type_name(const TypePtr& t) {
         return "str";
     case Type::Kind::Rune:
         return "rune";
+    case Type::Kind::CStr:
+        return "cstr";
     case Type::Kind::Ptr:
         return "ptr";
     case Type::Kind::Bytes:
@@ -466,6 +496,7 @@ std::string type_name(const TypePtr& t) {
         return s;
     }
     case Type::Kind::Record:
+    case Type::Kind::ExternRecord:
     case Type::Kind::Sum:
     case Type::Kind::Enum:
     case Type::Kind::Param:
@@ -483,10 +514,12 @@ std::string qbe_type(const TypePtr& t) {
     case Type::Kind::I64:
     case Type::Kind::U64:
     case Type::Kind::Str:
+    case Type::Kind::CStr:
     case Type::Kind::Ptr:
     case Type::Kind::Bytes:
     case Type::Kind::List:
     case Type::Kind::Record:
+    case Type::Kind::ExternRecord:
     case Type::Kind::Sum:
     case Type::Kind::Option:
     case Type::Kind::Result:

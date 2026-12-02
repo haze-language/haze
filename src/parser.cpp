@@ -54,6 +54,14 @@ public:
                     p.globals.push_back(std::move(global));
                 continue;
             }
+            if (is_ident("extern")) {
+                if (pure)
+                    throw Error(cur().pos, "'pure' is not valid on extern functions");
+                auto fn = parse_extern(pub);
+                if (enabled)
+                    p.functions.push_back(std::move(fn));
+                continue;
+            }
             if (pure)
                 throw Error(cur().pos, "expected 'fn' after modifier");
             if (is_ident("contract")) {
@@ -165,6 +173,10 @@ private:
             return t_rune();
         if (name == "Utf8Error")
             return t_utf8_error();
+        if (name == "CStrError")
+            return t_cstr_error();
+        if (name == "cstr")
+            return t_cstr();
         if (name == "ptr")
             return t_ptr();
         if (name == "bytes")
@@ -262,6 +274,33 @@ private:
         for (auto& param : generic_params)
             type_params_.insert(param);
         auto restore = [&]() { type_params_ = saved_type_params; };
+
+        if (is_ident("extern")) {
+            if (!generic_params.empty()) {
+                restore();
+                throw Error(cur().pos, "extern types cannot declare type parameters");
+            }
+            advance();
+            auto t = t_extern_record(name);
+            t->pub = pub;
+            named_types_[name] = t;
+            expect(Tok::LBrace, "'{' in extern type declaration");
+            while (!at(Tok::RBrace)) {
+                if (at(Tok::End)) {
+                    restore();
+                    throw Error(cur().pos, "unterminated extern type declaration");
+                }
+                Field f;
+                f.pos = cur().pos;
+                f.name = expect_ident("field name");
+                f.type = parse_type();
+                t->fields.push_back(std::move(f));
+                match(Tok::Comma);
+            }
+            expect(Tok::RBrace, "'}' after extern type fields");
+            restore();
+            return t;
+        }
 
         if (is_ident("enum")) {
             if (!generic_params.empty()) {
@@ -767,6 +806,29 @@ private:
         return s;
     }
 
+    std::unique_ptr<Function> parse_extern(bool pub) {
+        Pos p = cur().pos;
+        expect_ident("extern");
+        expect(Tok::LParen, "'(' after extern");
+        std::string convention = expect_ident("calling convention");
+        if (convention != "C")
+            throw Error(p, "only extern (C) is supported");
+        expect(Tok::RParen, "')' after extern (C)");
+        auto fn = std::make_unique<Function>();
+        fn->pos = p;
+        fn->pub = pub;
+        fn->is_extern = true;
+        fn->name = expect_ident("extern function name");
+        fn->params = parse_params();
+        fn->ret = at(Tok::Assign) ? t_void() : parse_type();
+        expect(Tok::Assign, "'=' before extern symbol");
+        if (!at(Tok::Str))
+            throw Error(cur().pos, "expected extern symbol string");
+        fn->extern_symbol = cur().text;
+        advance();
+        return fn;
+    }
+
     std::unique_ptr<Function> parse_fn(bool pure, bool pub) {
         Pos p = cur().pos;
         expect_ident("fn");
@@ -1088,7 +1150,9 @@ private:
                 bool uppercase = !cur().text.empty() &&
                                  std::isupper(static_cast<unsigned char>(cur().text[0]));
                 if (at(1).kind == Tok::LBracket ||
-                    (rt != named_types_.end() && rt->second->kind == Type::Kind::Record) ||
+                    (rt != named_types_.end() &&
+                     (rt->second->kind == Type::Kind::Record ||
+                      rt->second->kind == Type::Kind::ExternRecord)) ||
                     uppercase || imported_names_.count(cur().text))
                     return parse_record_lit();
             }

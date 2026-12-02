@@ -187,7 +187,8 @@ file(GLOB baseline_29_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2.9/*.hz")
 file(GLOB baseline_3_language_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3/runes*.hz"
-    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3/cfg*.hz")
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3/cfg*.hz"
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3/extern*.hz")
 list(SORT baseline_samples)
 list(SORT baseline_21_samples)
 list(SORT baseline_22_samples)

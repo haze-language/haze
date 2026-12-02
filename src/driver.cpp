@@ -43,6 +43,8 @@ struct Options {
     bool release = false;
     bool format_write = false;
     bool format_check = false;
+    std::vector<std::string> link_dirs;
+    std::vector<std::string> link_libs;
 };
 
 void usage(FILE* f) {
@@ -62,6 +64,8 @@ void usage(FILE* f) {
                     "  -keep         keep temporary files\n"
                     "  -cc path      C compiler used for assembly/linking\n"
                     "  -runtime path path to libhazert.a\n"
+                    "  -Ldir         add a linker library search directory\n"
+                    "  -llib         link an external C library\n"
                     "  -v            print version\n"
                     "  -h            print this help\n"
                     "\n"
@@ -406,6 +410,18 @@ int main(int argc, char** argv) {
                 opt.runtime = v;
             continue;
         }
+        if (a == "-l" || a == "-L") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "hz: missing value after %s\n", a.c_str());
+                return 1;
+            }
+            std::string v = argv[++i];
+            if (a == "-l")
+                opt.link_libs.push_back(v);
+            else
+                opt.link_dirs.push_back(v);
+            continue;
+        }
         if (a.size() > 2 && a[0] == '-' && a[1] == 'o')
             opt.output = a.substr(2);
         else if (a.size() > 7 && a.substr(0, 7) == "-target")
@@ -414,6 +430,10 @@ int main(int argc, char** argv) {
             opt.cc = a.substr(3);
         else if (a.size() > 8 && a.substr(0, 8) == "-runtime")
             opt.runtime = a.substr(8);
+        else if (a.size() > 2 && a.substr(0, 2) == "-l")
+            opt.link_libs.push_back(a.substr(2));
+        else if (a.size() > 2 && a.substr(0, 2) == "-L")
+            opt.link_dirs.push_back(a.substr(2));
         else if (!a.empty() && a[0] == '-') {
             if (a.size() > 1 && a[1] == '-') {
                 std::fprintf(stderr,
@@ -573,6 +593,21 @@ int main(int argc, char** argv) {
 #endif
         cmd.push_back(asmpath.string());
         cmd.push_back(runtime);
+        for (auto& dir : opt.link_dirs)
+            cmd.push_back("-L" + dir);
+        for (auto& lib : opt.link_libs)
+            cmd.push_back("-l" + lib);
+#if defined(_WIN32)
+        std::string cc_base = fs::path(cc).filename().string();
+        if (cc_base.find("clang") != std::string::npos ||
+            cc_base.find("gcc") != std::string::npos) {
+            cmd.push_back("-lkernel32");
+            cmd.push_back("-ladvapi32");
+            cmd.push_back("-lbcrypt");
+        }
+#else
+        cmd.push_back("-lm");
+#endif
         cmd.push_back("-o");
         cmd.push_back(out);
         int rc = run_tool(cmd, opt.verbose);

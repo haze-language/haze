@@ -1,0 +1,9 @@
+// Extern struct fields must be scalar, ptr, or cstr.
+
+type Bad extern {
+    values list[i32]
+}
+
+fn main() {
+    print(1)
+}
