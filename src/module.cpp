@@ -81,6 +81,11 @@ public:
                 p.type = resolve_type(p.type, p.pos);
                 declare(p.name);
             }
+            for (auto& base : c->bases) {
+                base.name = resolve_contract_name(base.name, base.pos);
+                for (auto& a : base.args)
+                    resolve_expr(*a);
+            }
             for (auto& clause : c->clauses) {
                 if (!clause.result_name.empty())
                     declare(clause.result_name);

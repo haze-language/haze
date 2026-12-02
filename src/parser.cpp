@@ -44,7 +44,7 @@ public:
             if (pure)
                 throw Error(cur().pos, "expected 'fn' after modifier");
             if (is_ident("contract")) {
-                p.contracts.push_back(parse_contract_decl());
+                p.contracts.push_back(parse_contract_decl(pub));
                 continue;
             }
             if (is_ident("use")) {
@@ -310,13 +310,23 @@ private:
         return clauses;
     }
 
-    std::unique_ptr<ContractDecl> parse_contract_decl() {
+    std::unique_ptr<ContractDecl> parse_contract_decl(bool pub) {
         Pos p = cur().pos;
         expect_ident("contract");
         auto c = std::make_unique<ContractDecl>();
         c->pos = p;
+        c->pub = pub;
         c->name = expect_ident("contract name");
         c->params = parse_params();
+        while (match(Tok::Colon)) {
+            do {
+                Contract base;
+                base.pos = cur().pos;
+                base.name = expect_ident("contract name");
+                base.args = parse_args();
+                c->bases.push_back(std::move(base));
+            } while (match(Tok::Comma));
+        }
         expect(Tok::LBrace, "'{' in contract declaration");
         c->clauses = parse_contract_body(true);
         expect(Tok::RBrace, "'}' after contract declaration");

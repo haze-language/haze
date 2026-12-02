@@ -389,6 +389,49 @@ private:
         }
     }
 
+    std::vector<Contract> contract_clauses(ContractDecl& decl,
+                                           std::vector<ContractDecl*>& stack) {
+        if (std::find(stack.begin(), stack.end(), &decl) != stack.end())
+            throw Error(decl.pos, "recursive contract composition involving '" + decl.name + "'");
+        stack.push_back(&decl);
+
+        std::vector<Contract> out;
+        for (auto& base : decl.bases) {
+            auto it = contracts_.find(base.name);
+            if (it == contracts_.end())
+                throw Error(base.pos, "unknown contract '" + base.name + "'");
+            ContractDecl& base_decl = *it->second;
+            if (base.args.size() != base_decl.params.size())
+                throw Error(base.pos, "contract '" + base.name + "' expects " +
+                                          std::to_string(base_decl.params.size()) + " arguments");
+
+            Subst subst;
+            for (size_t i = 0; i < base_decl.params.size(); i++)
+                subst[base_decl.params[i].name] = base.args[i].get();
+
+            for (auto& clause : contract_clauses(base_decl, stack)) {
+                Contract nc;
+                nc.kind = clause.kind;
+                nc.pos = base.pos;
+                nc.result_name = clause.result_name;
+                nc.expr = clone_expr(*clause.expr, subst);
+                out.push_back(std::move(nc));
+            }
+        }
+
+        for (auto& clause : decl.clauses) {
+            Contract nc;
+            nc.kind = clause.kind;
+            nc.pos = clause.pos;
+            nc.result_name = clause.result_name;
+            nc.expr = clone_expr(*clause.expr, {});
+            out.push_back(std::move(nc));
+        }
+
+        stack.pop_back();
+        return out;
+    }
+
     void expand_contracts(Function& fn) {
         std::vector<Contract> out;
         for (auto& c : fn.contracts) {
@@ -406,7 +449,8 @@ private:
             Subst subst;
             for (size_t i = 0; i < decl.params.size(); i++)
                 subst[decl.params[i].name] = c.args[i].get();
-            for (auto& clause : decl.clauses) {
+            std::vector<ContractDecl*> stack;
+            for (auto& clause : contract_clauses(decl, stack)) {
                 Contract nc;
                 nc.kind = clause.kind;
                 nc.pos = c.pos;
