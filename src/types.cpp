@@ -1,6 +1,6 @@
-#include "xyz.h"
+#include "haze.h"
 
-namespace xyz {
+namespace haze {
 
 namespace {
 TypePtr make(Type::Kind k) {
@@ -111,4 +111,4 @@ bool assignable(const TypePtr& to, const TypePtr& from) {
     return false;
 }
 
-} // namespace xyz
+} // namespace haze

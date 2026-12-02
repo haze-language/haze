@@ -1,8 +1,8 @@
 add_rules("mode.debug", "mode.release")
 set_languages("c99", "c++23")
 
--- The xyz runtime: static archive linked into every produced executable.
-target("xyzrt")
+-- The Haze runtime: static archive linked into every produced executable.
+target("hazert")
     set_kind("static")
     set_default(true)
     add_files("runtime/*.cpp")
@@ -12,16 +12,16 @@ target("xyzrt")
     else
         add_cxxflags("-fno-exceptions", "-fno-rtti")
     end
-target("xyzrt_test")
+target("hazert_test")
     set_kind("binary")
     set_default(false)
     add_files("tests/runtime_test.cpp")
     add_includedirs("runtime")
-    add_deps("xyzrt")
+    add_deps("hazert")
 
--- The xyz compiler.  UQBE is compiled in as a library; main.c is replaced by
+-- The Haze compiler.  UQBE is compiled in as a library; main.c is replaced by
 -- ../qbe/libqbe.c.
-target("xyz")
+target("hz")
     set_kind("binary")
     set_default(true)
     add_files("src/*.cpp")

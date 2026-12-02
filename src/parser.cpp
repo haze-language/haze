@@ -1,8 +1,8 @@
-#include "xyz.h"
+#include "haze.h"
 
 #include <utility>
 
-namespace xyz {
+namespace haze {
 
 namespace {
 
@@ -572,4 +572,4 @@ Program parse_program(const std::string& src) {
     return p.program();
 }
 
-} // namespace xyz
+} // namespace haze

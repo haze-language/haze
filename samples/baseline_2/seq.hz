@@ -1,4 +1,4 @@
-// Module `seq`: list functions, written in xyz itself (no stdlib assumed).
+// Module `seq`: list functions, written in Haze itself (no stdlib assumed).
 // Every `pub` item is exported; anything without `pub` is private to this file.
 // A pub function's contract may only mention pub names, because callers have
 // to be able to read and reason about it.

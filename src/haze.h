@@ -1,5 +1,5 @@
-#ifndef XYZ_H
-#define XYZ_H
+#ifndef HAZE_H
+#define HAZE_H
 
 #include <cstdint>
 #include <memory>
@@ -9,7 +9,7 @@
 #include <unordered_set>
 #include <vector>
 
-namespace xyz {
+namespace haze {
 
 struct Pos {
     int line = 1;
@@ -210,6 +210,6 @@ struct FuncSig {
 
 using SigMap = std::unordered_map<std::string, FuncSig>;
 
-} // namespace xyz
+} // namespace haze
 
 #endif

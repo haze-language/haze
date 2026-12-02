@@ -1,4 +1,4 @@
-#include "xyzrt.h"
+#include "hazert.h"
 
 #include <cstdarg>
 #include <cstddef>
@@ -95,7 +95,7 @@ struct alignas(64) Mutator {
     void* olimit;
     void* nursery_cursor;
     void* nursery_limit;
-    XyzRootFrame* root_frame;
+    HazeRootFrame* root_frame;
     uint32_t thread_id;
     uint32_t flags;
     uint8_t poll;
@@ -304,12 +304,12 @@ bool Heap::init() {
     if (initialized)
         return true;
 
-    log = env_on("XYZ_GC_LOG");
-    verify_mode = env_on("XYZ_GC_VERIFY");
-    poison = env_on("XYZ_GC_POISON");
-    stress_n = static_cast<uint32_t>(env_u64("XYZ_GC_STRESS", 0));
+    log = env_on("HAZE_GC_LOG");
+    verify_mode = env_on("HAZE_GC_VERIFY");
+    poison = env_on("HAZE_GC_POISON");
+    stress_n = static_cast<uint32_t>(env_u64("HAZE_GC_STRESS", 0));
 
-    uint64_t wanted = env_u64("XYZ_HEAP_SIZE", DEFAULT_HEAP);
+    uint64_t wanted = env_u64("HAZE_HEAP_SIZE", DEFAULT_HEAP);
     if (wanted < MIN_HEAP)
         wanted = MIN_HEAP;
     wanted = align_down64(wanted, BLOCK_SIZE);
@@ -673,7 +673,7 @@ void Heap::mark_object(void* obj) {
 void Heap::mark_roots() {
     Mutator* m = current();
 
-    for (XyzRootFrame* f = m->root_frame; f; f = f->previous) {
+    for (HazeRootFrame* f = m->root_frame; f; f = f->previous) {
         if (!f->descriptor || !f->slots)
             continue;
         const RootMap* map = reinterpret_cast<const RootMap*>(f->descriptor);
@@ -802,13 +802,13 @@ void Heap::verify(bool after) {
         return;
 
     auto fail = [](const char* what) {
-        std::fprintf(stderr, "xyzrt: heap verification failed: %s\n", what);
+        std::fprintf(stderr, "hazert: heap verification failed: %s\n", what);
         std::abort();
     };
 
     Mutator* m = current();
 
-    for (XyzRootFrame* f = m->root_frame; f; f = f->previous) {
+    for (HazeRootFrame* f = m->root_frame; f; f = f->previous) {
         if (!f->descriptor || !f->slots)
             fail("root frame has no descriptor or slots");
         const RootMap* map = reinterpret_cast<const RootMap*>(f->descriptor);
@@ -859,15 +859,15 @@ void Heap::report(const char* fmt, ...) {
 
 extern "C" {
 
-void xyz_runtime_init(void) {
+void haze_runtime_init(void) {
     g_heap.init();
 }
 
-void* xyz_alloc_slow(uint32_t payload_size, uint32_t type_id) {
+void* haze_alloc_slow(uint32_t payload_size, uint32_t type_id) {
     return g_heap.allocate(payload_size, type_id);
 }
 
-void* xyz_alloc_large(uint32_t payload_size, uint32_t type_id) {
+void* haze_alloc_large(uint32_t payload_size, uint32_t type_id) {
     g_heap.init();
     uint32_t total = align_up(HEADER_SIZE + payload_size, GRANULE);
     if (type_id == 0)
@@ -875,35 +875,35 @@ void* xyz_alloc_large(uint32_t payload_size, uint32_t type_id) {
     return g_heap.allocate_large(total, type_id);
 }
 
-uint32_t xyz_type_for_size(uint32_t total_size) {
+uint32_t haze_type_for_size(uint32_t total_size) {
     g_heap.init();
     return g_heap.type_for_size(total_size);
 }
 
-uint32_t xyz_register_type(uint32_t total_size, uint32_t pointer_count,
+uint32_t haze_register_type(uint32_t total_size, uint32_t pointer_count,
                            const uint32_t* pointer_offsets) {
     g_heap.init();
     return g_heap.register_type(total_size, pointer_count, pointer_offsets);
 }
 
-void xyz_gc_request(void) {
+void haze_gc_request(void) {
     g_heap.gc_requested = true;
 }
 
-void xyz_gc_poll(void) {
+void haze_gc_poll(void) {
     if (g_heap.gc_requested)
         g_heap.collect();
 }
 
-void xyz_gc_collect(void) {
+void haze_gc_collect(void) {
     g_heap.collect();
 }
 
-void xyz_gc_verify(void) {
+void haze_gc_verify(void) {
     g_heap.verify(true);
 }
 
-int xyz_gc_object_alive(void* object) {
+int haze_gc_object_alive(void* object) {
     if (!g_heap.initialized || !object)
         return 0;
     if (!g_heap.in_heap(object) && !g_heap.is_large_object(object))
@@ -912,12 +912,12 @@ int xyz_gc_object_alive(void* object) {
     return h->mark == g_heap.epoch;
 }
 
-void xyz_thread_attach(void) {
+void haze_thread_attach(void) {
     g_heap.init();
     if (!tls_mutator) {
         Mutator* m = static_cast<Mutator*>(os_alloc_zeroed(sizeof(Mutator)));
         if (!m) {
-            xyz_panic("could not allocate mutator");
+            haze_panic("could not allocate mutator");
             return;
         }
         m->current_block = NO_BLOCK;
@@ -926,11 +926,11 @@ void xyz_thread_attach(void) {
     }
 }
 
-void xyz_thread_detach(void) {
+void haze_thread_detach(void) {
     tls_mutator = nullptr;
 }
 
-void xyz_root_enter(XyzRootFrame* frame) {
+void haze_root_enter(HazeRootFrame* frame) {
     if (!frame)
         return;
     Mutator* m = g_heap.current();
@@ -938,7 +938,7 @@ void xyz_root_enter(XyzRootFrame* frame) {
     m->root_frame = frame;
 }
 
-void xyz_root_leave(XyzRootFrame* frame) {
+void haze_root_leave(HazeRootFrame* frame) {
     if (!frame)
         return;
     Mutator* m = g_heap.current();
@@ -946,7 +946,7 @@ void xyz_root_leave(XyzRootFrame* frame) {
         m->root_frame = frame->previous;
         return;
     }
-    for (XyzRootFrame* f = m->root_frame; f; f = f->previous) {
+    for (HazeRootFrame* f = m->root_frame; f; f = f->previous) {
         if (f->previous == frame) {
             f->previous = frame->previous;
             return;
@@ -954,13 +954,13 @@ void xyz_root_leave(XyzRootFrame* frame) {
     }
 }
 
-void xyz_root_add(void** slot) {
+void haze_root_add(void** slot) {
     g_heap.init();
     if (g_heap.nroots < MAX_GLOBAL_ROOTS)
         g_heap.global_roots[g_heap.nroots++] = slot;
 }
 
-void xyz_root_remove(void** slot) {
+void haze_root_remove(void** slot) {
     for (uint32_t i = 0; i < g_heap.nroots; i++) {
         if (g_heap.global_roots[i] == slot) {
             g_heap.global_roots[i] = g_heap.global_roots[--g_heap.nroots];
@@ -969,10 +969,10 @@ void xyz_root_remove(void** slot) {
     }
 }
 
-void xyz_native_enter(void) {}
-void xyz_native_exit(void) {}
+void haze_native_enter(void) {}
+void haze_native_exit(void) {}
 
-void xyz_pin(void* object) {
+void haze_pin(void* object) {
     if (!object || !g_heap.in_heap(object))
         return;
     Header* h = static_cast<Header*>(object);
@@ -981,7 +981,7 @@ void xyz_pin(void* object) {
         g_heap.pinned[g_heap.npinned++] = object;
 }
 
-void xyz_unpin(void* object) {
+void haze_unpin(void* object) {
     if (!object)
         return;
     Header* h = static_cast<Header*>(object);
@@ -994,7 +994,7 @@ void xyz_unpin(void* object) {
     }
 }
 
-void xyz_wb(void* object, void** slot, void* value) {
+void haze_wb(void* object, void** slot, void* value) {
     if (!object || !slot)
         return;
     *slot = value;
@@ -1002,25 +1002,25 @@ void xyz_wb(void* object, void** slot, void* value) {
     h->flags |= REMEMBERED;
 }
 
-void xyz_print_i32(int32_t value) {
+void haze_print_i32(int32_t value) {
     std::printf("%d\n", value);
 }
 
-void xyz_print_i64(int64_t value) {
+void haze_print_i64(int64_t value) {
     std::printf("%lld\n", static_cast<long long>(value));
 }
 
-void xyz_print_bool(int32_t value) {
+void haze_print_bool(int32_t value) {
     std::fputs(value ? "true\n" : "false\n", stdout);
 }
 
-void xyz_print_str(const char* value) {
+void haze_print_str(const char* value) {
     std::fputs(value ? value : "", stdout);
     std::fputc('\n', stdout);
 }
 
-void xyz_panic(const char* message) {
-    std::fprintf(stderr, "xyz: %s\n", message ? message : "panic");
+void haze_panic(const char* message) {
+    std::fprintf(stderr, "haze: %s\n", message ? message : "panic");
     std::fflush(stderr);
     std::exit(1);
 }

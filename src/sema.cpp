@@ -1,9 +1,9 @@
-#include "xyz.h"
+#include "haze.h"
 
 #include <algorithm>
 #include <climits>
 
-namespace xyz {
+namespace haze {
 
 namespace {
 
@@ -439,4 +439,4 @@ void check_program(Program& program) {
     c.run();
 }
 
-} // namespace xyz
+} // namespace haze
