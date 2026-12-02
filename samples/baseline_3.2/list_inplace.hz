@@ -1,0 +1,58 @@
+fn check(ok bool)
+    : pre ok
+{
+}
+
+fn build_sum() i32 {
+    var xs list[i32] = []
+    for i in 0..100
+        xs += [i]
+    var total = 0
+    for x in xs
+        total += x
+    return total
+}
+
+fn wide_sum() i64 {
+    var xs list[i64] = []
+    for i in 0..100
+        xs += [cast[i64](i)]
+    var total i64 = 0
+    for x in xs
+        total += x
+    return total
+}
+
+fn self_append_len() i32 {
+    var xs = [1, 2, 3]
+    xs += xs
+    return xs.len
+}
+
+fn nested_len() i32 {
+    var xs = [[1, 2], [3]]
+    xs += [[4, 5, 6]]
+    return xs.len + xs[2].len
+}
+
+fn string_count() i32 {
+    var xs = ["a", "b"]
+    xs += ["c", "d", "e"]
+    return xs.len
+}
+
+fn f64_sum() f64 {
+    var xs = [1.5, 2.5]
+    xs += [3.5]
+    return xs[0] + xs[1] + xs[2]
+}
+
+fn main() {
+    check(build_sum() == 4950)
+    check(wide_sum() == 4950)
+    check(self_append_len() == 6)
+    check(nested_len() == 6)
+    check(string_count() == 5)
+    check(f64_sum() == 7.5)
+    print(build_sum())
+}

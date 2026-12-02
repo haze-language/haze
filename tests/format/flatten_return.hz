@@ -1,0 +1,33 @@
+pub fn whatever(flag bool) bool {
+    return match flag {
+        true => true
+        false => false
+    }
+}
+
+fn one() i32 {
+    return 1
+}
+
+fn call() i32 {
+    return add(
+        1,
+        2,
+    )
+}
+
+fn with_contract(x i32) i32
+    : post r => r >= 0
+{
+    return x
+}
+
+fn not_one(x i32) i32 {
+    var y = x
+    return y
+}
+
+fn commented() i32 {
+    // keep
+    return 1
+}

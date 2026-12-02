@@ -425,6 +425,25 @@ bool line_is_chain_header(const FmtLine& line) {
     return word == "fn" || word == "for" || word == "contract";
 }
 
+bool line_starts_named_function(const FmtLine& line) {
+    size_t i = 0;
+    while (i < line.tokens.size() && line.tokens[i].kind == FmtToken::Kind::Word &&
+           (line.tokens[i].text == "pub" || line.tokens[i].text == "pure"))
+        i++;
+    if (i >= line.tokens.size() || line.tokens[i].kind != FmtToken::Kind::Word ||
+        line.tokens[i].text != "fn")
+        return false;
+    i++;
+    return i < line.tokens.size() && line.tokens[i].kind == FmtToken::Kind::Word;
+}
+
+bool line_has_comment(const FmtLine& line) {
+    for (auto& t : line.tokens)
+        if (t.kind == FmtToken::Kind::Comment)
+            return true;
+    return false;
+}
+
 void move_braces_after_chains(std::vector<FmtLine>& lines) {
     for (size_t i = 0; i + 1 < lines.size(); i++) {
         if (lines[i].raw || lines[i].removed)
@@ -449,6 +468,146 @@ void move_braces_after_chains(std::vector<FmtLine>& lines) {
         brace.tokens.push_back(FmtToken{FmtToken::Kind::Punct, "{"});
         lines.insert(lines.begin() + j, std::move(brace));
         i = j;
+    }
+}
+
+void flatten_single_return_functions(std::vector<FmtLine>& lines) {
+    for (size_t i = 0; i < lines.size(); i++) {
+        if (lines[i].removed || lines[i].raw || lines[i].orig_col != 0)
+            continue;
+        if (!line_starts_named_function(lines[i]))
+            continue;
+        if (line_has_comment(lines[i]))
+            continue;
+
+        size_t brace = lines.size();
+        if (last_code_text(lines[i]) == "{") {
+            brace = i;
+        } else {
+            for (size_t k = i + 1; k < lines.size(); k++) {
+                if (lines[k].removed)
+                    continue;
+                if (lines[k].raw)
+                    break;
+                if (!has_code(lines[k]))
+                    continue;
+                if (line_starts_with(lines[k], ":"))
+                    continue;
+                if (is_brace_only(lines[k]))
+                    brace = k;
+                break;
+            }
+        }
+        if (brace == lines.size() || line_has_comment(lines[brace]))
+            continue;
+
+        int depth = 0;
+        size_t close = lines.size();
+        for (size_t k = brace; k < lines.size(); k++) {
+            if (lines[k].removed || lines[k].raw)
+                continue;
+            for (auto& t : lines[k].tokens) {
+                if (t.kind == FmtToken::Kind::Comment)
+                    continue;
+                if (t.text == "{")
+                    depth++;
+                else if (t.text == "}")
+                    depth--;
+            }
+            if (depth < 0)
+                break;
+            if (depth == 0) {
+                close = k;
+                break;
+            }
+        }
+        if (close == lines.size() || close <= brace)
+            continue;
+
+        size_t ret = lines.size();
+        bool skip = false;
+        for (size_t k = brace + 1; k < close; k++) {
+            if (lines[k].removed)
+                continue;
+            if (lines[k].raw || !has_code(lines[k]) || line_has_comment(lines[k])) {
+                skip = true;
+                break;
+            }
+            if (ret == lines.size()) {
+                if (first_code_text(lines[k]) != "return") {
+                    skip = true;
+                    break;
+                }
+                ret = k;
+            }
+        }
+        if (skip || ret == lines.size())
+            continue;
+
+        bool has_expr = false;
+        for (auto& t : lines[ret].tokens) {
+            if (t.kind == FmtToken::Kind::Comment || t.text == "return")
+                continue;
+            has_expr = true;
+            break;
+        }
+        if (!has_expr)
+            continue;
+
+        int expression_braces = 0;
+        int expression_brackets = 0;
+        size_t expression_end = lines.size();
+        for (size_t k = ret; k < close; k++) {
+            bool saw_return = false;
+            for (auto& t : lines[k].tokens) {
+                if (t.kind == FmtToken::Kind::Comment)
+                    continue;
+                if (k == ret && !saw_return && t.text == "return") {
+                    saw_return = true;
+                    continue;
+                }
+                saw_return = true;
+                if (t.text == "{")
+                    expression_braces++;
+                else if (t.text == "}")
+                    expression_braces--;
+                else if (t.text == "(" || t.text == "[")
+                    expression_brackets++;
+                else if (t.text == ")" || t.text == "]")
+                    expression_brackets--;
+            }
+            if (expression_braces < 0 || expression_brackets < 0)
+                break;
+            std::string last = last_code_text(lines[k]);
+            bool continues = expression_braces > 0 || expression_brackets > 0 ||
+                             last == "," || last == "." || is_operator(last);
+            if (!continues) {
+                expression_end = k;
+                break;
+            }
+        }
+        if (expression_end == lines.size() || expression_end != close - 1)
+            continue;
+
+        size_t brace_token = last_code_index(lines[brace]);
+        if (brace_token >= lines[brace].tokens.size() ||
+            lines[brace].tokens[brace_token].text != "{")
+            continue;
+        lines[brace].tokens.erase(lines[brace].tokens.begin() + brace_token);
+        lines[brace].tokens.push_back(FmtToken{FmtToken::Kind::Op, "=>"});
+
+        bool removed_return = false;
+        for (auto& t : lines[ret].tokens) {
+            if (!removed_return && t.text == "return") {
+                removed_return = true;
+                continue;
+            }
+            lines[brace].tokens.push_back(t);
+        }
+
+        lines[ret].removed = true;
+        lines[close].removed = true;
+        i = close;
     }
 }
 
@@ -542,6 +701,7 @@ std::string format_source(const std::string& source) {
     join_open_braces(lines);
     join_else_lines(lines);
     move_braces_after_chains(lines);
+    flatten_single_return_functions(lines);
 
     struct Braceless {
         std::string keyword;

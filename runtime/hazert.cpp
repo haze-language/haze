@@ -1603,6 +1603,85 @@ void* haze_bytes_append(void* object, uint32_t byte) {
     return grown;
 }
 
+static void* haze_list_alloc(uint32_t capacity, uint32_t stride) {
+    uint64_t payload = 8 + static_cast<uint64_t>(capacity) * stride;
+    payload = (payload + 7) & ~static_cast<uint64_t>(7);
+    if (payload > 0xffffffffu)
+        std::abort();
+    uint8_t* list = static_cast<uint8_t*>(
+        haze_alloc_slow(static_cast<uint32_t>(payload), 0));
+    *reinterpret_cast<uint32_t*>(list + 8) = 0;
+    *reinterpret_cast<uint32_t*>(list + 12) = capacity;
+    return list;
+}
+
+static uint32_t haze_list_growth(uint32_t capacity, uint32_t needed) {
+    uint32_t next = capacity ? capacity : 4;
+    while (next < needed) {
+        if (next > 0x7fffffffu)
+            return needed;
+        next *= 2;
+    }
+    return next;
+}
+
+void* haze_list_extend(void* dest, void* src, uint32_t stride) {
+    uint8_t* d = static_cast<uint8_t*>(dest);
+    uint8_t* s = static_cast<uint8_t*>(src);
+    uint32_t dlen = *reinterpret_cast<uint32_t*>(d + 8);
+    uint32_t slen = *reinterpret_cast<uint32_t*>(s + 8);
+    uint64_t needed = static_cast<uint64_t>(dlen) + slen;
+    if (needed > 0xffffffffu)
+        std::abort();
+    if (!slen)
+        return dest;
+
+    uint32_t capacity = *reinterpret_cast<uint32_t*>(d + 12);
+    if (needed <= capacity) {
+        std::memmove(d + 16 + static_cast<size_t>(dlen) * stride, s + 16,
+                     static_cast<size_t>(slen) * stride);
+        *reinterpret_cast<uint32_t*>(d + 8) = static_cast<uint32_t>(needed);
+        return dest;
+    }
+
+    uint32_t next_capacity =
+        haze_list_growth(capacity, static_cast<uint32_t>(needed));
+    uint8_t* grown = static_cast<uint8_t*>(haze_list_alloc(next_capacity, stride));
+    if (dlen)
+        std::memcpy(grown + 16, d + 16, static_cast<size_t>(dlen) * stride);
+    std::memcpy(grown + 16 + static_cast<size_t>(dlen) * stride, s + 16,
+                static_cast<size_t>(slen) * stride);
+    *reinterpret_cast<uint32_t*>(grown + 8) = static_cast<uint32_t>(needed);
+    return grown;
+}
+
+void* haze_list_push(void* dest, uint64_t bits, uint32_t stride) {
+    uint8_t* d = static_cast<uint8_t*>(dest);
+    uint32_t len = *reinterpret_cast<uint32_t*>(d + 8);
+    uint32_t capacity = *reinterpret_cast<uint32_t*>(d + 12);
+    uint8_t* slot = nullptr;
+    if (len < capacity) {
+        slot = d + 16 + static_cast<size_t>(len) * stride;
+    } else {
+        uint32_t next_capacity = haze_list_growth(capacity, len + 1);
+        uint8_t* grown = static_cast<uint8_t*>(haze_list_alloc(next_capacity, stride));
+        if (len)
+            std::memcpy(grown + 16, d + 16, static_cast<size_t>(len) * stride);
+        d = grown;
+        slot = d + 16 + static_cast<size_t>(len) * stride;
+    }
+    if (stride == 4) {
+        uint32_t value = static_cast<uint32_t>(bits);
+        std::memcpy(slot, &value, sizeof(value));
+    } else if (stride == 8) {
+        std::memcpy(slot, &bits, sizeof(bits));
+    } else {
+        std::memcpy(slot, &bits, stride);
+    }
+    *reinterpret_cast<uint32_t*>(d + 8) = len + 1;
+    return d;
+}
+
 void* haze_bytes_slice(void* object, uint64_t start, uint64_t end) {
     uint8_t* bytes = static_cast<uint8_t*>(object);
     uint64_t len = *reinterpret_cast<uint64_t*>(bytes + 8);
@@ -1764,6 +1843,7 @@ static void* haze_rune_list(const uint8_t* s, size_t len, bool lossy) {
         uint8_t* list = static_cast<uint8_t*>(
             haze_alloc_slow(static_cast<uint32_t>(8 + count * 4), 0));
         *reinterpret_cast<uint32_t*>(list + 8) = static_cast<uint32_t>(count);
+        *reinterpret_cast<uint32_t*>(list + 12) = static_cast<uint32_t>(count);
         index = 0;
         uint32_t slot = 0;
         while (index < len) {
@@ -1789,6 +1869,7 @@ static void* haze_rune_list(const uint8_t* s, size_t len, bool lossy) {
     uint8_t* list = static_cast<uint8_t*>(
         haze_alloc_slow(static_cast<uint32_t>(8 + count * 4), 0));
     *reinterpret_cast<uint32_t*>(list + 8) = static_cast<uint32_t>(count);
+    *reinterpret_cast<uint32_t*>(list + 12) = static_cast<uint32_t>(count);
     index = 0;
     for (uint64_t i = 0; i < count; i++) {
         uint32_t cp = 0;
