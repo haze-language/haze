@@ -479,7 +479,7 @@ private:
                 size_t invariant_limit = limit_;
                 if (block != kNoLimit)
                     limit_ = block;
-                parse_expr();
+                s->invariants.push_back(parse_expr());
                 limit_ = invariant_limit;
             }
             s->block = parse_control_body(p);

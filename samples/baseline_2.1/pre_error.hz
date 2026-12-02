@@ -1,0 +1,9 @@
+pure fn even(n i32) bool => n % 2 == 0
+
+fn half(n i32) i32
+    : pre even(n)
+    => n / 2
+
+fn main() {
+    print(half(7))
+}

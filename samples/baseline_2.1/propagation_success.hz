@@ -1,0 +1,10 @@
+pure fn square(x i32) i32 => x * x
+
+fn need_square(n i32) i32
+    : pre n >= 0
+    => square(n)
+
+fn main() {
+    const n = 6
+    print(need_square(n))
+}

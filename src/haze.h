@@ -210,6 +210,7 @@ struct Stmt {
     ExprPtr cond;
     ExprPtr lo;
     ExprPtr hi;
+    std::vector<ExprPtr> invariants;
     BlockPtr block;
 };
 
@@ -275,11 +276,13 @@ struct Program {
     std::vector<Global> globals;
     std::vector<Use> uses;
     std::string module;
+    bool release = false;
 };
 
 Program parse_program(const std::string& src);
 Program load_program(const std::string& entry_path);
 void check_program(Program& program);
+void fold_program(Program& program);
 std::string generate_qbe(Program& program, const std::string& source_name);
 
 struct FuncSig {

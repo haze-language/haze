@@ -1,0 +1,7 @@
+pure fn bad_double(x i32) i32
+    : post r => r == x * 2 + 1
+    => x * 2
+
+fn main() {
+    print(bad_double(5))
+}

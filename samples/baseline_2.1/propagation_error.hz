@@ -1,0 +1,8 @@
+fn at_least_ten(n i32) i32
+    : pre n >= 10
+    => n
+
+fn main() {
+    const n = 3
+    print(at_least_ten(n))
+}

@@ -40,6 +40,7 @@ struct Options {
     bool keep = false;
     bool verbose = false;
     bool dynamic = false;
+    bool release = false;
 };
 
 void usage(FILE* f) {
@@ -53,6 +54,7 @@ void usage(FILE* f) {
                     "  -qbe          stop after QBE IL\n"
                     "  -run          run the produced executable\n"
                     "  -d            link dynamically (default is static)\n"
+                    "  -release      omit runtime contract and invariant checks\n"
                     "  -keep         keep temporary files\n"
                     "  -cc path      C compiler used for assembly/linking\n"
                     "  -runtime path path to libhazert.a\n"
@@ -360,6 +362,10 @@ int main(int argc, char** argv) {
             opt.dynamic = true;
             continue;
         }
+        if (a == "-release") {
+            opt.release = true;
+            continue;
+        }
         if (a == "-keep") {
             opt.keep = true;
             continue;
@@ -441,6 +447,7 @@ int main(int argc, char** argv) {
                                      "'; supported: " + qbe_target_list());
 
         haze::Program program = haze::load_program(input.string());
+        program.release = opt.release;
         haze::check_program(program);
         std::string il = haze::generate_qbe(program, input.filename().string());
 
