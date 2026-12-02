@@ -1,0 +1,9 @@
+// ===== F1: constant violates a refinement type =====
+// EXPECT: compile error. The constant 0 is evaluated against `self > 0`.
+
+type Positive = i32 : invariant self > 0
+
+fn main() {
+    const zero Positive = 0
+    print(zero)
+}
