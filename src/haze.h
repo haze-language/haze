@@ -232,6 +232,7 @@ struct Contract {
 struct ContractDecl {
     std::string name;
     std::vector<Param> params;
+    std::vector<Contract> bases;
     std::vector<Contract> clauses;
     bool pub = false;
     std::string module;
