@@ -1,0 +1,7 @@
+// bool is not an integer type for cast purposes.
+
+fn main() {
+    var yes bool = true
+    var value i32 = cast[i32](yes)
+    print(value)
+}

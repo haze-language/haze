@@ -6,9 +6,10 @@ contract SomeContract(n i32) : IsEven(n) {
     post r => r > 0
 }
 
-fn some_function(n i32) : SomeContract(n) {
+fn some_function(n i32) i32 : SomeContract(n) {
     print(n)
     print("this should work :)")
+    return n
 }
 
 fn main() {

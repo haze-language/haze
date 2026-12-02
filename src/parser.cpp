@@ -122,6 +122,10 @@ private:
         std::string name = cur().text;
         Pos p = cur().pos;
         advance();
+        if (name == "i8")
+            return t_i8();
+        if (name == "i16")
+            return t_i16();
         if (name == "i32")
             return t_i32();
         if (name == "i64")
@@ -778,6 +782,24 @@ private:
         return e;
     }
 
+    ExprPtr parse_cast() {
+        Pos p = cur().pos;
+        std::string keyword = cur().text;
+        advance();
+        expect(Tok::LBracket, "'[' after cast keyword");
+        TypePtr target = parse_type();
+        expect(Tok::RBracket, "']' after cast target type");
+        expect(Tok::LParen, "'(' after cast target type");
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::Cast;
+        e->pos = p;
+        e->op = keyword == "cast" ? "cast" : "trunc";
+        e->ty = target;
+        e->lhs = parse_expr();
+        expect(Tok::RParen, "')' after cast value");
+        return e;
+    }
+
     ExprPtr parse_primary() {
         Pos p = cur().pos;
         if (at(Tok::Int)) {
@@ -797,6 +819,9 @@ private:
             return e;
         }
         if (at(Tok::Ident)) {
+            if ((is_ident("cast") || is_ident("trunc") || is_ident("truncate")) &&
+                at(1).kind == Tok::LBracket)
+                return parse_cast();
             if (is_ident("true") || is_ident("false")) {
                 auto e = std::make_unique<Expr>();
                 e->kind = Expr::Kind::Bool;

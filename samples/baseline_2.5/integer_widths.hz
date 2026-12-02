@@ -1,0 +1,25 @@
+// Signed integer boundary values for every width.
+
+fn main() {
+    var a i8 = 127
+    var b i8 = -128
+    var c i16 = 32767
+    var d i16 = -32768
+    var e i32 = 2147483647
+    var f i32 = -2147483648
+    var g i64 = 9223372036854775807
+
+    print(a)
+    print(b)
+    print(c)
+    print(d)
+    print(e)
+    print(f)
+    print(g)
+
+    // Constants that fit a narrow type may initialise it directly.
+    var h i8 = 100
+    var i i16 = 20000
+    print(h)
+    print(i)
+}

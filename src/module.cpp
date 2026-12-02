@@ -447,6 +447,11 @@ private:
             resolve_expr(*e.lhs);
             resolve_expr(*e.rhs);
             break;
+        case Expr::Kind::Cast:
+            if (e.ty)
+                e.ty = resolve_type(e.ty, e.pos);
+            resolve_expr(*e.lhs);
+            break;
         case Expr::Kind::Lambda:
             push();
             for (auto& p : e.params) {

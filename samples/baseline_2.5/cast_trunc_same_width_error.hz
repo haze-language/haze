@@ -1,0 +1,7 @@
+// trunc is not an identity conversion.
+
+fn main() {
+    var x i32 = 1
+    var y i32 = trunc[i32](x)
+    print(y)
+}

@@ -1,0 +1,7 @@
+// A narrowing conversion must not use cast.
+
+fn main() {
+    var x i64 = 1
+    var y i32 = cast[i32](x)
+    print(y)
+}

@@ -1,0 +1,7 @@
+// Narrowing without trunc is rejected even for a variable in range.
+
+fn main() {
+    var x i32 = 100
+    var y i16 = x
+    print(y)
+}

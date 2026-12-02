@@ -1,0 +1,16 @@
+// Casts inside contracts and expression-bodied functions.
+
+contract NonNegative(n i16) {
+    pre cast[i32](n) >= 0
+}
+
+fn half(n i16) i16
+    : NonNegative(n)
+    : post r => cast[i32](r) * 2 == cast[i32](n)
+    => trunc[i16](cast[i32](n) / 2)
+
+fn main() {
+    var n i16 = 100
+    print(half(n))
+    print(cast[i32](half(n)))
+}

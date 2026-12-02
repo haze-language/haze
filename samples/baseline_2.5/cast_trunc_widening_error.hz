@@ -1,0 +1,7 @@
+// trunc is only for narrowing conversions.
+
+fn main() {
+    var x i32 = 1
+    var y i64 = trunc[i64](x)
+    print(y)
+}

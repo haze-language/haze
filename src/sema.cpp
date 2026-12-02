@@ -335,7 +335,7 @@ public:
         for (auto& g : program_.globals) {
             TypePtr t = check_expr(*g.expr);
             if (g.type) {
-                if (!assignable(g.type, t))
+                if (!value_assignable(g.type, t, *g.expr))
                     throw Error(g.pos, "cannot initialise " + type_name(g.type) + " with " +
                                            type_name(t));
             } else {
@@ -463,14 +463,79 @@ private:
     }
 
     static bool printable(const TypePtr& t) {
-        return t && (t->kind == Type::Kind::I32 || t->kind == Type::Kind::I64 ||
-                     t->kind == Type::Kind::Bool || t->kind == Type::Kind::Str);
+        return t && (is_int(t) || t->kind == Type::Kind::Bool || t->kind == Type::Kind::Str);
     }
 
     TypePtr unify_int(const TypePtr& a, const TypePtr& b, Pos p) {
         if (!is_int(a) || !is_int(b))
             throw Error(p, "integer operands required");
-        return (a->kind == Type::Kind::I64 || b->kind == Type::Kind::I64) ? t_i64() : t_i32();
+        if (a->kind == Type::Kind::I64 || b->kind == Type::Kind::I64)
+            return t_i64();
+        if (is_narrow_int(a) || is_narrow_int(b))
+            return t_i32();
+        return t_i32();
+    }
+
+    static bool constant_int(const Expr& e, long long& out) {
+        switch (e.kind) {
+        case Expr::Kind::Int:
+            out = e.ival;
+            return true;
+        case Expr::Kind::Unary: {
+            long long v = 0;
+            if (e.op != "-" || !constant_int(*e.lhs, v))
+                return false;
+            out = -v;
+            return true;
+        }
+        case Expr::Kind::Cast: {
+            long long v = 0;
+            if (!constant_int(*e.lhs, v))
+                return false;
+            out = truncate_int(v, e.ty);
+            return true;
+        }
+        case Expr::Kind::Binary: {
+            long long a = 0;
+            long long b = 0;
+            if (!constant_int(*e.lhs, a) || !constant_int(*e.rhs, b))
+                return false;
+            if (e.op == "+")
+                out = a + b;
+            else if (e.op == "-")
+                out = a - b;
+            else if (e.op == "*")
+                out = a * b;
+            else if (e.op == "/") {
+                if (b == 0)
+                    return false;
+                out = a / b;
+            } else if (e.op == "%") {
+                if (b == 0)
+                    return false;
+                out = a % b;
+            } else {
+                return false;
+            }
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    static bool value_assignable(const TypePtr& to, const TypePtr& from, const Expr& value) {
+        if (assignable(to, from))
+            return true;
+        if (is_int(to) && is_int(from) && int_rank(to) < int_rank(from)) {
+            long long v = 0;
+            return constant_int(value, v) && truncate_int(v, to) == v;
+        }
+        return false;
+    }
+
+    static bool constant_out_of_range(const TypePtr& to, const Expr& value, long long& v) {
+        return is_int(to) && constant_int(value, v) && truncate_int(v, to) != v;
     }
 
     void check_function(Function& fn) {
@@ -503,13 +568,21 @@ private:
             if (fn.ret->kind == Type::Kind::Void)
                 throw Error(fn.pos, "expression-bodied function must return a value");
             TypePtr t = check_expr(*fn.arrow);
-            if (!assignable(fn.ret, t))
+            if (!value_assignable(fn.ret, t, *fn.arrow))
                 throw Error(fn.arrow->pos,
                             "function returns " + type_name(t) + ", expected " + type_name(fn.ret));
         } else if (fn.body) {
             TypePtr last = check_block(*fn.body);
             if (fn.ret->kind != Type::Kind::Void) {
-                if (last && last->kind != Type::Kind::Void && assignable(fn.ret, last)) {
+                bool implicit_ok = last && last->kind != Type::Kind::Void &&
+                                   assignable(fn.ret, last);
+                if (implicit_ok && !fn.body->stmts.empty() &&
+                    fn.body->stmts.back()->kind == Stmt::Kind::Expr &&
+                    fn.body->stmts.back()->expr) {
+                    implicit_ok = value_assignable(fn.ret, last,
+                                                   *fn.body->stmts.back()->expr);
+                }
+                if (implicit_ok) {
                     /* The final expression is the implicit return value. */
                 } else if (!contains_return(*fn.body)) {
                     throw Error(fn.body->pos, "function '" + fn.name +
@@ -592,9 +665,14 @@ private:
                 throw Error(s.pos, "unknown type '" + t->name + "'");
             if (t->kind == Type::Kind::Void)
                 throw Error(s.pos, "variable cannot have type void");
-            if (s.decl_type && !assignable(t, init))
+            if (s.decl_type && !value_assignable(t, init, *s.expr)) {
+                long long v = 0;
+                if (constant_out_of_range(t, *s.expr, v))
+                    throw Error(s.pos, "integer constant " + std::to_string(v) +
+                                           " does not fit in " + type_name(t));
                 throw Error(s.pos,
                             "cannot initialise " + type_name(t) + " with " + type_name(init));
+            }
             scope_->declare(s.name, t, s.kind == Stmt::Kind::Let, s.pos);
             return t_void();
         }
@@ -609,9 +687,14 @@ private:
             s.expr->ty = v->type;
             TypePtr rhs = check_expr(*s.rhs);
             if (s.op == "=") {
-                if (!assignable(v->type, rhs))
+                if (!value_assignable(v->type, rhs, *s.rhs)) {
+                    long long c = 0;
+                    if (constant_out_of_range(v->type, *s.rhs, c))
+                        throw Error(s.pos, "integer constant " + std::to_string(c) +
+                                               " does not fit in " + type_name(v->type));
                     throw Error(s.pos,
                                 "cannot assign " + type_name(rhs) + " to " + type_name(v->type));
+                }
             } else if (s.op == "+=" && v->type->kind == Type::Kind::List &&
                        rhs->kind == Type::Kind::List &&
                        same_type(v->type->elem, rhs->elem)) {
@@ -619,8 +702,12 @@ private:
             } else {
                 if (!is_int(v->type) || !is_int(rhs))
                     throw Error(s.pos, "compound assignment requires integers");
-                if (v->type->kind == Type::Kind::I32 && rhs->kind == Type::Kind::I64)
-                    throw Error(s.pos, "cannot narrow i64 to i32");
+                if (is_narrow_int(v->type))
+                    throw Error(s.pos, "compound assignment on " + type_name(v->type) +
+                                           " requires an explicit trunc");
+                if (int_rank(rhs) > int_rank(v->type))
+                    throw Error(s.pos, "cannot narrow " + type_name(rhs) + " to " +
+                                           type_name(v->type));
             }
             return t_void();
         }
@@ -629,7 +716,7 @@ private:
                 TypePtr t = check_expr(*s.expr);
                 if (current_ret_->kind == Type::Kind::Void)
                     throw Error(s.pos, "void function cannot return a value");
-                if (!assignable(current_ret_, t))
+                if (!value_assignable(current_ret_, t, *s.expr))
                     throw Error(s.pos, "returning " + type_name(t) +
                                            " from function "
                                            "returning " +
@@ -848,7 +935,7 @@ private:
                 TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
                                  ? check_lambda(*e.args[i], ft->params[i])
                                  : check_expr(*e.args[i]);
-                if (!assignable(ft->params[i], at))
+                if (!value_assignable(ft->params[i], at, *e.args[i]))
                     throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
                                                     " has type " + type_name(at) +
                                                     ", expected " + type_name(ft->params[i]));
@@ -868,7 +955,7 @@ private:
                 TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
                                  ? check_lambda(*e.args[i], ft->params[i])
                                  : check_expr(*e.args[i]);
-                if (!assignable(ft->params[i], at))
+                if (!value_assignable(ft->params[i], at, *e.args[i]))
                     throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
                                                     " has type " + type_name(at) +
                                                     ", expected " + type_name(ft->params[i]));
@@ -885,7 +972,7 @@ private:
                                        std::to_string(v.fields.size()) + " arguments");
             for (size_t i = 0; i < e.args.size(); i++) {
                 TypePtr at = check_expr(*e.args[i]);
-                if (!assignable(v.fields[i].type, at))
+                if (!value_assignable(v.fields[i].type, at, *e.args[i]))
                     throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
                                                     " has type " + type_name(at) +
                                                     ", expected " +
@@ -967,7 +1054,7 @@ private:
                                        std::to_string(instantiated.params.size()) +
                                        " arguments");
             for (size_t i = 0; i < e.args.size(); i++) {
-                if (!assignable(instantiated.params[i], arg_types[i]))
+                if (!value_assignable(instantiated.params[i], arg_types[i], *e.args[i]))
                     throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
                                                     " has type " + type_name(arg_types[i]) +
                                                     ", expected " +
@@ -985,7 +1072,7 @@ private:
             TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
                              ? check_lambda(*e.args[i], sig.params[i])
                              : check_expr(*e.args[i]);
-            if (!assignable(sig.params[i], at))
+            if (!value_assignable(sig.params[i], at, *e.args[i]))
                 throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) + " has type " +
                                                 type_name(at) + ", expected " +
                                                 type_name(sig.params[i]));
@@ -1043,7 +1130,7 @@ private:
             if (e.op == "-") {
                 if (!is_int(a))
                     throw Error(e.pos, "unary '-' requires an integer");
-                t = a;
+                t = is_narrow_int(a) ? t_i32() : a;
             } else {
                 if (a->kind != Type::Kind::Bool)
                     throw Error(e.pos, "unary '!' requires bool");
@@ -1083,6 +1170,34 @@ private:
         case Expr::Kind::Call:
             t = check_call(e);
             break;
+        case Expr::Kind::Cast: {
+            if (!e.ty)
+                throw Error(e.pos, "cast requires a target type");
+            if (e.ty->kind == Type::Kind::Unknown)
+                throw Error(e.pos, "unknown type '" + e.ty->name + "'");
+            if (e.ty->kind == Type::Kind::Void)
+                throw Error(e.pos, "cannot cast to void");
+            TypePtr src = check_expr(*e.lhs);
+            if (src->kind == Type::Kind::Str || e.ty->kind == Type::Kind::Str)
+                throw Error(e.pos, "cannot cast between str and " +
+                                       type_name(src->kind == Type::Kind::Str ? e.ty : src) +
+                                       ": strings are managed values");
+            if (!is_int(src) || !is_int(e.ty))
+                throw Error(e.pos, "cast requires integer source and target, got " +
+                                       type_name(src) + " and " + type_name(e.ty));
+            bool trunc = e.op == "trunc";
+            int from_rank = int_rank(src);
+            int to_rank = int_rank(e.ty);
+            if (trunc && to_rank >= from_rank)
+                throw Error(e.pos, "trunc target " + type_name(e.ty) +
+                                       " must be narrower than " + type_name(src) +
+                                       "; use cast for widening");
+            if (!trunc && to_rank < from_rank)
+                throw Error(e.pos, "narrowing cast from " + type_name(src) + " to " +
+                                       type_name(e.ty) + " requires trunc");
+            t = e.ty;
+            break;
+        }
         case Expr::Kind::Lambda:
             t = check_lambda(e, nullptr);
             break;
@@ -1174,6 +1289,10 @@ private:
                 if (is_int(elem) && is_int(bt)) {
                     if (elem->kind == Type::Kind::I64 || bt->kind == Type::Kind::I64)
                         elem = t_i64();
+                    else if (elem->kind == Type::Kind::I32 || bt->kind == Type::Kind::I32)
+                        elem = t_i32();
+                    else if (int_rank(bt) > int_rank(elem))
+                        elem = bt;
                 } else if (assignable(elem, bt)) {
                     /* keep elem */
                 } else if (assignable(bt, elem)) {
@@ -1203,7 +1322,7 @@ private:
                                 "record '" + e.text + "' has no field '" + e.names[i] + "'");
                 if (!seen.insert(e.names[i]).second)
                     throw Error(e.args[i]->pos, "duplicate field '" + e.names[i] + "'");
-                if (!assignable(field->type, at))
+                if (!value_assignable(field->type, at, *e.args[i]))
                     throw Error(e.args[i]->pos, "cannot initialise field '" + e.names[i] +
                                                     "' of type " + type_name(field->type) +
                                                     " with " + type_name(at));
