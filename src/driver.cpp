@@ -6,11 +6,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #if defined(_WIN32)
@@ -71,6 +73,7 @@ void usage(FILE* f) {
                     "\n"
                     "subcommands:\n"
                     "  hz fmt file.hz   pretty-print a source file\n"
+                    "  hz test path     run tests in a file or directory\n"
                     "  hz lsp           run the language server on stdio\n");
 }
 
@@ -335,6 +338,287 @@ std::string format_error(const std::string& file, const haze::Error& e) {
     return ss.str();
 }
 
+std::string unique_name(std::unordered_set<std::string>& names, const std::string& base) {
+    std::string name = base;
+    int suffix = 0;
+    while (names.count(name))
+        name = base + "_" + std::to_string(++suffix);
+    names.insert(name);
+    return name;
+}
+
+haze::ExprPtr make_var_expr(const std::string& name) {
+    auto e = std::make_unique<haze::Expr>();
+    e->kind = haze::Expr::Kind::Var;
+    e->text = name;
+    return e;
+}
+
+haze::ExprPtr make_string_expr(const std::string& text) {
+    auto e = std::make_unique<haze::Expr>();
+    e->kind = haze::Expr::Kind::String;
+    e->text = text;
+    return e;
+}
+
+haze::ExprPtr make_call_expr(const std::string& name, haze::ExprPtr arg = nullptr) {
+    auto e = std::make_unique<haze::Expr>();
+    e->kind = haze::Expr::Kind::Call;
+    e->lhs = make_var_expr(name);
+    if (arg)
+        e->args.push_back(std::move(arg));
+    return e;
+}
+
+haze::StmtPtr make_expr_stmt(haze::ExprPtr expr) {
+    auto s = std::make_unique<haze::Stmt>();
+    s->kind = haze::Stmt::Kind::Expr;
+    s->expr = std::move(expr);
+    return s;
+}
+
+size_t prepare_test_program(haze::Program& program) {
+    std::unordered_set<std::string> names;
+    for (auto& fn : program.functions)
+        names.insert(fn->name);
+
+    if (names.count("main")) {
+        for (auto& fn : program.functions) {
+            if (fn->name == "main") {
+                names.erase("main");
+                fn->name = unique_name(names, "__haze_user_main");
+                break;
+            }
+        }
+    }
+
+    size_t count = program.tests.size();
+    auto main = std::make_unique<haze::Function>();
+    main->name = "main";
+    main->ret = haze::t_void();
+    main->module = program.module;
+    main->body = std::make_unique<haze::Block>();
+
+    for (size_t i = 0; i < count; i++) {
+        auto test = std::move(program.tests[i]);
+        std::string fn_name = unique_name(names, "__haze_test_" + std::to_string(i));
+
+        auto fn = std::make_unique<haze::Function>();
+        fn->name = fn_name;
+        fn->ret = haze::t_void();
+        fn->body = std::move(test->body);
+        fn->pos = test->pos;
+        fn->module = program.module;
+        fn->is_test = true;
+        fn->test_name = test->name;
+        program.functions.push_back(std::move(fn));
+
+        main->body->stmts.push_back(make_expr_stmt(make_call_expr(fn_name)));
+        main->body->stmts.push_back(make_expr_stmt(make_call_expr(
+            "print", make_string_expr("test \"" + test->name + "\" ... ok"))));
+    }
+
+    program.functions.push_back(std::move(main));
+    program.tests.clear();
+    return count;
+}
+
+int compile_program(haze::Program& program, Options& opt, const fs::path& input,
+                    const std::string& target, const fs::path& exe_dir) {
+    std::string il = haze::generate_qbe(program, input.filename().string());
+
+    if (opt.emit_il) {
+        std::string out = opt.output.empty() ? default_output(opt.input, ".ssa") : opt.output;
+        if (out == "-")
+            std::fwrite(il.data(), 1, il.size(), stdout);
+        else {
+            write_file(out, il);
+            if (opt.verbose)
+                std::fprintf(stderr, "hz: wrote %s\n", out.c_str());
+        }
+        return 0;
+    }
+
+    fs::path tmp = make_temp_dir();
+    fs::path ilpath = tmp / "unit.ssa";
+    fs::path asmpath = tmp / "unit.s";
+    write_file(ilpath, il);
+
+    if (qbe_compile_file(ilpath.string().c_str(), asmpath.string().c_str(), target.c_str()) != 0)
+        throw std::runtime_error("UQBE failed to compile the generated IL");
+
+    if (opt.emit_asm) {
+        std::string out = opt.output.empty() ? default_output(opt.input, ".s") : opt.output;
+        if (out == "-")
+            std::fputs(read_file(asmpath).c_str(), stdout);
+        else
+            fs::copy_file(asmpath, out, fs::copy_options::overwrite_existing);
+        if (opt.keep)
+            std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
+        else
+            fs::remove_all(tmp);
+        return 0;
+    }
+
+    std::string cc = find_cc(opt);
+    std::string runtime = find_runtime(opt, exe_dir, tmp);
+
+    if (opt.emit_obj) {
+        std::string out = opt.output.empty() ? default_output(opt.input, ".o") : opt.output;
+        std::vector<std::string> cmd = {cc, "-c", asmpath.string(), "-o", out};
+        int rc = run_tool(cmd, opt.verbose);
+        if (rc != 0)
+            throw std::runtime_error("assembler failed");
+        if (opt.keep)
+            std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
+        else
+            fs::remove_all(tmp);
+        return 0;
+    }
+
+    std::string out = opt.output;
+    if (out.empty()) {
+        out = default_output(opt.input, "");
+#if defined(_WIN32)
+        if (fs::path(out).extension().empty())
+            out += ".exe";
+#endif
+    }
+
+    std::vector<std::string> cmd = {cc};
+#if !defined(_WIN32)
+    if (!opt.dynamic)
+        cmd.push_back("-static");
+    cmd.push_back("-pthread");
+#endif
+    cmd.push_back(asmpath.string());
+    cmd.push_back(runtime);
+    for (auto& dir : opt.link_dirs)
+        cmd.push_back("-L" + dir);
+    for (auto& lib : opt.link_libs)
+        cmd.push_back("-l" + lib);
+#if defined(_WIN32)
+    std::string cc_base = fs::path(cc).filename().string();
+    if (cc_base.find("clang") != std::string::npos ||
+        cc_base.find("gcc") != std::string::npos) {
+        cmd.push_back("-lkernel32");
+        cmd.push_back("-ladvapi32");
+        cmd.push_back("-lbcrypt");
+    }
+#else
+    cmd.push_back("-lm");
+#endif
+    cmd.push_back("-o");
+    cmd.push_back(out);
+    int rc = run_tool(cmd, opt.verbose);
+    if (rc != 0)
+        throw std::runtime_error("linker failed");
+
+    if (opt.keep)
+        std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
+    else
+        fs::remove_all(tmp);
+
+    if (opt.run) {
+        std::string runpath = out;
+#if !defined(_WIN32)
+        if (runpath.find('/') == std::string::npos)
+            runpath = "./" + runpath;
+#endif
+        return run_tool({runpath}, opt.verbose);
+    }
+    return 0;
+}
+
+int run_test_path(const std::string& path, Options opt, const char* argv0) {
+    fs::path root(path);
+    if (!fs::exists(root))
+        throw std::runtime_error("path not found: " + path);
+
+    std::vector<fs::path> files;
+    if (fs::is_regular_file(root)) {
+        if (lower(root.extension().string()) != ".hz")
+            throw std::runtime_error("hz test expects a .hz file or directory");
+        files.push_back(root);
+    } else if (fs::is_directory(root)) {
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied,
+                                                 ec),
+             end;
+             it != end; it.increment(ec)) {
+            if (ec)
+                break;
+            if (!it->is_regular_file())
+                continue;
+            if (lower(it->path().extension().string()) == ".hz")
+                files.push_back(it->path());
+        }
+    } else {
+        throw std::runtime_error("hz test expects a .hz file or directory");
+    }
+    std::sort(files.begin(), files.end());
+
+    std::string target =
+        opt.target.empty() ? qbe_default_target() : canonical_target(opt.target);
+    if (!qbe_target_supported(target.c_str()))
+        throw std::runtime_error("unknown target '" + target + "'; supported: " +
+                                 qbe_target_list());
+
+    haze::set_compile_target(haze::target_for_qbe(target));
+    fs::path exe_dir = executable_dir(argv0);
+    haze::set_stdlib_root((exe_dir / "hazelib").string());
+
+    size_t tests = 0;
+    size_t tested_files = 0;
+    int failures = 0;
+    for (auto& file : files) {
+        try {
+            haze::Program program = haze::load_program(file.string());
+            program.release = opt.release;
+            if (program.tests.empty())
+                continue;
+
+            size_t count = prepare_test_program(program);
+            haze::check_program(program);
+
+            Options run_opt = opt;
+            run_opt.run = true;
+            run_opt.emit_il = false;
+            run_opt.emit_asm = false;
+            run_opt.emit_obj = false;
+            fs::path tmp = make_temp_dir();
+            run_opt.output = (tmp / "test").string();
+            int rc = compile_program(program, run_opt, file, target, exe_dir);
+            if (!run_opt.keep)
+                fs::remove_all(tmp);
+            if (rc != 0) {
+                std::fprintf(stderr, "hz: %s: tests failed\n", file.string().c_str());
+                failures++;
+            }
+            tests += count;
+            tested_files++;
+        } catch (const haze::Error& e) {
+            std::fprintf(stderr, "%s\n", format_error(file.string(), e).c_str());
+            failures++;
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "hz: %s: %s\n", file.string().c_str(), e.what());
+            failures++;
+        }
+    }
+
+    if (tested_files == 0) {
+        std::fprintf(stderr, "hz: no tests found in %s\n", path.c_str());
+        return 1;
+    }
+    if (failures) {
+        std::fprintf(stderr, "failed: %d file(s) with errors, %zu test(s) in %zu file(s)\n",
+                     failures, tests, tested_files);
+        return 1;
+    }
+    std::printf("ok: %zu test(s) in %zu file(s)\n", tests, tested_files);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -487,6 +771,18 @@ int main(int argc, char** argv) {
                 return 1;
             }
         }
+        if (first == "test") {
+            if (positional.size() != 2) {
+                std::fprintf(stderr, "hz: test expects one .hz file or directory\n");
+                return 2;
+            }
+            try {
+                return run_test_path(positional[1], opt, argv[0]);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "hz: %s\n", e.what());
+                return 1;
+            }
+        }
         if (first == "build" || first == "check" || first == "run" || first == "qbe" ||
             first == "asm" || first == "compile") {
             if (first == "run")
@@ -526,110 +822,7 @@ int main(int argc, char** argv) {
         haze::Program program = haze::load_program(input.string());
         program.release = opt.release;
         haze::check_program(program);
-        std::string il = haze::generate_qbe(program, input.filename().string());
-
-        if (opt.emit_il) {
-            std::string out = opt.output.empty() ? default_output(opt.input, ".ssa") : opt.output;
-            if (out == "-")
-                std::fwrite(il.data(), 1, il.size(), stdout);
-            else {
-                write_file(out, il);
-                if (opt.verbose)
-                    std::fprintf(stderr, "hz: wrote %s\n", out.c_str());
-            }
-            return 0;
-        }
-
-        fs::path tmp = make_temp_dir();
-        fs::path ilpath = tmp / "unit.ssa";
-        fs::path asmpath = tmp / "unit.s";
-        write_file(ilpath, il);
-
-        if (qbe_compile_file(ilpath.string().c_str(), asmpath.string().c_str(), target.c_str()) !=
-            0)
-            throw std::runtime_error("UQBE failed to compile the generated IL");
-
-        if (opt.emit_asm) {
-            std::string out = opt.output.empty() ? default_output(opt.input, ".s") : opt.output;
-            if (out == "-")
-                std::fputs(read_file(asmpath).c_str(), stdout);
-            else
-                fs::copy_file(asmpath, out, fs::copy_options::overwrite_existing);
-            if (opt.keep)
-                std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
-            else
-                fs::remove_all(tmp);
-            return 0;
-        }
-
-        std::string cc = find_cc(opt);
-        std::string runtime = find_runtime(opt, exe_dir, tmp);
-
-        if (opt.emit_obj) {
-            std::string out = opt.output.empty() ? default_output(opt.input, ".o") : opt.output;
-            std::vector<std::string> cmd = {cc, "-c", asmpath.string(), "-o", out};
-            int rc = run_tool(cmd, opt.verbose);
-            if (rc != 0)
-                throw std::runtime_error("assembler failed");
-            if (opt.keep)
-                std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
-            else
-                fs::remove_all(tmp);
-            return 0;
-        }
-
-        std::string out = opt.output;
-        if (out.empty()) {
-            out = default_output(opt.input, "");
-#if defined(_WIN32)
-            if (fs::path(out).extension().empty())
-                out += ".exe";
-#endif
-        }
-
-        std::vector<std::string> cmd = {cc};
-#if !defined(_WIN32)
-        if (!opt.dynamic)
-            cmd.push_back("-static");
-        cmd.push_back("-pthread");
-#endif
-        cmd.push_back(asmpath.string());
-        cmd.push_back(runtime);
-        for (auto& dir : opt.link_dirs)
-            cmd.push_back("-L" + dir);
-        for (auto& lib : opt.link_libs)
-            cmd.push_back("-l" + lib);
-#if defined(_WIN32)
-        std::string cc_base = fs::path(cc).filename().string();
-        if (cc_base.find("clang") != std::string::npos ||
-            cc_base.find("gcc") != std::string::npos) {
-            cmd.push_back("-lkernel32");
-            cmd.push_back("-ladvapi32");
-            cmd.push_back("-lbcrypt");
-        }
-#else
-        cmd.push_back("-lm");
-#endif
-        cmd.push_back("-o");
-        cmd.push_back(out);
-        int rc = run_tool(cmd, opt.verbose);
-        if (rc != 0)
-            throw std::runtime_error("linker failed");
-
-        if (opt.keep)
-            std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
-        else
-            fs::remove_all(tmp);
-
-        if (opt.run) {
-            std::string runpath = out;
-#if !defined(_WIN32)
-            if (runpath.find('/') == std::string::npos)
-                runpath = "./" + runpath;
-#endif
-            return run_tool({runpath}, opt.verbose);
-        }
-        return 0;
+        return compile_program(program, opt, input, target, exe_dir);
     } catch (const haze::Error& e) {
         std::fprintf(stderr, "%s\n", format_error(opt.input, e).c_str());
         return 1;

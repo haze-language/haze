@@ -105,3 +105,30 @@ pub fn output(command str) Result[str, ProcessError] {
     }
     return Error(ProcessSpawnFailed(command))
 }
+
+@cfg(family == unix)
+test "process commands" {
+    assert match run("true") {
+        OK(code) => code == 0
+        Error(_) => false
+    }
+    assert match output("printf hello") {
+        OK(text) => text == "hello"
+        Error(_) => false
+    }
+    assert match spawn("true") {
+        OK(process) => match wait(process) {
+            OK(code) => code == 0
+            Error(_) => false
+        }
+        Error(_) => false
+    }
+}
+
+@cfg(family == windows)
+test "process commands" {
+    assert match run("cmd /C exit 0") {
+        OK(code) => code == 0
+        Error(_) => false
+    }
+}

@@ -150,3 +150,45 @@ pub fn file_write_line(file File, text str) Result[bool, IoError] {
     file_write_str(file, "\n")?
     return OK(true)
 }
+
+fn io_null_write(path str) bool {
+    match open(path, "w") {
+        OK(file) => {
+            const wrote = match file_write_line(file, "haze") {
+                OK(ok) => ok
+                Error(_) => false
+            }
+            const closed = close(file)
+            return wrote && closed
+        }
+        Error(_) => {
+            return false
+        }
+    }
+    return false
+}
+
+@cfg(family == unix)
+test "io null device" {
+    assert io_null_write("/dev/null")
+}
+
+@cfg(family == windows)
+test "io null device" {
+    assert io_null_write("NUL")
+}
+
+test "io errors" {
+    assert match open("haze_missing_file_for_test_zzz", "r") {
+        OK(_) => false
+        Error(_) => true
+    }
+    assert match write_str(-1, "x") {
+        OK(_) => false
+        Error(_) => true
+    }
+    assert match write_str(STDOUT, "") {
+        OK(count) => count == 0
+        Error(_) => false
+    }
+}

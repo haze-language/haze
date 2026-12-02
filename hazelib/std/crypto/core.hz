@@ -146,3 +146,16 @@ pub fn fnv1a64(data bytes) u64 {
 pub fn fnv1a32_str(text str) u32 => fnv1a32(bytes::from_str(text))
 
 pub fn fnv1a64_str(text str) u64 => fnv1a64(bytes::from_str(text))
+
+test "sha256 vectors" {
+    assert sha256_str_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_str_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256_str("abc").len == 32
+}
+
+test "fnv vectors" {
+    assert fnv1a32_str("hello") == 0x4f9f2cab
+    assert fnv1a64_str("hello") == 0xa430d84680aabd0b
+    assert fnv1a32_str("") == 0x811c9dc5
+    assert fnv1a64_str("") == 0xcbf29ce484222325
+}

@@ -76,6 +76,12 @@ public:
                     p.uses.push_back(std::move(use));
                 continue;
             }
+            if (is_ident("test")) {
+                auto test = parse_test();
+                if (enabled)
+                    p.tests.push_back(std::move(test));
+                continue;
+            }
             if (is_ident("interface") || is_ident("trait") || is_ident("impl") ||
                 is_ident("import"))
                 throw Error(cur().pos, "'" + cur().text +
@@ -101,6 +107,7 @@ private:
     std::unordered_map<std::string, TypePtr> named_types_;
     std::unordered_set<std::string> type_params_;
     std::unordered_set<std::string> imported_names_;
+    int test_depth_ = 0;
 
     const Token& cur() const {
         return i_ < limit_ ? tokens_[i_] : tokens_.back();
@@ -481,6 +488,21 @@ private:
         return u;
     }
 
+    std::unique_ptr<Test> parse_test() {
+        Pos p = cur().pos;
+        expect_ident("test");
+        if (!at(Tok::Str))
+            throw Error(cur().pos, "expected test name string");
+        auto test = std::make_unique<Test>();
+        test->pos = p;
+        test->name = cur().text;
+        advance();
+        test_depth_++;
+        test->body = parse_block();
+        test_depth_--;
+        return test;
+    }
+
     std::vector<Param> parse_params() {
         std::vector<Param> params;
         expect(Tok::LParen, "'('");
@@ -671,6 +693,16 @@ private:
             s->block = parse_block();
             if (!eval_cfg_condition(*cfg))
                 s->block->stmts.clear();
+            return s;
+        }
+
+        if (match_ident("assert")) {
+            if (test_depth_ == 0)
+                throw Error(p, "'assert' is only allowed inside test blocks");
+            auto s = std::make_unique<Stmt>();
+            s->kind = Stmt::Kind::Assert;
+            s->pos = p;
+            s->expr = parse_expr();
             return s;
         }
 

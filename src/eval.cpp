@@ -605,6 +605,9 @@ private:
             if (s.expr)
                 fold_expr(*s.expr, env);
             break;
+        case Stmt::Kind::Assert:
+            fold_expr(*s.expr, env);
+            break;
         case Stmt::Kind::ForRange:
             fold_expr(*s.lo, env);
             fold_expr(*s.hi, env);
@@ -828,6 +831,9 @@ private:
             if (s.expr)
                 flow.value = eval_expr(*s.expr, env, depth + 1);
             flow.returned = true;
+            break;
+        case Stmt::Kind::Assert:
+            eval_expr(*s.expr, env, depth + 1);
             break;
         case Stmt::Kind::Expr:
             flow = eval_expr_flow(*s.expr, env, depth + 1);

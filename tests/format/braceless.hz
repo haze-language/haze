@@ -41,3 +41,7 @@ for i in 0..n
 }
 
 fn inline_arrow() i32 => 12
+
+test "formatter handles tests" {
+assert true
+}

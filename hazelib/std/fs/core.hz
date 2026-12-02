@@ -311,3 +311,49 @@ pub pure fn dirname(path str) str {
         return "."
     return str::slice(path, 0, end)
 }
+
+test "file round trip" {
+    const path = "haze_std_fs_test.tmp"
+    if exists(path)
+        remove_file(path)
+    assert match write_file(path, "hello") {
+        OK(ok) => ok
+        Error(_) => false
+    }
+    assert exists(path)
+    assert is_file(path)
+    assert !is_dir(path)
+    assert match read_file(path) {
+        OK(text) => text == "hello"
+        Error(_) => false
+    }
+    assert match file_size(path) {
+        OK(size) => size == 5
+        Error(_) => false
+    }
+    assert match append_file(path, "!") {
+        OK(ok) => ok
+        Error(_) => false
+    }
+    assert match read_file(path) {
+        OK(text) => text == "hello!"
+        Error(_) => false
+    }
+    assert match rename_path(path, path + ".bak") {
+        OK(ok) => ok
+        Error(_) => false
+    }
+    assert !exists(path)
+    assert exists(path + ".bak")
+    assert match remove_file(path + ".bak") {
+        OK(ok) => ok
+        Error(_) => false
+    }
+    assert !exists(path + ".bak")
+    assert is_dir(".")
+    assert !is_file(".")
+    assert match cwd() {
+        OK(dir) => dir.len > 0
+        Error(_) => false
+    }
+}

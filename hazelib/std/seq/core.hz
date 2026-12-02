@@ -122,3 +122,39 @@ pub fn flatten[T](xs list[list[T]]) list[T] {
 pub fn sum_i32(xs list[i32]) i32 => fold(xs, 0, fn(a i32, b i32) => a + b)
 
 pub fn sum_f64(xs list[f64]) f64 => fold(xs, 0.0, fn(a f64, b f64) => a + b)
+
+test "range and transforms" {
+    const xs = range(1, 5)
+    assert xs.len == 4
+    assert xs[0] == 1
+    assert xs[3] == 4
+    const doubled = map(xs, fn(x i32) => x * 2)
+    assert doubled.len == 4
+    assert doubled[0] == 2
+    assert doubled[3] == 8
+    const evens = filter(xs, fn(x i32) => x % 2 == 0)
+    assert evens.len == 2
+    assert sum_i32(xs) == 10
+    assert fold(xs, 1, fn(a i32, b i32) => a * b) == 24
+    assert all(xs, fn(x i32) => x > 0)
+    assert any(xs, fn(x i32) => x == 3)
+    assert contains(xs, 4)
+    assert match index_of(xs, 3) {
+        Some(index) => index == 2
+        None => false
+    }
+    assert match head(xs) {
+        Some(value) => value == 1
+        None => false
+    }
+    assert match last(xs) {
+        Some(value) => value == 4
+        None => false
+    }
+    assert take(xs, 2).len == 2
+    assert drop(xs, 2).len == 2
+    assert reverse(xs)[0] == 4
+    assert concat([1, 2], [3]).len == 3
+    assert flatten([[1, 2], [3]]).len == 3
+    assert sum_f64([1.5, 2.5]) == 4.0
+}

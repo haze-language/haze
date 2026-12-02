@@ -121,6 +121,12 @@ public:
                 resolve_block(*fn->body);
             pop();
         }
+
+        for (auto& test : current_.program.tests) {
+            push();
+            resolve_block(*test->body);
+            pop();
+        }
     }
 
 private:
@@ -393,6 +399,9 @@ private:
         case Stmt::Kind::Return:
             if (s.expr)
                 resolve_expr(*s.expr);
+            break;
+        case Stmt::Kind::Assert:
+            resolve_expr(*s.expr);
             break;
         case Stmt::Kind::ForRange:
             resolve_expr(*s.lo);
@@ -676,6 +685,8 @@ Program load_program(const std::string& entry_path) {
             c->module = ctx.name;
             c->name = prefix + c->name;
         }
+        for (auto& t : ctx.program.tests)
+            t->module = ctx.name;
     }
 
     for (auto& entry : modules) {
@@ -695,6 +706,9 @@ Program load_program(const std::string& entry_path) {
             result.contracts.push_back(std::move(contract));
         for (auto& global : ctx.program.globals)
             result.globals.push_back(std::move(global));
+        if (ctx.entry)
+            for (auto& test : ctx.program.tests)
+                result.tests.push_back(std::move(test));
     }
     return result;
 }

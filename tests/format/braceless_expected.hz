@@ -41,3 +41,7 @@ fn with_invariant(n i32) {
 }
 
 fn inline_arrow() i32 => 12
+
+test "formatter handles tests" {
+    assert true
+}

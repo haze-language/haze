@@ -42,3 +42,24 @@ pub fn join_i32(parts list[i32], separator str) str {
         rendered += [i32_to_str(value)]
     return join(rendered, separator)
 }
+
+test "integer formatting" {
+    assert i32_to_str(42) == "42"
+    assert i64_to_str(-7) == "-7"
+    assert u32_to_str(42) == "42"
+    assert u64_to_str(42) == "42"
+    assert bool_to_str(true) == "true"
+    assert bool_to_str(false) == "false"
+    assert hex_u32(255) == "ff"
+    assert upper_hex_u32(255) == "FF"
+    assert bin_u32(5) == "101"
+}
+
+test "string helpers" {
+    const empty list[str] = []
+    assert repeat("ab", 3) == "ababab"
+    assert repeat("x", 0) == ""
+    assert join(["a", "b", "c"], "-") == "a-b-c"
+    assert join(empty, "-") == ""
+    assert join_i32([1, 2, 3], ",") == "1,2,3"
+}
