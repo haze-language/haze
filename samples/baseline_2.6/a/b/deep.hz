@@ -1,0 +1,5 @@
+use ../../modules/some_module {root_value, root_double}
+use ../some_less_nested_module
+use ../../path/to/more/nested/module {nested_value}
+
+pub fn deep_value() i32 => root_double(less_nested_value()) + nested_value() + root_value()

@@ -481,8 +481,31 @@ private:
 Program load_program(const std::string& entry_path) {
     std::unordered_map<std::string, ModuleCtx> modules;
     std::vector<std::string> order;
-    std::deque<std::string> pending;
-    fs::path entry_file = fs::absolute(entry_path);
+
+    struct Pending {
+        fs::path path;
+        std::string name;
+        Pos pos;
+    };
+    std::deque<Pending> pending;
+
+    std::error_code ec;
+    fs::path entry_file = fs::weakly_canonical(fs::absolute(entry_path), ec);
+    if (ec)
+        entry_file = fs::absolute(entry_path);
+    fs::path entry_dir = entry_file.parent_path();
+
+    auto module_name = [&](const fs::path& resolved) {
+        std::error_code rel_ec;
+        fs::path rel = fs::relative(resolved, entry_dir, rel_ec);
+        if (rel_ec)
+            rel = resolved.filename();
+        rel.replace_extension();
+        std::string name = rel.generic_string();
+        if (name.empty())
+            name = resolved.stem().string();
+        return name;
+    };
 
     auto load = [&](const fs::path& path, const std::string& name, bool entry) {
         ModuleCtx ctx;
@@ -493,21 +516,29 @@ Program load_program(const std::string& entry_path) {
         ctx.program.module = name;
         modules.emplace(name, std::move(ctx));
         order.push_back(name);
-        for (auto& use : modules[name].program.uses)
-            pending.push_back(use.module);
+
+        for (auto& use : modules[name].program.uses) {
+            std::error_code use_ec;
+            fs::path target = fs::weakly_canonical(
+                path.parent_path() / fs::path(use.module + ".hz"), use_ec);
+            if (use_ec)
+                target = path.parent_path() / fs::path(use.module + ".hz");
+            std::string dep_name = module_name(target);
+            use.module = dep_name;
+            pending.push_back(Pending{target, dep_name, use.pos});
+        }
     };
 
     load(entry_file, entry_file.stem().string(), true);
 
     while (!pending.empty()) {
-        std::string name = pending.front();
+        Pending p = std::move(pending.front());
         pending.pop_front();
-        if (modules.count(name))
+        if (modules.count(p.name))
             continue;
-        fs::path path = entry_file.parent_path() / (name + ".hz");
-        if (!fs::is_regular_file(path))
-            throw Error(Pos{}, "cannot find module '" + name + "'");
-        load(path, name, false);
+        if (!fs::is_regular_file(p.path))
+            throw Error(p.pos, "cannot find module '" + p.name + "'");
+        load(p.path, p.name, false);
     }
 
     std::unordered_map<std::string, ModuleCtx*> by_name;

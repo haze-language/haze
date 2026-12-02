@@ -1,0 +1,8 @@
+pub fn range(a i32, b i32) list[i32] => [a, b]
+
+pub pure fn double(x i32) i32 => x * 2
+
+pub type Pair {
+    left i32
+    right i32
+}

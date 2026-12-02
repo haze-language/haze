@@ -101,7 +101,9 @@ add_executable(hz
     src/codegen.cpp
     src/driver.cpp
     src/eval.cpp
+    src/formatter.cpp
     src/lexer.cpp
+    src/lsp.cpp
     src/module.cpp
     src/parser.cpp
     src/sema.cpp
@@ -174,15 +176,18 @@ file(GLOB baseline_24_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2.4/*.hz")
 file(GLOB baseline_25_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2.5/*.hz")
+file(GLOB baseline_26_samples CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2.6/*.hz")
 list(SORT baseline_samples)
 list(SORT baseline_21_samples)
 list(SORT baseline_22_samples)
 list(SORT baseline_23_samples)
 list(SORT baseline_24_samples)
 list(SORT baseline_25_samples)
+list(SORT baseline_26_samples)
 
 foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
-        baseline_23_samples baseline_24_samples baseline_25_samples)
+        baseline_23_samples baseline_24_samples baseline_25_samples baseline_26_samples)
     add_haze_sample_test("${source}")
 endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
@@ -190,6 +195,24 @@ add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
 add_test(NAME runtime COMMAND hazert_test)
 set_tests_properties(runtime PROPERTIES
     ENVIRONMENT "HAZE_GC_WORKERS=4;HAZE_GC_VERIFY=1")
+
+add_test(
+    NAME format
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:hz>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/unformatted.hz"
+        "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/expected.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-test.hz"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
+
+add_test(
+    NAME lsp
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:hz>"
+        "-DFIXTURE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsp"
+        "-DREQUEST_FILE=${CMAKE_CURRENT_BINARY_DIR}/lsp-test.input"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/lsp-test.output"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_lsp_test.cmake")
 
 add_custom_target(check-samples
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure

@@ -1,0 +1,7 @@
+// A missing module in a deeply nested path should fail cleanly.
+
+use a/b/c/does_not_exist
+
+fn main() {
+    print(1)
+}

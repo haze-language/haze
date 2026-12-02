@@ -41,6 +41,8 @@ struct Options {
     bool verbose = false;
     bool dynamic = false;
     bool release = false;
+    bool format_write = false;
+    bool format_check = false;
 };
 
 void usage(FILE* f) {
@@ -55,11 +57,17 @@ void usage(FILE* f) {
                     "  -run          run the produced executable\n"
                     "  -d            link dynamically (default is static)\n"
                     "  -release      omit runtime contract and invariant checks\n"
+                    "  -w            write formatted output back to the file\n"
+                    "  -check        fail if the file is not formatted\n"
                     "  -keep         keep temporary files\n"
                     "  -cc path      C compiler used for assembly/linking\n"
                     "  -runtime path path to libhazert.a\n"
                     "  -v            print version\n"
-                    "  -h            print this help\n");
+                    "  -h            print this help\n"
+                    "\n"
+                    "subcommands:\n"
+                    "  hz fmt file.hz   pretty-print a source file\n"
+                    "  hz lsp           run the language server on stdio\n");
 }
 
 std::string lower(std::string s) {
@@ -370,6 +378,14 @@ int main(int argc, char** argv) {
             opt.keep = true;
             continue;
         }
+        if (a == "-w") {
+            opt.format_write = true;
+            continue;
+        }
+        if (a == "-check") {
+            opt.format_check = true;
+            continue;
+        }
         if (a == "-verbose") {
             opt.verbose = true;
             continue;
@@ -415,6 +431,42 @@ int main(int argc, char** argv) {
 
     if (!positional.empty()) {
         const std::string& first = positional.front();
+        if (first == "lsp") {
+            if (positional.size() != 1) {
+                std::fprintf(stderr, "hz: lsp takes no arguments\n");
+                return 2;
+            }
+            haze::run_lsp_server();
+            return 0;
+        }
+        if (first == "fmt") {
+            if (positional.size() != 2) {
+                std::fprintf(stderr, "hz: fmt expects one .hz file\n");
+                return 2;
+            }
+            try {
+                fs::path path(positional[1]);
+                if (!fs::is_regular_file(path))
+                    throw std::runtime_error("input file not found: " + path.string());
+                std::string source = read_file(path);
+                std::string formatted = haze::format_source(source);
+                if (opt.format_check) {
+                    if (formatted != source) {
+                        std::fprintf(stderr, "hz: %s is not formatted\n", path.string().c_str());
+                        return 1;
+                    }
+                    return 0;
+                }
+                if (opt.format_write)
+                    write_file(path, formatted);
+                else
+                    std::fwrite(formatted.data(), 1, formatted.size(), stdout);
+                return 0;
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "hz: %s\n", e.what());
+                return 1;
+            }
+        }
         if (first == "build" || first == "check" || first == "run" || first == "qbe" ||
             first == "asm" || first == "compile") {
             if (first == "run")

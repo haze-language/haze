@@ -242,7 +242,25 @@ private:
         expect_ident("use");
         Use u;
         u.pos = p;
-        u.module = expect_ident("module name");
+        if (at(Tok::DotDot)) {
+            u.module = "..";
+            advance();
+        } else if (match(Tok::Dot)) {
+            u.module = ".";
+        } else {
+            u.module = expect_ident("module name");
+        }
+        while (match(Tok::Slash)) {
+            u.module += "/";
+            if (at(Tok::DotDot)) {
+                u.module += "..";
+                advance();
+            } else if (match(Tok::Dot)) {
+                u.module += ".";
+            } else {
+                u.module += expect_ident("module path component");
+            }
+        }
         if (match(Tok::LBrace)) {
             while (!at(Tok::RBrace)) {
                 u.names.push_back(expect_ident("imported name"));
