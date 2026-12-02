@@ -1,7 +1,15 @@
-// Module `seq`: list functions, written in Haze itself (no stdlib assumed).
+// @summary
+// Module `seq`: list functions, written in Haze itself.
+//
 // Every `pub` item is exported; anything without `pub` is private to this file.
 // A pub function's contract may only mention pub names, because callers have
 // to be able to read and reason about it.
+//
+// @authors
+// Navid M.
+//
+// @license
+// GPL-3.0-only
 
 pub pure fn min(a i32, b i32) i32 => if a < b { a } else { b }
 
@@ -11,9 +19,7 @@ pub fn range(lo i32, hi i32) list[i32]
     : post r => r.len == hi - lo
 {
     var out list[i32] = []
-    for i in lo..hi
-        : invariant out.len == i - lo
-    {
+    for i in lo..hi : invariant out.len == i - lo{
         out = out + [i]
     }
     return out
@@ -23,11 +29,8 @@ pub fn map[T, U](xs list[T], f fn(T) U) list[U]
     : post r => r.len == xs.len
 {
     var out list[U] = []
-    for i in 0..xs.len
-        : invariant out.len == i
-    {
-        out = out + [f(xs[i])]
-    }
+    for i in 0..xs.len : invariant out.len == i
+        out += [f(xs[i])]
     return out
 }
 
@@ -59,19 +62,16 @@ pub fn take[T](xs list[T], n i32) list[T]
 {
     const count = min(n, xs.len)
     var out list[T] = []
-    for i in 0..count
-        : invariant out.len == i
-    {
-        out = out + [xs[i]]
+    for i in 0..count : invariant out.len == i {
+        out += [xs[i]]
     }
     return out
 }
 
 pub fn all[T](xs list[T], ok fn(T) bool) bool {
     for x in xs {
-        if !ok(x) {
+        if !ok(x)
             return false
-        }
     }
     return true
 }
