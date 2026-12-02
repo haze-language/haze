@@ -1,0 +1,14 @@
+const LIMIT i32 = 5
+
+fn below_limit(n i32) i32
+    : pre n < LIMIT
+    => n
+
+fn main() {
+    const n = 3
+    {
+        const n = 7
+        print(below_limit(n))
+    }
+    print(below_limit(n))
+}

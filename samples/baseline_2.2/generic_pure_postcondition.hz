@@ -1,0 +1,12 @@
+pure fn choose[T](a T, b T, first bool) T
+    : post r => r == a || r == b
+    => if first {
+        a
+    } else {
+        b
+    }
+
+fn main() {
+    print(choose(10, 20, true))
+    print(choose(10, 20, false))
+}

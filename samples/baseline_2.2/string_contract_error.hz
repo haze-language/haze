@@ -1,0 +1,9 @@
+pure fn nonempty(s str) bool => s != ""
+
+fn need_text(s str) str
+    : pre nonempty(s)
+    => s
+
+fn main() {
+    print(need_text(""))
+}
