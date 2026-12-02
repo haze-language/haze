@@ -246,6 +246,15 @@ add_test(
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
 
 add_test(
+    NAME format_flatten_return
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:hz>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/flatten_return.hz"
+        "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/flatten_return_expected.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-flatten-return-test.hz"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
+
+add_test(
     NAME lsp
     COMMAND "${CMAKE_COMMAND}"
         "-DHZ=$<TARGET_FILE:hz>"

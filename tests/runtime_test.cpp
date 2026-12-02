@@ -162,6 +162,52 @@ int main() {
     haze_gc_collect();
     check(!haze_gc_object_alive(stable), "stable object reclaimed");
 
+    /* List append grows in place and preserves existing elements. */
+    {
+        auto make_list = [](uint32_t capacity) {
+            uint8_t* list = static_cast<uint8_t*>(
+                haze_alloc_slow(8 + capacity * 4, 0));
+            *reinterpret_cast<uint32_t*>(list + 8) = 0;
+            *reinterpret_cast<uint32_t*>(list + 12) = capacity;
+            return list;
+        };
+        auto list_len = [](void* list) {
+            return *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(list) + 8);
+        };
+        auto list_at = [](void* list, uint32_t index) {
+            return *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(list) + 16 +
+                                                index * 4);
+        };
+
+        void* list = make_list(4);
+        for (uint32_t i = 1; i <= 4; i++)
+            list = haze_list_push(list, i, 4);
+        check(list_len(list) == 4, "list push fills capacity");
+        check(list_at(list, 0) == 1 && list_at(list, 3) == 4, "list push values");
+
+        list = haze_list_push(list, 5, 4);
+        check(list_len(list) == 5, "list push grows");
+        check(list_at(list, 0) == 1 && list_at(list, 4) == 5,
+              "list growth preserves values");
+
+        void* extra = make_list(2);
+        extra = haze_list_push(extra, 6, 4);
+        extra = haze_list_push(extra, 7, 4);
+        list = haze_list_extend(list, extra, 4);
+        check(list_len(list) == 7, "list extend length");
+        check(list_at(list, 0) == 1 && list_at(list, 6) == 7,
+              "list extend values");
+
+        void* self = make_list(3);
+        for (uint32_t i = 1; i <= 3; i++)
+            self = haze_list_push(self, i, 4);
+        self = haze_list_extend(self, self, 4);
+        check(list_len(self) == 6, "list self extend length");
+        check(list_at(self, 0) == 1 && list_at(self, 3) == 1 &&
+                  list_at(self, 5) == 3,
+              "list self extend values");
+    }
+
     if (failures) {
         std::fprintf(stderr, "%d runtime test(s) failed\n", failures);
         return 1;

@@ -1616,6 +1616,8 @@ private:
         size_t payload = align_up(8 + args.size() * stride, 8);
         Value obj = alloc_object(payload);
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(args.size()), true}, t_i32());
+        store_at(obj, kObjectHeader + 4, Value{t_i32(), std::to_string(args.size()), true},
+                 t_i32());
         for (size_t i = 0; i < args.size(); i++)
             store_at(obj, kObjectHeader + 8 + i * stride, args[i], elem);
         return Value{lt, obj.s, true};
@@ -1892,6 +1894,7 @@ private:
         Value obj{t_list(elem), new_temp(), true};
         emit(obj.s + " =l call $haze_alloc_slow(w " + payload + ", w 0)");
         store_at(obj, kObjectHeader, Value{t_i32(), total, true}, t_i32());
+        store_at(obj, kObjectHeader + 4, Value{t_i32(), total, true}, t_i32());
 
         std::string index = alloc_slot(t_i32());
 
@@ -2524,11 +2527,34 @@ private:
                 store_local(*l, coerce(v, l->ty));
             } else {
                 Value old = load_slot(l->slot, l->ty);
-                Value rhs = gen_expr(*s.rhs);
                 if (l->ty->kind == Type::Kind::List && s.op == "+=") {
-                    store_local(*l, gen_list_concat(old, rhs, l->ty->elem));
+                    size_t stride = slot_size(l->ty->elem);
+                    if (s.rhs->kind == Expr::Kind::List && s.rhs->args.size() == 1) {
+                        Value elem = coerce(gen_expr(*s.rhs->args[0]), l->ty->elem);
+                        std::string bits = elem.s;
+                        if (qbe_type(l->ty->elem) == "d") {
+                            std::string casted = new_temp();
+                            emit(casted + " =l cast " + elem.s);
+                            bits = casted;
+                        } else if (qbe_type(l->ty->elem) != "l") {
+                            std::string widened = new_temp();
+                            emit(widened + " =l extuw " + elem.s);
+                            bits = widened;
+                        }
+                        std::string t = new_temp();
+                        emit(t + " =l call $haze_list_push(l " + old.s + ", l " + bits +
+                             ", w " + std::to_string(stride) + ")");
+                        store_local(*l, Value{l->ty, t, true});
+                    } else {
+                        Value rhs = coerce(gen_expr(*s.rhs), l->ty);
+                        std::string t = new_temp();
+                        emit(t + " =l call $haze_list_extend(l " + old.s + ", l " + rhs.s +
+                             ", w " + std::to_string(stride) + ")");
+                        store_local(*l, Value{l->ty, t, true});
+                    }
                     break;
                 }
+                Value rhs = gen_expr(*s.rhs);
                 rhs = coerce(rhs, l->ty);
                 std::string ins = s.op == "+="   ? "add"
                                   : s.op == "-=" ? "sub"

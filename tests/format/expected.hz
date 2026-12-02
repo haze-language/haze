@@ -43,6 +43,4 @@ fn chain(xs list[i32]) i32 {
     return -1
 }
 
-fn allman(n i32) i32 {
-    return n
-}
+fn allman(n i32) i32 => n
