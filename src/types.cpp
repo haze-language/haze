@@ -35,6 +35,18 @@ TypePtr t_list(TypePtr elem) {
     return t;
 }
 
+TypePtr t_record(const std::string& name) {
+    auto t = make(Type::Kind::Record);
+    t->name = name;
+    return t;
+}
+
+TypePtr t_sum(const std::string& name) {
+    auto t = make(Type::Kind::Sum);
+    t->name = name;
+    return t;
+}
+
 TypePtr t_unknown(const std::string& name) {
     auto t = make(Type::Kind::Unknown);
     t->name = name;
@@ -48,7 +60,8 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
         return false;
     if (a->kind == Type::Kind::List)
         return same_type(a->elem, b->elem);
-    if (a->kind == Type::Kind::Unknown)
+    if (a->kind == Type::Kind::Unknown || a->kind == Type::Kind::Record ||
+        a->kind == Type::Kind::Sum)
         return a->name == b->name;
     return true;
 }
@@ -58,7 +71,8 @@ bool is_int(const TypePtr& t) {
 }
 
 bool is_managed(const TypePtr& t) {
-    return t && (t->kind == Type::Kind::Ptr || t->kind == Type::Kind::List);
+    return t && (t->kind == Type::Kind::Ptr || t->kind == Type::Kind::List ||
+                 t->kind == Type::Kind::Record || t->kind == Type::Kind::Sum);
 }
 
 std::string type_name(const TypePtr& t) {
@@ -79,6 +93,9 @@ std::string type_name(const TypePtr& t) {
         return "ptr";
     case Type::Kind::List:
         return "list[" + type_name(t->elem) + "]";
+    case Type::Kind::Record:
+    case Type::Kind::Sum:
+        return t->name.empty() ? "?" : t->name;
     case Type::Kind::Unknown:
         return t->name.empty() ? "?" : t->name;
     }
@@ -93,6 +110,8 @@ std::string qbe_type(const TypePtr& t) {
     case Type::Kind::Str:
     case Type::Kind::Ptr:
     case Type::Kind::List:
+    case Type::Kind::Record:
+    case Type::Kind::Sum:
         return "l";
     default:
         return "w";
