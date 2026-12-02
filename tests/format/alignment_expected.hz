@@ -1,0 +1,26 @@
+type SomeType {
+    some_member       i32
+    some_other_member str
+    short             bool
+}
+
+type Generic[K, V] {
+    key                      K
+    value                    List[V]
+    a_really_long_field_name Option[K]
+}
+
+fn f(x Option[i32]) i32 => match x {
+    Some(value) => value
+    None        => 0
+}
+
+fn g(x Result[i32, str]) i32 => match x {
+    Success(value) => value
+    Error(message) => 0
+}
+
+fn impractical(x Option[i32]) i32 => match x {
+    Some(fantastically_impossibly_long_binding_name) => 1
+    None => 0
+}
