@@ -330,6 +330,28 @@ private:
             return t_option(resolve_type(t->elem, p));
         case Type::Kind::Result:
             return t_result(resolve_type(t->elem, p), resolve_type(t->err, p));
+        case Type::Kind::GenericRef: {
+            TypePtr base = t->base;
+            if (!base)
+                base = resolve_type_name(t->name, p);
+            std::vector<TypePtr> args;
+            for (auto& arg : t->params) {
+                TypePtr resolved_arg = resolve_type(arg, p);
+                if (resolved_arg && resolved_arg->kind == Type::Kind::Unknown)
+                    throw Error(p, "unknown type '" + resolved_arg->name + "'");
+                args.push_back(resolved_arg);
+            }
+            std::string base_name = base ? base->name : t->name;
+            if (base && base->type_params.size() != args.size())
+                throw Error(p, "generic type '" + base->name + "' expects " +
+                                   std::to_string(base->type_params.size()) +
+                                   " type arguments");
+            if (base && !contains_type_param(t_generic_ref(base_name, args)))
+                return instantiate_generic_type(base, args);
+            auto ref = t_generic_ref(base_name, std::move(args));
+            ref->base = base;
+            return ref;
+        }
         case Type::Kind::Function: {
             std::vector<TypePtr> params;
             for (auto& param : t->params)
@@ -455,6 +477,8 @@ private:
             TypePtr resolved = resolve_type_name(e.text, e.pos);
             if (resolved)
                 e.text = resolved->name;
+            if (e.lit_type)
+                e.lit_type = resolve_type(e.lit_type, e.pos);
             for (auto& a : e.args)
                 resolve_expr(*a);
             break;

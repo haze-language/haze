@@ -1,0 +1,12 @@
+// Wrong number of generic type arguments.
+
+type Pair[A, B] {
+    first A
+    second B
+}
+
+fn use_pair(p Pair[i32]) i32 => p.first
+
+fn main() {
+    print(1)
+}

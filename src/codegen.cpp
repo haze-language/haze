@@ -447,6 +447,8 @@ private:
             }
             return Value{to, v.s, true};
         }
+        if (assignable(to, v.ty))
+            return Value{to, v.s, true};
         return v;
     }
 
@@ -870,6 +872,8 @@ private:
             return Value{e.ty, "$" + sym, true};
         }
         case Expr::Kind::Var: {
+            if (e.ctor_type)
+                return gen_construct_expr(e, {});
             if (e.text == "None" && !ctors_.count("None")) {
                 Value obj = alloc_object(16);
                 store_at(obj, kObjectHeader, Value{t_i32(), "0", true}, t_i32());
@@ -954,12 +958,9 @@ private:
             return 0;
         }
         if (s->kind == Type::Kind::Sum) {
-            auto c = ctors_.find(p.ctor);
-            if (c != ctors_.end()) {
-                for (size_t i = 0; i < s->variants.size(); i++)
-                    if (&s->variants[i] == c->second.variant)
-                        return i;
-            }
+            for (size_t i = 0; i < s->variants.size(); i++)
+                if (s->variants[i].name == p.ctor)
+                    return i;
         }
         return 0;
     }
@@ -1108,6 +1109,17 @@ private:
         return Value{};
     }
 
+    Value gen_construct_expr(Expr& e, std::vector<Value> args) {
+        TypePtr sum = e.ctor_type;
+        const Variant& v = *e.ctor_variant;
+        FieldLayout lay = layout_fields(v.fields, 8);
+        Value obj = alloc_object(sum_payload_size(sum));
+        store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(e.ctor_index), true}, t_i32());
+        for (size_t i = 0; i < args.size(); i++)
+            store_at(obj, kObjectHeader + lay.offsets[i], args[i], v.fields[i].type);
+        return Value{sum, obj.s, true};
+    }
+
     Value gen_construct(const std::string& name, std::vector<Value> args) {
         auto it = ctors_.find(name);
         if (it == ctors_.end())
@@ -1127,10 +1139,13 @@ private:
     }
 
     Value gen_record_lit(Expr& e) {
-        auto it = types_.find(e.text);
-        if (it == types_.end() || it->second->kind != Type::Kind::Record)
-            throw Error(e.pos, "unknown record type '" + e.text + "'");
-        TypePtr rt = it->second;
+        TypePtr rt = e.ty;
+        if (!rt || rt->kind != Type::Kind::Record) {
+            auto it = types_.find(e.text);
+            if (it == types_.end() || it->second->kind != Type::Kind::Record)
+                throw Error(e.pos, "unknown record type '" + e.text + "'");
+            rt = it->second;
+        }
         std::vector<Value> args;
         for (auto& a : e.args)
             args.push_back(gen_expr(*a));
@@ -1232,10 +1247,9 @@ private:
         for (size_t i = 0; i < e.arms.size(); i++) {
             if (e.arms[i].pat.wildcard)
                 continue;
-            auto c = ctors_.find(e.arms[i].pat.ctor);
             size_t index = 0;
-            for (size_t k = 0; k < c->second.sum->variants.size(); k++)
-                if (&c->second.sum->variants[k] == c->second.variant)
+            for (size_t k = 0; k < e.lhs->ty->variants.size(); k++)
+                if (e.lhs->ty->variants[k].name == e.arms[i].pat.ctor)
                     index = k;
             std::string cmp = new_temp();
             emit(cmp + " =w ceqw " + tag.s + ", " + std::to_string(index));
@@ -1250,14 +1264,17 @@ private:
             start_block(labels[i]);
             push_scope();
             if (!e.arms[i].pat.wildcard) {
-                auto c = ctors_.find(e.arms[i].pat.ctor);
-                const Variant& v = *c->second.variant;
-                FieldLayout lay = layout_fields(v.fields, 8);
+                const Variant* v = nullptr;
+                for (auto& candidate : e.lhs->ty->variants)
+                    if (candidate.name == e.arms[i].pat.ctor)
+                        v = &candidate;
+                FieldLayout lay = layout_fields(v->fields, 8);
                 for (size_t j = 0; j < e.arms[i].pat.binders.size(); j++) {
                     if (e.arms[i].pat.binders[j] == "_")
                         continue;
-                    Value fv = load_at(scrutinee, kObjectHeader + lay.offsets[j], v.fields[j].type);
-                    declare_local(e.arms[i].pat.binders[j], v.fields[j].type, fv);
+                    Value fv =
+                        load_at(scrutinee, kObjectHeader + lay.offsets[j], v->fields[j].type);
+                    declare_local(e.arms[i].pat.binders[j], v->fields[j].type, fv);
                 }
             }
             Value bv = gen_branch_value(*e.arms[i].body);
@@ -1528,9 +1545,11 @@ private:
                 TypePtr bt = e.cond->pattern.binder_types[j];
                 Value payload;
                 if (s->kind == Type::Kind::Sum) {
-                    auto c = ctors_.find(e.cond->pattern.ctor);
-                    const Variant& v = *c->second.variant;
-                    FieldLayout lay = layout_fields(v.fields, 8);
+                    const Variant* v = nullptr;
+                    for (auto& candidate : s->variants)
+                        if (candidate.name == e.cond->pattern.ctor)
+                            v = &candidate;
+                    FieldLayout lay = layout_fields(v->fields, 8);
                     payload = load_at(subject, kObjectHeader + lay.offsets[j], bt);
                 } else {
                     payload = load_at(subject, kObjectHeader + 8, bt);
@@ -1667,6 +1686,9 @@ private:
         std::vector<Value> args;
         for (auto& a : e.args)
             args.push_back(gen_expr(*a));
+
+        if (e.ctor_type)
+            return gen_construct_expr(e, std::move(args));
 
         if (!ctors_.count(name) && (name == "Some" || name == "OK" || name == "Error"))
             return gen_wrapped(e, name);

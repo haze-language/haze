@@ -1,0 +1,9 @@
+// Duplicate generic parameter names are rejected.
+
+type Pair[A, A] {
+    first A
+}
+
+fn main() {
+    print(1)
+}

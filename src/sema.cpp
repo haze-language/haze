@@ -97,6 +97,10 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
         e->arms.push_back(std::move(copy));
     }
     e->pattern = src.pattern;
+    e->lit_type = src.lit_type;
+    e->ctor_type = src.ctor_type;
+    e->ctor_variant = src.ctor_variant;
+    e->ctor_index = src.ctor_index;
     if (src.block)
         e->block = clone_block(*src.block, subst);
     return e;
@@ -118,6 +122,16 @@ TypePtr substitute_type(const TypePtr& t, const TypeSubst& subst) {
         return t_option(substitute_type(t->elem, subst));
     case Type::Kind::Result:
         return t_result(substitute_type(t->elem, subst), substitute_type(t->err, subst));
+    case Type::Kind::GenericRef: {
+        std::vector<TypePtr> args;
+        for (auto& arg : t->params)
+            args.push_back(substitute_type(arg, subst));
+        if (t->base && !contains_type_param(t_generic_ref(t->name, args)))
+            return instantiate_generic_type(t->base, args);
+        auto ref = t_generic_ref(t->name, std::move(args));
+        ref->base = t->base;
+        return ref;
+    }
     case Type::Kind::Function: {
         std::vector<TypePtr> params;
         for (auto& p : t->params)
@@ -178,6 +192,17 @@ void substitute_expr_types(Expr& e, const TypeSubst& subst) {
     }
     for (auto& bt : e.pattern.binder_types)
         bt = substitute_type(bt, subst);
+    e.lit_type = substitute_type(e.lit_type, subst);
+    e.ctor_type = substitute_type(e.ctor_type, subst);
+    if (e.ctor_type && e.ctor_variant) {
+        std::string ctor_name = e.ctor_variant->name;
+        for (size_t i = 0; i < e.ctor_type->variants.size(); i++)
+            if (e.ctor_type->variants[i].name == ctor_name) {
+                e.ctor_variant = &e.ctor_type->variants[i];
+                e.ctor_index = static_cast<int>(i);
+                break;
+            }
+    }
     if (e.block)
         substitute_block_types(*e.block, subst);
 }
@@ -298,9 +323,15 @@ public:
                         if (f.type->kind == Type::Kind::Void)
                             throw Error(f.pos, "field cannot have type void");
                     }
-                    if (ctors_.count(v.name))
-                        throw Error(v.pos, "duplicate constructor '" + v.name + "'");
-                    ctors_[v.name] = CtorInfo{t, &v};
+                    if (t->type_params.empty()) {
+                        if (ctors_.count(v.name) || generic_ctors_.count(v.name))
+                            throw Error(v.pos, "duplicate constructor '" + v.name + "'");
+                        ctors_[v.name] = CtorInfo{t, &v};
+                    } else {
+                        if (ctors_.count(v.name) || generic_ctors_.count(v.name))
+                            throw Error(v.pos, "duplicate constructor '" + v.name + "'");
+                        generic_ctors_[v.name].push_back(GenericCtorInfo{t, &v});
+                    }
                 }
             }
         }
@@ -370,10 +401,16 @@ private:
         const Variant* variant;
     };
 
+    struct GenericCtorInfo {
+        TypePtr tmpl;
+        const Variant* variant;
+    };
+
     Program& program_;
     SigMap sigs_;
     std::unordered_map<std::string, TypePtr> types_;
     std::unordered_map<std::string, CtorInfo> ctors_;
+    std::unordered_map<std::string, std::vector<GenericCtorInfo>> generic_ctors_;
     std::unordered_map<std::string, ContractDecl*> contracts_;
     std::unordered_map<std::string, TypePtr> globals_;
     std::unordered_map<std::string, Function*> functions_by_name_;
@@ -390,6 +427,18 @@ private:
             throw Error(p, "missing type");
         if (t->kind == Type::Kind::Unknown)
             throw Error(p, "unknown type '" + t->name + "'");
+        if (!t->type_params.empty())
+            throw Error(p, "generic type '" + t->name + "' requires type arguments");
+        if (t->kind == Type::Kind::GenericRef) {
+            if (!t->base)
+                throw Error(p, "unknown generic type '" + t->name + "'");
+            for (auto& arg : t->params)
+                validate_type(arg, p);
+            if (t->base && t->base->type_params.size() != t->params.size())
+                throw Error(p, "generic type '" + t->base->name + "' expects " +
+                                   std::to_string(t->base->type_params.size()) +
+                                   " type arguments");
+        }
         if (t->kind == Type::Kind::List)
             validate_type(t->elem, p);
         if (t->kind == Type::Kind::Option)
@@ -561,12 +610,14 @@ private:
         loop_depth_ = 0;
 
         for (auto& p : fn.params) {
+            validate_type(p.type, p.pos);
             if (p.type->kind == Type::Kind::Unknown)
                 throw Error(p.pos, "unknown type '" + p.type->name + "'");
             if (p.type->kind == Type::Kind::Void)
                 throw Error(p.pos, "parameter cannot have type void");
             scope_->declare(p.name, p.type, true, p.pos);
         }
+        validate_type(fn.ret, fn.pos);
 
         std::unordered_set<std::string> post_names;
         for (auto& c : fn.contracts) {
@@ -834,6 +885,8 @@ private:
         if (!pattern || !actual)
             return;
         if (pattern->kind == Type::Kind::Param) {
+            if (actual->kind == Type::Kind::Unknown)
+                return;
             auto it = subst.find(pattern->name);
             if (it == subst.end()) {
                 subst[pattern->name] = actual;
@@ -844,6 +897,29 @@ private:
         }
         if (pattern->kind == Type::Kind::List && actual->kind == Type::Kind::List) {
             infer_type(pattern->elem, actual->elem, subst, p);
+            return;
+        }
+        if (pattern->kind == Type::Kind::Option && actual->kind == Type::Kind::Option) {
+            infer_type(pattern->elem, actual->elem, subst, p);
+            return;
+        }
+        if (pattern->kind == Type::Kind::Result && actual->kind == Type::Kind::Result) {
+            infer_type(pattern->elem, actual->elem, subst, p);
+            infer_type(pattern->err, actual->err, subst, p);
+            return;
+        }
+        if (pattern->kind == Type::Kind::GenericRef && pattern->base && actual->base &&
+            pattern->base == actual->base &&
+            pattern->params.size() == actual->params.size()) {
+            for (size_t i = 0; i < pattern->params.size(); i++)
+                infer_type(pattern->params[i], actual->params[i], subst, p);
+            return;
+        }
+        if (pattern->kind == Type::Kind::GenericRef && actual->kind == Type::Kind::GenericRef &&
+            pattern->base && actual->base && pattern->base == actual->base &&
+            pattern->params.size() == actual->params.size()) {
+            for (size_t i = 0; i < pattern->params.size(); i++)
+                infer_type(pattern->params[i], actual->params[i], subst, p);
             return;
         }
         if (pattern->kind == Type::Kind::Function && actual->kind == Type::Kind::Function) {
@@ -999,7 +1075,8 @@ private:
             return ft->ret;
         }
 
-        if (!ctors_.count(name) && (name == "Some" || name == "OK" || name == "Error")) {
+        if (!ctors_.count(name) && !generic_ctors_.count(name) &&
+            (name == "Some" || name == "OK" || name == "Error")) {
             if (e.args.size() != 1)
                 throw Error(e.pos, name + " expects exactly one argument");
             TypePtr at = check_expr(*e.args[0]);
@@ -1025,6 +1102,47 @@ private:
                                                     type_name(v.fields[i].type));
             }
             return ctor->second.sum;
+        }
+
+        auto generic_ctor = generic_ctors_.find(name);
+        if (generic_ctor != generic_ctors_.end()) {
+            if (generic_ctor->second.size() != 1)
+                throw Error(e.pos, "ambiguous generic constructor '" + name + "'");
+            const GenericCtorInfo& info = generic_ctor->second[0];
+            const Variant& v = *info.variant;
+            if (e.args.size() != v.fields.size())
+                throw Error(e.pos, "constructor '" + name + "' expects " +
+                                       std::to_string(v.fields.size()) + " arguments");
+            TypeSubst subst;
+            std::vector<TypePtr> arg_types;
+            for (size_t i = 0; i < e.args.size(); i++) {
+                TypePtr at = check_expr(*e.args[i]);
+                arg_types.push_back(at);
+                infer_type(v.fields[i].type, at, subst, e.args[i]->pos);
+            }
+            for (size_t i = 0; i < e.args.size(); i++) {
+                TypePtr expected = substitute_type(v.fields[i].type, subst);
+                if (!contains_type_param(expected) &&
+                    !value_assignable(expected, arg_types[i], *e.args[i]))
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
+                                                    " has type " + type_name(arg_types[i]) +
+                                                    ", expected " + type_name(expected));
+            }
+            std::vector<TypePtr> targs;
+            for (auto& param : info.tmpl->type_params) {
+                auto found = subst.find(param);
+                targs.push_back(found == subst.end() ? t_unknown("?") : found->second);
+            }
+            TypePtr inst = instantiate_generic_type(info.tmpl, targs);
+            for (size_t i = 0; i < inst->variants.size(); i++) {
+                if (inst->variants[i].name == v.name) {
+                    e.ctor_type = inst;
+                    e.ctor_variant = &inst->variants[i];
+                    e.ctor_index = static_cast<int>(i);
+                    break;
+                }
+            }
+            return inst;
         }
 
         if (name == "print" || name == "__gc_alloc" || name == "__gc_store" ||
@@ -1177,17 +1295,17 @@ private:
                 throw Error(pat.pos, "enum variants take no bindings");
             return;
         }
-        auto c = ctors_.find(pat.ctor);
-        if (c == ctors_.end())
-            throw Error(pat.pos, "unknown constructor '" + pat.ctor + "'");
-        if (!same_type(s, c->second.sum))
+        const Variant* variant = nullptr;
+        for (auto& v : s->variants)
+            if (v.name == pat.ctor)
+                variant = &v;
+        if (!variant)
             throw Error(pat.pos, "pattern '" + pat.ctor + "' does not belong to " +
                                      type_name(s));
-        const Variant& v = *c->second.variant;
-        if (pat.binders.size() != v.fields.size())
+        if (pat.binders.size() != variant->fields.size())
             throw Error(pat.pos, "pattern '" + pat.ctor + "' expects " +
-                                     std::to_string(v.fields.size()) + " bindings");
-        for (auto& f : v.fields)
+                                     std::to_string(variant->fields.size()) + " bindings");
+        for (auto& f : variant->fields)
             pat.binder_types.push_back(f.type);
     }
 
@@ -1207,7 +1325,7 @@ private:
             t = t_str();
             break;
         case Expr::Kind::Var: {
-            if (e.text == "None" && !ctors_.count("None")) {
+            if (e.text == "None" && !ctors_.count("None") && !generic_ctors_.count("None")) {
                 t = t_option(t_unknown("?"));
                 break;
             }
@@ -1221,6 +1339,28 @@ private:
                 if (!c->second.variant->fields.empty())
                     throw Error(e.pos, "constructor '" + e.text + "' requires arguments");
                 t = c->second.sum;
+                break;
+            }
+            auto gc = generic_ctors_.find(e.text);
+            if (gc != generic_ctors_.end()) {
+                if (gc->second.size() != 1)
+                    throw Error(e.pos, "ambiguous generic constructor '" + e.text + "'");
+                const GenericCtorInfo& info = gc->second[0];
+                if (!info.variant->fields.empty())
+                    throw Error(e.pos, "constructor '" + e.text + "' requires arguments");
+                std::vector<TypePtr> targs;
+                for (size_t i = 0; i < info.tmpl->type_params.size(); i++)
+                    targs.push_back(t_unknown("?"));
+                TypePtr inst = instantiate_generic_type(info.tmpl, targs);
+                for (size_t i = 0; i < inst->variants.size(); i++) {
+                    if (inst->variants[i].name == info.variant->name) {
+                        e.ctor_type = inst;
+                        e.ctor_variant = &inst->variants[i];
+                        e.ctor_index = static_cast<int>(i);
+                        break;
+                    }
+                }
+                t = inst;
                 break;
             }
             auto g = globals_.find(e.text);
@@ -1448,10 +1588,24 @@ private:
             break;
         }
         case Expr::Kind::RecordLit: {
-            auto it = types_.find(e.text);
-            if (it == types_.end() || it->second->kind != Type::Kind::Record)
-                throw Error(e.pos, "unknown record type '" + e.text + "'");
-            TypePtr rt = it->second;
+            TypePtr rt = e.lit_type;
+            if (rt && rt->kind == Type::Kind::GenericRef) {
+                if (rt->base && !contains_type_param(rt))
+                    rt = instantiate_generic_type(rt->base, rt->params);
+                else
+                    throw Error(e.pos, "unresolved generic record type '" + type_name(rt) + "'");
+            }
+            if (!rt) {
+                auto it = types_.find(e.text);
+                if (it == types_.end())
+                    throw Error(e.pos, "unknown record type '" + e.text + "'");
+                rt = it->second;
+            }
+            if (!rt->type_params.empty())
+                throw Error(e.pos, "generic type '" + rt->name + "' requires type arguments");
+            if (rt->kind != Type::Kind::Record)
+                throw Error(e.pos, "unknown record type '" + type_name(rt) + "'");
+            e.text = rt->name;
             std::unordered_set<std::string> seen;
             for (size_t i = 0; i < e.args.size(); i++) {
                 TypePtr at = check_expr(*e.args[i]);

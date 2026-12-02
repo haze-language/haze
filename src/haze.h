@@ -52,6 +52,7 @@ struct Type {
         Enum,
         Option,
         Result,
+        GenericRef,
         Function,
         Param,
         Unknown
@@ -60,6 +61,8 @@ struct Type {
     TypePtr elem;
     TypePtr err;
     std::string name;
+    TypePtr base;
+    std::vector<std::string> type_params;
     std::vector<Field> fields;
     std::vector<Variant> variants;
     std::vector<TypePtr> params;
@@ -82,6 +85,9 @@ TypePtr t_sum(const std::string& name);
 TypePtr t_enum(const std::string& name);
 TypePtr t_option(TypePtr elem);
 TypePtr t_result(TypePtr ok, TypePtr err);
+TypePtr t_generic_ref(const std::string& name, std::vector<TypePtr> args);
+TypePtr instantiate_generic_type(const TypePtr& tmpl, const std::vector<TypePtr>& args);
+bool contains_type_param(const TypePtr& t);
 TypePtr t_function(std::vector<TypePtr> params, TypePtr ret);
 TypePtr t_param(const std::string& name);
 TypePtr t_unknown(const std::string& name);
@@ -215,6 +221,10 @@ struct Expr {
     TypePtr lambda_ret;
     BlockPtr block;
     Pattern pattern;
+    TypePtr lit_type;
+    TypePtr ctor_type;
+    const Variant* ctor_variant = nullptr;
+    int ctor_index = -1;
 };
 
 struct Stmt;
