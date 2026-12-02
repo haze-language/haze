@@ -3,7 +3,7 @@ use std/encoding {
     read_u16_le, read_u16_be, read_u32_le, read_u32_be,
     read_u64_le, read_u64_be, write_u16_le, write_u32_be, write_u64_le
 }
-use std/crypto/core {sha256_hex, sha256_str_hex, fnv1a32_str, fnv1a64_str}
+use std/crypto {sha256_hex, sha256_str_hex, fnv1a32_str, fnv1a64_str}
 
 fn main() {
     const data = bytes::from_str("abc")

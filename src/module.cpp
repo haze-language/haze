@@ -567,15 +567,46 @@ Program load_program(const std::string& entry_path) {
     fs::path entry_dir = entry_file.parent_path();
 
     auto module_name = [&](const fs::path& resolved) {
+        fs::path rel;
         std::error_code rel_ec;
-        fs::path rel = fs::relative(resolved, entry_dir, rel_ec);
-        if (rel_ec)
-            rel = resolved.filename();
-        rel.replace_extension();
+        if (!g_stdlib_root.empty()) {
+            fs::path root = fs::weakly_canonical(fs::absolute(g_stdlib_root), rel_ec);
+            if (rel_ec)
+                root = fs::absolute(g_stdlib_root);
+            fs::path candidate = fs::relative(resolved, root, rel_ec);
+            if (!rel_ec && !candidate.empty() &&
+                candidate.generic_string().rfind("..", 0) != 0)
+                rel = candidate;
+        }
+        if (rel.empty()) {
+            rel = fs::relative(resolved, entry_dir, rel_ec);
+            if (rel_ec)
+                rel = resolved.filename();
+        }
+        if (rel.filename() == "core.hz")
+            rel = rel.parent_path();
+        else
+            rel.replace_extension();
         std::string name = rel.generic_string();
         if (name.empty())
             name = resolved.stem().string();
         return name;
+    };
+
+    auto canonical = [](const fs::path& path) {
+        std::error_code ec;
+        fs::path resolved = fs::weakly_canonical(path, ec);
+        return ec ? path : resolved;
+    };
+
+    auto find_module_file = [&](const fs::path& base, const std::string& name) {
+        fs::path direct = base / fs::path(name + ".hz");
+        if (fs::is_regular_file(direct))
+            return canonical(direct);
+        fs::path core = base / fs::path(name) / "core.hz";
+        if (fs::is_regular_file(core))
+            return canonical(core);
+        return canonical(direct);
     };
 
     auto load = [&](const fs::path& path, const std::string& name, bool entry) {
@@ -589,20 +620,10 @@ Program load_program(const std::string& entry_path) {
         order.push_back(name);
 
         for (auto& use : modules[name].program.uses) {
-            std::error_code use_ec;
-            fs::path target = fs::weakly_canonical(
-                path.parent_path() / fs::path(use.module + ".hz"), use_ec);
-            if (use_ec)
-                target = path.parent_path() / fs::path(use.module + ".hz");
+            fs::path target = find_module_file(path.parent_path(), use.module);
             if (!fs::is_regular_file(target) && !g_stdlib_root.empty() &&
                 use.module.rfind("std/", 0) == 0) {
-                std::error_code std_ec;
-                fs::path std_target = fs::weakly_canonical(
-                    g_stdlib_root / fs::path(use.module + ".hz"), std_ec);
-                if (std_ec)
-                    std_target = g_stdlib_root / fs::path(use.module + ".hz");
-                if (fs::is_regular_file(std_target))
-                    target = std_target;
+                target = find_module_file(g_stdlib_root, use.module);
             }
             std::string dep_name = module_name(target);
             use.module = dep_name;
