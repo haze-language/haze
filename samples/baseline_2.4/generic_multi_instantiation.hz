@@ -1,0 +1,13 @@
+pure fn choose[T](a T, b T, first bool) T
+    : post r => r == a || r == b
+    => if first {
+        a
+    } else {
+        b
+    }
+
+fn main() {
+    print(choose(1, 2, false))
+    print(choose(true, false, true))
+    print(choose("left", "right", false))
+}

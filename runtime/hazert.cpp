@@ -1,5 +1,6 @@
 #include "hazert.h"
 
+#include <atomic>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -7,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <thread>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -35,6 +37,7 @@ constexpr uint32_t MAX_TYPES = 1024;
 constexpr uint32_t MAX_GLOBAL_ROOTS = 8192;
 constexpr uint32_t MAX_PINNED = 8192;
 constexpr uint32_t MAX_LARGE = 65536;
+constexpr uint32_t MAX_MUTATORS = 256;
 constexpr uint32_t MARK_STACK = 1u << 20;
 constexpr uint64_t DEFAULT_HEAP = 64ull << 30;
 constexpr uint64_t MIN_HEAP = 16ull << 20;
@@ -102,6 +105,8 @@ struct alignas(64) Mutator {
     uint8_t reserved[7];
     uint32_t current_block;
     uint32_t overflow_block;
+    uint32_t safepoint_state;
+    uint32_t registered;
 };
 
 struct LargeObj {
@@ -192,7 +197,7 @@ struct Heap {
     uint32_t ntypes = 1;
 
     uint8_t epoch = 1;
-    bool initialized = false;
+    std::atomic<bool> initialized{false};
     bool log = false;
     bool verify_mode = false;
     bool poison = false;
@@ -214,13 +219,30 @@ struct Heap {
     void* pinned[MAX_PINNED] = {};
     uint32_t npinned = 0;
 
-    bool gc_requested = false;
+    std::atomic<bool> gc_requested{false};
+    std::atomic<uint32_t> safepoint_request{0};
+    std::atomic<uint32_t> safepoint_arrived{0};
+    std::atomic_flag init_lock = ATOMIC_FLAG_INIT;
+    std::atomic_flag collector_lock = ATOMIC_FLAG_INIT;
+    std::atomic_flag mutator_lock = ATOMIC_FLAG_INIT;
+    std::atomic_flag block_lock = ATOMIC_FLAG_INIT;
+    std::atomic_flag type_lock = ATOMIC_FLAG_INIT;
+    std::atomic_flag root_lock = ATOMIC_FLAG_INIT;
+
+    Mutator* mutators[MAX_MUTATORS] = {};
+    uint32_t nmutators = 0;
 
     bool init();
     bool reserve_heap(size_t wanted);
     bool init_metadata();
 
     Mutator* current();
+    Mutator* attach_current();
+    void register_mutator(Mutator* m);
+    void unregister_mutator(Mutator* m);
+    void enter_safepoint();
+    void leave_safepoint();
+    void collect_locked();
     uint32_t block_index(const void* p) const {
         return static_cast<uint32_t>((static_cast<const uint8_t*>(p) - base) >> BLOCK_SHIFT);
     }
@@ -260,6 +282,15 @@ struct Heap {
 
 Heap g_heap;
 thread_local Mutator* tls_mutator = nullptr;
+
+void spin_lock(std::atomic_flag& lock) {
+    while (lock.test_and_set(std::memory_order_acquire))
+        std::this_thread::yield();
+}
+
+void spin_unlock(std::atomic_flag& lock) {
+    lock.clear(std::memory_order_release);
+}
 
 bool Heap::reserve_heap(size_t wanted) {
     size_t n = wanted;
@@ -304,6 +335,12 @@ bool Heap::init() {
     if (initialized)
         return true;
 
+    spin_lock(init_lock);
+    if (initialized) {
+        spin_unlock(init_lock);
+        return true;
+    }
+
     log = env_on("HAZE_GC_LOG");
     verify_mode = env_on("HAZE_GC_VERIFY");
     poison = env_on("HAZE_GC_POISON");
@@ -317,6 +354,7 @@ bool Heap::init() {
     for (;;) {
         if (!reserve_heap(static_cast<size_t>(wanted))) {
             report("could not reserve a %llu-byte heap", static_cast<unsigned long long>(wanted));
+            spin_unlock(init_lock);
             return false;
         }
         if (init_metadata())
@@ -329,6 +367,7 @@ bool Heap::init() {
         base = nullptr;
         if (wanted <= MIN_HEAP) {
             report("could not allocate collector side metadata");
+            spin_unlock(init_lock);
             return false;
         }
         wanted /= 2;
@@ -340,7 +379,9 @@ bool Heap::init() {
     main_mutator.overflow_block = NO_BLOCK;
     mutator = &main_mutator;
     tls_mutator = &main_mutator;
+    register_mutator(&main_mutator);
     initialized = true;
+    spin_unlock(init_lock);
 
     if (log)
         report("heap: %llu bytes, %u blocks, %u lines/block", static_cast<unsigned long long>(size),
@@ -348,22 +389,85 @@ bool Heap::init() {
     return true;
 }
 
+void Heap::register_mutator(Mutator* m) {
+    spin_lock(mutator_lock);
+    if (nmutators < MAX_MUTATORS) {
+        mutators[nmutators++] = m;
+        m->registered = 1;
+    }
+    spin_unlock(mutator_lock);
+}
+
+void Heap::unregister_mutator(Mutator* m) {
+    spin_lock(mutator_lock);
+    for (uint32_t i = 0; i < nmutators; i++) {
+        if (mutators[i] == m) {
+            mutators[i] = mutators[--nmutators];
+            m->registered = 0;
+            break;
+        }
+    }
+    spin_unlock(mutator_lock);
+}
+
+void Heap::enter_safepoint() {
+    Mutator* m = current();
+    if (!m || m->safepoint_state)
+        return;
+    m->safepoint_state = 1;
+    safepoint_arrived.fetch_add(1, std::memory_order_acq_rel);
+}
+
+void Heap::leave_safepoint() {
+    Mutator* m = tls_mutator;
+    if (!m || !m->safepoint_state)
+        return;
+    while (safepoint_request.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    m->safepoint_state = 0;
+    safepoint_arrived.fetch_sub(1, std::memory_order_acq_rel);
+}
+
+Mutator* Heap::attach_current() {
+    if (tls_mutator)
+        return tls_mutator;
+
+    Mutator* m = static_cast<Mutator*>(os_alloc_zeroed(sizeof(Mutator)));
+    if (!m) {
+        haze_panic("could not allocate mutator");
+        return &main_mutator;
+    }
+    m->current_block = NO_BLOCK;
+    m->overflow_block = NO_BLOCK;
+    tls_mutator = m;
+    register_mutator(m);
+
+    if (safepoint_request.load(std::memory_order_acquire)) {
+        enter_safepoint();
+        leave_safepoint();
+    }
+    return m;
+}
+
 Mutator* Heap::current() {
     if (!initialized)
         init();
-    if (!tls_mutator) {
-        tls_mutator = &main_mutator;
-        mutator = &main_mutator;
-    }
+    if (!tls_mutator)
+        return attach_current();
     return tls_mutator;
 }
 
 uint32_t Heap::type_for_size(uint32_t total) {
     total = align_up(total, GRANULE);
-    for (uint32_t i = 1; i < ntypes; i++)
-        if (types[i].size == total && types[i].pointer_count == 0)
+    spin_lock(type_lock);
+    for (uint32_t i = 1; i < ntypes; i++) {
+        if (types[i].size == total && types[i].pointer_count == 0) {
+            spin_unlock(type_lock);
             return i;
+        }
+    }
     if (ntypes >= MAX_TYPES) {
+        spin_unlock(type_lock);
         report("type table exhausted");
         std::abort();
     }
@@ -372,16 +476,22 @@ uint32_t Heap::type_for_size(uint32_t total) {
     types[id].pointer_count = 0;
     types[id].flags = 0;
     types[id].pointer_offsets = nullptr;
+    spin_unlock(type_lock);
     return id;
 }
 
 uint32_t Heap::register_type(uint32_t total, uint32_t ptr_count, const uint32_t* offsets) {
     total = align_up(total, GRANULE);
-    for (uint32_t i = 1; i < ntypes; i++)
+    spin_lock(type_lock);
+    for (uint32_t i = 1; i < ntypes; i++) {
         if (types[i].size == total && types[i].pointer_count == ptr_count &&
-            types[i].pointer_offsets == offsets)
+            types[i].pointer_offsets == offsets) {
+            spin_unlock(type_lock);
             return i;
+        }
+    }
     if (ntypes >= MAX_TYPES) {
+        spin_unlock(type_lock);
         report("type table exhausted");
         std::abort();
     }
@@ -390,27 +500,34 @@ uint32_t Heap::register_type(uint32_t total, uint32_t ptr_count, const uint32_t*
     types[id].pointer_count = static_cast<uint16_t>(ptr_count);
     types[id].flags = 0;
     types[id].pointer_offsets = offsets;
+    spin_unlock(type_lock);
     return id;
 }
 
 void Heap::push_free(uint32_t b) {
+    spin_lock(block_lock);
     meta[b].next = free_head;
     meta[b].state = static_cast<uint8_t>(BlockState::FREE);
     meta[b].holes = LINES_PER_BLOCK;
     meta[b].marked_lines = 0;
     free_head = b;
+    spin_unlock(block_lock);
 }
 
 void Heap::push_recyclable(uint32_t b) {
+    spin_lock(block_lock);
     meta[b].next = recyclable_head;
     meta[b].state = static_cast<uint8_t>(BlockState::RECYCLABLE);
     recyclable_head = b;
+    spin_unlock(block_lock);
 }
 
 uint32_t Heap::acquire_block() {
     Mutator* m = current();
     for (;;) {
         uint32_t b = NO_BLOCK;
+        bool from_free = false;
+        spin_lock(block_lock);
         if (recyclable_head != NO_BLOCK) {
             b = recyclable_head;
             recyclable_head = meta[b].next;
@@ -419,7 +536,18 @@ uint32_t Heap::acquire_block() {
             b = free_head;
             free_head = meta[b].next;
             meta[b].next = NO_BLOCK;
+            from_free = true;
+        }
+        if (b == NO_BLOCK) {
+            spin_unlock(block_lock);
+            return NO_BLOCK;
+        }
+        meta[b].state = static_cast<uint8_t>(BlockState::ALLOCATING);
+        meta[b].owner = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(m) & 0xffffffffu);
+        meta[b].age = 0;
+        spin_unlock(block_lock);
 
+        if (from_free) {
             uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
             if (!os_commit(block, BLOCK_SIZE)) {
                 report("could not commit block %u", b);
@@ -429,13 +557,7 @@ uint32_t Heap::acquire_block() {
             std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0, LINES_PER_BLOCK);
             meta[b].holes = LINES_PER_BLOCK;
             meta[b].marked_lines = 0;
-        } else {
-            return NO_BLOCK;
         }
-
-        meta[b].state = static_cast<uint8_t>(BlockState::ALLOCATING);
-        meta[b].owner = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(m) & 0xffffffffu);
-        meta[b].age = 0;
 
         uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
         m->current_block = b;
@@ -447,8 +569,6 @@ uint32_t Heap::acquire_block() {
             return b;
         }
 
-        /* A recyclable block: find a hole.  mark_hole() will fail and we move on
-         * when every line is live. */
         return b;
     }
 }
@@ -671,20 +791,25 @@ void Heap::mark_object(void* obj) {
 }
 
 void Heap::mark_roots() {
-    Mutator* m = current();
-
-    for (HazeRootFrame* f = m->root_frame; f; f = f->previous) {
-        if (!f->descriptor || !f->slots)
-            continue;
-        const RootMap* map = reinterpret_cast<const RootMap*>(f->descriptor);
-        for (uint32_t i = 0; i < map->count; i++)
-            mark_object(f->slots[i]);
+    spin_lock(mutator_lock);
+    for (uint32_t mi = 0; mi < nmutators; mi++) {
+        Mutator* m = mutators[mi];
+        for (HazeRootFrame* f = m->root_frame; f; f = f->previous) {
+            if (!f->descriptor || !f->slots)
+                continue;
+            const RootMap* map = reinterpret_cast<const RootMap*>(f->descriptor);
+            for (uint32_t i = 0; i < map->count; i++)
+                mark_object(f->slots[i]);
+        }
     }
+    spin_unlock(mutator_lock);
 
+    spin_lock(root_lock);
     for (uint32_t i = 0; i < nroots; i++) {
         if (global_roots[i])
             mark_object(*global_roots[i]);
     }
+    spin_unlock(root_lock);
 
     for (uint32_t i = 0; i < npinned; i++)
         mark_object(pinned[i]);
@@ -757,10 +882,7 @@ void Heap::reset_mutator(Mutator* m) {
     m->overflow_block = NO_BLOCK;
 }
 
-void Heap::collect() {
-    if (!init())
-        return;
-
+void Heap::collect_locked() {
     if (verify_mode)
         verify(false);
 
@@ -778,15 +900,19 @@ void Heap::collect() {
         h->mark = 0;
     }
 
-    /* Invalidating mutator cursors first is what makes the collection
-     * stop-the-world even in the single-threaded M0 implementation. */
-    reset_mutator(current());
+    spin_lock(mutator_lock);
+    for (uint32_t i = 0; i < nmutators; i++)
+        reset_mutator(mutators[i]);
+    spin_unlock(mutator_lock);
+
+    spin_lock(block_lock);
     recyclable_head = NO_BLOCK;
+    spin_unlock(block_lock);
 
     mark_roots();
     sweep();
 
-    gc_requested = false;
+    gc_requested.store(false, std::memory_order_release);
 
     if (verify_mode)
         verify(true);
@@ -795,6 +921,39 @@ void Heap::collect() {
         report("gc #%llu epoch=%u live_lines=%llu large=%u free_head=%u",
                static_cast<unsigned long long>(collections), epoch,
                static_cast<unsigned long long>(live_lines_last), nlarge, free_head);
+}
+
+void Heap::collect() {
+    if (!init())
+        return;
+
+    Mutator* self = current();
+    while (collector_lock.test_and_set(std::memory_order_acquire)) {
+        if (safepoint_request.load(std::memory_order_acquire)) {
+            enter_safepoint();
+            leave_safepoint();
+        }
+        std::this_thread::yield();
+    }
+
+    safepoint_request.store(1, std::memory_order_release);
+    enter_safepoint();
+
+    for (;;) {
+        spin_lock(mutator_lock);
+        uint32_t need = nmutators;
+        spin_unlock(mutator_lock);
+        if (safepoint_arrived.load(std::memory_order_acquire) >= need)
+            break;
+        std::this_thread::yield();
+    }
+
+    collect_locked();
+
+    safepoint_request.store(0, std::memory_order_release);
+    if (self && self->safepoint_state)
+        leave_safepoint();
+    collector_lock.clear(std::memory_order_release);
 }
 
 void Heap::verify(bool after) {
@@ -806,31 +965,40 @@ void Heap::verify(bool after) {
         std::abort();
     };
 
-    Mutator* m = current();
-
-    for (HazeRootFrame* f = m->root_frame; f; f = f->previous) {
-        if (!f->descriptor || !f->slots)
-            fail("root frame has no descriptor or slots");
-        const RootMap* map = reinterpret_cast<const RootMap*>(f->descriptor);
-        for (uint32_t i = 0; i < map->count; i++) {
-            void* p = f->slots[i];
-            if (!p)
-                continue;
-            if (!in_heap(p) && !is_large_object(p))
-                fail("root slot points outside the heap");
-            if (reinterpret_cast<uintptr_t>(p) & (GRANULE - 1))
-                fail("root slot is not granule aligned");
-            Header* h = static_cast<Header*>(p);
-            if (h->type_id == 0)
-                fail("root slot has no type descriptor");
-            if (after && h->mark != epoch)
-                fail("live root was not marked");
+    spin_lock(mutator_lock);
+    for (uint32_t mi = 0; mi < nmutators; mi++) {
+        Mutator* m = mutators[mi];
+        for (HazeRootFrame* f = m->root_frame; f; f = f->previous) {
+            if (!f->descriptor || !f->slots)
+                fail("root frame has no descriptor or slots");
+            const RootMap* map = reinterpret_cast<const RootMap*>(f->descriptor);
+            for (uint32_t i = 0; i < map->count; i++) {
+                void* p = f->slots[i];
+                if (!p)
+                    continue;
+                if (!in_heap(p) && !is_large_object(p))
+                    fail("root slot points outside the heap");
+                if (reinterpret_cast<uintptr_t>(p) & (GRANULE - 1))
+                    fail("root slot is not granule aligned");
+                Header* h = static_cast<Header*>(p);
+                if (h->type_id == 0)
+                    fail("root slot has no type descriptor");
+                if (after && h->mark != epoch)
+                    fail("live root was not marked");
+            }
         }
     }
+    spin_unlock(mutator_lock);
 
-    for (uint32_t i = 0; i < nroots; i++)
-        if (global_roots[i] && *global_roots[i] && !in_heap(*global_roots[i]))
+    spin_lock(root_lock);
+    for (uint32_t i = 0; i < nroots; i++) {
+        if (!global_roots[i] || !*global_roots[i])
+            continue;
+        void* p = *global_roots[i];
+        if (!in_heap(p) && !is_large_object(p))
             fail("global root points outside the heap");
+    }
+    spin_unlock(root_lock);
 
     for (uint32_t i = 0; i < nlarge; i++)
         if (reinterpret_cast<uintptr_t>(large[i].base) & (GRANULE - 1))
@@ -887,11 +1055,17 @@ uint32_t haze_register_type(uint32_t total_size, uint32_t pointer_count,
 }
 
 void haze_gc_request(void) {
-    g_heap.gc_requested = true;
+    g_heap.gc_requested.store(true, std::memory_order_release);
 }
 
 void haze_gc_poll(void) {
-    if (g_heap.gc_requested)
+    if (!g_heap.initialized)
+        g_heap.init();
+    if (g_heap.safepoint_request.load(std::memory_order_acquire)) {
+        g_heap.enter_safepoint();
+        g_heap.leave_safepoint();
+    }
+    if (g_heap.gc_requested.load(std::memory_order_acquire))
         g_heap.collect();
 }
 
@@ -914,20 +1088,22 @@ int haze_gc_object_alive(void* object) {
 
 void haze_thread_attach(void) {
     g_heap.init();
-    if (!tls_mutator) {
-        Mutator* m = static_cast<Mutator*>(os_alloc_zeroed(sizeof(Mutator)));
-        if (!m) {
-            haze_panic("could not allocate mutator");
-            return;
-        }
-        m->current_block = NO_BLOCK;
-        m->overflow_block = NO_BLOCK;
-        tls_mutator = m;
-    }
+    if (!tls_mutator)
+        g_heap.attach_current();
 }
 
 void haze_thread_detach(void) {
+    Mutator* m = tls_mutator;
+    if (!m)
+        return;
+    if (g_heap.safepoint_request.load(std::memory_order_acquire)) {
+        g_heap.enter_safepoint();
+        g_heap.leave_safepoint();
+    }
+    g_heap.unregister_mutator(m);
     tls_mutator = nullptr;
+    if (m != &g_heap.main_mutator)
+        os_free(m, sizeof(Mutator));
 }
 
 void haze_root_enter(HazeRootFrame* frame) {
@@ -956,17 +1132,21 @@ void haze_root_leave(HazeRootFrame* frame) {
 
 void haze_root_add(void** slot) {
     g_heap.init();
+    spin_lock(g_heap.root_lock);
     if (g_heap.nroots < MAX_GLOBAL_ROOTS)
         g_heap.global_roots[g_heap.nroots++] = slot;
+    spin_unlock(g_heap.root_lock);
 }
 
 void haze_root_remove(void** slot) {
+    spin_lock(g_heap.root_lock);
     for (uint32_t i = 0; i < g_heap.nroots; i++) {
         if (g_heap.global_roots[i] == slot) {
             g_heap.global_roots[i] = g_heap.global_roots[--g_heap.nroots];
-            return;
+            break;
         }
     }
+    spin_unlock(g_heap.root_lock);
 }
 
 void haze_native_enter(void) {}

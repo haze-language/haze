@@ -1,7 +1,9 @@
 #include "hazert.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 namespace {
 
@@ -74,6 +76,42 @@ int main() {
     haze_root_leave(&frame);
     haze_gc_collect();
     check(!haze_gc_object_alive(slot[0]), "object collected after root leave");
+
+    /* M2: roots from another attached mutator and safepoint rendezvous. */
+    {
+        static const uint32_t thread_offsets[] = {0};
+        HazeRootMap thread_map = {1, 24, thread_offsets};
+        void* thread_slot[1] = {nullptr};
+        HazeRootFrame thread_frame = {nullptr, &thread_map, thread_slot};
+        std::atomic<bool> ready{false};
+        std::atomic<bool> stop{false};
+
+        std::thread worker([&] {
+            haze_thread_attach();
+            thread_slot[0] = haze_alloc_slow(64, 0);
+            haze_root_enter(&thread_frame);
+            ready.store(true, std::memory_order_release);
+            while (!stop.load(std::memory_order_acquire))
+                haze_gc_poll();
+            haze_root_leave(&thread_frame);
+            haze_thread_detach();
+        });
+
+        while (!ready.load(std::memory_order_acquire))
+            std::this_thread::yield();
+
+        for (int i = 0; i < 10; i++) {
+            haze_gc_collect();
+            check(haze_gc_object_alive(thread_slot[0]), "object kept by other mutator root");
+        }
+
+        stop.store(true, std::memory_order_release);
+        worker.join();
+        void* detached = thread_slot[0];
+        thread_slot[0] = nullptr;
+        haze_gc_collect();
+        check(!haze_gc_object_alive(detached), "object collected after other mutator detach");
+    }
 
     /* Epoch wraparound smoke test. */
     void* stable = haze_alloc_slow(32, 0);

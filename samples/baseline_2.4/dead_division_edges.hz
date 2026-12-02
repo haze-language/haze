@@ -1,0 +1,17 @@
+pure fn choose(flag bool) i32 {
+    if flag {
+        return 1
+    }
+    if false {
+        return 1 / 0
+    }
+    return 2
+}
+
+fn main() {
+    const a = false && (1 / 0 == 0)
+    const b = true || (1 / 0 == 0)
+    print(a)
+    print(b)
+    print(choose(false))
+}
