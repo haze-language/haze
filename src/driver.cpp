@@ -2,11 +2,11 @@
 #include "haze_version.h"
 #include "libqbe.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -51,33 +51,37 @@ struct Options {
 };
 
 void usage(FILE* f) {
-    std::fprintf(f, "usage: hz [options] file.hz\n"
+    std::fprintf(f, "hz is a tool for managing haze source code.\n"
                     "\n"
-                    "  -o file       output path\n"
-                    "  -target name  UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
-                    "                arm64, arm64_apple, arm64_win, rv64)\n"
-                    "  -S            stop after assembly\n"
-                    "  -c            stop after object file\n"
-                    "  -qbe          stop after QBE IL\n"
-                    "  -run          run the produced executable\n"
-                    "  -d            link dynamically (default is static)\n"
-                    "  -release      omit runtime contract and invariant checks\n"
-                    "  -w            write formatted output back to the file\n"
-                    "  -check        fail if the file is not formatted\n"
-                    "  -stdin        read source from standard input (fmt)\n"
-                    "  -keep         keep temporary files\n"
-                    "  -cc path      C compiler used for assembly/linking\n"
-                    "  -runtime path path to libhazert.a\n"
-                    "  -Ldir         add a linker library search directory\n"
-                    "  -llib         link an external C library\n"
-                    "  -v            print version\n"
-                    "  -h            print this help\n"
+                    "usage: hz [options] file.hz\n"
                     "\n"
-                    "subcommands:\n"
-                    "  hz fmt file.hz   pretty-print a source file\n"
-                    "  hz fmt -stdin    pretty-print standard input\n"
-                    "  hz test path     run tests in a file or directory\n"
-                    "  hz lsp           run the language server on stdio\n");
+                    "commands:\n"
+                    "  hz fmt [-stdin]  <file.hz>\n"
+                    "                   format a source file and print to stdout\n"
+                    "  hz test <path>   run tests in a file or directory\n"
+                    "  hz lsp           run the language server on stdio\n"
+                    "\n"
+                    "flags:\n"
+                    "  -o file          output path\n"
+                    "  -target name     UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
+                    "                   arm64, arm64_apple, arm64_win, rv64)\n"
+                    "  -S               stop after assembly\n"
+                    "  -c               stop after object file\n"
+                    "  -qbe             stop after UQBE IL emission\n"
+                    "  -run             run the produced executable\n"
+                    "  -d               link dynamically (default is static)\n"
+                    "  -release         omit runtime contract and invariant checks\n"
+                    "  -w               write formatted output back to the file\n"
+                    "  -check           fail if the file is not formatted\n"
+                    "  -stdin           read source from standard input (fmt)\n"
+                    "  -keep            keep temporary files\n"
+                    "  -cc path         compiler used for assembly/linking\n"
+                    "  -runtime path    path to libhazert.a\n"
+                    "  -Ldir            add a linker library search directory\n"
+                    "  -llib            link an external C library\n"
+                    "  -v               print version\n"
+                    "  -h               print this help\n"
+                    "\n");
 }
 
 std::string lower(std::string s) {
@@ -428,8 +432,8 @@ size_t prepare_test_program(haze::Program& program) {
         program.functions.push_back(std::move(fn));
 
         main->body->stmts.push_back(make_expr_stmt(make_call_expr(fn_name)));
-        main->body->stmts.push_back(make_expr_stmt(make_call_expr(
-            "print", make_string_expr("test \"" + test->name + "\" ... ok"))));
+        main->body->stmts.push_back(make_expr_stmt(
+            make_call_expr("print", make_string_expr("test \"" + test->name + "\" ... ok"))));
     }
 
     program.functions.push_back(std::move(main));
@@ -513,8 +517,7 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
         cmd.push_back("-l" + lib);
 #if defined(_WIN32)
     std::string cc_base = fs::path(cc).filename().string();
-    if (cc_base.find("clang") != std::string::npos ||
-        cc_base.find("gcc") != std::string::npos) {
+    if (cc_base.find("clang") != std::string::npos || cc_base.find("gcc") != std::string::npos) {
         cmd.push_back("-lkernel32");
         cmd.push_back("-ladvapi32");
         cmd.push_back("-lbcrypt");
@@ -556,8 +559,8 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
         files.push_back(root);
     } else if (fs::is_directory(root)) {
         std::error_code ec;
-        for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied,
-                                                 ec),
+        for (fs::recursive_directory_iterator
+                 it(root, fs::directory_options::skip_permission_denied, ec),
              end;
              it != end; it.increment(ec)) {
             if (ec)
@@ -572,11 +575,10 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
     }
     std::sort(files.begin(), files.end());
 
-    std::string target =
-        opt.target.empty() ? qbe_default_target() : canonical_target(opt.target);
+    std::string target = opt.target.empty() ? qbe_default_target() : canonical_target(opt.target);
     if (!qbe_target_supported(target.c_str()))
-        throw std::runtime_error("unknown target '" + target + "'; supported: " +
-                                 qbe_target_list());
+        throw std::runtime_error("unknown target '" + target +
+                                 "'; supported: " + qbe_target_list());
 
     haze::set_compile_target(haze::target_for_qbe(target));
     fs::path exe_dir = executable_dir(argv0);
