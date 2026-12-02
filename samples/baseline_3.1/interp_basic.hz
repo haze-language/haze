@@ -1,0 +1,28 @@
+// Basic interpolation, escapes, nested quotes, expressions, enums, Option, Result.
+
+type Color enum {
+    Red
+    Green
+    Blue
+}
+
+fn main() {
+    var world = ":)"
+    const name = "Haze"
+    const x = 42
+
+    print($"hello {world}")
+    print($"x={x}")
+    print($"sum={x + 8}")
+    print($"braces {{x}} and {{}}")
+    print($"nested {"quoted } text"} end")
+    print($"slice={str::slice("hello", 1, 4)}")
+    print($"expr={if x > 10 { "big" } else { "small" }}")
+    print($"color={Color.Green}")
+    print($"opt={Some(5)}")
+    const none Option[i32] = None
+    print($"none={none}")
+    print($"res={OK(7)}")
+    print($"empty={"\n\t\\\"\x41"}")
+    print($"")
+}

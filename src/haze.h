@@ -149,6 +149,7 @@ enum class Tok {
     Int,
     Float,
     Str,
+    InterpStr,
     Arrow,
     EqEq,
     NotEq,
@@ -229,6 +230,13 @@ struct MatchArm {
     ExprPtr body;
 };
 
+struct InterpPart {
+    std::string text;
+    ExprPtr expr;
+    std::string spec;
+    TypePtr type;
+};
+
 struct Expr {
     enum class Kind {
         Int,
@@ -251,6 +259,7 @@ struct Expr {
         Cast,
         Is,
         Try,
+        Interp,
     };
     Kind kind = Kind::Int;
     Pos pos;
@@ -280,6 +289,7 @@ struct Expr {
     TypePtr operand_type;
     const Variant* ctor_variant = nullptr;
     int ctor_index = -1;
+    std::vector<InterpPart> interp;
 };
 
 struct Stmt;

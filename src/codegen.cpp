@@ -184,6 +184,8 @@ private:
     std::unordered_map<std::string, Global*> globals_;
     std::unordered_map<std::string, Function*> functions_by_name_;
     std::unordered_map<std::string, std::string> closure_syms_;
+    std::unordered_map<std::string, std::string> enum_fmt_tables_;
+    int fmt_table_counter_ = 0;
     std::ostringstream data_;
     std::ostringstream funcs_;
     std::ostringstream type_defs_;
@@ -438,6 +440,11 @@ private:
         case Expr::Kind::Try:
             if (e.lhs)
                 scan_free_expr(*e.lhs, locals, captures, seen);
+            break;
+        case Expr::Kind::Interp:
+            for (auto& part : e.interp)
+                if (part.expr)
+                    scan_free_expr(*part.expr, locals, captures, seen);
             break;
         case Expr::Kind::Binary:
             if (e.lhs)
@@ -1097,6 +1104,147 @@ private:
         pop_scope();
     }
 
+    std::string fmt_spec_symbol(const std::string& spec) {
+        return spec.empty() ? "0" : "$" + intern_string(spec);
+    }
+
+    void emit_fmt_text(const std::string& builder, const std::string& text) {
+        std::string sym = intern_string(text);
+        emit("call $haze_fmt_text(l " + builder + ", l $" + sym + ", l " +
+             std::to_string(text.size()) + ")");
+    }
+
+    std::string enum_format_table(const TypePtr& type) {
+        auto existing = enum_fmt_tables_.find(type->name);
+        if (existing != enum_fmt_tables_.end())
+            return existing->second;
+        std::string sym = "haze_enum_names_" + std::to_string(fmt_table_counter_++);
+        std::vector<std::string> names;
+        for (auto& variant : type->variants)
+            names.push_back(intern_string(variant.name));
+        data_ << "data $" << sym << " = {";
+        for (size_t i = 0; i < names.size(); i++) {
+            if (i)
+                data_ << ",";
+            data_ << " l $" << names[i];
+        }
+        if (type->variants.empty())
+            data_ << " l 0";
+        data_ << " }\n\n";
+        enum_fmt_tables_[type->name] = sym;
+        return sym;
+    }
+
+    void emit_format_value(const std::string& builder, Value value, TypePtr type,
+                           const std::string& spec) {
+        if (type->kind == Type::Kind::Option) {
+            if (type->elem->kind == Type::Kind::Unknown) {
+                emit_fmt_text(builder, "None");
+                return;
+            }
+            Value tag = load_at(value, kObjectHeader, t_i32());
+            std::string some = new_temp();
+            emit(some + " =w ceqw " + tag.s + ", 1");
+            std::string some_label = new_label("fmt.some");
+            std::string none_label = new_label("fmt.none");
+            std::string done_label = new_label("fmt.done");
+            branch(Value{t_bool(), some, true}, some_label, none_label);
+            start_block(some_label);
+            emit_fmt_text(builder, "Some(");
+            Value payload = load_at(value, kObjectHeader + 8, type->elem);
+            emit_format_value(builder, payload, type->elem, "");
+            emit_fmt_text(builder, ")");
+            jump(done_label);
+            start_block(none_label);
+            emit_fmt_text(builder, "None");
+            jump(done_label);
+            start_block(done_label);
+            return;
+        }
+        if (type->kind == Type::Kind::Result) {
+            emit_fmt_text(builder, "");
+            Value tag = load_at(value, kObjectHeader, t_i32());
+            std::string ok = new_temp();
+            emit(ok + " =w ceqw " + tag.s + ", 0");
+            std::string ok_label = new_label("fmt.ok");
+            std::string err_label = new_label("fmt.err");
+            std::string done_label = new_label("fmt.done");
+            branch(Value{t_bool(), ok, true}, ok_label, err_label);
+            start_block(ok_label);
+            emit_fmt_text(builder, "OK(");
+            if (type->elem->kind == Type::Kind::Unknown)
+                emit_fmt_text(builder, "?");
+            else
+                emit_format_value(builder, load_at(value, kObjectHeader + 8, type->elem),
+                                  type->elem, "");
+            emit_fmt_text(builder, ")");
+            jump(done_label);
+            start_block(err_label);
+            emit_fmt_text(builder, "Error(");
+            if (type->err->kind == Type::Kind::Unknown)
+                emit_fmt_text(builder, "?");
+            else
+                emit_format_value(builder, load_at(value, kObjectHeader + 8, type->err),
+                                  type->err, "");
+            emit_fmt_text(builder, ")");
+            jump(done_label);
+            start_block(done_label);
+            return;
+        }
+        if (type->kind == Type::Kind::Enum) {
+            std::string table = enum_format_table(type);
+            emit("call $haze_fmt_enum(l " + builder + ", w " + value.s + ", l $" + table +
+                 ", w " + std::to_string(type->variants.size()) + ", l " +
+                 fmt_spec_symbol(spec) + ")");
+            return;
+        }
+        if (is_int(type)) {
+            Value converted = is_signed_int(type) ? coerce(value, t_i64())
+                                                  : coerce(value, t_u64());
+            emit("call $" + std::string(is_signed_int(type) ? "haze_fmt_i64" : "haze_fmt_u64") +
+                 "(l " + builder + ", l " + converted.s + ", l " + fmt_spec_symbol(spec) +
+                 ")");
+            return;
+        }
+        if (is_float(type)) {
+            emit("call $haze_fmt_f64(l " + builder + ", d " + value.s + ", l " +
+                 fmt_spec_symbol(spec) + ")");
+            return;
+        }
+        if (type->kind == Type::Kind::Bool) {
+            emit("call $haze_fmt_bool(l " + builder + ", w " + value.s + ", l " +
+                 fmt_spec_symbol(spec) + ")");
+            return;
+        }
+        if (type->kind == Type::Kind::Str) {
+            emit("call $haze_fmt_str(l " + builder + ", l " + value.s + ", l " +
+                 fmt_spec_symbol(spec) + ")");
+            return;
+        }
+        if (is_rune(type)) {
+            emit("call $haze_fmt_rune(l " + builder + ", w " + value.s + ", l " +
+                 fmt_spec_symbol(spec) + ")");
+            return;
+        }
+        throw Error(Pos{}, "cannot interpolate " + type_name(type));
+    }
+
+    Value gen_interp(Expr& e) {
+        std::string builder = new_temp();
+        emit(builder + " =l call $haze_fmt_new()");
+        for (auto& part : e.interp) {
+            if (part.expr) {
+                Value value = gen_expr(*part.expr);
+                emit_format_value(builder, value, part.type, part.spec);
+            } else {
+                emit_fmt_text(builder, part.text);
+            }
+        }
+        std::string result = new_temp();
+        emit(result + " =l call $haze_fmt_finish(l " + builder + ")");
+        return Value{t_str(), result, true};
+    }
+
     Value gen_expr(Expr& e) {
         switch (e.kind) {
         case Expr::Kind::Int: {
@@ -1161,6 +1309,8 @@ private:
             return gen_is_value(e);
         case Expr::Kind::Try:
             return gen_try(e);
+        case Expr::Kind::Interp:
+            return gen_interp(e);
         case Expr::Kind::Binary:
             return gen_binary(e);
         case Expr::Kind::Call:

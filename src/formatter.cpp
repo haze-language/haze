@@ -104,6 +104,55 @@ std::vector<FmtToken> tokenize_line(const std::string& line, bool& block_comment
             i = end + 2;
             continue;
         }
+        if (c == '$' && i + 1 < line.size() && line[i + 1] == '"') {
+            size_t start = i;
+            i += 2;
+            int depth = 0;
+            bool in_string = false;
+            while (i < line.size()) {
+                char ch = line[i];
+                if (depth == 0) {
+                    if (ch == '"') {
+                        i++;
+                        break;
+                    }
+                    if (ch == '\\' && i + 1 < line.size()) {
+                        i += 2;
+                        continue;
+                    }
+                    if (ch == '{' && i + 1 < line.size() && line[i + 1] == '{') {
+                        i += 2;
+                        continue;
+                    }
+                    if (ch == '{')
+                        depth = 1;
+                    i++;
+                    continue;
+                }
+                if (in_string) {
+                    if (ch == '\\' && i + 1 < line.size()) {
+                        i += 2;
+                        continue;
+                    }
+                    if (ch == '"')
+                        in_string = false;
+                    i++;
+                    continue;
+                }
+                if (ch == '"') {
+                    in_string = true;
+                    i++;
+                    continue;
+                }
+                if (ch == '{')
+                    depth++;
+                else if (ch == '}')
+                    depth--;
+                i++;
+            }
+            out.push_back(FmtToken{FmtToken::Kind::String, line.substr(start, i - start)});
+            continue;
+        }
         if (c == '"') {
             size_t start = i++;
             while (i < line.size()) {

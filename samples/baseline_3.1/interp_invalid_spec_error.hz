@@ -1,0 +1,6 @@
+// Invalid interpolation format type.
+
+fn main() {
+    const x = 1
+    print($"{x:q}")
+}

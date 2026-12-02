@@ -1,0 +1,6 @@
+// Format width must be bounded.
+
+fn main() {
+    const x = 1
+    print($"{x:999999}")
+}

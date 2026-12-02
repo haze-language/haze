@@ -1,0 +1,35 @@
+// Integer, float, text, rune, and alignment format specifications.
+
+fn main() {
+    const x = 42
+    print($"dec={x} hex={x:x} HEX={x:X} bin={x:b} oct={x:o}")
+    print($"pad={x:05} width={x:>6} left={x:<6} center={x:^6}")
+    print($"fill={x:*^6} right={x:#>6}")
+    print($"neg={-42} pad={-42:05} hex={-42:x}")
+
+    const big = 18446744073709551615
+    print($"big={big} hex={big:x}")
+
+    const f = 3.14159265
+    print($"f={f}")
+    print($"f0={f:.0f} f2={f:.2f} f4={f:.4f}")
+    print($"fpad={f:12.3f} fzero={f:012.3f}")
+    print($"exp={f:.3e} gen={f:.4g}")
+
+    const b = true
+    print($"bool={b} pad={b:>8} left={b:<8}")
+
+    const s = "abc"
+    print($"str={s} right={s:>8} left={s:<8} center={s:^8}")
+
+    const r = rune::from_u32(0x263A)
+    match r {
+        OK(v) => {
+            print($"rune={v} hex={v:x} dec={v:u}")
+        }
+        Error(e) => print("rune error")
+    }
+
+    print($"inf={1.0 / 0.0} nan={0.0 / 0.0}")
+    print($"{x:65536}")
+}

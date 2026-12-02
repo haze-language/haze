@@ -1,0 +1,6 @@
+// Unterminated interpolation strings are rejected.
+
+fn main() {
+    var s = "a"
+    print($"hello {s")
+}

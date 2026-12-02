@@ -1,0 +1,31 @@
+// Interpolation stress: numeric boundaries, nesting, escapes, and long output.
+
+type Pair {
+    left i32
+    right i32
+}
+
+fn main() {
+    var min i64 = -9223372036854775807
+    min = min - 1
+    print($"i64min={min}")
+    print($"i64minhex={min:x}")
+
+    print($"u64max={18446744073709551615}")
+
+    const n = 3
+    print($"outer={$"inner {n}"} end")
+    print($"double={$"deep {$"deeper {n}"}"}")
+
+    const record = Pair{ left = 7, right = 9 }
+    print($"record={record.left},{record.right}")
+
+    print($"result={str::rune_count("aé日")}")
+
+    print($"esc=[\n\t\\\"\x41]")
+    print($"lbrace={{{n}}} rbrace={{{{}}}}")
+
+    print($"{0:0100}")
+    print($"{123456789:>40}")
+    print($"{1.0:0.30f}")
+}

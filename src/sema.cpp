@@ -1,6 +1,7 @@
 #include "haze.h"
 
 #include <algorithm>
+#include <cctype>
 #include <climits>
 
 namespace haze {
@@ -102,6 +103,15 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
     e->operand_type = src.operand_type;
     e->ctor_variant = src.ctor_variant;
     e->ctor_index = src.ctor_index;
+    for (auto& part : src.interp) {
+        InterpPart copy;
+        copy.text = part.text;
+        copy.spec = part.spec;
+        copy.type = part.type;
+        if (part.expr)
+            copy.expr = clone_expr(*part.expr, subst);
+        e->interp.push_back(std::move(copy));
+    }
     if (src.block)
         e->block = clone_block(*src.block, subst);
     return e;
@@ -196,6 +206,11 @@ void substitute_expr_types(Expr& e, const TypeSubst& subst) {
     e.lit_type = substitute_type(e.lit_type, subst);
     e.ctor_type = substitute_type(e.ctor_type, subst);
     e.operand_type = substitute_type(e.operand_type, subst);
+    for (auto& part : e.interp) {
+        part.type = substitute_type(part.type, subst);
+        if (part.expr)
+            substitute_expr_types(*part.expr, subst);
+    }
     if (e.ctor_type && e.ctor_variant) {
         std::string ctor_name = e.ctor_variant->name;
         for (size_t i = 0; i < e.ctor_type->variants.size(); i++)
@@ -687,6 +702,101 @@ private:
         if (to->kind == Type::Kind::U64)
             return false;
         return constant_int(value, v) && !int_constant_fits(v, to);
+    }
+
+    struct FormatSpec {
+        char fill = ' ';
+        char align = '<';
+        bool zero = false;
+        int width = 0;
+        int precision = -1;
+        char type = 0;
+    };
+
+    static FormatSpec parse_format_spec(const std::string& spec, Pos p) {
+        FormatSpec out;
+        size_t i = 0;
+        auto is_align = [](char c) { return c == '<' || c == '^' || c == '>'; };
+        if (i + 1 < spec.size() && is_align(spec[i + 1])) {
+            out.fill = spec[i];
+            out.align = spec[i + 1];
+            i += 2;
+        } else if (i < spec.size() && is_align(spec[i])) {
+            out.align = spec[i++];
+        }
+        if (i < spec.size() && spec[i] == '0') {
+            out.zero = true;
+            out.align = '>';
+            i++;
+        }
+        long long width = 0;
+        while (i < spec.size() && std::isdigit(static_cast<unsigned char>(spec[i]))) {
+            width = width * 10 + (spec[i++] - '0');
+            if (width > 65536)
+                throw Error(p, "format width is too large");
+        }
+        out.width = static_cast<int>(width);
+        if (i < spec.size() && spec[i] == '.') {
+            i++;
+            if (i >= spec.size() || !std::isdigit(static_cast<unsigned char>(spec[i])))
+                throw Error(p, "expected precision digits after '.'");
+            long long precision = 0;
+            while (i < spec.size() && std::isdigit(static_cast<unsigned char>(spec[i]))) {
+                precision = precision * 10 + (spec[i++] - '0');
+                if (precision > 10000)
+                    throw Error(p, "format precision is too large");
+            }
+            out.precision = static_cast<int>(precision);
+        }
+        if (i < spec.size())
+            out.type = spec[i++];
+        if (i != spec.size())
+            throw Error(p, "invalid format specification '" + spec + "'");
+        return out;
+    }
+
+    static void validate_format_spec(const TypePtr& type, const std::string& spec, Pos p) {
+        FormatSpec parsed = parse_format_spec(spec, p);
+        if (type->kind == Type::Kind::Enum || type->kind == Type::Kind::Option ||
+            type->kind == Type::Kind::Result) {
+            if (!spec.empty())
+                throw Error(p, "format specifications are not supported for " + type_name(type));
+            return;
+        }
+        if (is_int(type)) {
+            if (parsed.precision >= 0)
+                throw Error(p, "integer formats do not support precision");
+            if (parsed.type && parsed.type != 'x' && parsed.type != 'X' &&
+                parsed.type != 'b' && parsed.type != 'o')
+                throw Error(p, "unsupported integer format type '" +
+                                   std::string(1, parsed.type) + "'");
+            return;
+        }
+        if (is_float(type)) {
+            if (parsed.type && parsed.type != 'f' && parsed.type != 'e' &&
+                parsed.type != 'g')
+                throw Error(p, "unsupported float format type '" +
+                                   std::string(1, parsed.type) + "'");
+            return;
+        }
+        if (is_rune(type)) {
+            if (parsed.precision >= 0)
+                throw Error(p, "rune formats do not support precision");
+            if (parsed.type && parsed.type != 'x' && parsed.type != 'X' &&
+                parsed.type != 'b' && parsed.type != 'o' && parsed.type != 'u')
+                throw Error(p, "unsupported rune format type '" +
+                                   std::string(1, parsed.type) + "'");
+            return;
+        }
+        if (type->kind == Type::Kind::Bool || type->kind == Type::Kind::Str) {
+            if (parsed.precision >= 0)
+                throw Error(p, "text formats do not support precision");
+            if (parsed.type && parsed.type != 's')
+                throw Error(p, "unsupported text format type '" +
+                                   std::string(1, parsed.type) + "'");
+            return;
+        }
+        throw Error(p, "cannot interpolate " + type_name(type));
     }
 
     void check_function(Function& fn) {
@@ -1738,6 +1848,16 @@ private:
                                        " does not match function error type " +
                                        type_name(current_ret_->err));
             t = inner->elem;
+            break;
+        }
+        case Expr::Kind::Interp: {
+            for (auto& part : e.interp) {
+                if (!part.expr)
+                    continue;
+                part.type = check_expr(*part.expr);
+                validate_format_spec(part.type, part.spec, part.expr->pos);
+            }
+            t = t_str();
             break;
         }
         case Expr::Kind::Cast: {

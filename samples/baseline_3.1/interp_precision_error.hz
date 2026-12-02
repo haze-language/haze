@@ -1,0 +1,6 @@
+// Format precision must be bounded.
+
+fn main() {
+    const x = 1.0
+    print($"{x:.10001f}")
+}
