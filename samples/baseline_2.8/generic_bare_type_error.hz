@@ -1,0 +1,11 @@
+// A generic type must be instantiated.
+
+type Pair[A, B] {
+    first A
+    second B
+}
+
+fn main() {
+    var p Pair = Pair{ first = 1, second = 2 }
+    print(p.first)
+}

@@ -173,6 +173,20 @@ private:
                               : parse_type();
             return t_function(std::move(params), std::move(ret));
         }
+        if (match(Tok::LBracket)) {
+            std::vector<TypePtr> args;
+            while (!at(Tok::RBracket)) {
+                args.push_back(parse_type());
+                if (!match(Tok::Comma))
+                    break;
+            }
+            expect(Tok::RBracket, "']' after type arguments");
+            auto ref = t_generic_ref(name, std::move(args));
+            auto known = named_types_.find(name);
+            if (known != named_types_.end())
+                ref->base = known->second;
+            return ref;
+        }
         if (type_params_.count(name))
             return t_param(name);
         auto it = named_types_.find(name);
@@ -188,15 +202,50 @@ private:
         if (named_types_.count(name))
             throw Error(p, "duplicate type '" + name + "'");
 
+        std::vector<std::string> generic_params;
+        if (match(Tok::LBracket)) {
+            while (!at(Tok::RBracket)) {
+                if (at(Tok::End))
+                    throw Error(cur().pos, "unterminated generic parameter list");
+                std::string param = expect_ident("type parameter name");
+                if (param == "i8" || param == "i16" || param == "i32" || param == "i64" ||
+                    param == "bool" || param == "str" || param == "ptr" ||
+                    param == "void" || param == "list" || param == "option" ||
+                    param == "Option" || param == "result" || param == "Result" ||
+                    param == "fn")
+                    throw Error(cur().pos, "type parameter name '" + param +
+                                               "' shadows a builtin type");
+                for (auto& existing : generic_params)
+                    if (existing == param)
+                        throw Error(cur().pos, "duplicate type parameter '" + param + "'");
+                generic_params.push_back(param);
+                if (!match(Tok::Comma))
+                    break;
+            }
+            expect(Tok::RBracket, "']' after type parameters");
+        }
+
+        auto saved_type_params = type_params_;
+        for (auto& param : generic_params)
+            type_params_.insert(param);
+        auto restore = [&]() { type_params_ = saved_type_params; };
+
         if (is_ident("enum")) {
+            if (!generic_params.empty()) {
+                restore();
+                throw Error(cur().pos, "enum types cannot declare type parameters");
+            }
             advance();
             auto t = t_enum(name);
             t->pub = pub;
+            t->type_params = generic_params;
             named_types_[name] = t;
             expect(Tok::LBrace, "'{' in enum declaration");
             while (!at(Tok::RBrace)) {
-                if (at(Tok::End))
+                if (at(Tok::End)) {
+                    restore();
                     throw Error(cur().pos, "unterminated enum declaration");
+                }
                 Variant v;
                 v.pos = cur().pos;
                 v.name = expect_ident("enum variant");
@@ -204,22 +253,28 @@ private:
                 match(Tok::Comma);
             }
             expect(Tok::RBrace, "'}' after enum variants");
+            restore();
             return t;
         }
 
         bool is_sum = match(Tok::Assign);
         if (!is_sum && at(Tok::Pipe))
             is_sum = true;
-        if (!is_sum && !at(Tok::LBrace) && !at(Tok::Pipe))
+        if (!is_sum && !at(Tok::LBrace) && !at(Tok::Pipe)) {
+            restore();
             throw Error(cur().pos, "expected '{' or '=' after type name");
+        }
 
         TypePtr t = is_sum ? t_sum(name) : t_record(name);
         t->pub = pub;
+        t->type_params = generic_params;
         named_types_[name] = t;
 
         if (is_sum) {
-            if (!at(Tok::Pipe))
+            if (!at(Tok::Pipe)) {
+                restore();
                 throw Error(cur().pos, "expected '|' in sum type declaration");
+            }
             while (match(Tok::Pipe)) {
                 Variant v;
                 v.pos = cur().pos;
@@ -238,13 +293,16 @@ private:
                 }
                 t->variants.push_back(std::move(v));
             }
+            restore();
             return t;
         }
 
         expect(Tok::LBrace, "'{' in record declaration");
         while (!at(Tok::RBrace)) {
-            if (at(Tok::End))
+            if (at(Tok::End)) {
+                restore();
                 throw Error(cur().pos, "unterminated type declaration");
+            }
             Field f;
             f.pos = cur().pos;
             f.name = expect_ident("field name");
@@ -253,6 +311,7 @@ private:
             match(Tok::Comma);
         }
         expect(Tok::RBrace, "'}' after record fields");
+        restore();
         return t;
     }
 
@@ -799,6 +858,20 @@ private:
         e->kind = Expr::Kind::RecordLit;
         e->pos = p;
         e->text = expect_ident("type name");
+        if (match(Tok::LBracket)) {
+            std::vector<TypePtr> args;
+            while (!at(Tok::RBracket)) {
+                args.push_back(parse_type());
+                if (!match(Tok::Comma))
+                    break;
+            }
+            expect(Tok::RBracket, "']' after type arguments");
+            auto ref = t_generic_ref(e->text, std::move(args));
+            auto known = named_types_.find(e->text);
+            if (known != named_types_.end())
+                ref->base = known->second;
+            e->lit_type = std::move(ref);
+        }
         expect(Tok::LBrace, "'{' in record literal");
         while (!at(Tok::RBrace)) {
             if (at(Tok::End))
@@ -859,6 +932,28 @@ private:
         return e;
     }
 
+    bool record_lit_ahead() const {
+        if (cur().kind != Tok::Ident)
+            return false;
+        if (at(1).kind == Tok::LBrace)
+            return true;
+        if (at(1).kind != Tok::LBracket)
+            return false;
+        int depth = 0;
+        for (size_t k = 1;; k++) {
+            Tok kind = at(k).kind;
+            if (kind == Tok::End)
+                return false;
+            if (kind == Tok::LBracket)
+                depth++;
+            else if (kind == Tok::RBracket) {
+                depth--;
+                if (depth == 0)
+                    return at(k + 1).kind == Tok::LBrace;
+            }
+        }
+    }
+
     ExprPtr parse_primary() {
         Pos p = cur().pos;
         if (at(Tok::Int)) {
@@ -895,11 +990,12 @@ private:
                 return parse_match_expr();
             if (is_ident("fn"))
                 return parse_lambda();
-            if (at(1).kind == Tok::LBrace) {
+            if (record_lit_ahead()) {
                 auto rt = named_types_.find(cur().text);
                 bool uppercase = !cur().text.empty() &&
                                  std::isupper(static_cast<unsigned char>(cur().text[0]));
-                if ((rt != named_types_.end() && rt->second->kind == Type::Kind::Record) ||
+                if (at(1).kind == Tok::LBracket ||
+                    (rt != named_types_.end() && rt->second->kind == Type::Kind::Record) ||
                     uppercase || imported_names_.count(cur().text))
                     return parse_record_lit();
             }

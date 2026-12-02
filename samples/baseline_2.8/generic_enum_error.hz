@@ -1,0 +1,10 @@
+// Generic enum parameters are not supported; payload-free enums need no type.
+
+type Choice[T] enum {
+    One
+    Two
+}
+
+fn main() {
+    print(1)
+}

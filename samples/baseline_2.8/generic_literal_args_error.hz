@@ -1,0 +1,11 @@
+// Generic record literals need their type arguments.
+
+type Pair[A, B] {
+    first A
+    second B
+}
+
+fn main() {
+    const p = Pair[i32]{ first = 1, second = 2 }
+    print(p.first)
+}

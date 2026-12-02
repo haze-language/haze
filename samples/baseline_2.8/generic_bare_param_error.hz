@@ -1,0 +1,12 @@
+// A bare generic type cannot be used as a parameter type.
+
+type Pair[A, B] {
+    first A
+    second B
+}
+
+fn use_pair(p Pair) i32 => 1
+
+fn main() {
+    print(1)
+}

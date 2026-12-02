@@ -1,0 +1,8 @@
+// Generic types shared across modules.
+
+pub type Pair[A, B] {
+    first A
+    second B
+}
+
+pub fn make_pair(a i32, b i32) Pair[i32, i32] => Pair[i32, i32]{ first = a, second = b }

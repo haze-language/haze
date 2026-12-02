@@ -1,0 +1,12 @@
+// Cross-module generic type instantiation.
+
+use lib/pair_mod {Pair, make_pair}
+
+fn main() {
+    const p = make_pair(3, 4)
+    print(p.first + p.second)
+
+    const q = Pair[str, i32]{ first = "value", second = 9 }
+    print(q.first)
+    print(q.second)
+}

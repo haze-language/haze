@@ -1,0 +1,12 @@
+// Generic type arguments must name real types.
+
+type Pair[A, B] {
+    first A
+    second B
+}
+
+fn use_pair(p Pair[i32, Missing]) i32 => p.first
+
+fn main() {
+    print(1)
+}
