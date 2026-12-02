@@ -1,0 +1,559 @@
+#include "haze.h"
+
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <sstream>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace haze {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+std::string read_source(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw Error(Pos{}, "cannot read module '" + path.string() + "'");
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+struct ModuleCtx {
+    std::string name;
+    fs::path path;
+    bool entry = false;
+    Program program;
+
+    std::unordered_map<std::string, std::string> function_names;
+    std::unordered_map<std::string, std::string> global_names;
+    std::unordered_map<std::string, std::string> contract_names;
+    std::unordered_map<std::string, std::string> type_names;
+    std::unordered_map<std::string, TypePtr> type_objects;
+
+    std::unordered_map<std::string, bool> function_pub;
+    std::unordered_map<std::string, bool> global_pub;
+    std::unordered_map<std::string, bool> contract_pub;
+    std::unordered_map<std::string, bool> type_pub;
+};
+
+std::string qualify(const std::string& module, const std::string& name) {
+    return module + "::" + name;
+}
+
+class Resolver {
+public:
+    Resolver(std::unordered_map<std::string, ModuleCtx*>& modules, ModuleCtx& current)
+        : modules_(modules), current_(current) {
+        for (auto& use : current_.program.uses) {
+            if (use.names.empty()) {
+                wildcards_.push_back(use.module);
+            } else {
+                for (auto& name : use.names)
+                    explicit_.emplace(name, use.module);
+            }
+        }
+    }
+
+    void run() {
+        for (auto& t : current_.program.types) {
+            for (auto& f : t->fields)
+                f.type = resolve_type(f.type, f.pos);
+            for (auto& v : t->variants)
+                for (auto& f : v.fields)
+                    f.type = resolve_type(f.type, f.pos);
+        }
+
+        for (auto& g : current_.program.globals) {
+            if (g.type)
+                g.type = resolve_type(g.type, g.pos);
+            if (g.expr)
+                resolve_expr(*g.expr);
+        }
+
+        for (auto& c : current_.program.contracts) {
+            push();
+            for (auto& p : c->params) {
+                p.type = resolve_type(p.type, p.pos);
+                declare(p.name);
+            }
+            for (auto& clause : c->clauses) {
+                if (!clause.result_name.empty())
+                    declare(clause.result_name);
+                if (clause.expr)
+                    resolve_expr(*clause.expr);
+            }
+            pop();
+        }
+
+        for (auto& fn : current_.program.functions) {
+            push();
+            for (auto& p : fn->params) {
+                p.type = resolve_type(p.type, p.pos);
+                declare(p.name);
+            }
+            for (auto& c : fn->contracts) {
+                if (!c.name.empty())
+                    c.name = resolve_contract_name(c.name, c.pos);
+                for (auto& a : c.args)
+                    resolve_expr(*a);
+                if (!c.expr)
+                    continue;
+                if (c.kind == Contract::Kind::Post && !c.result_name.empty())
+                    declare(c.result_name);
+                resolve_expr(*c.expr);
+            }
+            if (fn->arrow)
+                resolve_expr(*fn->arrow);
+            if (fn->body)
+                resolve_block(*fn->body);
+            pop();
+        }
+    }
+
+private:
+    std::unordered_map<std::string, ModuleCtx*>& modules_;
+    ModuleCtx& current_;
+    std::vector<std::unordered_set<std::string>> scopes_;
+    std::unordered_map<std::string, std::string> explicit_;
+    std::vector<std::string> wildcards_;
+
+    void push() {
+        scopes_.emplace_back();
+    }
+    void pop() {
+        scopes_.pop_back();
+    }
+    void declare(const std::string& name) {
+        scopes_.back().insert(name);
+    }
+    bool local(const std::string& name) const {
+        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it)
+            if (it->count(name))
+                return true;
+        return false;
+    }
+
+    static bool split_qualified(const std::string& name, std::string& module,
+                                std::string& symbol) {
+        auto pos = name.find("::");
+        if (pos == std::string::npos)
+            return false;
+        module = name.substr(0, pos);
+        symbol = name.substr(pos + 2);
+        return true;
+    }
+
+    ModuleCtx* find_module(const std::string& name, Pos p) {
+        auto it = modules_.find(name);
+        if (it == modules_.end())
+            throw Error(p, "unknown module '" + name + "'");
+        return it->second;
+    }
+
+    static bool value_in(ModuleCtx& module, const std::string& name, std::string& canonical,
+                         bool& pub) {
+        auto f = module.function_names.find(name);
+        if (f != module.function_names.end()) {
+            canonical = f->second;
+            pub = module.function_pub[name];
+            return true;
+        }
+        auto g = module.global_names.find(name);
+        if (g != module.global_names.end()) {
+            canonical = g->second;
+            pub = module.global_pub[name];
+            return true;
+        }
+        return false;
+    }
+
+    static bool type_in(ModuleCtx& module, const std::string& name, std::string& canonical,
+                        bool& pub) {
+        auto t = module.type_names.find(name);
+        if (t == module.type_names.end())
+            return false;
+        canonical = t->second;
+        pub = module.type_pub[name];
+        return true;
+    }
+
+    static bool contract_in(ModuleCtx& module, const std::string& name, std::string& canonical,
+                            bool& pub) {
+        auto c = module.contract_names.find(name);
+        if (c == module.contract_names.end())
+            return false;
+        canonical = c->second;
+        pub = module.contract_pub[name];
+        return true;
+    }
+
+    std::string resolve_value_in(ModuleCtx& module, const std::string& name, bool own, Pos p) {
+        std::string canonical;
+        bool pub = false;
+        if (!value_in(module, name, canonical, pub))
+            return {};
+        if (!own && !pub)
+            throw Error(p, "'" + name + "' is private to module '" + module.name + "'");
+        return canonical;
+    }
+
+    std::string resolve_value_name(const std::string& name, Pos p) {
+        if (local(name))
+            return name;
+
+        std::string module;
+        std::string symbol;
+        if (split_qualified(name, module, symbol)) {
+            std::string found = resolve_value_in(*find_module(module, p), symbol, false, p);
+            if (found.empty())
+                throw Error(p, "unknown name '" + symbol + "' in module '" + module + "'");
+            return found;
+        }
+
+        auto own = resolve_value_in(current_, name, true, p);
+        if (!own.empty())
+            return own;
+
+        auto e = explicit_.find(name);
+        if (e != explicit_.end()) {
+            auto found = resolve_value_in(*find_module(e->second, p), name, false, p);
+            if (!found.empty())
+                return found;
+        }
+
+        for (auto& mod_name : wildcards_) {
+            ModuleCtx* mod = find_module(mod_name, p);
+            std::string canonical;
+            bool pub = false;
+            if (value_in(*mod, name, canonical, pub) && pub)
+                return canonical;
+        }
+        return name;
+    }
+
+    std::string resolve_contract_name(const std::string& name, Pos p) {
+        std::string module;
+        std::string symbol;
+        if (split_qualified(name, module, symbol)) {
+            ModuleCtx* mod = find_module(module, p);
+            std::string canonical;
+            bool pub = false;
+            if (!contract_in(*mod, symbol, canonical, pub))
+                return name;
+            if (!pub)
+                throw Error(p, "'" + symbol + "' is private to module '" + mod->name + "'");
+            return canonical;
+        }
+
+        std::string canonical;
+        bool pub = false;
+        if (contract_in(current_, name, canonical, pub))
+            return canonical;
+
+        auto e = explicit_.find(name);
+        if (e != explicit_.end()) {
+            ModuleCtx* mod = find_module(e->second, p);
+            if (contract_in(*mod, name, canonical, pub)) {
+                if (!pub)
+                    throw Error(p, "'" + name + "' is private to module '" + mod->name + "'");
+                return canonical;
+            }
+        }
+
+        for (auto& mod_name : wildcards_) {
+            ModuleCtx* mod = find_module(mod_name, p);
+            if (contract_in(*mod, name, canonical, pub) && pub)
+                return canonical;
+        }
+        return name;
+    }
+
+    TypePtr resolve_type_name(const std::string& name, Pos p) {
+        std::string module;
+        std::string symbol;
+        if (split_qualified(name, module, symbol)) {
+            ModuleCtx* mod = find_module(module, p);
+            std::string canonical;
+            bool pub = false;
+            if (!type_in(*mod, symbol, canonical, pub))
+                return nullptr;
+            if (!pub)
+                throw Error(p, "'" + symbol + "' is private to module '" + mod->name + "'");
+            return mod->type_objects[symbol];
+        }
+
+        std::string canonical;
+        bool pub = false;
+        if (type_in(current_, name, canonical, pub))
+            return current_.type_objects[name];
+
+        auto e = explicit_.find(name);
+        if (e != explicit_.end()) {
+            ModuleCtx* mod = find_module(e->second, p);
+            if (type_in(*mod, name, canonical, pub)) {
+                if (!pub)
+                    throw Error(p, "'" + name + "' is private to module '" + mod->name + "'");
+                return mod->type_objects[name];
+            }
+        }
+
+        for (auto& mod_name : wildcards_) {
+            ModuleCtx* mod = find_module(mod_name, p);
+            if (type_in(*mod, name, canonical, pub) && pub)
+                return mod->type_objects[name];
+        }
+        return nullptr;
+    }
+
+    TypePtr resolve_type(const TypePtr& t, Pos p) {
+        if (!t)
+            return t;
+        switch (t->kind) {
+        case Type::Kind::Unknown: {
+            TypePtr resolved = resolve_type_name(t->name, p);
+            return resolved ? resolved : t;
+        }
+        case Type::Kind::List:
+            return t_list(resolve_type(t->elem, p));
+        case Type::Kind::Function: {
+            std::vector<TypePtr> params;
+            for (auto& param : t->params)
+                params.push_back(resolve_type(param, p));
+            return t_function(std::move(params), resolve_type(t->ret, p));
+        }
+        default:
+            return t;
+        }
+    }
+
+    void resolve_block(Block& b) {
+        push();
+        for (auto& s : b.stmts)
+            resolve_stmt(*s);
+        pop();
+    }
+
+    void resolve_stmt(Stmt& s) {
+        switch (s.kind) {
+        case Stmt::Kind::Let:
+        case Stmt::Kind::Var:
+            resolve_expr(*s.expr);
+            if (s.decl_type)
+                s.decl_type = resolve_type(s.decl_type, s.pos);
+            declare(s.name);
+            break;
+        case Stmt::Kind::Assign:
+            resolve_expr(*s.expr);
+            resolve_expr(*s.rhs);
+            break;
+        case Stmt::Kind::Return:
+            if (s.expr)
+                resolve_expr(*s.expr);
+            break;
+        case Stmt::Kind::ForRange:
+            resolve_expr(*s.lo);
+            resolve_expr(*s.hi);
+            push();
+            declare(s.name);
+            resolve_block(*s.block);
+            pop();
+            break;
+        case Stmt::Kind::ForIn:
+            resolve_expr(*s.expr);
+            push();
+            declare(s.name);
+            resolve_block(*s.block);
+            pop();
+            break;
+        case Stmt::Kind::ForCond:
+            resolve_expr(*s.cond);
+            resolve_block(*s.block);
+            break;
+        case Stmt::Kind::Block:
+            resolve_block(*s.block);
+            break;
+        case Stmt::Kind::Break:
+        case Stmt::Kind::Continue:
+        case Stmt::Kind::Expr:
+            if (s.kind == Stmt::Kind::Expr)
+                resolve_expr(*s.expr);
+            break;
+        }
+    }
+
+    void resolve_expr(Expr& e) {
+        switch (e.kind) {
+        case Expr::Kind::Var:
+            e.text = resolve_value_name(e.text, e.pos);
+            break;
+        case Expr::Kind::Unary:
+            resolve_expr(*e.lhs);
+            break;
+        case Expr::Kind::Binary:
+            resolve_expr(*e.lhs);
+            resolve_expr(*e.rhs);
+            break;
+        case Expr::Kind::Call:
+            resolve_expr(*e.lhs);
+            for (auto& a : e.args)
+                resolve_expr(*a);
+            break;
+        case Expr::Kind::If:
+            resolve_expr(*e.cond);
+            resolve_expr(*e.then_e);
+            if (e.else_e)
+                resolve_expr(*e.else_e);
+            break;
+        case Expr::Kind::Match:
+            resolve_expr(*e.lhs);
+            for (auto& arm : e.arms) {
+                push();
+                for (auto& binder : arm.pat.binders)
+                    if (binder != "_")
+                        declare(binder);
+                resolve_expr(*arm.body);
+                pop();
+            }
+            break;
+        case Expr::Kind::Block:
+            resolve_block(*e.block);
+            break;
+        case Expr::Kind::List:
+            for (auto& a : e.args)
+                resolve_expr(*a);
+            break;
+        case Expr::Kind::RecordLit: {
+            TypePtr resolved = resolve_type_name(e.text, e.pos);
+            if (resolved)
+                e.text = resolved->name;
+            for (auto& a : e.args)
+                resolve_expr(*a);
+            break;
+        }
+        case Expr::Kind::Field:
+            resolve_expr(*e.lhs);
+            break;
+        case Expr::Kind::Index:
+            resolve_expr(*e.lhs);
+            resolve_expr(*e.rhs);
+            break;
+        case Expr::Kind::Lambda:
+            push();
+            for (auto& p : e.params) {
+                if (p.type)
+                    p.type = resolve_type(p.type, p.pos);
+                declare(p.name);
+            }
+            if (e.lambda_ret)
+                e.lambda_ret = resolve_type(e.lambda_ret, e.pos);
+            if (e.arrow)
+                resolve_expr(*e.arrow);
+            if (e.block)
+                resolve_block(*e.block);
+            pop();
+            break;
+        case Expr::Kind::Int:
+        case Expr::Kind::Bool:
+        case Expr::Kind::String:
+        case Expr::Kind::Assign:
+            break;
+        }
+    }
+};
+
+} // namespace
+
+Program load_program(const std::string& entry_path) {
+    std::unordered_map<std::string, ModuleCtx> modules;
+    std::vector<std::string> order;
+    std::deque<std::string> pending;
+    fs::path entry_file = fs::absolute(entry_path);
+
+    auto load = [&](const fs::path& path, const std::string& name, bool entry) {
+        ModuleCtx ctx;
+        ctx.name = name;
+        ctx.path = path;
+        ctx.entry = entry;
+        ctx.program = parse_program(read_source(path));
+        ctx.program.module = name;
+        modules.emplace(name, std::move(ctx));
+        order.push_back(name);
+        for (auto& use : modules[name].program.uses)
+            pending.push_back(use.module);
+    };
+
+    load(entry_file, entry_file.stem().string(), true);
+
+    while (!pending.empty()) {
+        std::string name = pending.front();
+        pending.pop_front();
+        if (modules.count(name))
+            continue;
+        fs::path path = entry_file.parent_path() / (name + ".hz");
+        if (!fs::is_regular_file(path))
+            throw Error(Pos{}, "cannot find module '" + name + "'");
+        load(path, name, false);
+    }
+
+    std::unordered_map<std::string, ModuleCtx*> by_name;
+    for (auto& entry : modules)
+        by_name[entry.first] = &entry.second;
+
+    for (auto& entry : modules) {
+        ModuleCtx& ctx = entry.second;
+        std::string prefix = ctx.entry ? "" : ctx.name + "::";
+
+        for (auto& fn : ctx.program.functions) {
+            ctx.function_names[fn->name] = prefix + fn->name;
+            ctx.function_pub[fn->name] = fn->pub;
+            fn->module = ctx.name;
+            fn->name = prefix + fn->name;
+        }
+        for (auto& type : ctx.program.types) {
+            ctx.type_names[type->name] = prefix + type->name;
+            ctx.type_pub[type->name] = type->pub;
+            ctx.type_objects[type->name] = type;
+            type->module = ctx.name;
+            type->name = prefix + type->name;
+        }
+        for (auto& g : ctx.program.globals) {
+            ctx.global_names[g.name] = prefix + g.name;
+            ctx.global_pub[g.name] = g.pub;
+            g.module = ctx.name;
+            g.name = prefix + g.name;
+        }
+        for (auto& c : ctx.program.contracts) {
+            ctx.contract_names[c->name] = prefix + c->name;
+            ctx.contract_pub[c->name] = c->pub;
+            c->module = ctx.name;
+            c->name = prefix + c->name;
+        }
+    }
+
+    for (auto& entry : modules) {
+        Resolver resolver(by_name, entry.second);
+        resolver.run();
+    }
+
+    Program result;
+    result.module = entry_file.stem().string();
+    for (auto& name : order) {
+        ModuleCtx& ctx = modules[name];
+        for (auto& fn : ctx.program.functions)
+            result.functions.push_back(std::move(fn));
+        for (auto& type : ctx.program.types)
+            result.types.push_back(std::move(type));
+        for (auto& contract : ctx.program.contracts)
+            result.contracts.push_back(std::move(contract));
+        for (auto& global : ctx.program.globals)
+            result.globals.push_back(std::move(global));
+    }
+    return result;
+}
+
+} // namespace haze

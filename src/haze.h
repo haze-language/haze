@@ -37,12 +37,16 @@ struct Variant {
 };
 
 struct Type {
-    enum class Kind { Void, I32, I64, Bool, Str, Ptr, List, Record, Sum, Unknown };
+    enum class Kind { Void, I32, I64, Bool, Str, Ptr, List, Record, Sum, Function, Param, Unknown };
     Kind kind = Kind::Unknown;
     TypePtr elem;
     std::string name;
     std::vector<Field> fields;
     std::vector<Variant> variants;
+    std::vector<TypePtr> params;
+    TypePtr ret;
+    bool pub = false;
+    std::string module;
 };
 
 TypePtr t_void();
@@ -54,6 +58,8 @@ TypePtr t_ptr();
 TypePtr t_list(TypePtr elem);
 TypePtr t_record(const std::string& name);
 TypePtr t_sum(const std::string& name);
+TypePtr t_function(std::vector<TypePtr> params, TypePtr ret);
+TypePtr t_param(const std::string& name);
 TypePtr t_unknown(const std::string& name);
 bool same_type(const TypePtr& a, const TypePtr& b);
 bool is_int(const TypePtr& t);
@@ -119,6 +125,12 @@ using ExprPtr = std::unique_ptr<Expr>;
 struct Block;
 using BlockPtr = std::unique_ptr<Block>;
 
+struct Param {
+    std::string name;
+    TypePtr type;
+    Pos pos;
+};
+
 struct Pattern {
     bool wildcard = false;
     std::string ctor;
@@ -148,6 +160,7 @@ struct Expr {
         Field,
         Index,
         Assign,
+        Lambda,
     };
     Kind kind = Kind::Int;
     Pos pos;
@@ -161,9 +174,12 @@ struct Expr {
     ExprPtr cond;
     ExprPtr then_e;
     ExprPtr else_e;
+    ExprPtr arrow;
     std::vector<ExprPtr> args;
     std::vector<std::string> names;
     std::vector<MatchArm> arms;
+    std::vector<Param> params;
+    TypePtr lambda_ret;
     BlockPtr block;
 };
 
@@ -202,12 +218,6 @@ struct Block {
     std::vector<StmtPtr> stmts;
 };
 
-struct Param {
-    std::string name;
-    TypePtr type;
-    Pos pos;
-};
-
 struct Contract {
     enum class Kind { Pre, Post };
     Kind kind = Kind::Pre;
@@ -222,6 +232,23 @@ struct ContractDecl {
     std::string name;
     std::vector<Param> params;
     std::vector<Contract> clauses;
+    bool pub = false;
+    std::string module;
+    Pos pos;
+};
+
+struct Global {
+    std::string name;
+    TypePtr type;
+    ExprPtr expr;
+    bool pub = false;
+    std::string module;
+    Pos pos;
+};
+
+struct Use {
+    std::string module;
+    std::vector<std::string> names;
     Pos pos;
 };
 
@@ -232,8 +259,12 @@ struct Function {
     BlockPtr body;
     ExprPtr arrow;
     std::vector<Contract> contracts;
+    std::vector<std::string> type_params;
+    std::vector<Param> captures;
+    std::string module;
     bool pure = false;
     bool pub = false;
+    bool is_lambda = false;
     Pos pos;
 };
 
@@ -241,9 +272,13 @@ struct Program {
     std::vector<std::unique_ptr<Function>> functions;
     std::vector<TypePtr> types;
     std::vector<std::unique_ptr<ContractDecl>> contracts;
+    std::vector<Global> globals;
+    std::vector<Use> uses;
+    std::string module;
 };
 
 Program parse_program(const std::string& src);
+Program load_program(const std::string& entry_path);
 void check_program(Program& program);
 std::string generate_qbe(Program& program, const std::string& source_name);
 

@@ -80,6 +80,11 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
         e->then_e = clone_expr(*src.then_e, subst);
     if (src.else_e)
         e->else_e = clone_expr(*src.else_e, subst);
+    if (src.arrow)
+        e->arrow = clone_expr(*src.arrow, subst);
+    e->lambda_ret = src.lambda_ret;
+    for (auto& p : src.params)
+        e->params.push_back(p);
     for (auto& a : src.args)
         e->args.push_back(clone_expr(*a, subst));
     for (auto& arm : src.arms) {
@@ -92,6 +97,127 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
     if (src.block)
         e->block = clone_block(*src.block, subst);
     return e;
+}
+
+using TypeSubst = std::unordered_map<std::string, TypePtr>;
+
+TypePtr substitute_type(const TypePtr& t, const TypeSubst& subst) {
+    if (!t)
+        return t;
+    switch (t->kind) {
+    case Type::Kind::Param: {
+        auto it = subst.find(t->name);
+        return it == subst.end() ? t : it->second;
+    }
+    case Type::Kind::List:
+        return t_list(substitute_type(t->elem, subst));
+    case Type::Kind::Function: {
+        std::vector<TypePtr> params;
+        for (auto& p : t->params)
+            params.push_back(substitute_type(p, subst));
+        return t_function(std::move(params), substitute_type(t->ret, subst));
+    }
+    default:
+        return t;
+    }
+}
+
+void substitute_expr_types(Expr& e, const TypeSubst& subst);
+
+void substitute_block_types(Block& b, const TypeSubst& subst) {
+    for (auto& s : b.stmts) {
+        s->decl_type = substitute_type(s->decl_type, subst);
+        if (s->expr)
+            substitute_expr_types(*s->expr, subst);
+        if (s->rhs)
+            substitute_expr_types(*s->rhs, subst);
+        if (s->cond)
+            substitute_expr_types(*s->cond, subst);
+        if (s->lo)
+            substitute_expr_types(*s->lo, subst);
+        if (s->hi)
+            substitute_expr_types(*s->hi, subst);
+        if (s->block)
+            substitute_block_types(*s->block, subst);
+    }
+}
+
+void substitute_expr_types(Expr& e, const TypeSubst& subst) {
+    e.ty = substitute_type(e.ty, subst);
+    e.lambda_ret = substitute_type(e.lambda_ret, subst);
+    for (auto& p : e.params)
+        p.type = substitute_type(p.type, subst);
+    if (e.lhs)
+        substitute_expr_types(*e.lhs, subst);
+    if (e.rhs)
+        substitute_expr_types(*e.rhs, subst);
+    if (e.cond)
+        substitute_expr_types(*e.cond, subst);
+    if (e.then_e)
+        substitute_expr_types(*e.then_e, subst);
+    if (e.else_e)
+        substitute_expr_types(*e.else_e, subst);
+    if (e.arrow)
+        substitute_expr_types(*e.arrow, subst);
+    for (auto& a : e.args)
+        substitute_expr_types(*a, subst);
+    for (auto& arm : e.arms)
+        if (arm.body)
+            substitute_expr_types(*arm.body, subst);
+    if (e.block)
+        substitute_block_types(*e.block, subst);
+}
+
+std::unique_ptr<Function> instantiate_function_ast(const Function& src, const TypeSubst& subst,
+                                                   const std::string& name) {
+    auto fn = std::make_unique<Function>();
+    fn->name = name;
+    fn->module = src.module;
+    fn->pure = src.pure;
+    fn->pub = src.pub;
+    fn->is_lambda = src.is_lambda;
+    fn->pos = src.pos;
+    fn->ret = substitute_type(src.ret, subst);
+    for (auto& c : src.captures) {
+        Param copy;
+        copy.name = c.name;
+        copy.pos = c.pos;
+        copy.type = substitute_type(c.type, subst);
+        fn->captures.push_back(std::move(copy));
+    }
+    for (auto& p : src.params) {
+        Param copy;
+        copy.name = p.name;
+        copy.pos = p.pos;
+        copy.type = substitute_type(p.type, subst);
+        fn->params.push_back(std::move(copy));
+    }
+    for (auto& c : src.contracts) {
+        Contract copy;
+        copy.kind = c.kind;
+        copy.result_name = c.result_name;
+        copy.name = c.name;
+        copy.pos = c.pos;
+        if (c.expr) {
+            copy.expr = clone_expr(*c.expr, {});
+            substitute_expr_types(*copy.expr, subst);
+        }
+        for (auto& a : c.args) {
+            ExprPtr arg = clone_expr(*a, {});
+            substitute_expr_types(*arg, subst);
+            copy.args.push_back(std::move(arg));
+        }
+        fn->contracts.push_back(std::move(copy));
+    }
+    if (src.arrow) {
+        fn->arrow = clone_expr(*src.arrow, {});
+        substitute_expr_types(*fn->arrow, subst);
+    }
+    if (src.body) {
+        fn->body = clone_block(*src.body, {});
+        substitute_block_types(*fn->body, subst);
+    }
+    return fn;
 }
 
 struct VarInfo {
@@ -184,6 +310,13 @@ public:
             for (auto& p : fn->params)
                 sig.params.push_back(p.type);
             sigs_.emplace(fn->name, std::move(sig));
+            functions_by_name_[fn->name] = fn.get();
+        }
+
+        for (auto& g : program_.globals) {
+            if (g.type)
+                validate_type(g.type, g.pos);
+            globals_[g.name] = g.type ? g.type : t_unknown("");
         }
 
         if (!sigs_.count("main"))
@@ -192,8 +325,29 @@ public:
         for (auto& fn : program_.functions)
             expand_contracts(*fn);
 
-        for (auto& fn : program_.functions)
-            check_function(*fn);
+        scope_ = new Scope();
+        current_fn_ = "<global>";
+        current_ret_ = t_void();
+        for (auto& g : program_.globals) {
+            TypePtr t = check_expr(*g.expr);
+            if (g.type) {
+                if (!assignable(g.type, t))
+                    throw Error(g.pos, "cannot initialise " + type_name(g.type) + " with " +
+                                           type_name(t));
+            } else {
+                g.type = t;
+            }
+            globals_[g.name] = g.type;
+        }
+        delete scope_;
+        scope_ = nullptr;
+
+        for (size_t i = 0; i < program_.functions.size(); i++) {
+            Function& fn = *program_.functions[i];
+            if (fn.is_lambda || !fn.type_params.empty())
+                continue;
+            check_function(fn);
+        }
     }
 
 private:
@@ -207,6 +361,11 @@ private:
     std::unordered_map<std::string, TypePtr> types_;
     std::unordered_map<std::string, CtorInfo> ctors_;
     std::unordered_map<std::string, ContractDecl*> contracts_;
+    std::unordered_map<std::string, TypePtr> globals_;
+    std::unordered_map<std::string, Function*> functions_by_name_;
+    std::unordered_map<std::string, std::string> instances_;
+    int instance_counter_ = 0;
+    int lambda_counter_ = 0;
     Scope* scope_ = nullptr;
     TypePtr current_ret_;
     int loop_depth_ = 0;
@@ -219,6 +378,11 @@ private:
             throw Error(p, "unknown type '" + t->name + "'");
         if (t->kind == Type::Kind::List)
             validate_type(t->elem, p);
+        if (t->kind == Type::Kind::Function) {
+            for (auto& param : t->params)
+                validate_type(param, p);
+            validate_type(t->ret, p);
+        }
     }
 
     void expand_contracts(Function& fn) {
@@ -368,7 +532,13 @@ private:
         switch (s.kind) {
         case Stmt::Kind::Let:
         case Stmt::Kind::Var: {
-            TypePtr init = check_expr(*s.expr);
+            TypePtr init;
+            if (s.decl_type && s.expr->kind == Expr::Kind::List && s.expr->args.empty()) {
+                s.expr->ty = s.decl_type;
+                init = s.decl_type;
+            } else {
+                init = check_expr(*s.expr);
+            }
             TypePtr t = s.decl_type ? s.decl_type : init;
             if (t->kind == Type::Kind::Unknown)
                 throw Error(s.pos, "unknown type '" + t->name + "'");
@@ -394,6 +564,10 @@ private:
                 if (!assignable(v->type, rhs))
                     throw Error(s.pos,
                                 "cannot assign " + type_name(rhs) + " to " + type_name(v->type));
+            } else if (s.op == "+=" && v->type->kind == Type::Kind::List &&
+                       rhs->kind == Type::Kind::List &&
+                       same_type(v->type->elem, rhs->elem)) {
+                /* list append via concatenation */
             } else {
                 if (!is_int(v->type) || !is_int(rhs))
                     throw Error(s.pos, "compound assignment requires integers");
@@ -467,6 +641,296 @@ private:
         return t_void();
     }
 
+    TypePtr function_type(const FuncSig& sig) {
+        return t_function(sig.params, sig.ret);
+    }
+
+    void infer_type(const TypePtr& pattern, const TypePtr& actual, TypeSubst& subst, Pos p) {
+        if (!pattern || !actual)
+            return;
+        if (pattern->kind == Type::Kind::Param) {
+            auto it = subst.find(pattern->name);
+            if (it == subst.end()) {
+                subst[pattern->name] = actual;
+            } else if (!same_type(it->second, actual)) {
+                throw Error(p, "conflicting types for type parameter '" + pattern->name + "'");
+            }
+            return;
+        }
+        if (pattern->kind == Type::Kind::List && actual->kind == Type::Kind::List) {
+            infer_type(pattern->elem, actual->elem, subst, p);
+            return;
+        }
+        if (pattern->kind == Type::Kind::Function && actual->kind == Type::Kind::Function) {
+            if (pattern->params.size() != actual->params.size())
+                throw Error(p, "function argument has the wrong number of parameters");
+            for (size_t i = 0; i < pattern->params.size(); i++)
+                infer_type(pattern->params[i], actual->params[i], subst, p);
+            infer_type(pattern->ret, actual->ret, subst, p);
+        }
+    }
+
+    std::string instantiate_generic(const std::string& name, const TypeSubst& subst, Pos p) {
+        Function* original = functions_by_name_[name];
+        std::string key = name;
+        for (auto& param : original->type_params) {
+            auto it = subst.find(param);
+            if (it == subst.end())
+                throw Error(p, "cannot infer type parameter '" + param + "'");
+            key += "|" + type_name(it->second);
+        }
+        auto existing = instances_.find(key);
+        if (existing != instances_.end())
+            return existing->second;
+
+        std::string instance_name = name + "$" + std::to_string(instance_counter_++);
+        auto instance = instantiate_function_ast(*original, subst, instance_name);
+        FuncSig sig;
+        sig.ret = instance->ret;
+        for (auto& param : instance->params)
+            sig.params.push_back(param.type);
+        sigs_[instance_name] = std::move(sig);
+        functions_by_name_[instance_name] = instance.get();
+        program_.functions.push_back(std::move(instance));
+        instances_[key] = instance_name;
+        return instance_name;
+    }
+
+    TypePtr check_lambda(Expr& e, TypePtr expected) {
+        if (e.ty && e.ty->kind == Type::Kind::Function && !e.arrow && !e.block)
+            return e.ty;
+
+        TypePtr exp_fn = expected && expected->kind == Type::Kind::Function ? expected : nullptr;
+        if (exp_fn && e.params.size() != exp_fn->params.size())
+            throw Error(e.pos, "lambda takes " + std::to_string(e.params.size()) +
+                                   " parameters, expected " +
+                                   std::to_string(exp_fn->params.size()));
+
+        std::vector<TypePtr> param_types;
+        for (size_t i = 0; i < e.params.size(); i++) {
+            TypePtr pt = e.params[i].type;
+            if (!pt && exp_fn)
+                pt = exp_fn->params[i];
+            if (!pt || pt->kind == Type::Kind::Param)
+                throw Error(e.params[i].pos, "cannot infer the type of lambda parameter '" +
+                                                 e.params[i].name + "'");
+            param_types.push_back(pt);
+        }
+
+        std::string name = current_fn_ + "$lambda" + std::to_string(lambda_counter_++);
+        std::string saved_fn = current_fn_;
+        TypePtr saved_ret = current_ret_;
+        current_fn_ = name;
+        current_ret_ = e.lambda_ret ? e.lambda_ret : (exp_fn ? exp_fn->ret : t_void());
+
+        scope_->push();
+        for (size_t i = 0; i < e.params.size(); i++)
+            scope_->declare(e.params[i].name, param_types[i], true, e.params[i].pos);
+
+        TypePtr body_ty;
+        if (e.arrow)
+            body_ty = check_expr(*e.arrow);
+        else if (e.block)
+            body_ty = check_block(*e.block);
+        else
+            throw Error(e.pos, "lambda has no body");
+
+        TypePtr ret = e.lambda_ret ? e.lambda_ret : body_ty;
+        if ((!ret || ret->kind == Type::Kind::Void) && exp_fn && exp_fn->ret &&
+            exp_fn->ret->kind != Type::Kind::Param && exp_fn->ret->kind != Type::Kind::Void)
+            ret = exp_fn->ret;
+        if (exp_fn && exp_fn->ret && exp_fn->ret->kind != Type::Kind::Param &&
+            exp_fn->ret->kind != Type::Kind::Void && ret && assignable(exp_fn->ret, ret))
+            ret = exp_fn->ret;
+        if (!ret)
+            ret = t_void();
+
+        scope_->pop();
+        current_fn_ = saved_fn;
+        current_ret_ = saved_ret;
+
+        auto fn = std::make_unique<Function>();
+        fn->name = name;
+        fn->module = program_.module;
+        fn->ret = ret;
+        fn->is_lambda = true;
+        fn->pos = e.pos;
+        for (size_t i = 0; i < e.params.size(); i++) {
+            Param p;
+            p.name = e.params[i].name;
+            p.pos = e.params[i].pos;
+            p.type = param_types[i];
+            fn->params.push_back(std::move(p));
+        }
+        fn->arrow = std::move(e.arrow);
+        fn->body = std::move(e.block);
+        program_.functions.push_back(std::move(fn));
+
+        e.text = name;
+        e.params.clear();
+        e.lambda_ret.reset();
+        e.ty = t_function(std::move(param_types), ret);
+        return e.ty;
+    }
+
+    TypePtr check_call(Expr& e) {
+        if (e.lhs->kind != Expr::Kind::Var) {
+            TypePtr ft = check_expr(*e.lhs);
+            if (ft->kind != Type::Kind::Function)
+                throw Error(e.pos, "called expression is not a function");
+            if (e.args.size() != ft->params.size())
+                throw Error(e.pos, "function expects " + std::to_string(ft->params.size()) +
+                                       " arguments");
+            for (size_t i = 0; i < e.args.size(); i++) {
+                TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
+                                 ? check_lambda(*e.args[i], ft->params[i])
+                                 : check_expr(*e.args[i]);
+                if (!assignable(ft->params[i], at))
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
+                                                    " has type " + type_name(at) +
+                                                    ", expected " + type_name(ft->params[i]));
+            }
+            return ft->ret;
+        }
+
+        const std::string& name = e.lhs->text;
+
+        const VarInfo* local = scope_->lookup(name);
+        if (local && local->type->kind == Type::Kind::Function) {
+            TypePtr ft = local->type;
+            if (e.args.size() != ft->params.size())
+                throw Error(e.pos, "function expects " + std::to_string(ft->params.size()) +
+                                       " arguments");
+            for (size_t i = 0; i < e.args.size(); i++) {
+                TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
+                                 ? check_lambda(*e.args[i], ft->params[i])
+                                 : check_expr(*e.args[i]);
+                if (!assignable(ft->params[i], at))
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
+                                                    " has type " + type_name(at) +
+                                                    ", expected " + type_name(ft->params[i]));
+            }
+            e.lhs->ty = ft;
+            return ft->ret;
+        }
+
+        auto ctor = ctors_.find(name);
+        if (ctor != ctors_.end()) {
+            const Variant& v = *ctor->second.variant;
+            if (e.args.size() != v.fields.size())
+                throw Error(e.pos, "constructor '" + name + "' expects " +
+                                       std::to_string(v.fields.size()) + " arguments");
+            for (size_t i = 0; i < e.args.size(); i++) {
+                TypePtr at = check_expr(*e.args[i]);
+                if (!assignable(v.fields[i].type, at))
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
+                                                    " has type " + type_name(at) +
+                                                    ", expected " +
+                                                    type_name(v.fields[i].type));
+            }
+            return ctor->second.sum;
+        }
+
+        if (name == "print" || name == "__gc_alloc" || name == "__gc_store" ||
+            name == "__gc_load" || name == "__gc_alive" || name == "__gc_collect" ||
+            name == "__gc_verify" || name == "__gc_pin" || name == "__gc_unpin") {
+            for (auto& a : e.args)
+                check_expr(*a);
+            if (name == "print") {
+                if (e.args.size() != 1)
+                    throw Error(e.pos, "print takes exactly one argument");
+                if (!printable(e.args[0]->ty))
+                    throw Error(e.pos, "cannot print " + type_name(e.args[0]->ty));
+                return t_void();
+            }
+            if (name == "__gc_alloc") {
+                if (e.args.size() != 1 || !is_int(e.args[0]->ty))
+                    throw Error(e.pos, "__gc_alloc takes one integer");
+                return t_ptr();
+            }
+            if (name == "__gc_store") {
+                if (e.args.size() != 3 || e.args[0]->ty->kind != Type::Kind::Ptr ||
+                    !is_int(e.args[1]->ty) || e.args[2]->ty->kind != Type::Kind::Ptr)
+                    throw Error(e.pos, "__gc_store takes (ptr, i32, ptr)");
+                return t_void();
+            }
+            if (name == "__gc_load") {
+                if (e.args.size() != 2 || e.args[0]->ty->kind != Type::Kind::Ptr ||
+                    !is_int(e.args[1]->ty))
+                    throw Error(e.pos, "__gc_load takes (ptr, i32)");
+                return t_ptr();
+            }
+            if (name == "__gc_alive") {
+                if (e.args.size() != 1 || e.args[0]->ty->kind != Type::Kind::Ptr)
+                    throw Error(e.pos, "__gc_alive takes a ptr");
+                return t_bool();
+            }
+            if (name == "__gc_collect" || name == "__gc_verify") {
+                if (!e.args.empty())
+                    throw Error(e.pos, name + " takes no arguments");
+                return t_void();
+            }
+            if (e.args.size() != 1 || e.args[0]->ty->kind != Type::Kind::Ptr)
+                throw Error(e.pos, name + " takes a ptr");
+            return t_void();
+        }
+
+        auto it = sigs_.find(name);
+        if (it == sigs_.end())
+            throw Error(e.pos, "unknown function '" + name + "'");
+        FuncSig sig = it->second;
+        Function* original = functions_by_name_.count(name) ? functions_by_name_[name] : nullptr;
+
+        std::vector<TypePtr> arg_types(e.args.size());
+        if (original && !original->type_params.empty()) {
+            TypeSubst subst;
+            for (size_t i = 0; i < e.args.size(); i++) {
+                if (e.args[i]->kind == Expr::Kind::Lambda)
+                    continue;
+                arg_types[i] = check_expr(*e.args[i]);
+                infer_type(sig.params[i], arg_types[i], subst, e.args[i]->pos);
+            }
+            for (size_t i = 0; i < e.args.size(); i++) {
+                if (e.args[i]->kind != Expr::Kind::Lambda)
+                    continue;
+                TypePtr expected = substitute_type(sig.params[i], subst);
+                arg_types[i] = check_lambda(*e.args[i], expected);
+                infer_type(expected, arg_types[i], subst, e.args[i]->pos);
+            }
+            std::string instance = instantiate_generic(name, subst, e.pos);
+            FuncSig& instantiated = sigs_[instance];
+            if (e.args.size() != instantiated.params.size())
+                throw Error(e.pos, "function '" + name + "' expects " +
+                                       std::to_string(instantiated.params.size()) +
+                                       " arguments");
+            for (size_t i = 0; i < e.args.size(); i++) {
+                if (!assignable(instantiated.params[i], arg_types[i]))
+                    throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
+                                                    " has type " + type_name(arg_types[i]) +
+                                                    ", expected " +
+                                                    type_name(instantiated.params[i]));
+            }
+            e.lhs->text = instance;
+            e.lhs->ty = function_type(instantiated);
+            return instantiated.ret;
+        }
+
+        if (e.args.size() != sig.params.size())
+            throw Error(e.pos, "function '" + name + "' expects " +
+                                   std::to_string(sig.params.size()) + " arguments");
+        for (size_t i = 0; i < e.args.size(); i++) {
+            TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
+                             ? check_lambda(*e.args[i], sig.params[i])
+                             : check_expr(*e.args[i]);
+            if (!assignable(sig.params[i], at))
+                throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) + " has type " +
+                                                type_name(at) + ", expected " +
+                                                type_name(sig.params[i]));
+        }
+        e.lhs->ty = function_type(sig);
+        return sig.ret;
+    }
+
     TypePtr check_expr(Expr& e) {
         TypePtr t;
         switch (e.kind) {
@@ -489,12 +953,27 @@ private:
                 break;
             }
             auto c = ctors_.find(e.text);
-            if (c == ctors_.end())
-                throw Error(e.pos, "undefined variable '" + e.text + "'");
-            if (!c->second.variant->fields.empty())
-                throw Error(e.pos, "constructor '" + e.text + "' requires arguments");
-            t = c->second.sum;
-            break;
+            if (c != ctors_.end()) {
+                if (!c->second.variant->fields.empty())
+                    throw Error(e.pos, "constructor '" + e.text + "' requires arguments");
+                t = c->second.sum;
+                break;
+            }
+            auto g = globals_.find(e.text);
+            if (g != globals_.end()) {
+                t = g->second;
+                break;
+            }
+            auto f = sigs_.find(e.text);
+            if (f != sigs_.end()) {
+                Function* fn = functions_by_name_[e.text];
+                if (fn && !fn->type_params.empty())
+                    throw Error(e.pos, "generic function '" + e.text +
+                                           "' cannot be used as a value");
+                t = function_type(f->second);
+                break;
+            }
+            throw Error(e.pos, "undefined variable '" + e.text + "'");
         }
         case Expr::Kind::Unary: {
             TypePtr a = check_expr(*e.lhs);
@@ -512,7 +991,13 @@ private:
         case Expr::Kind::Binary: {
             TypePtr a = check_expr(*e.lhs);
             TypePtr b = check_expr(*e.rhs);
-            if (e.op == "+" || e.op == "-" || e.op == "*" || e.op == "/" || e.op == "%") {
+            if (e.op == "+" && a->kind == Type::Kind::List && b->kind == Type::Kind::List) {
+                if (!same_type(a->elem, b->elem))
+                    throw Error(e.pos, "cannot concatenate " + type_name(a) + " and " +
+                                           type_name(b));
+                t = a;
+            } else if (e.op == "+" || e.op == "-" || e.op == "*" || e.op == "/" ||
+                       e.op == "%") {
                 t = unify_int(a, b, e.pos);
             } else if (e.op == "<" || e.op == "<=" || e.op == ">" || e.op == ">=") {
                 unify_int(a, b, e.pos);
@@ -532,78 +1017,12 @@ private:
             }
             break;
         }
-        case Expr::Kind::Call: {
-            if (e.lhs->kind != Expr::Kind::Var)
-                throw Error(e.pos, "only named functions can be called");
-            const std::string& name = e.lhs->text;
-            for (auto& a : e.args)
-                check_expr(*a);
-            auto ctor = ctors_.find(name);
-            if (ctor != ctors_.end()) {
-                const Variant& v = *ctor->second.variant;
-                if (e.args.size() != v.fields.size())
-                    throw Error(e.pos, "constructor '" + name + "' expects " +
-                                           std::to_string(v.fields.size()) + " arguments");
-                for (size_t i = 0; i < e.args.size(); i++) {
-                    if (!assignable(v.fields[i].type, e.args[i]->ty))
-                        throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
-                                                        " has type " + type_name(e.args[i]->ty) +
-                                                        ", expected " +
-                                                        type_name(v.fields[i].type));
-                }
-                t = ctor->second.sum;
-                break;
-            }
-            if (name == "print") {
-                if (e.args.size() != 1)
-                    throw Error(e.pos, "print takes exactly one argument");
-                if (!printable(e.args[0]->ty))
-                    throw Error(e.pos, "cannot print " + type_name(e.args[0]->ty));
-                t = t_void();
-            } else if (name == "__gc_alloc") {
-                if (e.args.size() != 1 || !is_int(e.args[0]->ty))
-                    throw Error(e.pos, "__gc_alloc takes one integer");
-                t = t_ptr();
-            } else if (name == "__gc_store") {
-                if (e.args.size() != 3 || e.args[0]->ty->kind != Type::Kind::Ptr ||
-                    !is_int(e.args[1]->ty) || e.args[2]->ty->kind != Type::Kind::Ptr)
-                    throw Error(e.pos, "__gc_store takes (ptr, i32, ptr)");
-                t = t_void();
-            } else if (name == "__gc_load") {
-                if (e.args.size() != 2 || e.args[0]->ty->kind != Type::Kind::Ptr ||
-                    !is_int(e.args[1]->ty))
-                    throw Error(e.pos, "__gc_load takes (ptr, i32)");
-                t = t_ptr();
-            } else if (name == "__gc_alive") {
-                if (e.args.size() != 1 || e.args[0]->ty->kind != Type::Kind::Ptr)
-                    throw Error(e.pos, "__gc_alive takes a ptr");
-                t = t_bool();
-            } else if (name == "__gc_collect" || name == "__gc_verify") {
-                if (!e.args.empty())
-                    throw Error(e.pos, name + " takes no arguments");
-                t = t_void();
-            } else if (name == "__gc_pin" || name == "__gc_unpin") {
-                if (e.args.size() != 1 || e.args[0]->ty->kind != Type::Kind::Ptr)
-                    throw Error(e.pos, name + " takes a ptr");
-                t = t_void();
-            } else {
-                auto it = sigs_.find(name);
-                if (it == sigs_.end())
-                    throw Error(e.pos, "unknown function '" + name + "'");
-                const FuncSig& sig = it->second;
-                if (e.args.size() != sig.params.size())
-                    throw Error(e.pos, "function '" + name + "' expects " +
-                                           std::to_string(sig.params.size()) + " arguments");
-                for (size_t i = 0; i < e.args.size(); i++) {
-                    if (!assignable(sig.params[i], e.args[i]->ty))
-                        throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
-                                                        " has type " + type_name(e.args[i]->ty) +
-                                                        ", expected " + type_name(sig.params[i]));
-                }
-                t = sig.ret;
-            }
+        case Expr::Kind::Call:
+            t = check_call(e);
             break;
-        }
+        case Expr::Kind::Lambda:
+            t = check_lambda(e, nullptr);
+            break;
         case Expr::Kind::If: {
             TypePtr c = check_expr(*e.cond);
             if (c->kind != Type::Kind::Bool)

@@ -6,7 +6,7 @@ interface Ord {
     fn lt(self Self, other Self) bool
 }
 
-impl Ord with i32 {
+impl i32 : Ord {
     fn lt(self i32, other i32) bool => self < other
 }
 

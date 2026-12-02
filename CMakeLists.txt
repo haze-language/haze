@@ -101,6 +101,7 @@ add_executable(hz
     src/codegen.cpp
     src/driver.cpp
     src/lexer.cpp
+    src/module.cpp
     src/parser.cpp
     src/sema.cpp
     src/types.cpp
