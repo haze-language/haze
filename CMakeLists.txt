@@ -85,6 +85,18 @@ add_custom_command(
     COMMENT "Embedding libhazert.a into hz"
     VERBATIM)
 
+set(HAZE_VERSION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/haze_version.h")
+
+add_custom_target(haze-version
+    COMMAND "${CMAKE_COMMAND}"
+        "-DOUTPUT=${HAZE_VERSION_HEADER}"
+        "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DHAZE_VERSION=${PROJECT_VERSION}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_version.cmake"
+    BYPRODUCTS "${HAZE_VERSION_HEADER}"
+    COMMENT "Generating version header"
+    VERBATIM)
+
 add_executable(hz
     src/codegen.cpp
     src/driver.cpp
@@ -94,8 +106,10 @@ add_executable(hz
     src/types.cpp
     ${EMBEDDED_RUNTIME}
     ${UQBE_SOURCES})
+add_dependencies(hz haze-version)
 target_include_directories(hz PRIVATE
     src
+    "${CMAKE_CURRENT_BINARY_DIR}"
     "${UQBE_DIR}"
     "${UQBE_DIR}/amd64"
     "${UQBE_DIR}/arm64"
