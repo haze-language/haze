@@ -1,0 +1,28 @@
+// 08: sum types and match (as an expression and as a statement).
+
+type Shape =
+    | Square(side i32)
+    | Rect(w i32, h i32)
+    | Dot
+
+fn area(s Shape) i32 => match s {
+    Square(side) => side * side
+    Rect(w, h)   => w * h
+    Dot          => 0
+}
+
+fn describe(s Shape) {
+    match s {
+        Square(_)  => print("square")
+        Rect(_, _) => print("rect")
+        Dot        => print("dot")
+    }
+}
+
+fn main() {
+    print(area(Square(5)))        // 25
+    print(area(Rect(3, 4)))       // 12
+    print(area(Dot))              // 0
+    describe(Rect(1, 2))          // rect
+    describe(Dot)                 // dot
+}

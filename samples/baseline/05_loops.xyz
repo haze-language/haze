@@ -1,0 +1,44 @@
+// 05: `for x in a..b` (half-open), `for cond`, break, continue.
+
+fn sum_below(n i32) i32 {
+    var total = 0
+    for i in 0..n {
+        total += i
+    }
+    return total
+}
+
+fn count_digits(n i32) i32 {
+    var digits = 1
+    var rest = n
+    for rest >= 10 {
+        rest = rest / 10
+        digits++
+    }
+    return digits
+}
+
+fn first_square_over(limit i32) i32 {
+    var i = 1
+    for i * i <= limit {
+        i++
+    }
+    return i * i
+}
+
+fn main() {
+    print(sum_below(5))           // 10
+    print(count_digits(12345))    // 5
+    print(count_digits(7))        // 1
+    print(first_square_over(50))  // 64
+
+    for i in 0..10 {
+        if i % 2 == 0 {
+            continue
+        }
+        if i > 7 {
+            break
+        }
+        print(i)                  // 1, 3, 5, 7 (one per line)
+    }
+}

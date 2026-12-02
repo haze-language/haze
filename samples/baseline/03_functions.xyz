@@ -1,0 +1,22 @@
+// 03: functions, expression bodies vs block bodies, calls.
+
+fn add(a i32, b i32) i32 => a + b
+
+fn square(x i32) i32 {
+    return x * x
+}
+
+fn sum_of_squares(a i32, b i32) i32 => add(square(a), square(b))
+
+fn greet(name str) {
+    print("hello")
+    print(name)
+}
+
+fn main() {
+    print(add(2, 3))              // 5
+    print(square(7))              // 49
+    print(sum_of_squares(3, 4))   // 25
+    greet("world")                // hello
+                                  // world
+}

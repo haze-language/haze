@@ -1,0 +1,13 @@
+// Module `orders`: a small domain model.
+
+const BIG_ORDER i32 = 100            // private: not visible outside this file
+
+pub type Order {
+    id    i32
+    qty   i32
+    price i32
+}
+
+pub pure fn total(o Order) i32 => o.qty * o.price
+
+pub pure fn is_big(o Order) bool => total(o) >= BIG_ORDER
