@@ -87,12 +87,51 @@ private:
         }
     }
 
+    Token multiline_string(Pos p) {
+        take();
+        take();
+        std::string s;
+        bool first_line = true;
+        for (;;) {
+            if (!first_line)
+                s.push_back('\n');
+            first_line = false;
+            while (peek() && peek() != '\n' && peek() != '\r')
+                s.push_back(take());
+
+            if (peek() == '\r') {
+                take();
+                if (peek() == '\n')
+                    take();
+            } else if (peek() == '\n') {
+                take();
+            } else {
+                break;
+            }
+
+            while (peek() == ' ' || peek() == '\t')
+                take();
+            if (peek() == '\\' && peek(1) == '\\') {
+                take();
+                take();
+                continue;
+            }
+            break;
+        }
+        Token t = tok(Tok::Str, p);
+        t.text = std::move(s);
+        return t;
+    }
+
     Token next() {
         skip_space();
         Pos p{line_, col_};
         char c = peek();
         if (!c)
             return tok(Tok::End, p);
+
+        if (c == '\\' && peek(1) == '\\')
+            return multiline_string(p);
 
         if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
             std::string s;
