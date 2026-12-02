@@ -1,0 +1,7 @@
+// There is no value representation for void.
+
+fn main() {
+    var x i32 = 1
+    var y void = cast[void](x)
+    print(y)
+}

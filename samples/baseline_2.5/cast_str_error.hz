@@ -1,0 +1,7 @@
+// str is managed and cannot be cast to a numeric type.
+
+fn main() {
+    var text str = "42"
+    var value i32 = cast[i32](text)
+    print(value)
+}

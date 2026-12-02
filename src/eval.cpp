@@ -156,6 +156,12 @@ private:
                 return std::nullopt;
             return ConstValue::from_bool(!a->boolean);
         }
+        case Expr::Kind::Cast: {
+            auto a = eval_expr(*e.lhs, env, depth + 1);
+            if (!a || !is_int(*a) || !e.ty)
+                return std::nullopt;
+            return ConstValue::from_int(truncate_int(a->integer, e.ty));
+        }
         case Expr::Kind::Binary:
             return eval_binary(e, env, depth + 1);
         case Expr::Kind::Call:

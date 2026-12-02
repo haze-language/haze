@@ -1,0 +1,20 @@
+// Narrowing requires trunc (or truncate) and wraps to the target width.
+
+fn main() {
+    var x i32 = 70000
+    print(trunc[i16](x))
+    print(trunc[i8](x))
+
+    var y i64 = 4294967297
+    print(trunc[i32](y))
+    print(truncate[i16](y))
+    print(trunc[i8](y))
+
+    print(trunc[i8](-130))
+    print(trunc[i16](32768))
+    print(trunc[i16](65535))
+    print(trunc[i32](2147483648))
+
+    var source i16 = -1000
+    print(trunc[i8](source))
+}

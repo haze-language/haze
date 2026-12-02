@@ -37,7 +37,7 @@ struct Variant {
 };
 
 struct Type {
-    enum class Kind { Void, I32, I64, Bool, Str, Ptr, List, Record, Sum, Function, Param, Unknown };
+    enum class Kind { Void, I8, I16, I32, I64, Bool, Str, Ptr, List, Record, Sum, Function, Param, Unknown };
     Kind kind = Kind::Unknown;
     TypePtr elem;
     std::string name;
@@ -50,6 +50,8 @@ struct Type {
 };
 
 TypePtr t_void();
+TypePtr t_i8();
+TypePtr t_i16();
 TypePtr t_i32();
 TypePtr t_i64();
 TypePtr t_bool();
@@ -63,6 +65,9 @@ TypePtr t_param(const std::string& name);
 TypePtr t_unknown(const std::string& name);
 bool same_type(const TypePtr& a, const TypePtr& b);
 bool is_int(const TypePtr& t);
+bool is_narrow_int(const TypePtr& t);
+int int_rank(const TypePtr& t);
+long long truncate_int(long long v, const TypePtr& t);
 bool is_managed(const TypePtr& t);
 std::string type_name(const TypePtr& t);
 std::string qbe_type(const TypePtr& t);
@@ -161,6 +166,7 @@ struct Expr {
         Index,
         Assign,
         Lambda,
+        Cast,
     };
     Kind kind = Kind::Int;
     Pos pos;

@@ -1,0 +1,6 @@
+// 40000 does not fit in a signed 16-bit integer.
+
+fn main() {
+    var x i16 = 40000
+    print(x)
+}

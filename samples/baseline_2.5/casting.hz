@@ -1,0 +1,6 @@
+fn main() {
+    var x i32 = 20
+    var y i64 = cast[i64](x)
+
+    print(y)
+}

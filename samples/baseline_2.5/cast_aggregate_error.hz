@@ -1,0 +1,7 @@
+// Aggregate values cannot be cast to integers.
+
+fn main() {
+    var values = [1, 2, 3]
+    var value i32 = cast[i32](values)
+    print(value)
+}

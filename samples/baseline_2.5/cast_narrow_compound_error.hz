@@ -1,0 +1,7 @@
+// Compound assignment on a narrow integer would hide a truncation.
+
+fn main() {
+    var x i8 = 100
+    x += 1
+    print(x)
+}

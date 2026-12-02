@@ -1,0 +1,7 @@
+// Numbers cannot be cast into str either.
+
+fn main() {
+    var value i32 = 42
+    var text str = cast[str](value)
+    print(text)
+}

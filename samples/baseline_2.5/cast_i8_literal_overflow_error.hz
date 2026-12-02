@@ -1,0 +1,6 @@
+// 200 does not fit in a signed 8-bit integer.
+
+fn main() {
+    var x i8 = 200
+    print(x)
+}

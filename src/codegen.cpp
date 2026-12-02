@@ -210,6 +210,10 @@ private:
             if (e.lhs)
                 scan_free_expr(*e.lhs, locals, captures, seen);
             break;
+        case Expr::Kind::Cast:
+            if (e.lhs)
+                scan_free_expr(*e.lhs, locals, captures, seen);
+            break;
         case Expr::Kind::Binary:
             if (e.lhs)
                 scan_free_expr(*e.lhs, locals, captures, seen);
@@ -430,10 +434,13 @@ private:
     Value coerce(Value v, TypePtr to) {
         if (!v.valid || !to || same_type(v.ty, to))
             return v;
-        if (to->kind == Type::Kind::I64 && v.ty && v.ty->kind == Type::Kind::I32) {
-            std::string t = new_temp();
-            emit(t + " =l extsw " + v.s);
-            return Value{to, t, true};
+        if (is_int(v.ty) && is_int(to)) {
+            if (to->kind == Type::Kind::I64 && v.ty->kind != Type::Kind::I64) {
+                std::string t = new_temp();
+                emit(t + " =l extsw " + v.s);
+                return Value{to, t, true};
+            }
+            return Value{to, v.s, true};
         }
         return v;
     }
@@ -894,6 +901,8 @@ private:
         }
         case Expr::Kind::Unary:
             return gen_unary(e);
+        case Expr::Kind::Cast:
+            return gen_cast(e);
         case Expr::Kind::Binary:
             return gen_binary(e);
         case Expr::Kind::Call:
@@ -1073,6 +1082,33 @@ private:
         if (want)
             return load_slot(slot, rt);
         return Value{};
+    }
+
+    Value gen_cast(Expr& e) {
+        Value v = gen_expr(*e.lhs);
+        TypePtr to = e.ty;
+        if (!v.valid || !to || same_type(v.ty, to))
+            return Value{to, v.s, v.valid};
+        std::string src = v.s;
+        if (qbe_type(v.ty) == "l") {
+            std::string w = new_temp();
+            emit(w + " =w add " + src + ", 0");
+            src = w;
+        }
+        std::string t = new_temp();
+        if (to->kind == Type::Kind::I64) {
+            emit(t + " =l extsw " + src);
+            return Value{to, t, true};
+        }
+        if (to->kind == Type::Kind::I8) {
+            emit(t + " =w extsb " + src);
+            return Value{to, t, true};
+        }
+        if (to->kind == Type::Kind::I16) {
+            emit(t + " =w extsh " + src);
+            return Value{to, t, true};
+        }
+        return Value{to, src, true};
     }
 
     Value gen_unary(Expr& e) {
@@ -1385,7 +1421,8 @@ private:
 
         if (name == "print") {
             TypePtr t = args[0].ty;
-            if (t->kind == Type::Kind::I32)
+            if (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16 ||
+                t->kind == Type::Kind::I32)
                 return call("haze_print_i32", {t_i32()}, t_void());
             if (t->kind == Type::Kind::I64)
                 return call("haze_print_i64", {t_i64()}, t_void());

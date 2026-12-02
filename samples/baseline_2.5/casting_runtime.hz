@@ -1,0 +1,25 @@
+// Casts whose values are only known at runtime.
+
+fn narrow8(x i32) i8 => trunc[i8](x)
+
+fn narrow16(x i64) i16 => trunc[i16](x)
+
+fn widen(x i8) i64 => cast[i64](x)
+
+fn main() {
+    var n i32 = 1000
+    print(narrow8(n))
+    print(narrow8(-1000))
+
+    var m i64 = 100000
+    print(narrow16(m))
+
+    var small i8 = -24
+    print(widen(small))
+
+    var roundtrip i8 = trunc[i8](cast[i32](small))
+    print(roundtrip)
+
+    var max i16 = 32767
+    print(cast[i32](max) + 1)
+}

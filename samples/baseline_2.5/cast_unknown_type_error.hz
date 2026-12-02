@@ -1,0 +1,7 @@
+// The target type of a cast must exist.
+
+fn main() {
+    var value i32 = 1
+    var other i32 = cast[missing](value)
+    print(other)
+}

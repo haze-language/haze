@@ -13,6 +13,12 @@ TypePtr make(Type::Kind k) {
 TypePtr t_void() {
     return make(Type::Kind::Void);
 }
+TypePtr t_i8() {
+    return make(Type::Kind::I8);
+}
+TypePtr t_i16() {
+    return make(Type::Kind::I16);
+}
 TypePtr t_i32() {
     return make(Type::Kind::I32);
 }
@@ -88,7 +94,44 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
 }
 
 bool is_int(const TypePtr& t) {
-    return t && (t->kind == Type::Kind::I32 || t->kind == Type::Kind::I64);
+    return t && (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16 ||
+                 t->kind == Type::Kind::I32 || t->kind == Type::Kind::I64);
+}
+
+bool is_narrow_int(const TypePtr& t) {
+    return t && (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16);
+}
+
+int int_rank(const TypePtr& t) {
+    if (!t)
+        return 0;
+    switch (t->kind) {
+    case Type::Kind::I8:
+        return 1;
+    case Type::Kind::I16:
+        return 2;
+    case Type::Kind::I32:
+        return 3;
+    case Type::Kind::I64:
+        return 4;
+    default:
+        return 0;
+    }
+}
+
+long long truncate_int(long long v, const TypePtr& t) {
+    if (!t)
+        return v;
+    switch (t->kind) {
+    case Type::Kind::I8:
+        return static_cast<int8_t>(static_cast<unsigned char>(v));
+    case Type::Kind::I16:
+        return static_cast<int16_t>(static_cast<unsigned short>(v));
+    case Type::Kind::I32:
+        return static_cast<int32_t>(static_cast<unsigned int>(v));
+    default:
+        return v;
+    }
 }
 
 bool is_managed(const TypePtr& t) {
@@ -103,6 +146,10 @@ std::string type_name(const TypePtr& t) {
     switch (t->kind) {
     case Type::Kind::Void:
         return "void";
+    case Type::Kind::I8:
+        return "i8";
+    case Type::Kind::I16:
+        return "i16";
     case Type::Kind::I32:
         return "i32";
     case Type::Kind::I64:
@@ -158,7 +205,7 @@ bool assignable(const TypePtr& to, const TypePtr& from) {
         return false;
     if (same_type(to, from))
         return true;
-    if (to->kind == Type::Kind::I64 && from->kind == Type::Kind::I32)
+    if (is_int(to) && is_int(from) && int_rank(to) > int_rank(from))
         return true;
     if (to->kind == Type::Kind::Unknown || from->kind == Type::Kind::Unknown)
         return true;
