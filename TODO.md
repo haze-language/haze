@@ -2,5 +2,5 @@
 - [x] u8/u16/u32/u64, bitwise operators, f64, bytes, UTF-8 string operations
 - [x] @cfg conditional compilation
 - [x] extern (C) functions and C-layout extern type
-- [ ] String interpolation and format specs
+- [x] String interpolation and format specs
 - [ ] hazelib standard library modules and native OS bindings

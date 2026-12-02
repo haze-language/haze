@@ -123,6 +123,79 @@ private:
         return t;
     }
 
+    Token interp_string(Pos p) {
+        take();
+        take();
+        std::string out;
+        int depth = 0;
+        bool in_string = false;
+        for (;;) {
+            if (!peek())
+                throw Error(p, "unterminated interpolated string");
+            char c = peek();
+            if (depth == 0) {
+                if (c == '"') {
+                    take();
+                    break;
+                }
+                if (c == '\\') {
+                    out.push_back(take());
+                    if (peek())
+                        out.push_back(take());
+                    continue;
+                }
+                if (c == '{' && peek(1) == '{') {
+                    out.push_back(take());
+                    out.push_back(take());
+                    continue;
+                }
+                if (c == '{') {
+                    out.push_back(take());
+                    depth = 1;
+                    continue;
+                }
+                out.push_back(take());
+                continue;
+            }
+
+            if (in_string) {
+                if (c == '"') {
+                    in_string = false;
+                    out.push_back(take());
+                    continue;
+                }
+                if (c == '\\') {
+                    out.push_back(take());
+                    if (peek())
+                        out.push_back(take());
+                    continue;
+                }
+                out.push_back(take());
+                continue;
+            }
+
+            if (c == '"') {
+                in_string = true;
+                out.push_back(take());
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+                out.push_back(take());
+                continue;
+            }
+            if (c == '}') {
+                depth--;
+                out.push_back(take());
+                continue;
+            }
+            out.push_back(take());
+        }
+        Token t = tok(Tok::InterpStr, p);
+        t.text = std::move(out);
+        return t;
+    }
+
     Token next() {
         skip_space();
         Pos p{line_, col_};
@@ -132,6 +205,9 @@ private:
 
         if (c == '\\' && peek(1) == '\\')
             return multiline_string(p);
+
+        if (c == '$' && peek(1) == '"')
+            return interp_string(p);
 
         if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
             std::string s;

@@ -1,0 +1,10 @@
+// Enum values do not accept format specifications yet.
+
+type Color enum {
+    Red
+    Green
+}
+
+fn main() {
+    print($"{Color.Red:>8}")
+}

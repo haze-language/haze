@@ -1,0 +1,6 @@
+// Integer formatting does not use float precision syntax.
+
+fn main() {
+    const x = 1
+    print($"{x:.2f}")
+}

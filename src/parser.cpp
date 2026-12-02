@@ -85,6 +85,13 @@ public:
         return p;
     }
 
+    ExprPtr expression() {
+        ExprPtr e = parse_expr();
+        if (!at(Tok::End))
+            throw Error(cur().pos, "unexpected token after expression");
+        return e;
+    }
+
 private:
     static constexpr size_t kNoLimit = static_cast<size_t>(-1);
 
@@ -1057,6 +1064,197 @@ private:
         return e;
     }
 
+    static std::string interp_unescape(const std::string& raw) {
+        std::string out;
+        for (size_t i = 0; i < raw.size(); i++) {
+            char c = raw[i];
+            if (c != '\\' || i + 1 >= raw.size()) {
+                out.push_back(c);
+                continue;
+            }
+            char e = raw[++i];
+            switch (e) {
+            case 'n':
+                out.push_back('\n');
+                break;
+            case 't':
+                out.push_back('\t');
+                break;
+            case 'r':
+                out.push_back('\r');
+                break;
+            case '0':
+                out.push_back('\0');
+                break;
+            case '\\':
+                out.push_back('\\');
+                break;
+            case '"':
+                out.push_back('"');
+                break;
+            case 'x': {
+                int value = 0;
+                int digits = 0;
+                while (digits < 2 && i + 1 < raw.size() &&
+                       std::isxdigit(static_cast<unsigned char>(raw[i + 1]))) {
+                    char h = raw[++i];
+                    value *= 16;
+                    value += std::isdigit(static_cast<unsigned char>(h))
+                                 ? h - '0'
+                                 : std::tolower(static_cast<unsigned char>(h)) - 'a' + 10;
+                    digits++;
+                }
+                if (digits != 2)
+                    throw Error(Pos{}, "invalid \\x escape in interpolated string");
+                out.push_back(static_cast<char>(value));
+                break;
+            }
+            default:
+                out.push_back(e);
+                break;
+            }
+        }
+        return out;
+    }
+
+    static size_t find_interp_close(const std::string& raw, size_t start) {
+        int depth = 1;
+        bool in_string = false;
+        for (size_t i = start; i < raw.size(); i++) {
+            char c = raw[i];
+            if (in_string) {
+                if (c == '\\' && i + 1 < raw.size()) {
+                    i++;
+                    continue;
+                }
+                if (c == '"')
+                    in_string = false;
+                continue;
+            }
+            if (c == '"') {
+                in_string = true;
+                continue;
+            }
+            if (c == '{') {
+                depth++;
+                continue;
+            }
+            if (c == '}') {
+                depth--;
+                if (depth == 0)
+                    return i;
+            }
+        }
+        return std::string::npos;
+    }
+
+    static size_t find_interp_spec(const std::string& content) {
+        int depth = 0;
+        bool in_string = false;
+        for (size_t i = 0; i < content.size(); i++) {
+            char c = content[i];
+            if (in_string) {
+                if (c == '\\' && i + 1 < content.size()) {
+                    i++;
+                    continue;
+                }
+                if (c == '"')
+                    in_string = false;
+                continue;
+            }
+            if (c == '"') {
+                in_string = true;
+                continue;
+            }
+            if (c == '{' || c == '(' || c == '[') {
+                depth++;
+                continue;
+            }
+            if (c == '}' || c == ')' || c == ']') {
+                depth--;
+                continue;
+            }
+            if (c == ':' && depth == 0) {
+                bool prev_colon = i > 0 && content[i - 1] == ':';
+                bool next_colon = i + 1 < content.size() && content[i + 1] == ':';
+                if (!prev_colon && !next_colon)
+                    return i;
+            }
+        }
+        return std::string::npos;
+    }
+
+    static std::string trim_copy(const std::string& value) {
+        size_t a = value.find_first_not_of(" \t\r\n");
+        if (a == std::string::npos)
+            return "";
+        size_t b = value.find_last_not_of(" \t\r\n");
+        return value.substr(a, b - a + 1);
+    }
+
+    ExprPtr parse_interp() {
+        Pos p = cur().pos;
+        std::string raw = cur().text;
+        advance();
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::Interp;
+        e->pos = p;
+        std::string literal;
+        auto flush = [&]() {
+            if (literal.empty())
+                return;
+            InterpPart part;
+            part.text = interp_unescape(literal);
+            e->interp.push_back(std::move(part));
+            literal.clear();
+        };
+
+        for (size_t i = 0; i < raw.size();) {
+            if (raw[i] == '{' && i + 1 < raw.size() && raw[i + 1] == '{') {
+                literal.push_back('{');
+                i += 2;
+                continue;
+            }
+            if (raw[i] == '}' && i + 1 < raw.size() && raw[i + 1] == '}') {
+                literal.push_back('}');
+                i += 2;
+                continue;
+            }
+            if (raw[i] == '{') {
+                size_t close = find_interp_close(raw, i + 1);
+                if (close == std::string::npos)
+                    throw Error(p, "unterminated interpolation expression");
+                flush();
+                std::string content = raw.substr(i + 1, close - i - 1);
+                size_t spec_at = find_interp_spec(content);
+                std::string expr_text =
+                    spec_at == std::string::npos ? content : content.substr(0, spec_at);
+                InterpPart part;
+                part.spec = spec_at == std::string::npos
+                                ? ""
+                                : trim_copy(content.substr(spec_at + 1));
+                expr_text = trim_copy(expr_text);
+                if (expr_text.empty())
+                    throw Error(p, "empty interpolation expression");
+                Parser sub(lex(expr_text));
+                part.expr = sub.expression();
+                e->interp.push_back(std::move(part));
+                i = close + 1;
+                continue;
+            }
+            if (raw[i] == '\\' && i + 1 < raw.size()) {
+                literal.push_back(raw[i]);
+                literal.push_back(raw[i + 1]);
+                i += 2;
+                continue;
+            }
+            literal.push_back(raw[i]);
+            i++;
+        }
+        flush();
+        return e;
+    }
+
     ExprPtr parse_cast() {
         Pos p = cur().pos;
         std::string keyword = cur().text;
@@ -1127,6 +1325,8 @@ private:
             advance();
             return e;
         }
+        if (at(Tok::InterpStr))
+            return parse_interp();
         if (at(Tok::Ident)) {
             if ((is_ident("cast") || is_ident("trunc") || is_ident("truncate")) &&
                 at(1).kind == Tok::LBracket)

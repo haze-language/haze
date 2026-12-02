@@ -512,6 +512,11 @@ private:
         case Expr::Kind::Try:
             resolve_expr(*e.lhs);
             break;
+        case Expr::Kind::Interp:
+            for (auto& part : e.interp)
+                if (part.expr)
+                    resolve_expr(*part.expr);
+            break;
         case Expr::Kind::Lambda:
             push();
             for (auto& p : e.params) {

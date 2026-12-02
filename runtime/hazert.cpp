@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -1900,6 +1901,281 @@ void* haze_cstr_to_bytes(const char* value) {
         return haze_result_error(0);
     return haze_result_ok_l(reinterpret_cast<uint64_t>(haze_bytes_from_str(value)));
 }
+
+struct FmtBuilder {
+    char* data = nullptr;
+    size_t len = 0;
+    size_t cap = 0;
+};
+
+struct FmtSpec {
+    char fill = ' ';
+    char align = '<';
+    bool zero = false;
+    int width = 0;
+    int precision = -1;
+    char type = 0;
+};
+
+static void haze_fmt_reserve(FmtBuilder* b, size_t extra) {
+    if (extra > static_cast<size_t>(-1) - b->len - 1)
+        std::abort();
+    size_t needed = b->len + extra + 1;
+    if (needed <= b->cap)
+        return;
+    size_t cap = b->cap ? b->cap : 64;
+    while (cap < needed) {
+        if (cap > static_cast<size_t>(-1) / 2)
+            std::abort();
+        cap *= 2;
+    }
+    char* data = static_cast<char*>(std::realloc(b->data, cap));
+    if (!data)
+        std::abort();
+    b->data = data;
+    b->cap = cap;
+}
+
+static void haze_fmt_append_n(FmtBuilder* b, const char* text, size_t len) {
+    haze_fmt_reserve(b, len);
+    if (len)
+        std::memcpy(b->data + b->len, text, len);
+    b->len += len;
+}
+
+static FmtSpec haze_parse_fmt_spec(const char* spec) {
+    FmtSpec out;
+    if (!spec)
+        return out;
+    size_t i = 0;
+    size_t n = std::strlen(spec);
+    auto align = [](char c) { return c == '<' || c == '^' || c == '>'; };
+    if (i + 1 < n && align(spec[i + 1])) {
+        out.fill = spec[i];
+        out.align = spec[i + 1];
+        i += 2;
+    } else if (i < n && align(spec[i])) {
+        out.align = spec[i++];
+    }
+    if (i < n && spec[i] == '0') {
+        out.zero = true;
+        out.align = '>';
+        i++;
+    }
+    int width = 0;
+    while (i < n && std::isdigit(static_cast<unsigned char>(spec[i]))) {
+        width = width * 10 + (spec[i++] - '0');
+        if (width > 65536)
+            width = 65536;
+    }
+    out.width = width;
+    if (i < n && spec[i] == '.') {
+        i++;
+        int precision = 0;
+        while (i < n && std::isdigit(static_cast<unsigned char>(spec[i])))
+            precision = precision * 10 + (spec[i++] - '0');
+        out.precision = precision;
+    }
+    if (i < n)
+        out.type = spec[i];
+    return out;
+}
+
+static void haze_fmt_padded(FmtBuilder* b, const char* value, size_t len,
+                            const FmtSpec& spec, bool numeric) {
+    if (spec.width <= 0 || static_cast<int>(len) >= spec.width) {
+        haze_fmt_append_n(b, value, len);
+        return;
+    }
+    size_t pad = static_cast<size_t>(spec.width) - len;
+    char fill[1] = {spec.fill};
+    if (numeric && spec.zero) {
+        if (len > 0 && value[0] == '-') {
+            haze_fmt_append_n(b, "-", 1);
+            for (size_t k = 0; k < pad; k++)
+                haze_fmt_append_n(b, "0", 1);
+            haze_fmt_append_n(b, value + 1, len - 1);
+        } else {
+            for (size_t k = 0; k < pad; k++)
+                haze_fmt_append_n(b, "0", 1);
+            haze_fmt_append_n(b, value, len);
+        }
+        return;
+    }
+    if (spec.align == '>') {
+        for (size_t k = 0; k < pad; k++)
+            haze_fmt_append_n(b, fill, 1);
+        haze_fmt_append_n(b, value, len);
+    } else if (spec.align == '^') {
+        size_t left = pad / 2;
+        size_t right = pad - left;
+        for (size_t k = 0; k < left; k++)
+            haze_fmt_append_n(b, fill, 1);
+        haze_fmt_append_n(b, value, len);
+        for (size_t k = 0; k < right; k++)
+            haze_fmt_append_n(b, fill, 1);
+    } else {
+        haze_fmt_append_n(b, value, len);
+        for (size_t k = 0; k < pad; k++)
+            haze_fmt_append_n(b, fill, 1);
+    }
+}
+
+static size_t haze_format_uint(unsigned long long value, int base, bool upper,
+                               char* buffer, size_t cap) {
+    const char* lower = "0123456789abcdef";
+    const char* upper_digits = "0123456789ABCDEF";
+    const char* digits = upper ? upper_digits : lower;
+    if (value == 0) {
+        if (cap)
+            buffer[0] = '0';
+        return 1;
+    }
+    char tmp[65];
+    size_t at = sizeof(tmp);
+    while (value) {
+        tmp[--at] = digits[value % static_cast<unsigned>(base)];
+        value /= static_cast<unsigned>(base);
+    }
+    size_t n = sizeof(tmp) - at;
+    if (n > cap)
+        n = cap;
+    std::memcpy(buffer, tmp + at, n);
+    return n;
+}
+
+static void haze_fmt_int(FmtBuilder* b, long long value, bool is_signed,
+                         const FmtSpec& spec) {
+    int base = 10;
+    if (spec.type == 'x' || spec.type == 'X')
+        base = 16;
+    else if (spec.type == 'b')
+        base = 2;
+    else if (spec.type == 'o')
+        base = 8;
+    unsigned long long magnitude;
+    bool negative = false;
+    if (is_signed && value < 0) {
+        negative = true;
+        magnitude = 0ULL - static_cast<unsigned long long>(value);
+    } else {
+        magnitude = static_cast<unsigned long long>(value);
+    }
+    char buffer[80];
+    size_t at = 0;
+    if (negative)
+        buffer[at++] = '-';
+    at += haze_format_uint(magnitude, base, spec.type == 'X', buffer + at,
+                           sizeof(buffer) - at);
+    haze_fmt_padded(b, buffer, at, spec, true);
+}
+
+static void haze_fmt_float(FmtBuilder* b, double value, const FmtSpec& spec) {
+    char pattern[16];
+    char type = spec.type ? spec.type : 'g';
+    int precision = spec.precision >= 0 ? spec.precision : 6;
+    if (type == 'f')
+        std::snprintf(pattern, sizeof(pattern), "%%.%df", precision);
+    else if (type == 'e')
+        std::snprintf(pattern, sizeof(pattern), "%%.%de", precision);
+    else
+        std::snprintf(pattern, sizeof(pattern), "%%.%dg", precision);
+    char buffer[16384];
+    int n = std::snprintf(buffer, sizeof(buffer), pattern, value);
+    if (n < 0)
+        return;
+    if (static_cast<size_t>(n) >= sizeof(buffer))
+        n = static_cast<int>(sizeof(buffer) - 1);
+    haze_fmt_padded(b, buffer, static_cast<size_t>(n), spec, true);
+}
+
+void* haze_fmt_new(void) {
+    FmtBuilder* b = static_cast<FmtBuilder*>(std::malloc(sizeof(FmtBuilder)));
+    if (!b)
+        std::abort();
+    b->data = nullptr;
+    b->len = 0;
+    b->cap = 0;
+    return b;
+}
+
+void haze_fmt_text(void* handle, const char* text, uint64_t len) {
+    FmtBuilder* b = static_cast<FmtBuilder*>(handle);
+    haze_fmt_append_n(b, text ? text : "", static_cast<size_t>(len));
+}
+
+void haze_fmt_i64(void* handle, int64_t value, const char* spec) {
+    haze_fmt_int(static_cast<FmtBuilder*>(handle), value, true,
+                 haze_parse_fmt_spec(spec));
+}
+
+void haze_fmt_u64(void* handle, uint64_t value, const char* spec) {
+    haze_fmt_int(static_cast<FmtBuilder*>(handle), static_cast<long long>(value), false,
+                 haze_parse_fmt_spec(spec));
+}
+
+void haze_fmt_bool(void* handle, int32_t value, const char* spec) {
+    FmtBuilder* b = static_cast<FmtBuilder*>(handle);
+    const char* text = value ? "true" : "false";
+    haze_fmt_padded(b, text, std::strlen(text), haze_parse_fmt_spec(spec), false);
+}
+
+void haze_fmt_f64(void* handle, double value, const char* spec) {
+    haze_fmt_float(static_cast<FmtBuilder*>(handle), value, haze_parse_fmt_spec(spec));
+}
+
+void haze_fmt_str(void* handle, const char* value, const char* spec) {
+    FmtBuilder* b = static_cast<FmtBuilder*>(handle);
+    const char* text = value ? value : "";
+    haze_fmt_padded(b, text, std::strlen(text), haze_parse_fmt_spec(spec), false);
+}
+
+void haze_fmt_rune(void* handle, uint32_t value, const char* spec) {
+    FmtBuilder* b = static_cast<FmtBuilder*>(handle);
+    FmtSpec parsed = haze_parse_fmt_spec(spec);
+    if (parsed.type == 'x' || parsed.type == 'X' || parsed.type == 'b' ||
+        parsed.type == 'o' || parsed.type == 'u') {
+        if (parsed.type == 'u')
+            parsed.type = 0;
+        haze_fmt_int(b, value, false, parsed);
+        return;
+    }
+    char bytes[4];
+    size_t n = 0;
+    if (value < 0x80) {
+        bytes[n++] = static_cast<char>(value);
+    } else if (value < 0x800) {
+        bytes[n++] = static_cast<char>(0xc0 | (value >> 6));
+        bytes[n++] = static_cast<char>(0x80 | (value & 0x3f));
+    } else if (value < 0x10000) {
+        bytes[n++] = static_cast<char>(0xe0 | (value >> 12));
+        bytes[n++] = static_cast<char>(0x80 | ((value >> 6) & 0x3f));
+        bytes[n++] = static_cast<char>(0x80 | (value & 0x3f));
+    } else {
+        bytes[n++] = static_cast<char>(0xf0 | (value >> 18));
+        bytes[n++] = static_cast<char>(0x80 | ((value >> 12) & 0x3f));
+        bytes[n++] = static_cast<char>(0x80 | ((value >> 6) & 0x3f));
+        bytes[n++] = static_cast<char>(0x80 | (value & 0x3f));
+    }
+    haze_fmt_padded(b, bytes, n, parsed, false);
+}
+
+void haze_fmt_enum(void* handle, uint32_t tag, const char** names, uint32_t count,
+                   const char* spec) {
+    FmtBuilder* b = static_cast<FmtBuilder*>(handle);
+    const char* name = tag < count && names[tag] ? names[tag] : "?";
+    haze_fmt_padded(b, name, std::strlen(name), haze_parse_fmt_spec(spec), false);
+}
+
+const char* haze_fmt_finish(void* handle) {
+    FmtBuilder* b = static_cast<FmtBuilder*>(handle);
+    haze_fmt_reserve(b, 0);
+    b->data[b->len] = '\0';
+    const char* result = b->data;
+    std::free(b);
+    return result;
+}
+
 
 void haze_print_bool(int32_t value) {
     std::fputs(value ? "true\n" : "false\n", stdout);

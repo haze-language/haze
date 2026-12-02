@@ -1,0 +1,6 @@
+// Lists and records are not interpolatable directly.
+
+fn main() {
+    const values = [1, 2]
+    print($"{values}")
+}
