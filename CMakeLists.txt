@@ -105,5 +105,12 @@ target_link_libraries(hz PRIVATE hazert)
 add_executable(hazert_test EXCLUDE_FROM_ALL tests/runtime_test.cpp)
 target_link_libraries(hazert_test PRIVATE hazert)
 
+add_custom_target(clean-samples
+    COMMAND "${CMAKE_COMMAND}"
+        "-DSAMPLES_DIR=${CMAKE_CURRENT_SOURCE_DIR}/samples"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/clean_samples.cmake"
+    COMMENT "Removing generated sample binaries"
+    VERBATIM)
+
 include(GNUInstallDirs)
 install(TARGETS hz RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
