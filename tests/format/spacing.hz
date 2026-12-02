@@ -12,3 +12,11 @@ use std / crypto / random { bytes , u32 }
 use ../lib/foo
 use ./local
 use .
+
+fn invariant(limit i32) i32 {
+    var total = 0
+    for i in 0..limit: invariant total >= 0 {
+        total += i
+    }
+    return total
+}
