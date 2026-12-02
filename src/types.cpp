@@ -47,6 +47,19 @@ TypePtr t_sum(const std::string& name) {
     return t;
 }
 
+TypePtr t_function(std::vector<TypePtr> params, TypePtr ret) {
+    auto t = make(Type::Kind::Function);
+    t->params = std::move(params);
+    t->ret = std::move(ret);
+    return t;
+}
+
+TypePtr t_param(const std::string& name) {
+    auto t = make(Type::Kind::Param);
+    t->name = name;
+    return t;
+}
+
 TypePtr t_unknown(const std::string& name) {
     auto t = make(Type::Kind::Unknown);
     t->name = name;
@@ -60,8 +73,16 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
         return false;
     if (a->kind == Type::Kind::List)
         return same_type(a->elem, b->elem);
+    if (a->kind == Type::Kind::Function) {
+        if (!same_type(a->ret, b->ret) || a->params.size() != b->params.size())
+            return false;
+        for (size_t i = 0; i < a->params.size(); i++)
+            if (!same_type(a->params[i], b->params[i]))
+                return false;
+        return true;
+    }
     if (a->kind == Type::Kind::Unknown || a->kind == Type::Kind::Record ||
-        a->kind == Type::Kind::Sum)
+        a->kind == Type::Kind::Sum || a->kind == Type::Kind::Param)
         return a->name == b->name;
     return true;
 }
@@ -72,7 +93,8 @@ bool is_int(const TypePtr& t) {
 
 bool is_managed(const TypePtr& t) {
     return t && (t->kind == Type::Kind::Ptr || t->kind == Type::Kind::List ||
-                 t->kind == Type::Kind::Record || t->kind == Type::Kind::Sum);
+                 t->kind == Type::Kind::Record || t->kind == Type::Kind::Sum ||
+                 t->kind == Type::Kind::Function);
 }
 
 std::string type_name(const TypePtr& t) {
@@ -93,8 +115,19 @@ std::string type_name(const TypePtr& t) {
         return "ptr";
     case Type::Kind::List:
         return "list[" + type_name(t->elem) + "]";
+    case Type::Kind::Function: {
+        std::string s = "fn(";
+        for (size_t i = 0; i < t->params.size(); i++) {
+            if (i)
+                s += ", ";
+            s += type_name(t->params[i]);
+        }
+        s += ") " + type_name(t->ret);
+        return s;
+    }
     case Type::Kind::Record:
     case Type::Kind::Sum:
+    case Type::Kind::Param:
         return t->name.empty() ? "?" : t->name;
     case Type::Kind::Unknown:
         return t->name.empty() ? "?" : t->name;
@@ -112,6 +145,8 @@ std::string qbe_type(const TypePtr& t) {
     case Type::Kind::List:
     case Type::Kind::Record:
     case Type::Kind::Sum:
+    case Type::Kind::Function:
+    case Type::Kind::Param:
         return "l";
     default:
         return "w";

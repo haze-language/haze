@@ -1,5 +1,6 @@
 #include "haze.h"
 
+#include <cctype>
 #include <utility>
 
 namespace haze {
@@ -30,21 +31,31 @@ public:
                 p.functions.push_back(parse_fn(pure, pub));
                 continue;
             }
-            if (pure || pub)
-                throw Error(cur().pos, "expected 'fn' after modifier");
             if (is_ident("type")) {
-                p.types.push_back(parse_type_decl());
+                p.types.push_back(parse_type_decl(pub));
                 continue;
             }
+            if (is_ident("const")) {
+                if (pure)
+                    throw Error(cur().pos, "'pure' is only valid on functions");
+                p.globals.push_back(parse_global(pub));
+                continue;
+            }
+            if (pure)
+                throw Error(cur().pos, "expected 'fn' after modifier");
             if (is_ident("contract")) {
                 p.contracts.push_back(parse_contract_decl());
                 continue;
             }
-            if (is_ident("interface") || is_ident("trait") || is_ident("impl") || is_ident("use") ||
+            if (is_ident("use")) {
+                p.uses.push_back(parse_use());
+                continue;
+            }
+            if (is_ident("interface") || is_ident("trait") || is_ident("impl") ||
                 is_ident("import"))
                 throw Error(cur().pos, "'" + cur().text +
                                            "' declarations are not supported by this milestone");
-            throw Error(cur().pos, "expected 'fn', 'type', or 'contract' at top level");
+            throw Error(cur().pos, "expected 'fn', 'type', 'const', 'contract', or 'use' at top level");
         }
         return p;
     }
@@ -56,6 +67,8 @@ private:
     size_t i_ = 0;
     size_t limit_ = kNoLimit;
     std::unordered_map<std::string, TypePtr> named_types_;
+    std::unordered_set<std::string> type_params_;
+    std::unordered_set<std::string> imported_names_;
 
     const Token& cur() const {
         return i_ < limit_ ? tokens_[i_] : tokens_.back();
@@ -128,16 +141,29 @@ private:
             return t_list(std::move(elem));
         }
         if (name == "fn") {
-            (void)p;
-            throw Error(p, "function types are not supported by this milestone");
+            expect(Tok::LParen, "'(' in function type");
+            std::vector<TypePtr> params;
+            while (!at(Tok::RParen)) {
+                params.push_back(parse_type());
+                if (!match(Tok::Comma))
+                    break;
+            }
+            expect(Tok::RParen, "')' after function type parameters");
+            TypePtr ret = (at(Tok::Arrow) || at(Tok::LBrace) || at(Tok::Comma) ||
+                           at(Tok::RParen) || at(Tok::RBracket) || at(Tok::End))
+                              ? t_void()
+                              : parse_type();
+            return t_function(std::move(params), std::move(ret));
         }
+        if (type_params_.count(name))
+            return t_param(name);
         auto it = named_types_.find(name);
         if (it != named_types_.end())
             return it->second;
         return t_unknown(name);
     }
 
-    TypePtr parse_type_decl() {
+    TypePtr parse_type_decl(bool pub) {
         Pos p = cur().pos;
         expect_ident("type");
         std::string name = expect_ident("type name");
@@ -151,6 +177,7 @@ private:
             throw Error(cur().pos, "expected '{' or '=' after type name");
 
         TypePtr t = is_sum ? t_sum(name) : t_record(name);
+        t->pub = pub;
         named_types_[name] = t;
 
         if (is_sum) {
@@ -190,6 +217,38 @@ private:
         }
         expect(Tok::RBrace, "'}' after record fields");
         return t;
+    }
+
+    Global parse_global(bool pub) {
+        Pos p = cur().pos;
+        expect_ident("const");
+        Global g;
+        g.pos = p;
+        g.pub = pub;
+        g.name = expect_ident("constant name");
+        if (!at(Tok::Assign))
+            g.type = parse_type();
+        expect(Tok::Assign, "'=' in constant declaration");
+        g.expr = parse_expr();
+        return g;
+    }
+
+    Use parse_use() {
+        Pos p = cur().pos;
+        expect_ident("use");
+        Use u;
+        u.pos = p;
+        u.module = expect_ident("module name");
+        if (match(Tok::LBrace)) {
+            while (!at(Tok::RBrace)) {
+                u.names.push_back(expect_ident("imported name"));
+                imported_names_.insert(u.names.back());
+                if (!match(Tok::Comma))
+                    break;
+            }
+            expect(Tok::RBrace, "'}' after imported names");
+        }
+        return u;
     }
 
     std::vector<Param> parse_params() {
@@ -331,6 +390,24 @@ private:
         return kNoLimit;
     }
 
+    size_t find_block_start() const {
+        int depth = 0;
+        for (size_t k = i_; k + 1 < tokens_.size(); k++) {
+            const Token& t = tokens_[k];
+            if (t.kind == Tok::End)
+                break;
+            if (t.kind == Tok::LParen || t.kind == Tok::LBracket)
+                depth++;
+            else if (t.kind == Tok::RParen || t.kind == Tok::RBracket)
+                depth--;
+            else if (t.kind == Tok::LBrace && depth == 0)
+                return k;
+            else if (t.kind == Tok::RBrace && depth == 0)
+                break;
+        }
+        return kNoLimit;
+    }
+
     BlockPtr parse_control_body(Pos indent) {
         if (at(Tok::LBrace))
             return parse_block();
@@ -353,6 +430,8 @@ private:
             s->pos = p;
             s->name = expect_ident("variable name");
             if (match(Tok::Colon))
+                s->decl_type = parse_type();
+            else if (!at(Tok::Assign))
                 s->decl_type = parse_type();
             expect(Tok::Assign, "'=' in variable declaration");
             s->expr = parse_expr();
@@ -393,6 +472,16 @@ private:
                 s->cond = parse_expr();
             }
             limit_ = saved_limit;
+            while (match(Tok::Colon)) {
+                if (!match_ident("invariant"))
+                    throw Error(cur().pos, "expected 'invariant' after ':'");
+                size_t block = find_block_start();
+                size_t invariant_limit = limit_;
+                if (block != kNoLimit)
+                    limit_ = block;
+                parse_expr();
+                limit_ = invariant_limit;
+            }
             s->block = parse_control_body(p);
             return s;
         }
@@ -482,18 +571,23 @@ private:
         fn->pub = pub;
         fn->name = expect_ident("function name");
 
+        std::vector<std::string> type_params;
         if (match(Tok::LBracket)) {
-            int depth = 1;
-            while (depth > 0) {
+            while (!at(Tok::RBracket)) {
                 if (at(Tok::End))
                     throw Error(cur().pos, "unterminated generic parameter list");
-                if (at(Tok::LBracket))
-                    depth++;
-                else if (at(Tok::RBracket))
-                    depth--;
-                advance();
+                type_params.push_back(expect_ident("type parameter name"));
+                while (!at(Tok::Comma) && !at(Tok::RBracket) && !at(Tok::End))
+                    advance();
+                match(Tok::Comma);
             }
+            expect(Tok::RBracket, "']' after type parameters");
         }
+        fn->type_params = type_params;
+        auto saved_type_params = type_params_;
+        type_params_.clear();
+        for (auto& name : type_params)
+            type_params_.insert(name);
 
         expect(Tok::LParen, "'(' after function name");
         while (!at(Tok::RParen)) {
@@ -546,6 +640,7 @@ private:
         } else {
             fn->body = parse_block();
         }
+        type_params_ = std::move(saved_type_params);
         return fn;
     }
 
@@ -644,6 +739,35 @@ private:
         return e;
     }
 
+    ExprPtr parse_lambda() {
+        Pos p = cur().pos;
+        expect_ident("fn");
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::Lambda;
+        e->pos = p;
+        expect(Tok::LParen, "'(' after 'fn'");
+        while (!at(Tok::RParen)) {
+            Param param;
+            param.pos = cur().pos;
+            param.name = expect_ident("parameter name");
+            if (!at(Tok::Comma) && !at(Tok::RParen))
+                param.type = parse_type();
+            e->params.push_back(std::move(param));
+            if (!match(Tok::Comma))
+                break;
+        }
+        expect(Tok::RParen, "')' after lambda parameters");
+        if (!at(Tok::Arrow) && !at(Tok::LBrace))
+            e->lambda_ret = parse_type();
+        if (match(Tok::Arrow))
+            e->arrow = parse_expr();
+        else if (at(Tok::LBrace))
+            e->block = parse_block();
+        else
+            throw Error(cur().pos, "expected '=>' or '{' after lambda parameters");
+        return e;
+    }
+
     ExprPtr parse_primary() {
         Pos p = cur().pos;
         if (at(Tok::Int)) {
@@ -675,9 +799,14 @@ private:
                 return parse_if_expr();
             if (is_ident("match"))
                 return parse_match_expr();
+            if (is_ident("fn"))
+                return parse_lambda();
             if (at(1).kind == Tok::LBrace) {
                 auto rt = named_types_.find(cur().text);
-                if (rt != named_types_.end() && rt->second->kind == Type::Kind::Record)
+                bool uppercase = !cur().text.empty() &&
+                                 std::isupper(static_cast<unsigned char>(cur().text[0]));
+                if ((rt != named_types_.end() && rt->second->kind == Type::Kind::Record) ||
+                    uppercase || imported_names_.count(cur().text))
                     return parse_record_lit();
             }
             auto e = std::make_unique<Expr>();
@@ -713,12 +842,29 @@ private:
     ExprPtr parse_postfix() {
         ExprPtr e = parse_primary();
         for (;;) {
+            if (match(Tok::ColonColon)) {
+                if (e->kind != Expr::Kind::Var)
+                    throw Error(cur().pos, "qualified name must start with a module");
+                e->text += "::" + expect_ident("name after '::'");
+                continue;
+            }
             if (at(Tok::LParen)) {
                 auto call = std::make_unique<Expr>();
                 call->kind = Expr::Kind::Call;
                 call->pos = e->pos;
-                call->lhs = std::move(e);
-                call->args = parse_args();
+                if (e->kind == Expr::Kind::Field) {
+                    auto recv = std::move(e->lhs);
+                    auto callee = std::make_unique<Expr>();
+                    callee->kind = Expr::Kind::Var;
+                    callee->pos = e->pos;
+                    callee->text = e->text;
+                    call->lhs = std::move(callee);
+                    call->args = parse_args();
+                    call->args.insert(call->args.begin(), std::move(recv));
+                } else {
+                    call->lhs = std::move(e);
+                    call->args = parse_args();
+                }
                 e = std::move(call);
                 continue;
             }

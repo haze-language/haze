@@ -39,6 +39,7 @@ struct Options {
     bool run = false;
     bool keep = false;
     bool verbose = false;
+    bool dynamic = false;
 };
 
 void usage(FILE* f) {
@@ -51,6 +52,7 @@ void usage(FILE* f) {
                     "  -c            stop after object file\n"
                     "  -qbe          stop after QBE IL\n"
                     "  -run          run the produced executable\n"
+                    "  -d            link dynamically (default is static)\n"
                     "  -keep         keep temporary files\n"
                     "  -cc path      C compiler used for assembly/linking\n"
                     "  -runtime path path to libhazert.a\n"
@@ -354,6 +356,10 @@ int main(int argc, char** argv) {
             opt.run = true;
             continue;
         }
+        if (a == "-d") {
+            opt.dynamic = true;
+            continue;
+        }
         if (a == "-keep") {
             opt.keep = true;
             continue;
@@ -434,8 +440,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("unknown target '" + target +
                                      "'; supported: " + qbe_target_list());
 
-        std::string source = read_file(input);
-        haze::Program program = haze::parse_program(source);
+        haze::Program program = haze::load_program(input.string());
         haze::check_program(program);
         std::string il = haze::generate_qbe(program, input.filename().string());
 
@@ -499,7 +504,15 @@ int main(int argc, char** argv) {
 #endif
         }
 
-        std::vector<std::string> cmd = {cc, asmpath.string(), runtime, "-o", out};
+        std::vector<std::string> cmd = {cc};
+#if !defined(_WIN32)
+        if (!opt.dynamic)
+            cmd.push_back("-static");
+#endif
+        cmd.push_back(asmpath.string());
+        cmd.push_back(runtime);
+        cmd.push_back("-o");
+        cmd.push_back(out);
         int rc = run_tool(cmd, opt.verbose);
         if (rc != 0)
             throw std::runtime_error("linker failed");
