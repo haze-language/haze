@@ -341,6 +341,17 @@ std::string format_error(const std::string& file, const haze::Error& e) {
     return ss.str();
 }
 
+std::string format_warning(const std::string& file, const haze::Warning& w) {
+    std::ostringstream ss;
+    ss << file << ':' << w.pos.line << ':' << w.pos.col << ": warning: " << w.message;
+    return ss.str();
+}
+
+void print_warnings(const std::string& file, const haze::Program& program) {
+    for (auto& w : program.warnings)
+        std::fprintf(stderr, "%s\n", format_warning(file, w).c_str());
+}
+
 std::string unique_name(std::unordered_set<std::string>& names, const std::string& base) {
     std::string name = base;
     int suffix = 0;
@@ -598,6 +609,7 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
 
             size_t count = prepare_test_program(program);
             haze::check_program(program);
+            print_warnings(file.string(), program);
 
             Options run_opt = opt;
             run_opt.run = true;
@@ -874,6 +886,7 @@ int main(int argc, char** argv) {
         haze::Program program = haze::load_program(input.string());
         program.release = opt.release;
         haze::check_program(program);
+        print_warnings(opt.input, program);
         return compile_program(program, opt, input, target, exe_dir);
     } catch (const haze::Error& e) {
         std::fprintf(stderr, "%s\n", format_error(opt.input, e).c_str());

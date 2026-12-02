@@ -21,6 +21,9 @@ struct Error : std::runtime_error {
     Error(Pos p, const std::string& msg) : std::runtime_error(msg), pos(p) {}
 };
 
+struct Expr;
+using ExprPtr = std::unique_ptr<Expr>;
+
 struct Type;
 using TypePtr = std::shared_ptr<Type>;
 
@@ -77,7 +80,12 @@ struct Type {
     std::vector<TypePtr> params;
     TypePtr ret;
     bool pub = false;
+    bool refinement = false;
+    std::vector<std::shared_ptr<Expr>> invariants;
+    Pos pos;
     std::string module;
+
+    bool has_invariants() const { return !invariants.empty(); }
 };
 
 TypePtr t_void();
@@ -111,6 +119,7 @@ bool contains_type_param(const TypePtr& t);
 TypePtr t_function(std::vector<TypePtr> params, TypePtr ret);
 TypePtr t_param(const std::string& name);
 TypePtr t_unknown(const std::string& name);
+TypePtr unrefined(const TypePtr& t);
 bool same_type(const TypePtr& a, const TypePtr& b);
 bool is_int(const TypePtr& t);
 bool is_signed_int(const TypePtr& t);
@@ -126,8 +135,6 @@ bool is_managed(const TypePtr& t);
 std::string type_name(const TypePtr& t);
 std::string qbe_type(const TypePtr& t);
 bool assignable(const TypePtr& to, const TypePtr& from);
-
-struct Expr;
 
 struct TargetInfo {
     std::string os = "linux";
@@ -204,9 +211,6 @@ struct Token {
 };
 
 std::vector<Token> lex(const std::string& src);
-
-struct Expr;
-using ExprPtr = std::unique_ptr<Expr>;
 
 struct Block;
 using BlockPtr = std::unique_ptr<Block>;
@@ -290,6 +294,9 @@ struct Expr {
     const Variant* ctor_variant = nullptr;
     int ctor_index = -1;
     std::vector<InterpPart> interp;
+    bool checked_construction = false;
+    bool needs_runtime_check = false;
+    bool const_verified = false;
 };
 
 struct Stmt;
@@ -391,6 +398,11 @@ struct Test {
     Pos pos;
 };
 
+struct Warning {
+    Pos pos;
+    std::string message;
+};
+
 struct Program {
     std::vector<std::unique_ptr<Function>> functions;
     std::vector<TypePtr> types;
@@ -398,6 +410,7 @@ struct Program {
     std::vector<Global> globals;
     std::vector<Use> uses;
     std::vector<std::unique_ptr<Test>> tests;
+    std::vector<Warning> warnings;
     std::string module;
     bool release = false;
 };

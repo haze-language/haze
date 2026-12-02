@@ -198,6 +198,9 @@ TypePtr instantiate_generic_impl(const TypePtr& tmpl, const std::vector<TypePtr>
     inst->params = args;
     inst->pub = tmpl->pub;
     inst->module = tmpl->module;
+    inst->refinement = tmpl->refinement;
+    inst->invariants = tmpl->invariants;
+    inst->pos = tmpl->pos;
     cache[key] = inst;
 
     GenericSubst local;
@@ -291,6 +294,14 @@ TypePtr t_unknown(const std::string& name) {
     return t;
 }
 
+TypePtr unrefined(const TypePtr& t) {
+    if (!t)
+        return t;
+    if (t->refinement && t->base)
+        return t->base;
+    return t;
+}
+
 bool same_type(const TypePtr& a, const TypePtr& b) {
     if (!a || !b)
         return false;
@@ -321,6 +332,15 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
     if (a->kind == Type::Kind::Unknown || a->kind == Type::Kind::Record ||
         a->kind == Type::Kind::ExternRecord || a->kind == Type::Kind::Sum ||
         a->kind == Type::Kind::Enum || a->kind == Type::Kind::Param)
+        return a->name == b->name;
+    if (a->kind == Type::Kind::Void || a->kind == Type::Kind::I8 ||
+        a->kind == Type::Kind::I16 || a->kind == Type::Kind::I32 ||
+        a->kind == Type::Kind::I64 || a->kind == Type::Kind::U8 ||
+        a->kind == Type::Kind::U16 || a->kind == Type::Kind::U32 ||
+        a->kind == Type::Kind::U64 || a->kind == Type::Kind::F64 ||
+        a->kind == Type::Kind::Bool || a->kind == Type::Kind::Str ||
+        a->kind == Type::Kind::Rune || a->kind == Type::Kind::CStr ||
+        a->kind == Type::Kind::Ptr || a->kind == Type::Kind::Bytes)
         return a->name == b->name;
     return true;
 }
@@ -438,37 +458,37 @@ std::string type_name(const TypePtr& t) {
         return "?";
     switch (t->kind) {
     case Type::Kind::Void:
-        return "void";
+        return t->name.empty() ? "void" : t->name;
     case Type::Kind::I8:
-        return "i8";
+        return t->name.empty() ? "i8" : t->name;
     case Type::Kind::I16:
-        return "i16";
+        return t->name.empty() ? "i16" : t->name;
     case Type::Kind::I32:
-        return "i32";
+        return t->name.empty() ? "i32" : t->name;
     case Type::Kind::I64:
-        return "i64";
+        return t->name.empty() ? "i64" : t->name;
     case Type::Kind::U8:
-        return "u8";
+        return t->name.empty() ? "u8" : t->name;
     case Type::Kind::U16:
-        return "u16";
+        return t->name.empty() ? "u16" : t->name;
     case Type::Kind::U32:
-        return "u32";
+        return t->name.empty() ? "u32" : t->name;
     case Type::Kind::U64:
-        return "u64";
+        return t->name.empty() ? "u64" : t->name;
     case Type::Kind::F64:
-        return "f64";
+        return t->name.empty() ? "f64" : t->name;
     case Type::Kind::Bool:
-        return "bool";
+        return t->name.empty() ? "bool" : t->name;
     case Type::Kind::Str:
-        return "str";
+        return t->name.empty() ? "str" : t->name;
     case Type::Kind::Rune:
-        return "rune";
+        return t->name.empty() ? "rune" : t->name;
     case Type::Kind::CStr:
-        return "cstr";
+        return t->name.empty() ? "cstr" : t->name;
     case Type::Kind::Ptr:
-        return "ptr";
+        return t->name.empty() ? "ptr" : t->name;
     case Type::Kind::Bytes:
-        return "bytes";
+        return t->name.empty() ? "bytes" : t->name;
     case Type::Kind::List:
         return "List[" + type_name(t->elem) + "]";
     case Type::Kind::Option:
@@ -538,6 +558,18 @@ bool assignable(const TypePtr& to, const TypePtr& from) {
         return false;
     if (same_type(to, from))
         return true;
+    if (from->refinement) {
+        TypePtr base = from->base;
+        while (base) {
+            if (same_type(to, base))
+                return true;
+            if (!base->refinement)
+                break;
+            base = base->base;
+        }
+        if (to->kind == from->kind && to->name.empty())
+            return true;
+    }
     if (is_int(to) && is_int(from) && int_rank(to) > int_rank(from))
         return is_signed_int(to) == is_signed_int(from);
     if (is_float(to) && is_float(from))

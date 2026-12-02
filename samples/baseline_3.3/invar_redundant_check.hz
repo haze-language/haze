@@ -1,0 +1,25 @@
+// ===== Success: redundant checked construction is a lint, not an error =====
+// EXPECT: compiles and runs; the compiler warns about the redundant '?'.
+
+pure fn non_negative(n i32) bool => n >= 0
+pure fn at_most_100(n i32) bool => n <= 100
+
+type Positive = i32 : invariant non_negative(self)
+type Percent = i32 : invariant non_negative(self) : invariant at_most_100(self)
+
+type Plain {
+    n i32
+}
+
+fn main() {
+    // Every input is a literal, so these are verified at compile time.
+    const p = Positive { 5 }?
+    print(p) // 5
+
+    const pc = Percent { 50 }?
+    print(pc) // 50
+
+    // Plain has no invariants at all, so '?' needs no runtime check.
+    const q = Plain { n = 7 }?
+    print(q.n) // 7
+}
