@@ -20,9 +20,9 @@ fn main() {
     print($"expr={if x > 10 { "big" } else { "small" }}")
     print($"color={Color.Green}")
     print($"opt={Some(5)}")
-    const none Option[i32] = None
-    print($"none={none}")
-    print($"res={OK(7)}")
+    const absent Option[i32] = None
+    print($"none={absent}")
+    print($"res={Success(7)}")
     print($"empty={"\n\t\\\"\x41"}")
     print($"")
 }

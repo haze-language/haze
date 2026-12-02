@@ -34,7 +34,7 @@ fn write_raw(fd i32, buffer ptr, count u64) Result[u64, IoError] {
                 return Error(IoFailed("write"))
             offset = offset + cast[u64](written)
         }
-        return OK(offset)
+        return Success(offset)
     }
     @cfg(family == windows) {
         if count > cast[u64](0xffffffff) {
@@ -43,7 +43,7 @@ fn write_raw(fd i32, buffer ptr, count u64) Result[u64, IoError] {
         const written = _write(fd, buffer, trunc[u32](count))
         if written < 0
             return Error(IoFailed("write"))
-        return OK(cast[u64](written))
+        return Success(cast[u64](written))
     }
     return Error(IoFailed("write"))
 }
@@ -57,7 +57,7 @@ pub fn write_str(fd i32, text str) Result[u64, IoError] =>
 pub fn write_line(fd i32, text str) Result[bool, IoError] {
     write_str(fd, text)?
     write_str(fd, "\n")?
-    return OK(true)
+    return Success(true)
 }
 
 pub fn print(text str) Result[bool, IoError] => write_line(STDOUT, text)
@@ -78,7 +78,7 @@ pub fn read_stdin_line() Result[str, IoError] {
             break
         data = bytes::append(data, trunc[u8](ch))
     }
-    return OK(bytes::to_str(data))
+    return Success(bytes::to_str(data))
 }
 
 pub fn read_stdin_all() Result[str, IoError] {
@@ -89,14 +89,14 @@ pub fn read_stdin_all() Result[str, IoError] {
             break
         data = bytes::append(data, trunc[u8](ch))
     }
-    return OK(bytes::to_str(data))
+    return Success(bytes::to_str(data))
 }
 
 pub fn open(path str, mode str) Result[File, IoError] {
     const handle = fopen(cstr::from_str(path), cstr::from_str(mode))
     if handle == ptr::null()
         return Error(IoFailed("open"))
-    return OK(File{ handle = handle })
+    return Success(File{ handle = handle })
 }
 
 pub fn close(file File) bool => fclose(file.handle) == 0
@@ -113,7 +113,7 @@ pub fn file_read_line(file File) Result[str, IoError] {
             break
         data = bytes::append(data, trunc[u8](ch))
     }
-    return OK(bytes::to_str(data))
+    return Success(bytes::to_str(data))
 }
 
 pub fn file_read_all(file File) Result[str, IoError] {
@@ -124,22 +124,22 @@ pub fn file_read_all(file File) Result[str, IoError] {
             break
         data = bytes::append(data, trunc[u8](ch))
     }
-    return OK(bytes::to_str(data))
+    return Success(bytes::to_str(data))
 }
 
 pub fn file_read_bytes(file File, count u64) Result[bytes, IoError] {
     const buffer = bytes::new(count)
     const read = fread(bytes::ptr(buffer), 1, count, file.handle)
-    return OK(bytes::slice(buffer, 0, read))
+    return Success(bytes::slice(buffer, 0, read))
 }
 
 pub fn file_write_bytes(file File, data bytes) Result[u64, IoError] {
     if data.len == 0
-        return OK(cast[u64](0))
+        return Success(cast[u64](0))
     const written = fwrite(bytes::ptr(data), 1, data.len, file.handle)
     if written != data.len
         return Error(IoFailed("fwrite"))
-    return OK(written)
+    return Success(written)
 }
 
 pub fn file_write_str(file File, text str) Result[u64, IoError] =>
@@ -148,14 +148,14 @@ pub fn file_write_str(file File, text str) Result[u64, IoError] =>
 pub fn file_write_line(file File, text str) Result[bool, IoError] {
     file_write_str(file, text)?
     file_write_str(file, "\n")?
-    return OK(true)
+    return Success(true)
 }
 
 fn io_null_write(path str) bool {
     match open(path, "w") {
-        OK(file) => {
+        Success(file) => {
             const wrote = match file_write_line(file, "haze") {
-                OK(ok) => ok
+                Success(ok) => ok
                 Error(_) => false
             }
             const closed = close(file)
@@ -180,15 +180,15 @@ test "io null device" {
 
 test "io errors" {
     assert match open("haze_missing_file_for_test_zzz", "r") {
-        OK(_) => false
+        Success(_) => false
         Error(_) => true
     }
     assert match write_str(-1, "x") {
-        OK(_) => false
+        Success(_) => false
         Error(_) => true
     }
     assert match write_str(STDOUT, "") {
-        OK(count) => count == 0
+        Success(count) => count == 0
         Error(_) => false
     }
 }

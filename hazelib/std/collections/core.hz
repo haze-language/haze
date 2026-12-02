@@ -7,46 +7,46 @@ pub type Entry[K, V] {
 }
 
 pub type Map[K, V] {
-    entries list[Entry[K, V]]
+    entries List[Entry[K, V]]
 }
 
 pub type HashMap[K, V] {
-    entries list[Entry[K, V]]
+    entries List[Entry[K, V]]
 }
 
 pub type Dictionary[K, V] {
-    entries list[Entry[K, V]]
+    entries List[Entry[K, V]]
 }
 
 pub type IndexMap[K, V] {
-    entries list[Entry[K, V]]
+    entries List[Entry[K, V]]
 }
 
 pub type MutMap[K, V] {
-    entries list[Entry[K, V]]
+    entries List[Entry[K, V]]
 }
 
 pub type MutHashMap[K, V] {
-    entries list[Entry[K, V]]
+    entries List[Entry[K, V]]
 }
 
 pub type MutDictionary[K, V] {
-    entries list[Entry[K, V]]
+    entries List[Entry[K, V]]
 }
 
 pub type MutIndexMap[K, V] {
-    entries list[Entry[K, V]]
+    entries List[Entry[K, V]]
 }
 
-fn find_entry[K, V](entries list[Entry[K, V]], key K) Option[Entry[K, V]] {
+fn find_entry[K, V](entries List[Entry[K, V]], key K) Option[Entry[K, V]] {
     for entry in entries
         if entry.key == key
             return Some(entry)
     return None
 }
 
-fn put_entry[K, V](entries list[Entry[K, V]], key K, value V) list[Entry[K, V]] {
-    var out list[Entry[K, V]] = []
+fn put_entry[K, V](entries List[Entry[K, V]], key K, value V) List[Entry[K, V]] {
+    var out List[Entry[K, V]] = []
     var replaced = false
     for entry in entries {
         if entry.key == key {
@@ -61,23 +61,23 @@ fn put_entry[K, V](entries list[Entry[K, V]], key K, value V) list[Entry[K, V]] 
     return out
 }
 
-fn remove_entry[K, V](entries list[Entry[K, V]], key K) list[Entry[K, V]] {
-    var out list[Entry[K, V]] = []
+fn remove_entry[K, V](entries List[Entry[K, V]], key K) List[Entry[K, V]] {
+    var out List[Entry[K, V]] = []
     for entry in entries
         if entry.key != key
             out += [entry]
     return out
 }
 
-fn entry_keys[K, V](entries list[Entry[K, V]]) list[K] {
-    var out list[K] = []
+fn entry_keys[K, V](entries List[Entry[K, V]]) List[K] {
+    var out List[K] = []
     for entry in entries
         out += [entry.key]
     return out
 }
 
-fn entry_values[K, V](entries list[Entry[K, V]]) list[V] {
-    var out list[V] = []
+fn entry_values[K, V](entries List[Entry[K, V]]) List[V] {
+    var out List[V] = []
     for entry in entries
         out += [entry.value]
     return out
@@ -106,9 +106,9 @@ pub fn map_remove[K, V](container Map[K, V], key K) Map[K, V] =>
 
 pub fn map_len[K, V](container Map[K, V]) i32 => container.entries.len
 
-pub fn map_keys[K, V](container Map[K, V]) list[K] => entry_keys(container.entries)
+pub fn map_keys[K, V](container Map[K, V]) List[K] => entry_keys(container.entries)
 
-pub fn map_values[K, V](container Map[K, V]) list[V] => entry_values(container.entries)
+pub fn map_values[K, V](container Map[K, V]) List[V] => entry_values(container.entries)
 
 pub fn hash_map_of[K, V](key K, value V) HashMap[K, V] =>
     HashMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
@@ -133,9 +133,9 @@ pub fn hash_map_remove[K, V](container HashMap[K, V], key K) HashMap[K, V] =>
 
 pub fn hash_map_len[K, V](container HashMap[K, V]) i32 => container.entries.len
 
-pub fn hash_map_keys[K, V](container HashMap[K, V]) list[K] => entry_keys(container.entries)
+pub fn hash_map_keys[K, V](container HashMap[K, V]) List[K] => entry_keys(container.entries)
 
-pub fn hash_map_values[K, V](container HashMap[K, V]) list[V] => entry_values(container.entries)
+pub fn hash_map_values[K, V](container HashMap[K, V]) List[V] => entry_values(container.entries)
 
 pub fn dict_of[K, V](key K, value V) Dictionary[K, V] =>
     Dictionary[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
@@ -160,9 +160,9 @@ pub fn dict_remove[K, V](container Dictionary[K, V], key K) Dictionary[K, V] =>
 
 pub fn dict_len[K, V](container Dictionary[K, V]) i32 => container.entries.len
 
-pub fn dict_keys[K, V](container Dictionary[K, V]) list[K] => entry_keys(container.entries)
+pub fn dict_keys[K, V](container Dictionary[K, V]) List[K] => entry_keys(container.entries)
 
-pub fn dict_values[K, V](container Dictionary[K, V]) list[V] => entry_values(container.entries)
+pub fn dict_values[K, V](container Dictionary[K, V]) List[V] => entry_values(container.entries)
 
 pub fn index_map_of[K, V](key K, value V) IndexMap[K, V] =>
     IndexMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
@@ -187,9 +187,9 @@ pub fn index_map_remove[K, V](container IndexMap[K, V], key K) IndexMap[K, V] =>
 
 pub fn index_map_len[K, V](container IndexMap[K, V]) i32 => container.entries.len
 
-pub fn index_map_keys[K, V](container IndexMap[K, V]) list[K] => entry_keys(container.entries)
+pub fn index_map_keys[K, V](container IndexMap[K, V]) List[K] => entry_keys(container.entries)
 
-pub fn index_map_values[K, V](container IndexMap[K, V]) list[V] => entry_values(container.entries)
+pub fn index_map_values[K, V](container IndexMap[K, V]) List[V] => entry_values(container.entries)
 
 pub fn mut_map_of[K, V](key K, value V) MutMap[K, V] =>
     MutMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
@@ -214,9 +214,9 @@ pub fn mut_map_remove[K, V](container MutMap[K, V], key K) MutMap[K, V] =>
 
 pub fn mut_map_len[K, V](container MutMap[K, V]) i32 => container.entries.len
 
-pub fn mut_map_keys[K, V](container MutMap[K, V]) list[K] => entry_keys(container.entries)
+pub fn mut_map_keys[K, V](container MutMap[K, V]) List[K] => entry_keys(container.entries)
 
-pub fn mut_map_values[K, V](container MutMap[K, V]) list[V] => entry_values(container.entries)
+pub fn mut_map_values[K, V](container MutMap[K, V]) List[V] => entry_values(container.entries)
 
 pub fn mut_hash_map_of[K, V](key K, value V) MutHashMap[K, V] =>
     MutHashMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
@@ -241,9 +241,9 @@ pub fn mut_hash_map_remove[K, V](container MutHashMap[K, V], key K) MutHashMap[K
 
 pub fn mut_hash_map_len[K, V](container MutHashMap[K, V]) i32 => container.entries.len
 
-pub fn mut_hash_map_keys[K, V](container MutHashMap[K, V]) list[K] => entry_keys(container.entries)
+pub fn mut_hash_map_keys[K, V](container MutHashMap[K, V]) List[K] => entry_keys(container.entries)
 
-pub fn mut_hash_map_values[K, V](container MutHashMap[K, V]) list[V] =>
+pub fn mut_hash_map_values[K, V](container MutHashMap[K, V]) List[V] =>
     entry_values(container.entries)
 
 pub fn mut_dict_of[K, V](key K, value V) MutDictionary[K, V] =>
@@ -269,9 +269,9 @@ pub fn mut_dict_remove[K, V](container MutDictionary[K, V], key K) MutDictionary
 
 pub fn mut_dict_len[K, V](container MutDictionary[K, V]) i32 => container.entries.len
 
-pub fn mut_dict_keys[K, V](container MutDictionary[K, V]) list[K] => entry_keys(container.entries)
+pub fn mut_dict_keys[K, V](container MutDictionary[K, V]) List[K] => entry_keys(container.entries)
 
-pub fn mut_dict_values[K, V](container MutDictionary[K, V]) list[V] =>
+pub fn mut_dict_values[K, V](container MutDictionary[K, V]) List[V] =>
     entry_values(container.entries)
 
 pub fn mut_index_map_of[K, V](key K, value V) MutIndexMap[K, V] =>
@@ -297,10 +297,10 @@ pub fn mut_index_map_remove[K, V](container MutIndexMap[K, V], key K) MutIndexMa
 
 pub fn mut_index_map_len[K, V](container MutIndexMap[K, V]) i32 => container.entries.len
 
-pub fn mut_index_map_keys[K, V](container MutIndexMap[K, V]) list[K] =>
+pub fn mut_index_map_keys[K, V](container MutIndexMap[K, V]) List[K] =>
     entry_keys(container.entries)
 
-pub fn mut_index_map_values[K, V](container MutIndexMap[K, V]) list[V] =>
+pub fn mut_index_map_values[K, V](container MutIndexMap[K, V]) List[V] =>
     entry_values(container.entries)
 
 test "map basics" {

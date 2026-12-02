@@ -45,20 +45,20 @@ pub fn spawn(command str) Result[Process, ProcessError] {
     const pid = haze_process_spawn(cstr::from_str(command))
     if pid < 0
         return Error(ProcessSpawnFailed(command))
-    return OK(Process{ pid = pid })
+    return Success(Process{ pid = pid })
 }
 
 pub fn wait(process Process) Result[i32, ProcessError] {
     const code = haze_process_wait(process.pid)
     if code < 0
         return Error(ProcessIo("wait"))
-    return OK(code)
+    return Success(code)
 }
 
 pub fn kill(process Process, signal i32) Result[bool, ProcessError] {
     if haze_process_kill(process.pid, signal) != 0
         return Error(ProcessIo("kill"))
-    return OK(true)
+    return Success(true)
 }
 
 pub fn run_in(directory str, command str) Result[i32, ProcessError] =>
@@ -71,7 +71,7 @@ pub fn run(command str) Result[i32, ProcessError] {
     const status = system(cstr::from_str(command))
     if status == -1
         return Error(ProcessSpawnFailed(command))
-    return OK(decode_status(status))
+    return Success(decode_status(status))
 }
 
 pub fn output(command str) Result[str, ProcessError] {
@@ -87,7 +87,7 @@ pub fn output(command str) Result[str, ProcessError] {
             data = bytes::append(data, trunc[u8](ch))
         }
         pclose(stream)
-        return OK(bytes::to_str(data))
+        return Success(bytes::to_str(data))
     }
     @cfg(family == windows) {
         const stream = _popen(cstr::from_str(command), cstr::from_str("r"))
@@ -101,7 +101,7 @@ pub fn output(command str) Result[str, ProcessError] {
             data = bytes::append(data, trunc[u8](ch))
         }
         _pclose(stream)
-        return OK(bytes::to_str(data))
+        return Success(bytes::to_str(data))
     }
     return Error(ProcessSpawnFailed(command))
 }
@@ -109,16 +109,16 @@ pub fn output(command str) Result[str, ProcessError] {
 @cfg(family == unix)
 test "process commands" {
     assert match run("true") {
-        OK(code) => code == 0
+        Success(code) => code == 0
         Error(_) => false
     }
     assert match output("printf hello") {
-        OK(text) => text == "hello"
+        Success(text) => text == "hello"
         Error(_) => false
     }
     assert match spawn("true") {
-        OK(process) => match wait(process) {
-            OK(code) => code == 0
+        Success(process) => match wait(process) {
+            Success(code) => code == 0
             Error(_) => false
         }
         Error(_) => false
@@ -128,7 +128,7 @@ test "process commands" {
 @cfg(family == windows)
 test "process commands" {
     assert match run("cmd /C exit 0") {
-        OK(code) => code == 0
+        Success(code) => code == 0
         Error(_) => false
     }
 }

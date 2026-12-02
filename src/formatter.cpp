@@ -661,6 +661,8 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i) {
         return false;
     if (cur == "++" || cur == "--" || prev == "++" || prev == "--")
         return false;
+    if (cur == "?")
+        return false;
     if (is_operator(cur) || is_operator(prev)) {
         if (is_operator(prev) && token_is_unary(tokens, i - 1))
             return false;

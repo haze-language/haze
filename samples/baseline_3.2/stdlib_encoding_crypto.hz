@@ -10,11 +10,11 @@ fn main() {
     print(hex_encode(data))
     print(base64_encode(data))
     match hex_decode("616263") {
-        OK(value) => print(bytes::to_str(value))
+        Success(value) => print(bytes::to_str(value))
         Error(err) => print("bad hex")
     }
     match base64_decode("YWJj") {
-        OK(value) => print(bytes::to_str(value))
+        Success(value) => print(bytes::to_str(value))
         Error(err) => print("bad base64")
     }
 

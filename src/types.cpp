@@ -470,7 +470,7 @@ std::string type_name(const TypePtr& t) {
     case Type::Kind::Bytes:
         return "bytes";
     case Type::Kind::List:
-        return "list[" + type_name(t->elem) + "]";
+        return "List[" + type_name(t->elem) + "]";
     case Type::Kind::Option:
         return "Option[" + type_name(t->elem) + "]";
     case Type::Kind::Result:

@@ -1191,7 +1191,7 @@ private:
             std::string done_label = new_label("fmt.done");
             branch(Value{t_bool(), ok, true}, ok_label, err_label);
             start_block(ok_label);
-            emit_fmt_text(builder, "OK(");
+            emit_fmt_text(builder, "Success(");
             if (type->elem->kind == Type::Kind::Unknown)
                 emit_fmt_text(builder, "?");
             else
@@ -1378,7 +1378,7 @@ private:
     Value gen_wrapped(Expr& e, const std::string& name) {
         Value arg = gen_expr(*e.args[0]);
         Value obj = alloc_object(16);
-        int tag = name == "OK" ? 0 : 1;
+        int tag = name == "Success" ? 0 : 1;
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(tag), true}, t_i32());
         store_at(obj, kObjectHeader + 8, arg, arg.ty);
         return Value{e.ty, obj.s, true};
@@ -2290,7 +2290,7 @@ private:
         if (e.ctor_type)
             return gen_construct_expr(e, std::move(args));
 
-        if (!ctors_.count(name) && (name == "Some" || name == "OK" || name == "Error"))
+        if (!ctors_.count(name) && (name == "Some" || name == "Success" || name == "Error"))
             return gen_wrapped(e, name);
 
         if (ctors_.count(name))

@@ -1,7 +1,7 @@
 const LIMIT i32 = 10
 const n i32 = 100
 
-type Maybe = | None | Some(v i32)
+type Maybe = | Empty | Full(v i32)
 
 fn below_limit(n i32) i32
     : pre n < LIMIT
@@ -24,9 +24,9 @@ fn main() {
     }
 
     const v = 99
-    const m = Some(3)
+    const m = Full(3)
     match m {
-        Some(v) => print(v)
-        None => print(0)
+        Full(v) => print(v)
+        Empty => print(0)
     }
 }

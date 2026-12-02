@@ -43,7 +43,7 @@ fn main() {
 
     const text = cstr::to_str(cstr::from_str("world"))
     match text {
-        OK(value) => print(value)
+        Success(value) => print(value)
         Error(err) => match err {
             CStrError.NullPointer => print(-1)
             CStrError.InvalidUtf8 => print(-2)
@@ -52,7 +52,7 @@ fn main() {
 
     const bytes = cstr::to_bytes(cstr::from_str("abc"))
     match bytes {
-        OK(value) => print(value.len)
+        Success(value) => print(value.len)
         Error(err) => print(-3)
     }
 }

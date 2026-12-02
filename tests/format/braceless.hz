@@ -4,7 +4,7 @@ for x in [1, 2, 3]
     print(x)
 }
 
-fn nested(xs list[i32]) {
+fn nested(xs List[i32]) {
 for x in xs
     if x > 0
         print(x)

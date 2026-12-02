@@ -23,7 +23,7 @@ fn count_to(limit i32) i32 : pre limit >= 0 : post r => r == limit {
     return c.count
 }
 
-fn find(xs list[i32], target i32) i32 : { post r => r >= -1 && r < xs.len } {
+fn find(xs List[i32], target i32) i32 : { post r => r >= -1 && r < xs.len } {
     for i in 0..xs.len {
         if xs[i] == target {
             return i

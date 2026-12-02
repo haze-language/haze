@@ -20,17 +20,17 @@ pub fn fill(data bytes) Result[bytes, RandomError] {
             return Error(RandomError.Unavailable)
         if cast[u64](result) != data.len
             return Error(RandomError.Unavailable)
-        return OK(data)
+        return Success(data)
     }
     @cfg(any(os == macos, os == freebsd, os == dragonflybsd, os == netbsd, os == openbsd)) {
         arc4random_buf(bytes::ptr(data), data.len)
-        return OK(data)
+        return Success(data)
     }
     @cfg(family == windows) {
         const result = BCryptGenRandom(ptr::null(), bytes::ptr(data), trunc[u32](data.len), 2)
         if result != 0
             return Error(RandomError.Unavailable)
-        return OK(data)
+        return Success(data)
     }
     return Error(RandomError.Unavailable)
 }
@@ -42,39 +42,39 @@ pub fn bytes(length u64) Result[bytes, RandomError] {
 
 pub fn u32() Result[u32, RandomError] {
     const data = bytes(4)?
-    return OK(read_u32_le(data, 0))
+    return Success(read_u32_le(data, 0))
 }
 
 pub fn u64() Result[u64, RandomError] {
     const data = bytes(8)?
-    return OK(read_u64_le(data, 0))
+    return Success(read_u64_le(data, 0))
 }
 
 pub fn u32_below(limit u32) Result[u32, RandomError]
     : pre limit > 0
 {
     const value = u32()?
-    return OK(value % limit)
+    return Success(value % limit)
 }
 
 test "random bytes length" {
     assert match bytes(16) {
-        OK(data) => data.len == 16
+        Success(data) => data.len == 16
         Error(_) => false
     }
 }
 
 test "random bounded values" {
     assert match u32() {
-        OK(_) => true
+        Success(_) => true
         Error(_) => false
     }
     assert match u64() {
-        OK(_) => true
+        Success(_) => true
         Error(_) => false
     }
     assert match u32_below(10) {
-        OK(value) => value < 10
+        Success(value) => value < 10
         Error(_) => false
     }
 }
