@@ -67,6 +67,8 @@ public:
                 continue;
             check_definition_contracts(*fn);
             Env env = globals_;
+            for (auto& p : fn->params)
+                env.erase(p.name);
             if (fn->arrow)
                 fold_expr(*fn->arrow, env);
             if (fn->body)
@@ -366,10 +368,16 @@ private:
     }
 
     void check_definition_contracts(Function& fn) {
+        Env env = globals_;
+        for (auto& p : fn.params)
+            env.erase(p.name);
         std::vector<Contract> kept;
         for (auto& c : fn.contracts) {
-            fold_expr(*c.expr, globals_);
-            auto v = eval_expr(*c.expr, globals_);
+            Env clause_env = env;
+            if (!c.result_name.empty())
+                clause_env.erase(c.result_name);
+            fold_expr(*c.expr, clause_env);
+            auto v = eval_expr(*c.expr, clause_env);
             if (v && is_bool(*v)) {
                 if (!v->boolean) {
                     std::string message = c.kind == Contract::Kind::Pre
@@ -413,6 +421,10 @@ private:
             if (s.kind == Stmt::Kind::Let) {
                 if (auto v = eval_expr(*s.expr, env))
                     env[s.name] = *v;
+                else
+                    env.erase(s.name);
+            } else {
+                env.erase(s.name);
             }
             break;
         case Stmt::Kind::Assign:
@@ -425,17 +437,19 @@ private:
         case Stmt::Kind::ForRange:
             fold_expr(*s.lo, env);
             fold_expr(*s.hi, env);
-            check_invariants(s, env);
             {
                 Env inner = env;
+                inner.erase(s.name);
+                check_invariants(s, inner);
                 fold_block(*s.block, inner);
             }
             break;
         case Stmt::Kind::ForIn:
             fold_expr(*s.expr, env);
-            check_invariants(s, env);
             {
                 Env inner = env;
+                inner.erase(s.name);
+                check_invariants(s, inner);
                 fold_block(*s.block, inner);
             }
             break;
@@ -482,9 +496,14 @@ private:
             break;
         case Expr::Kind::Match:
             fold_expr(*e.lhs, env);
-            for (auto& arm : e.arms)
+            for (auto& arm : e.arms) {
+                Env arm_env = env;
+                for (auto& binder : arm.pat.binders)
+                    if (binder != "_")
+                        arm_env.erase(binder);
                 if (arm.body)
-                    fold_expr(*arm.body, env);
+                    fold_expr(*arm.body, arm_env);
+            }
             break;
         case Expr::Kind::Block: {
             Env inner = env;
@@ -614,6 +633,10 @@ private:
                 flow.known = false;
                 return flow;
             }
+            std::optional<ConstValue> previous;
+            auto previous_it = env.find(s.name);
+            if (previous_it != env.end())
+                previous = previous_it->second;
             bool exited = false;
             for (long long i = lo->integer; i < hi->integer; i++) {
                 env[s.name] = ConstValue::from_int(i);
@@ -653,7 +676,10 @@ private:
                 if (!v->boolean)
                     throw Error(inv->pos, "loop invariant failed at compile time");
             }
-            env.erase(s.name);
+            if (previous)
+                env[s.name] = *previous;
+            else
+                env.erase(s.name);
             break;
         }
         case Stmt::Kind::ForIn:

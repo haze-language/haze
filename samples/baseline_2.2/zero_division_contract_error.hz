@@ -1,0 +1,7 @@
+pure fn risky(d i32) i32
+    : pre d != 0 && 10 / d > 0
+    => d
+
+fn main() {
+    print(risky(0))
+}

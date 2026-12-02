@@ -1,0 +1,32 @@
+const LIMIT i32 = 10
+const n i32 = 100
+
+type Maybe = | None | Some(v i32)
+
+fn below_limit(n i32) i32
+    : pre n < LIMIT
+    => n
+
+fn add_one(n i32) i32 => n + 1
+
+fn main() {
+    const n = 3
+    {
+        const n = 9
+        print(below_limit(n))
+    }
+    print(below_limit(n))
+    print(add_one(5))
+
+    const i = 42
+    for i in 0..3 {
+        print(i)
+    }
+
+    const v = 99
+    const m = Some(3)
+    match m {
+        Some(v) => print(v)
+        None => print(0)
+    }
+}

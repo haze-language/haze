@@ -1,0 +1,8 @@
+pure fn guarded(d i32) i32
+    : pre d == 0 || 10 / d > 0
+    => d
+
+fn main() {
+    print(guarded(0))
+    print(guarded(2))
+}

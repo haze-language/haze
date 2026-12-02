@@ -1,0 +1,7 @@
+pure fn broken[T](a T, b T) T
+    : post r => r != a && r != b
+    => a
+
+fn main() {
+    print(broken(1, 2))
+}
