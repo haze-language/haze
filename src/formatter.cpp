@@ -669,7 +669,46 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i) {
     return true;
 }
 
+std::string format_use_tokens(const std::vector<FmtToken>& tokens) {
+    std::string code = "use";
+    bool path_started = false;
+    bool in_names = false;
+    for (size_t i = 1; i < tokens.size(); i++) {
+        const FmtToken& token = tokens[i];
+        if (token.kind == FmtToken::Kind::Comment) {
+            code += "  ";
+            code += token.text;
+            break;
+        }
+        if (!in_names && token.text == "{") {
+            code += " {";
+            in_names = true;
+            continue;
+        }
+        if (in_names) {
+            if (token.text == "}") {
+                code += "}";
+                in_names = false;
+            } else if (token.text == ",") {
+                code += ", ";
+            } else {
+                code += token.text;
+            }
+            continue;
+        }
+        if (!path_started) {
+            code += ' ';
+            path_started = true;
+        }
+        code += token.text;
+    }
+    return code;
+}
+
 std::string format_tokens(const std::vector<FmtToken>& tokens) {
+    if (!tokens.empty() && tokens[0].kind == FmtToken::Kind::Word && tokens[0].text == "use")
+        return format_use_tokens(tokens);
+
     std::string code;
     size_t i = 0;
     for (; i < tokens.size(); i++) {
