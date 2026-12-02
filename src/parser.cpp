@@ -267,6 +267,14 @@ private:
         return t_unknown(name);
     }
 
+    void parse_invariant_clauses(const TypePtr& t) {
+        while (match(Tok::Colon)) {
+            if (!match_ident("invariant"))
+                throw Error(cur().pos, "expected 'invariant' after ':'");
+            t->invariants.push_back(std::shared_ptr<Expr>(parse_expr()));
+        }
+    }
+
     TypePtr parse_type_decl(bool pub) {
         Pos p = cur().pos;
         expect_ident("type");
@@ -355,10 +363,35 @@ private:
             return t;
         }
 
-        bool is_sum = match(Tok::Assign);
+        bool is_sum = false;
+        if (match(Tok::Assign)) {
+            if (!at(Tok::Pipe)) {
+                TypePtr base = parse_type();
+                if (!at(Tok::Colon)) {
+                    restore();
+                    throw Error(cur().pos,
+                                "expected ': invariant' after refinement base type");
+                }
+                auto t = std::make_shared<Type>();
+                t->kind = base->kind;
+                t->name = name;
+                t->base = base;
+                t->pos = p;
+                t->pub = pub;
+                t->type_params = generic_params;
+                t->refinement = true;
+                if (base->refinement)
+                    t->invariants = base->invariants;
+                named_types_[name] = t;
+                parse_invariant_clauses(t);
+                restore();
+                return t;
+            }
+            is_sum = true;
+        }
         if (!is_sum && at(Tok::Pipe))
             is_sum = true;
-        if (!is_sum && !at(Tok::LBrace) && !at(Tok::Pipe)) {
+        if (!is_sum && !at(Tok::LBrace) && !at(Tok::Pipe) && !at(Tok::Colon)) {
             restore();
             throw Error(cur().pos, "expected '{' or '=' after type name");
         }
@@ -366,6 +399,7 @@ private:
         TypePtr t = is_sum ? t_sum(name) : t_record(name);
         t->pub = pub;
         t->type_params = generic_params;
+        t->pos = p;
         named_types_[name] = t;
 
         if (is_sum) {
@@ -395,6 +429,7 @@ private:
             return t;
         }
 
+        parse_invariant_clauses(t);
         expect(Tok::LBrace, "'{' in record declaration");
         while (!at(Tok::RBrace)) {
             if (at(Tok::End)) {
@@ -1067,6 +1102,13 @@ private:
             e->lit_type = std::move(ref);
         }
         expect(Tok::LBrace, "'{' in record literal");
+        auto known = named_types_.find(e->text);
+        if (known != named_types_.end() && known->second->refinement) {
+            if (!at(Tok::RBrace))
+                e->args.push_back(parse_expr());
+            expect(Tok::RBrace, "'}' after refinement value");
+            return e;
+        }
         while (!at(Tok::RBrace)) {
             if (at(Tok::End))
                 throw Error(cur().pos, "unterminated record literal");

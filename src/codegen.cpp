@@ -1294,8 +1294,11 @@ private:
             if (c != ctors_.end())
                 return gen_construct(e.text, {});
             auto g = globals_.find(e.text);
-            if (g != globals_.end())
+            if (g != globals_.end()) {
+                if (g->second->expr && g->second->expr->kind == Expr::Kind::RecordLit)
+                    return gen_record_lit(*g->second->expr);
                 return global_value(*g->second);
+            }
             auto f = sigs_.find(e.text);
             if (f != sigs_.end())
                 return Value{e.ty, "$" + closure_for_function(e.text), true};
@@ -1375,6 +1378,107 @@ private:
         return 0;
     }
 
+    TypePtr resolve_literal_type(Expr& e) {
+        TypePtr rt = e.ty;
+        if (!rt || (!rt->refinement && rt->kind != Type::Kind::Record &&
+                    rt->kind != Type::Kind::ExternRecord)) {
+            auto it = types_.find(e.text);
+            if (it == types_.end())
+                throw Error(e.pos, "unknown record type '" + e.text + "'");
+            rt = it->second;
+        }
+        return rt;
+    }
+
+    Value make_error(const std::string& message) {
+        Value obj = alloc_object(16);
+        store_at(obj, kObjectHeader, Value{t_i32(), "1", true}, t_i32());
+        Value text{t_str(), "$" + intern_string(message), true};
+        store_at(obj, kObjectHeader + 8, text, t_str());
+        return Value{t_result(t_unknown(""), t_str()), obj.s, true};
+    }
+
+    Value gen_type_invariants(const TypePtr& type,
+                              const std::vector<std::pair<std::string, Value>>& bindings) {
+        push_scope();
+        for (auto& entry : bindings)
+            declare_local(entry.first, entry.second.ty, entry.second);
+        Value result{t_bool(), "1", true};
+        for (auto& inv : type->invariants) {
+            Value v = gen_expr(*inv);
+            std::string t = new_temp();
+            emit(t + " =w and " + result.s + ", " + v.s);
+            result = Value{t_bool(), t, true};
+        }
+        pop_scope();
+        return result;
+    }
+
+    Value finish_invariant_check(Value value, Value cond, const TypePtr& type) {
+        std::string ok = new_label("invariant.ok");
+        std::string fail = new_label("invariant.fail");
+        branch(cond, ok, fail);
+        start_block(fail);
+        emit_ret(make_error("invariant failed for '" + type_name(type) + "'"), true);
+        start_block(ok);
+        return value;
+    }
+
+    Value gen_checked_construction(Expr& e) {
+        TypePtr rt = resolve_literal_type(e);
+        std::vector<Value> args;
+        for (auto& a : e.args)
+            args.push_back(gen_expr(*a));
+        Value built = gen_record_lit(e, args);
+        if (program_.release || e.const_verified || !e.needs_runtime_check)
+            return built;
+
+        if (rt->refinement) {
+            if (args.size() != 1)
+                throw Error(e.pos, "refinement type '" + type_name(rt) +
+                                       "' expects exactly one value");
+            Value self = coerce(args[0], unrefined(rt));
+            Value cond = gen_type_invariants(rt, {{"self", self}});
+            return finish_invariant_check(built, cond, rt);
+        }
+
+        Value cond{t_bool(), "1", true};
+        for (size_t i = 0; i < e.args.size(); i++) {
+            const Field* field = nullptr;
+            for (auto& f : rt->fields)
+                if (f.name == e.names[i])
+                    field = &f;
+            if (!field || !field->type->has_invariants())
+                continue;
+            if (args[i].ty && same_type(field->type, args[i].ty))
+                continue;
+            Value self = coerce(args[i], unrefined(field->type));
+            Value c = gen_type_invariants(field->type, {{"self", self}});
+            std::string t = new_temp();
+            emit(t + " =w and " + cond.s + ", " + c.s);
+            cond = Value{t_bool(), t, true};
+        }
+        if (rt->has_invariants()) {
+            std::vector<std::pair<std::string, Value>> bindings;
+            for (auto& f : rt->fields) {
+                for (size_t i = 0; i < e.names.size(); i++) {
+                    if (e.names[i] != f.name)
+                        continue;
+                    Value v = args[i];
+                    if (!v.ty || !same_type(v.ty, f.type))
+                        v = coerce(v, f.type);
+                    bindings.push_back({f.name, v});
+                    break;
+                }
+            }
+            Value c = gen_type_invariants(rt, bindings);
+            std::string t = new_temp();
+            emit(t + " =w and " + cond.s + ", " + c.s);
+            cond = Value{t_bool(), t, true};
+        }
+        return finish_invariant_check(built, cond, rt);
+    }
+
     Value gen_wrapped(Expr& e, const std::string& name) {
         Value arg = gen_expr(*e.args[0]);
         Value obj = alloc_object(16);
@@ -1384,10 +1488,24 @@ private:
         return Value{e.ty, obj.s, true};
     }
 
+    TypePtr refined_pattern_type(const Pattern& p) {
+        auto it = types_.find(p.ctor);
+        if (it != types_.end() && it->second->refinement)
+            return it->second;
+        return nullptr;
+    }
+
+    Value gen_refinement_test(TypePtr refinement, Value subject) {
+        Value self = coerce(std::move(subject), unrefined(refinement));
+        return gen_type_invariants(refinement, {{"self", self}});
+    }
+
     Value gen_is_value(Expr& e) {
         Value subject = gen_expr(*e.lhs);
         if (e.pattern.wildcard)
             return Value{t_bool(), "1", true};
+        if (TypePtr refinement = refined_pattern_type(e.pattern))
+            return gen_refinement_test(refinement, subject);
         Value tag = subject.ty && subject.ty->kind == Type::Kind::Enum
                         ? subject
                         : load_at(subject, kObjectHeader, t_i32());
@@ -1398,6 +1516,8 @@ private:
     }
 
     Value gen_try(Expr& e) {
+        if (e.lhs->kind == Expr::Kind::RecordLit)
+            return gen_checked_construction(*e.lhs);
         Value result = gen_expr(*e.lhs);
         Value tag = load_at(result, kObjectHeader, t_i32());
         std::string is_ok = new_temp();
@@ -1569,19 +1689,22 @@ private:
         return Value{sum, obj.s, true};
     }
 
-    Value gen_record_lit(Expr& e) {
+    Value gen_record_lit(Expr& e, std::vector<Value> args) {
         TypePtr rt = e.ty;
-        if (!rt || (rt->kind != Type::Kind::Record && rt->kind != Type::Kind::ExternRecord)) {
+        if (!rt || (!rt->refinement && rt->kind != Type::Kind::Record &&
+                    rt->kind != Type::Kind::ExternRecord)) {
             auto it = types_.find(e.text);
-            if (it == types_.end() ||
-                (it->second->kind != Type::Kind::Record &&
-                 it->second->kind != Type::Kind::ExternRecord))
+            if (it == types_.end())
                 throw Error(e.pos, "unknown record type '" + e.text + "'");
             rt = it->second;
         }
-        std::vector<Value> args;
-        for (auto& a : e.args)
-            args.push_back(gen_expr(*a));
+        if (rt->refinement) {
+            if (args.size() != 1)
+                throw Error(e.pos, "refinement type '" + type_name(rt) +
+                                       "' expects exactly one value");
+            Value v = coerce(args[0], unrefined(rt));
+            return Value{rt, v.s, v.valid};
+        }
         if (rt->kind == Type::Kind::ExternRecord) {
             CLayout lay = c_layout(rt);
             Value obj = alloc_stack(lay.size);
@@ -1606,6 +1729,13 @@ private:
             }
         }
         return Value{rt, obj.s, true};
+    }
+
+    Value gen_record_lit(Expr& e) {
+        std::vector<Value> args;
+        for (auto& a : e.args)
+            args.push_back(gen_expr(*a));
+        return gen_record_lit(e, std::move(args));
     }
 
     Value gen_list_lit(Expr& e) {
@@ -2122,9 +2252,14 @@ private:
         std::string else_l = new_label("else");
         std::string end_l = new_label("endif");
 
+        TypePtr refinement = refined_pattern_type(e.cond->pattern);
+
         if (e.cond->pattern.wildcard) {
             emit("jmp " + then_l);
             blocks_[cur_].terminated = true;
+        } else if (refinement) {
+            Value cond = gen_refinement_test(refinement, subject);
+            branch(cond, then_l, else_l);
         } else {
             Value tag = s->kind == Type::Kind::Enum
                             ? subject
@@ -2144,7 +2279,9 @@ private:
                     continue;
                 TypePtr bt = e.cond->pattern.binder_types[j];
                 Value payload;
-                if (s->kind == Type::Kind::Sum) {
+                if (refinement) {
+                    payload = Value{bt, subject.s, true};
+                } else if (s->kind == Type::Kind::Sum) {
                     const Variant* v = nullptr;
                     for (auto& candidate : s->variants)
                         if (candidate.name == e.cond->pattern.ctor)

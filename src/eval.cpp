@@ -1,5 +1,6 @@
 #include "haze.h"
 
+#include <cmath>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -76,6 +77,8 @@ public:
                     continue;
                 Env env = globals_;
                 fold_expr(*g.expr, env);
+                if (g.type && g.type->refinement)
+                    check_refined_value(g.type, *g.expr, env, g.pos, false);
                 if (auto v = eval_expr(*g.expr, env)) {
                     globals_[g.name] = *v;
                     set_const(*g.expr, *v);
@@ -88,13 +91,17 @@ public:
             if (!fn->type_params.empty())
                 continue;
             check_definition_contracts(*fn);
+            current_fn_ = fn.get();
             Env env = globals_;
             for (auto& p : fn->params)
                 env.erase(p.name);
-            if (fn->arrow)
+            if (fn->arrow) {
                 fold_expr(*fn->arrow, env);
+                check_refined_value(fn->ret, *fn->arrow, env, fn->arrow->pos, false);
+            }
             if (fn->body)
                 fold_block(*fn->body, env);
+            current_fn_ = nullptr;
         }
     }
 
@@ -103,6 +110,8 @@ private:
     static constexpr long long kMaxIterations = 100000;
 
     Program& program_;
+    Function* current_fn_ = nullptr;
+    int invariant_depth_ = 0;
     std::unordered_map<std::string, Function*> functions_;
     Env globals_;
 
@@ -467,11 +476,29 @@ private:
             return std::nullopt;
 
         std::vector<ConstValue> args;
+        bool all_known = true;
         for (auto& arg : e.args) {
             auto v = eval_expr(*arg, env, depth + 1);
-            if (!v)
-                return std::nullopt;
+            if (!v) {
+                all_known = false;
+                continue;
+            }
             args.push_back(*v);
+        }
+        if (!all_known) {
+            if (invariant_depth_ > 0)
+                return std::nullopt;
+            for (size_t i = 0; i < e.args.size() && i < fn.params.size(); i++) {
+                const TypePtr& pt = fn.params[i].type;
+                if (pt && pt->refinement &&
+                    !(e.args[i]->ty && same_type(pt, e.args[i]->ty)))
+                    throw Error(e.args[i]->pos, "normal construction of '" +
+                                                    type_name(pt) +
+                                                    "' requires a compile-time "
+                                                    "constant; use checked "
+                                                    "construction '?'");
+            }
+            return std::nullopt;
         }
         if (args.size() != fn.params.size())
             return std::nullopt;
@@ -479,6 +506,23 @@ private:
         Env call_env = globals_;
         for (size_t i = 0; i < args.size(); i++)
             call_env[fn.params[i].name] = args[i];
+
+        for (size_t i = 0; i < args.size(); i++) {
+            const TypePtr& pt = fn.params[i].type;
+            if (!pt || !pt->refinement || pt->invariants.empty())
+                continue;
+            Env inv_env = call_env;
+            inv_env["self"] = args[i];
+            auto result = eval_type_invariants(pt, inv_env);
+            if (result && !*result)
+                throw Error(e.args[i]->pos, "invariant for '" + type_name(pt) +
+                                                "' failed at compile time");
+            if (!result && !(e.args[i]->ty && same_type(pt, e.args[i]->ty)))
+                throw Error(e.args[i]->pos, "cannot verify invariant for '" +
+                                                type_name(pt) +
+                                                "' at compile time; use checked "
+                                                "construction '?'");
+        }
 
         if (!check_contracts(fn, Contract::Kind::Pre, call_env, std::nullopt, depth + 1))
             return std::nullopt;
@@ -492,6 +536,13 @@ private:
     std::optional<ConstValue> eval_pure_function(Function& fn, Env& env, int depth) {
         if (depth > kMaxDepth)
             return std::nullopt;
+
+        struct FnGuard {
+            Function** slot;
+            Function* saved;
+            ~FnGuard() { *slot = saved; }
+        } guard{&current_fn_, current_fn_};
+        current_fn_ = &fn;
 
         std::optional<ConstValue> result;
         if (fn.arrow) {
@@ -579,6 +630,187 @@ private:
         s.invariants = std::move(kept);
     }
 
+    void warn(Pos p, const std::string& message) {
+        for (auto& w : program_.warnings)
+            if (w.pos.line == p.line && w.pos.col == p.col && w.message == message)
+                return;
+        program_.warnings.push_back(Warning{p, message});
+    }
+
+    std::optional<bool> eval_type_invariants(const TypePtr& type, const Env& env) {
+        struct DepthGuard {
+            int& depth;
+            explicit DepthGuard(int& d) : depth(d) { ++depth; }
+            ~DepthGuard() { --depth; }
+        } guard(invariant_depth_);
+        bool unknown = false;
+        for (auto& inv : type->invariants) {
+            auto v = eval_expr(*inv, env);
+            if (!v || !is_bool(*v)) {
+                unknown = true;
+                continue;
+            }
+            if (!v->boolean)
+                return false;
+        }
+        if (unknown)
+            return std::nullopt;
+        return true;
+    }
+
+    void check_refined_value(const TypePtr& type, const Expr& value, const Env& env,
+                             Pos p, bool checked) {
+        if (!type || !type->refinement || type->invariants.empty())
+            return;
+        auto v = eval_expr(value, env);
+        if (!v) {
+            if (checked)
+                return;
+            if (value.ty && same_type(type, value.ty))
+                return;
+            throw Error(p, "normal construction of '" + type_name(type) +
+                               "' requires a compile-time constant; use checked "
+                               "construction '?'");
+        }
+        Env inv_env = env;
+        inv_env["self"] = *v;
+        auto result = eval_type_invariants(type, inv_env);
+        if (result && !*result)
+            throw Error(p, "invariant for '" + type_name(type) +
+                               "' failed at compile time");
+        if (!result && !checked && !(value.ty && same_type(type, value.ty)))
+            throw Error(p, "cannot verify invariant for '" + type_name(type) +
+                               "' at compile time; use checked construction '?'");
+    }
+
+    void check_record_literal(Expr& e, const Env& env) {
+        if (!e.ty)
+            return;
+        std::unordered_map<std::string, ConstValue> field_values;
+        bool all_known = true;
+        for (size_t i = 0; i < e.args.size(); i++) {
+            auto v = eval_expr(*e.args[i], env);
+            if (v && i < e.names.size())
+                field_values[e.names[i]] = *v;
+            if (!v)
+                all_known = false;
+        }
+
+        if (e.ty->refinement) {
+            auto v = e.args.size() == 1 ? eval_expr(*e.args[0], env) : std::nullopt;
+            if (v) {
+                Env inv_env = env;
+                inv_env["self"] = *v;
+                auto result = eval_type_invariants(e.ty, inv_env);
+                if (result && !*result)
+                    throw Error(e.pos, "invariant for '" + type_name(e.ty) +
+                                           "' failed at compile time");
+                if (result)
+                    e.const_verified = true;
+                else if (!e.checked_construction)
+                    throw Error(e.pos, "cannot verify invariant for '" +
+                                           type_name(e.ty) +
+                                           "' at compile time; use checked "
+                                           "construction '?'");
+            } else if (!e.checked_construction) {
+                if (!(e.args.size() == 1 && e.args[0]->ty &&
+                      same_type(e.ty, e.args[0]->ty)))
+                    throw Error(e.pos, "normal construction of '" +
+                                           type_name(e.ty) +
+                                           "' requires a compile-time constant; use "
+                                           "checked construction '?'");
+                e.const_verified = true;
+            } else if (e.args.size() == 1 && e.args[0]->ty &&
+                       same_type(e.ty, e.args[0]->ty)) {
+                e.const_verified = true;
+            }
+            if (e.checked_construction && e.const_verified)
+                warn(e.pos, "redundant '?' check: construction can be verified at "
+                            "compile time");
+            return;
+        }
+
+        if (e.ty->kind != Type::Kind::Record)
+            return;
+
+        bool field_check_pending = false;
+        for (size_t i = 0; i < e.args.size(); i++) {
+            const Field* field = nullptr;
+            if (i < e.names.size())
+                for (auto& f : e.ty->fields)
+                    if (f.name == e.names[i])
+                        field = &f;
+            if (!field || !field->type->has_invariants())
+                continue;
+            bool already = e.args[i]->ty && same_type(field->type, e.args[i]->ty);
+            auto it = field_values.find(field->name);
+            if (it != field_values.end()) {
+                Env inv_env = env;
+                inv_env["self"] = it->second;
+                auto result = eval_type_invariants(field->type, inv_env);
+                if (result && !*result)
+                    throw Error(e.args[i]->pos, "invariant for '" +
+                                                    type_name(field->type) +
+                                                    "' failed at compile time");
+                if (!result && !e.checked_construction && !already)
+                    throw Error(e.args[i]->pos,
+                                "cannot verify invariant for field '" +
+                                    field->name + "' at compile time; use checked "
+                                    "construction '?'");
+                if (!result && e.checked_construction && !already)
+                    field_check_pending = true;
+            } else if (!already && !e.checked_construction) {
+                throw Error(e.args[i]->pos, "normal construction requires a "
+                                            "compile-time constant for field '" +
+                                                field->name +
+                                                "'; use checked construction '?'");
+            } else if (!already) {
+                field_check_pending = true;
+            }
+        }
+
+        if (e.ty->has_invariants()) {
+            if (!all_known) {
+                if (!e.checked_construction)
+                    throw Error(e.pos, "normal construction of '" +
+                                           type_name(e.ty) +
+                                           "' requires compile-time constant fields; "
+                                           "use checked construction '?'");
+            } else {
+                Env inv_env = env;
+                for (auto& entry : field_values)
+                    inv_env[entry.first] = entry.second;
+                auto result = eval_type_invariants(e.ty, inv_env);
+                if (result && !*result)
+                    throw Error(e.pos, "invariant for '" + type_name(e.ty) +
+                                           "' failed at compile time");
+                if (result)
+                    e.const_verified = true;
+                else if (!e.checked_construction)
+                    throw Error(e.pos, "cannot verify invariant for '" +
+                                           type_name(e.ty) +
+                                           "' at compile time; use checked "
+                                           "construction '?'");
+            }
+        } else if (!field_check_pending) {
+            e.const_verified = true;
+        }
+
+        bool has_checks = e.ty->has_invariants();
+        for (auto& f : e.ty->fields)
+            if (f.type->has_invariants())
+                has_checks = true;
+        if (e.checked_construction && has_checks && !e.const_verified &&
+            !e.needs_runtime_check)
+            throw Error(e.pos, "cannot verify invariant at compile time; move the "
+                               "checked construction into a Result-returning "
+                               "function so it can run at runtime");
+
+        if (e.checked_construction && e.const_verified)
+            warn(e.pos, "redundant '?' check: construction can be verified at "
+                        "compile time");
+    }
+
     void fold_block(Block& b, Env& env) {
         for (auto& s : b.stmts)
             fold_stmt(*s, env);
@@ -589,6 +821,8 @@ private:
         case Stmt::Kind::Let:
         case Stmt::Kind::Var:
             fold_expr(*s.expr, env);
+            if (s.decl_type && s.decl_type->refinement)
+                check_refined_value(s.decl_type, *s.expr, env, s.pos, false);
             if (s.kind == Stmt::Kind::Let) {
                 if (auto v = eval_expr(*s.expr, env))
                     env[s.name] = *v;
@@ -600,10 +834,15 @@ private:
             break;
         case Stmt::Kind::Assign:
             fold_expr(*s.rhs, env);
+            if (s.expr->ty && s.expr->ty->refinement)
+                check_refined_value(s.expr->ty, *s.rhs, env, s.pos, false);
             break;
         case Stmt::Kind::Return:
-            if (s.expr)
+            if (s.expr) {
                 fold_expr(*s.expr, env);
+                if (current_fn_)
+                    check_refined_value(current_fn_->ret, *s.expr, env, s.pos, false);
+            }
             break;
         case Stmt::Kind::Assert:
             fold_expr(*s.expr, env);
@@ -653,6 +892,17 @@ private:
         switch (e.kind) {
         case Expr::Kind::Unary:
             fold_expr(*e.lhs, env);
+            break;
+        case Expr::Kind::Cast:
+        case Expr::Kind::Try:
+        case Expr::Kind::Is:
+            if (e.lhs)
+                fold_expr(*e.lhs, env);
+            break;
+        case Expr::Kind::Interp:
+            for (auto& part : e.interp)
+                if (part.expr)
+                    fold_expr(*part.expr, env);
             break;
         case Expr::Kind::Binary:
             fold_expr(*e.lhs, env);
@@ -709,6 +959,7 @@ private:
         case Expr::Kind::RecordLit:
             for (auto& a : e.args)
                 fold_expr(*a, env);
+            check_record_literal(e, env);
             break;
         case Expr::Kind::Field:
             fold_expr(*e.lhs, env);
@@ -723,8 +974,10 @@ private:
             break;
         }
 
-        if (auto v = eval_expr(e, env))
-            set_const(e, *v);
+        if (auto v = eval_expr(e, env)) {
+            if (!(v->kind == ConstValue::Kind::Float && !std::isfinite(v->floating)))
+                set_const(e, *v);
+        }
     }
 
     Flow eval_block(const Block& b, Env& env, int depth) {

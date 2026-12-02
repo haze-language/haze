@@ -1,0 +1,83 @@
+// ===== Success: refinement and cross-field invariants composed from pure functions =====
+// EXPECT: compiles and runs; values and failure paths are as annotated.
+
+pure fn positive(n i32) bool => n > 0
+pure fn ordered(lo i32, hi i32) bool => lo <= hi
+pure fn bounded_span(lo i32, hi i32) bool => hi - lo <= 100
+
+type Positive = i32 : invariant positive(self)
+
+// A refinement of Positive composes both invariants.
+type Percent = Positive : invariant self <= 100
+
+type Window : invariant ordered(lo, hi) && bounded_span(lo, hi) {
+    lo Positive
+    hi Positive
+}
+
+// No cross-field invariant: assigning a single field is allowed.
+type Counter {
+    n Positive
+}
+
+// Normal construction with constants, checked at compile time.
+const seed = Window { lo = 1, hi = 50 }
+
+fn make_window(lo i32, hi i32) Result[Window, str] {
+    const l = Positive { lo }?
+    const h = Positive { hi }?
+    return Success(Window { lo = l, hi = h }?)
+}
+
+// Rule 6: replace the whole Window instead of assigning one field.
+fn widen(w Window, by i32) Result[Window, str] {
+    const h = Positive { w.hi + by }?
+    return Success(Window { lo = w.lo, hi = h }?)
+}
+
+fn bump(c Counter) Result[Counter, str] {
+    c.n = Positive { c.n + 1 }?
+    return Success(c)
+}
+
+fn report[T](r Result[T, str]) {
+    match r {
+        Success(_) => print("ok")
+        Error(msg) => print(msg)
+    }
+}
+
+fn main() {
+    print(seed.lo) // 1
+
+    const ratio = Percent { 50 }
+    print(ratio) // 50
+
+    match make_window(10, 20) {
+        Success(w) => {
+            print(w.hi) // 20
+            report(widen(w, 5)) // ok
+            report(widen(w, 100)) // error: span exceeds 100
+        }
+        Error(msg) => print(msg)
+    }
+
+    report(make_window(5, 5)) // ok
+    report(make_window(0, 5)) // error: Positive fails
+    report(make_window(10, 5)) // error: ordered fails
+
+    var c = Counter { n = 1 }
+    report(bump(c)) // ok
+    print(c.n) // 2
+
+    if 42 is Positive(p) {
+        print(p) // 42
+    } else {
+        print("not positive")
+    }
+    if 0 is Positive(p) {
+        print(p)
+    } else {
+        print("not positive") // not positive
+    }
+}

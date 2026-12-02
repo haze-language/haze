@@ -279,6 +279,7 @@ std::unique_ptr<Function> instantiate_function_ast(const Function& src, const Ty
 struct VarInfo {
     TypePtr type;
     bool is_const = false;
+    bool constant_init = false;
 };
 
 class Scope {
@@ -294,11 +295,12 @@ public:
         scopes_.pop_back();
     }
 
-    bool declare(const std::string& name, TypePtr type, bool is_const, Pos p) {
+    bool declare(const std::string& name, TypePtr type, bool is_const, Pos p,
+                 bool constant_init = false) {
         auto& m = scopes_.back();
         if (m.count(name))
             throw Error(p, "duplicate declaration of '" + name + "'");
-        m.emplace(name, VarInfo{std::move(type), is_const});
+        m.emplace(name, VarInfo{std::move(type), is_const, constant_init});
         return true;
     }
 
@@ -330,6 +332,23 @@ public:
             if (types_.count(t->name))
                 throw Error(Pos{}, "duplicate type '" + t->name + "'");
             types_[t->name] = t;
+            if (t->refinement) {
+                if (!t->base)
+                    throw Error(t->pos, "refinement type '" + t->name + "' has no base type");
+                validate_type(t->base, t->pos);
+                if (t->base->kind == Type::Kind::Void)
+                    throw Error(t->pos, "refinement base type cannot be void");
+                if (t->base->kind == Type::Kind::Record ||
+                    t->base->kind == Type::Kind::ExternRecord ||
+                    t->base->kind == Type::Kind::Sum ||
+                    t->base->kind == Type::Kind::Enum ||
+                    t->base->kind == Type::Kind::Option ||
+                    t->base->kind == Type::Kind::Result ||
+                    t->base->kind == Type::Kind::Function ||
+                    t->base->kind == Type::Kind::GenericRef ||
+                    t->base->kind == Type::Kind::Param)
+                    throw Error(t->pos, "refinement base type must be a scalar or pointer type");
+            }
             if (t->kind == Type::Kind::Record || t->kind == Type::Kind::ExternRecord) {
                 for (auto& f : t->fields) {
                     validate_type(f.type, f.pos);
@@ -433,6 +452,8 @@ public:
         delete scope_;
         scope_ = nullptr;
 
+        check_type_invariants();
+
         for (size_t i = 0; i < program_.functions.size(); i++) {
             Function& fn = *program_.functions[i];
             if (fn.is_lambda || fn.is_extern || !fn.type_params.empty())
@@ -467,6 +488,106 @@ private:
     TypePtr current_ret_;
     int loop_depth_ = 0;
     std::string current_fn_;
+
+    void warn(Pos p, const std::string& message) {
+        for (auto& w : program_.warnings)
+            if (w.pos.line == p.line && w.pos.col == p.col && w.message == message)
+                return;
+        program_.warnings.push_back(Warning{p, message});
+    }
+
+    void check_pure_invariant(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Kind::Call:
+            if (e.lhs && e.lhs->kind == Expr::Kind::Var) {
+                auto it = functions_by_name_.find(e.lhs->text);
+                if (it != functions_by_name_.end() && !it->second->pure)
+                    throw Error(e.pos, "invariant calls impure function '" +
+                                           e.lhs->text + "'");
+            }
+            if (e.lhs)
+                check_pure_invariant(*e.lhs);
+            for (auto& a : e.args)
+                check_pure_invariant(*a);
+            break;
+        case Expr::Kind::Unary:
+        case Expr::Kind::Cast:
+        case Expr::Kind::Field:
+        case Expr::Kind::Try:
+        case Expr::Kind::Is:
+            if (e.lhs)
+                check_pure_invariant(*e.lhs);
+            break;
+        case Expr::Kind::Binary:
+        case Expr::Kind::Index:
+            if (e.lhs)
+                check_pure_invariant(*e.lhs);
+            if (e.rhs)
+                check_pure_invariant(*e.rhs);
+            break;
+        case Expr::Kind::If:
+            if (e.cond)
+                check_pure_invariant(*e.cond);
+            if (e.then_e)
+                check_pure_invariant(*e.then_e);
+            if (e.else_e)
+                check_pure_invariant(*e.else_e);
+            break;
+        case Expr::Kind::Match:
+            if (e.lhs)
+                check_pure_invariant(*e.lhs);
+            for (auto& arm : e.arms)
+                if (arm.body)
+                    check_pure_invariant(*arm.body);
+            break;
+        case Expr::Kind::Block:
+            if (e.block)
+                for (auto& s : e.block->stmts) {
+                    if (s->expr)
+                        check_pure_invariant(*s->expr);
+                    if (s->rhs)
+                        check_pure_invariant(*s->rhs);
+                }
+            break;
+        case Expr::Kind::List:
+        case Expr::Kind::RecordLit:
+            for (auto& a : e.args)
+                check_pure_invariant(*a);
+            break;
+        case Expr::Kind::Interp:
+            for (auto& part : e.interp)
+                if (part.expr)
+                    check_pure_invariant(*part.expr);
+            break;
+        default:
+            break;
+        }
+    }
+
+    void check_type_invariants() {
+        Scope* saved = scope_;
+        for (auto& t : program_.types) {
+            if (t->invariants.empty())
+                continue;
+            scope_ = new Scope();
+            if (t->refinement) {
+                TypePtr base = unrefined(t);
+                scope_->declare("self", base, true, t->pos);
+            } else {
+                for (auto& f : t->fields)
+                    scope_->declare(f.name, f.type, true, f.pos);
+            }
+            for (auto& inv : t->invariants) {
+                TypePtr ty = check_expr(*inv);
+                if (ty->kind != Type::Kind::Bool)
+                    throw Error(inv->pos, "type invariant must be bool");
+                check_pure_invariant(*inv);
+            }
+            delete scope_;
+            scope_ = nullptr;
+        }
+        scope_ = saved;
+    }
 
     void validate_type(const TypePtr& t, Pos p) {
         if (!t)
@@ -681,6 +802,98 @@ private:
         return true;
     }
 
+    static bool potential_constant(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Kind::Int:
+        case Expr::Kind::Float:
+        case Expr::Kind::Bool:
+        case Expr::Kind::String:
+        case Expr::Kind::Var:
+            return true;
+        case Expr::Kind::Unary:
+            return e.lhs && potential_constant(*e.lhs);
+        case Expr::Kind::Binary:
+            return e.lhs && e.rhs && potential_constant(*e.lhs) && potential_constant(*e.rhs);
+        case Expr::Kind::Cast:
+            return e.lhs && potential_constant(*e.lhs);
+        case Expr::Kind::Call:
+            if (!e.lhs || e.lhs->kind != Expr::Kind::Var)
+                return false;
+            for (auto& a : e.args)
+                if (!potential_constant(*a))
+                    return false;
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    static bool same_underlying(const TypePtr& a, const TypePtr& b) {
+        return a && b && a->kind == b->kind;
+    }
+
+    bool provably_constant(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Kind::Int:
+        case Expr::Kind::Float:
+        case Expr::Kind::Bool:
+        case Expr::Kind::String:
+            return true;
+        case Expr::Kind::Var: {
+            const VarInfo* v = scope_ ? scope_->lookup(e.text) : nullptr;
+            return !v || v->constant_init;
+        }
+        case Expr::Kind::Unary:
+            return e.lhs && provably_constant(*e.lhs);
+        case Expr::Kind::Binary:
+            return e.lhs && e.rhs && provably_constant(*e.lhs) &&
+                   provably_constant(*e.rhs);
+        case Expr::Kind::Cast:
+            return e.lhs && provably_constant(*e.lhs);
+        case Expr::Kind::Call: {
+            if (!e.lhs || e.lhs->kind != Expr::Kind::Var)
+                return false;
+            auto it = functions_by_name_.find(e.lhs->text);
+            if (it == functions_by_name_.end() || !it->second->pure)
+                return false;
+            for (auto& a : e.args)
+                if (!provably_constant(*a))
+                    return false;
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    bool all_provably_constant_args(const Expr& e) {
+        for (auto& a : e.args)
+            if (!provably_constant(*a))
+                return false;
+        return true;
+    }
+
+    static bool record_lit_needs_check(const Expr& e) {
+        if (!e.ty)
+            return false;
+        if (e.ty->refinement) {
+            if (e.args.size() == 1)
+                return !(e.args[0]->ty && same_type(e.ty, e.args[0]->ty));
+            return true;
+        }
+        if (e.ty->has_invariants())
+            return true;
+        if (e.ty->kind == Type::Kind::Record) {
+            for (size_t i = 0; i < e.args.size(); i++) {
+                for (auto& f : e.ty->fields)
+                    if (f.name == e.names[i] && f.type->has_invariants() &&
+                        !(e.args[i]->ty && same_type(f.type, e.args[i]->ty)))
+                        return true;
+            }
+        }
+        return false;
+    }
+
     static bool value_assignable(const TypePtr& to, const TypePtr& from, const Expr& value) {
         if (assignable(to, from))
             return true;
@@ -691,7 +904,20 @@ private:
                     return true;
             }
             long long v = 0;
-            return constant_int(value, v) && int_constant_fits(v, to);
+            if (constant_int(value, v))
+                return int_constant_fits(v, to);
+        }
+        if (to && to->refinement && to->has_invariants() && same_underlying(to, from) &&
+            potential_constant(value))
+            return true;
+        if (to && to->refinement && to->has_invariants() && same_underlying(to, from)) {
+            if (to->kind == Type::Kind::Bool && value.kind == Expr::Kind::Bool)
+                return true;
+            if (to->kind == Type::Kind::F64 && value.kind == Expr::Kind::Float)
+                return true;
+            if ((to->kind == Type::Kind::Str || to->kind == Type::Kind::Rune) &&
+                value.kind == Expr::Kind::String)
+                return true;
         }
         return false;
     }
@@ -811,7 +1037,7 @@ private:
                 throw Error(p.pos, "unknown type '" + p.type->name + "'");
             if (p.type->kind == Type::Kind::Void)
                 throw Error(p.pos, "parameter cannot have type void");
-            scope_->declare(p.name, p.type, true, p.pos);
+            scope_->declare(p.name, p.type, false, p.pos);
         }
         validate_type(fn.ret, fn.pos);
 
@@ -936,7 +1162,8 @@ private:
                 throw Error(s.pos,
                             "cannot initialise " + type_name(t) + " with " + type_name(init));
             }
-            scope_->declare(s.name, t, s.kind == Stmt::Kind::Let, s.pos);
+            scope_->declare(s.name, t, s.kind == Stmt::Kind::Let, s.pos,
+                            s.kind == Stmt::Kind::Let && provably_constant(*s.expr));
             return t_void();
         }
         case Stmt::Kind::Assign: {
@@ -955,6 +1182,13 @@ private:
                         throw Error(s.pos, "cannot assign through const '" + root->text + "'");
                 }
                 TypePtr target = check_expr(*s.expr);
+                if (s.expr->kind == Expr::Kind::Field && s.expr->lhs->ty &&
+                    s.expr->lhs->ty->kind == Type::Kind::Record &&
+                    s.expr->lhs->ty->has_invariants())
+                    throw Error(s.pos,
+                                "cannot assign to a field of '" +
+                                    type_name(s.expr->lhs->ty) +
+                                    "' because it has invariants; replace the whole value");
                 if (s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
                     s.expr->lhs->ty->kind == Type::Kind::Str)
                     throw Error(s.pos, "str values are immutable");
@@ -985,6 +1219,10 @@ private:
                        same_type(v->type->elem, rhs->elem)) {
                 /* list append via concatenation */
             } else {
+                if (v->type->refinement)
+                    throw Error(s.pos, "compound assignment on refinement type '" +
+                                           type_name(v->type) +
+                                           "' requires explicit construction");
                 if (!is_int(v->type) || !is_int(rhs))
                     throw Error(s.pos, "compound assignment requires integers");
                 if (is_narrow_int(v->type))
@@ -1778,7 +2016,7 @@ private:
                 if (is_float(a)) {
                     t = t_f64();
                 } else if (is_signed_int(a)) {
-                    t = is_narrow_int(a) ? t_i32() : a;
+                    t = is_narrow_int(a) ? t_i32() : unrefined(a);
                 } else if (is_unsigned_int(a)) {
                     throw Error(e.pos, "unary '-' requires a signed integer or f64");
                 } else {
@@ -1787,7 +2025,7 @@ private:
             } else if (e.op == "~") {
                 if (!is_int(a))
                     throw Error(e.pos, "unary '~' requires an integer");
-                t = a;
+                t = unrefined(a);
             } else {
                 if (a->kind != Type::Kind::Bool)
                     throw Error(e.pos, "unary '!' requires bool");
@@ -1851,7 +2089,7 @@ private:
                 if (is_narrow_int(a))
                     t = is_signed_int(a) ? t_i32() : t_u32();
                 else
-                    t = a;
+                    t = unrefined(a);
                 e.operand_type = t;
             } else if (e.op == "&&" || e.op == "||") {
                 if (a->kind != Type::Kind::Bool || b->kind != Type::Kind::Bool)
@@ -1867,6 +2105,21 @@ private:
             break;
         case Expr::Kind::Is: {
             TypePtr s = check_expr(*e.lhs);
+            auto rit = types_.find(e.pattern.ctor);
+            if (rit != types_.end() && rit->second->refinement) {
+                TypePtr rt = rit->second;
+                if (!same_underlying(rt, s))
+                    throw Error(e.pos, "cannot test " + type_name(s) + " as " +
+                                           type_name(rt));
+                if (e.pattern.binders.size() > 1)
+                    throw Error(e.pattern.pos, "refinement pattern '" + e.pattern.ctor +
+                                                   "' takes at most one binding");
+                e.pattern.binder_types.clear();
+                if (!e.pattern.binders.empty())
+                    e.pattern.binder_types.push_back(rt);
+                t = t_bool();
+                break;
+            }
             if (s->kind != Type::Kind::Sum && s->kind != Type::Kind::Enum &&
                 s->kind != Type::Kind::Option && s->kind != Type::Kind::Result)
                 throw Error(e.pos, "is requires a sum, enum, Option, or Result value, got " +
@@ -1876,6 +2129,27 @@ private:
             break;
         }
         case Expr::Kind::Try: {
+            if (e.lhs->kind == Expr::Kind::RecordLit) {
+                e.lhs->checked_construction = true;
+                TypePtr inner = check_expr(*e.lhs);
+                if (!record_lit_needs_check(*e.lhs)) {
+                    warn(e.pos, "redundant '?' check: construction can be verified at "
+                                "compile time");
+                    t = inner;
+                    break;
+                }
+                e.lhs->needs_runtime_check = !all_provably_constant_args(*e.lhs);
+                if (e.lhs->needs_runtime_check) {
+                    if (current_ret_->kind != Type::Kind::Result)
+                        throw Error(e.pos, "checked construction requires the enclosing "
+                                           "function to return Result[_, str]");
+                    if (!same_type(current_ret_->err, t_str()))
+                        throw Error(e.pos, "checked construction requires the enclosing "
+                                           "function to return Result[_, str]");
+                }
+                t = inner;
+                break;
+            }
             TypePtr inner = check_expr(*e.lhs);
             if (inner->kind != Type::Kind::Result)
                 throw Error(e.pos, "'?' requires a Result value");
@@ -2057,6 +2331,23 @@ private:
             }
             if (!rt->type_params.empty())
                 throw Error(e.pos, "generic type '" + rt->name + "' requires type arguments");
+            if (rt->refinement) {
+                if (e.args.size() != 1)
+                    throw Error(e.pos, "refinement type '" + type_name(rt) +
+                                           "' expects exactly one value");
+                TypePtr at = check_expr(*e.args[0]);
+                bool ok = value_assignable(rt, at, *e.args[0]);
+                if (!ok && e.checked_construction && same_underlying(rt, at))
+                    ok = true;
+                if (!ok)
+                    throw Error(e.args[0]->pos, "cannot construct " + type_name(rt) +
+                                                    " from " + type_name(at) +
+                                                    "; use checked construction '?'");
+                e.names.clear();
+                e.text = rt->name;
+                t = rt;
+                break;
+            }
             if (rt->kind != Type::Kind::Record && rt->kind != Type::Kind::ExternRecord)
                 throw Error(e.pos, "unknown record type '" + type_name(rt) + "'");
             e.text = rt->name;
@@ -2072,10 +2363,14 @@ private:
                                 "record '" + e.text + "' has no field '" + e.names[i] + "'");
                 if (!seen.insert(e.names[i]).second)
                     throw Error(e.args[i]->pos, "duplicate field '" + e.names[i] + "'");
-                if (!value_assignable(field->type, at, *e.args[i]))
+                bool ok = value_assignable(field->type, at, *e.args[i]);
+                if (!ok && e.checked_construction && same_underlying(field->type, at))
+                    ok = true;
+                if (!ok)
                     throw Error(e.args[i]->pos, "cannot initialise field '" + e.names[i] +
                                                     "' of type " + type_name(field->type) +
-                                                    " with " + type_name(at));
+                                                    " with " + type_name(at) +
+                                                    "; use checked construction '?'");
             }
             for (auto& f : rt->fields)
                 if (!seen.count(f.name))

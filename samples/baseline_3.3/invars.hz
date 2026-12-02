@@ -51,7 +51,7 @@
 
 type Positive = i32 : invariant self > 0
 
-fn balanced(a i32, b i32) bool => a == b && a > 0
+pure fn balanced(a i32, b i32) bool => a == b && a > 0
 
 type Pair : invariant balanced(x, y) && y > 10 {
     x Positive
