@@ -113,6 +113,40 @@ int main() {
         check(!haze_gc_object_alive(detached), "object collected after other mutator detach");
     }
 
+    /* M5: pinned object in a native region survives while the thread is parked. */
+    {
+        std::atomic<bool> ready{false};
+        std::atomic<bool> release{false};
+        void* pinned_object = nullptr;
+
+        std::thread worker([&] {
+            haze_thread_attach();
+            pinned_object = haze_alloc_slow(64, 0);
+            haze_pin(pinned_object);
+            haze_native_enter();
+            ready.store(true, std::memory_order_release);
+            while (!release.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            haze_native_exit();
+            haze_unpin(pinned_object);
+            haze_thread_detach();
+        });
+
+        while (!ready.load(std::memory_order_acquire))
+            std::this_thread::yield();
+
+        haze_gc_collect();
+        haze_gc_verify();
+        check(haze_gc_object_alive(pinned_object), "pinned native object survived collection");
+
+        release.store(true, std::memory_order_release);
+        worker.join();
+        void* detached = pinned_object;
+        pinned_object = nullptr;
+        haze_gc_collect();
+        check(!haze_gc_object_alive(detached), "unpinned native object reclaimed");
+    }
+
     /* Epoch wraparound smoke test. */
     void* stable = haze_alloc_slow(32, 0);
     root = stable;
