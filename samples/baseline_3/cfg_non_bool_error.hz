@@ -1,0 +1,8 @@
+// A cfg condition must evaluate to a boolean.
+
+@cfg(ptr_width)
+fn bad() i32 => 1
+
+fn main() {
+    print(1)
+}

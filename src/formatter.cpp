@@ -358,6 +358,8 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i) {
 
     if (cur == "," || cur == ")" || cur == "]" || cur == "." || cur == "::")
         return false;
+    if (prev == "@")
+        return false;
     if (prev == "(" || prev == "[" || prev == "." || prev == "::")
         return false;
     if (cur == ":")

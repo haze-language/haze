@@ -84,6 +84,7 @@ struct BlockOut {
 class Gen {
 public:
     Gen(Program& p, std::string source_name) : program_(p), source_name_(std::move(source_name)) {
+        types_["Utf8Error"] = t_utf8_error();
         for (auto& t : program_.types) {
             types_[t->name] = t;
             if (t->kind == Type::Kind::Sum)
@@ -1877,19 +1878,41 @@ private:
             return Value{};
         };
 
-        if (name == "bytes_new")
+        if (name == "rune::from_u32")
+            return call("haze_rune_from_u32", {t_u32()}, t_result(t_rune(), t_utf8_error()));
+        if (name == "rune::to_u32")
+            return call("haze_rune_to_u32", {t_rune()}, t_u32());
+        if (name == "str::rune_count")
+            return call("haze_str_rune_count", {t_str()}, t_result(t_u64(), t_utf8_error()));
+        if (name == "str::rune_count_lossy")
+            return call("haze_str_rune_count_lossy", {t_str()}, t_u64());
+        if (name == "str::rune_at")
+            return call("haze_str_rune_at", {t_str(), t_u64()},
+                        t_result(t_rune(), t_utf8_error()));
+        if (name == "str::runes")
+            return call("haze_str_runes", {t_str()},
+                        t_result(t_list(t_rune()), t_utf8_error()));
+        if (name == "str::runes_lossy")
+            return call("haze_str_runes_lossy", {t_str()}, t_list(t_rune()));
+        if (name == "str::slice_runes")
+            return call("haze_str_slice_runes", {t_str(), t_u64(), t_u64()},
+                        t_result(t_str(), t_utf8_error()));
+        if (name == "str::slice_runes_lossy")
+            return call("haze_str_slice_runes_lossy", {t_str(), t_u64(), t_u64()}, t_str());
+
+        if (name == "bytes::new")
             return call("haze_bytes_new", {t_u64()}, t_bytes());
-        if (name == "bytes_from_str")
+        if (name == "bytes::from_str")
             return call("haze_bytes_from_str", {t_str()}, t_bytes());
-        if (name == "bytes_to_str")
+        if (name == "bytes::to_str")
             return call("haze_bytes_to_str", {t_bytes()}, t_str());
-        if (name == "bytes_append")
+        if (name == "bytes::append")
             return call("haze_bytes_append", {t_bytes(), t_u8()}, t_bytes());
-        if (name == "bytes_slice")
+        if (name == "bytes::slice")
             return call("haze_bytes_slice", {t_bytes(), t_u64(), t_u64()}, t_bytes());
-        if (name == "str_slice")
+        if (name == "str::slice")
             return call("haze_str_slice", {t_str(), t_u64(), t_u64()}, t_str());
-        if (name == "bytes_ptr")
+        if (name == "bytes::ptr")
             return call("haze_bytes_ptr", {t_bytes()}, t_ptr());
 
         if (name == "print") {
@@ -1906,6 +1929,8 @@ private:
                 return call("haze_print_u64", {t_u64()}, t_void());
             if (t->kind == Type::Kind::F64)
                 return call("haze_print_f64", {t_f64()}, t_void());
+            if (t->kind == Type::Kind::Rune)
+                return call("haze_print_u32", {t_u32()}, t_void());
             if (t->kind == Type::Kind::Bool)
                 return call("haze_print_bool", {t_bool()}, t_void());
             return call("haze_print_str", {t_str()}, t_void());

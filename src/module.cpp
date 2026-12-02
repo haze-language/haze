@@ -212,6 +212,10 @@ private:
         if (local(name))
             return name;
 
+        if (name.rfind("str::", 0) == 0 || name.rfind("bytes::", 0) == 0 ||
+            name.rfind("rune::", 0) == 0)
+            return name;
+
         std::string module;
         std::string symbol;
         if (split_qualified(name, module, symbol)) {

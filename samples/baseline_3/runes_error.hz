@@ -1,0 +1,6 @@
+// rune is nominal, not an integer alias.
+
+fn main() {
+    var r rune = 65
+    print(rune::to_u32(r))
+}

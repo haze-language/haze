@@ -49,11 +49,29 @@ TypePtr t_bool() {
 TypePtr t_str() {
     return make(Type::Kind::Str);
 }
+TypePtr t_rune() {
+    return make(Type::Kind::Rune);
+}
 TypePtr t_ptr() {
     return make(Type::Kind::Ptr);
 }
 TypePtr t_bytes() {
     return make(Type::Kind::Bytes);
+}
+
+TypePtr t_utf8_error() {
+    static TypePtr type = [] {
+        auto t = make(Type::Kind::Enum);
+        t->name = "Utf8Error";
+        Variant invalid;
+        invalid.name = "InvalidEncoding";
+        Variant bounds;
+        bounds.name = "OutOfBounds";
+        t->variants.push_back(std::move(invalid));
+        t->variants.push_back(std::move(bounds));
+        return t;
+    }();
+    return type;
 }
 
 TypePtr t_list(TypePtr elem) {
@@ -304,6 +322,10 @@ bool is_float(const TypePtr& t) {
     return t && t->kind == Type::Kind::F64;
 }
 
+bool is_rune(const TypePtr& t) {
+    return t && t->kind == Type::Kind::Rune;
+}
+
 bool is_narrow_int(const TypePtr& t) {
     return t && (t->kind == Type::Kind::I8 || t->kind == Type::Kind::I16 ||
                  t->kind == Type::Kind::U8 || t->kind == Type::Kind::U16);
@@ -411,6 +433,8 @@ std::string type_name(const TypePtr& t) {
         return "bool";
     case Type::Kind::Str:
         return "str";
+    case Type::Kind::Rune:
+        return "rune";
     case Type::Kind::Ptr:
         return "ptr";
     case Type::Kind::Bytes:
