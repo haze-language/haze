@@ -1,0 +1,12 @@
+// Extern values cannot be placed in managed containers.
+
+type Pair extern {
+    x i32
+    y i32
+}
+
+fn main() {
+    const pair = Pair{ x = 1, y = 2 }
+    const values = [pair]
+    print(values.len)
+}

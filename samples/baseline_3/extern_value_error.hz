@@ -1,0 +1,8 @@
+// Extern function symbols are not first-class function values.
+
+extern (C) abs(x i32) i32 = "abs"
+
+fn main() {
+    const fn_value = abs
+    print(fn_value(-1))
+}

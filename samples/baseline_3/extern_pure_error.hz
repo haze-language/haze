@@ -1,0 +1,7 @@
+// Extern declarations cannot be pure.
+
+pure extern (C) abs(x i32) i32 = "abs"
+
+fn main() {
+    print(1)
+}

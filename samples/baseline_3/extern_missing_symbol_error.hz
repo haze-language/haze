@@ -1,0 +1,7 @@
+// Extern declarations require an explicit symbol.
+
+extern (C) missing_symbol(x i32) i32
+
+fn main() {
+    print(1)
+}
