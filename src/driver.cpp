@@ -226,7 +226,7 @@ std::string find_runtime(const Options& o, const fs::path& exe_dir) {
                 return fs::weakly_canonical(p, ec).string();
         }
     }
-    throw std::runtime_error("cannot find libhazert.a; build it with xmake or pass -runtime path");
+    throw std::runtime_error("cannot find libhazert.a; build it with CMake or pass -runtime path");
 }
 
 std::string find_cc(const Options& o) {
