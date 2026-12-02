@@ -1,0 +1,11 @@
+fn main() {
+    var some_string = \\Hello
+        \\ world this is a test
+        \\ of the multiline strings
+        \\ in the Haze programming language
+        \\ :)
+        \\ :D
+        \\ some other chars
+
+    print(some_string)
+}

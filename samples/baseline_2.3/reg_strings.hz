@@ -1,0 +1,4 @@
+fn main() {
+    var some_string = "hello"
+    print(some_string)
+}
