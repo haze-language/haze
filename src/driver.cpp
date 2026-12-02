@@ -19,6 +19,9 @@
 #include <unistd.h>
 #endif
 
+extern "C" const unsigned char haze_embedded_runtime_archive[];
+extern "C" const unsigned long long haze_embedded_runtime_archive_size;
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -98,6 +101,16 @@ void write_file(const fs::path& p, const std::string& s) {
     if (!out)
         throw std::runtime_error("cannot write '" + p.string() + "'");
     out << s;
+}
+
+void write_embedded_runtime(const fs::path& p) {
+    std::ofstream out(p, std::ios::binary);
+    if (!out)
+        throw std::runtime_error("cannot write '" + p.string() + "'");
+    out.write(reinterpret_cast<const char*>(haze_embedded_runtime_archive),
+              static_cast<std::streamsize>(haze_embedded_runtime_archive_size));
+    if (!out)
+        throw std::runtime_error("cannot write '" + p.string() + "'");
 }
 
 std::string shell_quote(const std::string& s) {
@@ -205,7 +218,7 @@ fs::path executable_dir(const char* argv0) {
     return p.parent_path();
 }
 
-std::string find_runtime(const Options& o, const fs::path& exe_dir) {
+std::string find_runtime(const Options& o, const fs::path& exe_dir, const fs::path& tmp) {
     if (!o.runtime.empty()) {
         if (!is_executable_file(o.runtime))
             throw std::runtime_error("runtime archive not found: " + o.runtime);
@@ -226,7 +239,10 @@ std::string find_runtime(const Options& o, const fs::path& exe_dir) {
                 return fs::weakly_canonical(p, ec).string();
         }
     }
-    throw std::runtime_error("cannot find libhazert.a; build it with CMake or pass -runtime path");
+
+    fs::path embedded = tmp / "libhazert.a";
+    write_embedded_runtime(embedded);
+    return embedded.string();
 }
 
 std::string find_cc(const Options& o) {
@@ -455,7 +471,7 @@ int main(int argc, char** argv) {
 
         std::string cc = find_cc(opt);
         fs::path exe_dir = executable_dir(argv[0]);
-        std::string runtime = find_runtime(opt, exe_dir);
+        std::string runtime = find_runtime(opt, exe_dir, tmp);
 
         if (opt.emit_obj) {
             std::string out = opt.output.empty() ? default_output(opt.input, ".o") : opt.output;
