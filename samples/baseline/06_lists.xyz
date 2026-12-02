@@ -1,0 +1,28 @@
+// 06: list literals, .len, indexing, for-in.
+
+fn sum(xs list[i32]) i32 {
+    var total = 0
+    for x in xs {
+        total += x
+    }
+    return total
+}
+
+fn count_above(xs list[i32], limit i32) i32 {
+    var n = 0
+    for x in xs {
+        if x > limit {
+            n++
+        }
+    }
+    return n
+}
+
+fn main() {
+    const xs = [4, 8, 15, 16, 23, 42]
+    print(xs.len)                 // 6
+    print(xs[0])                  // 4
+    print(xs[5])                  // 42
+    print(sum(xs))                // 108
+    print(count_above(xs, 15))    // 3
+}

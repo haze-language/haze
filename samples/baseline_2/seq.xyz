@@ -1,0 +1,77 @@
+// Module `seq`: list functions, written in xyz itself (no stdlib assumed).
+// Every `pub` item is exported; anything without `pub` is private to this file.
+// A pub function's contract may only mention pub names, because callers have
+// to be able to read and reason about it.
+
+pub pure fn min(a i32, b i32) i32 => if a < b { a } else { b }
+
+pub fn range(lo i32, hi i32) list[i32]
+    : pre lo >= 0                    // keeps `hi - lo` from overflowing
+    : pre lo <= hi
+    : post r => r.len == hi - lo
+{
+    var out list[i32] = []
+    for i in lo..hi
+        : invariant out.len == i - lo
+    {
+        out = out + [i]
+    }
+    return out
+}
+
+pub fn map[T, U](xs list[T], f fn(T) U) list[U]
+    : post r => r.len == xs.len
+{
+    var out list[U] = []
+    for i in 0..xs.len
+        : invariant out.len == i
+    {
+        out = out + [f(xs[i])]
+    }
+    return out
+}
+
+pub fn filter[T](xs list[T], keep fn(T) bool) list[T]
+    : post r => r.len <= xs.len
+{
+    var out list[T] = []
+    for i in 0..xs.len
+        : invariant out.len <= i
+    {
+        if keep(xs[i]) {
+            out = out + [xs[i]]
+        }
+    }
+    return out
+}
+
+pub fn fold[T, A](xs list[T], init A, f fn(A, T) A) A {
+    var acc = init
+    for x in xs {
+        acc = f(acc, x)
+    }
+    return acc
+}
+
+pub fn take[T](xs list[T], n i32) list[T]
+    : pre n >= 0
+    : post r => r.len == min(n, xs.len)
+{
+    const count = min(n, xs.len)
+    var out list[T] = []
+    for i in 0..count
+        : invariant out.len == i
+    {
+        out = out + [xs[i]]
+    }
+    return out
+}
+
+pub fn all[T](xs list[T], ok fn(T) bool) bool {
+    for x in xs {
+        if !ok(x) {
+            return false
+        }
+    }
+    return true
+}

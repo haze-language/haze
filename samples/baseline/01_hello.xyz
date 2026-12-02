@@ -1,0 +1,5 @@
+// 01: the smallest program.
+
+fn main() {
+    print("hello, xyz")       // hello, xyz
+}
