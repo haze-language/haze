@@ -11,3 +11,6 @@ fn main() {
     }
 }
 ```
+
+(C) Navid Momtahen - 2026
+License: GPL-3.0-only
