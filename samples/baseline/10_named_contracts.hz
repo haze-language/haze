@@ -13,6 +13,7 @@ fn half(n i32) i32
 
 // @summary
 // The classic factorial condition with i32 that prevents overflow.
+//
 // This is basically FactorialCond from the original sketch.
 // Note: a static verifier cannot prove the multiplication stays in i32 from
 // `r >= 1` alone; as runtime assertions it is checked on every call.
