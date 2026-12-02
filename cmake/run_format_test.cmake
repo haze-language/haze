@@ -18,6 +18,46 @@ if(NOT formatted STREQUAL expected)
     message(FATAL_ERROR "formatted output does not match expected output")
 endif()
 
+set(stdin_output "${OUTPUT}.stdin")
+execute_process(
+    COMMAND "${HZ}" fmt -stdin
+    INPUT_FILE "${SOURCE}"
+    OUTPUT_FILE "${stdin_output}"
+    RESULT_VARIABLE stdin_result
+    ERROR_VARIABLE stdin_error)
+if(NOT stdin_result EQUAL 0)
+    message(FATAL_ERROR "hz fmt -stdin failed: ${stdin_error}")
+endif()
+
+file(READ "${stdin_output}" stdin_formatted)
+if(NOT stdin_formatted STREQUAL expected)
+    message(FATAL_ERROR "hz fmt -stdin output does not match expected output")
+endif()
+
+execute_process(
+    COMMAND "${HZ}" fmt -check -stdin
+    INPUT_FILE "${SOURCE}"
+    RESULT_VARIABLE stdin_check_unformatted)
+if(stdin_check_unformatted EQUAL 0)
+    message(FATAL_ERROR "hz fmt -check -stdin accepted unformatted input")
+endif()
+
+execute_process(
+    COMMAND "${HZ}" fmt -check -stdin
+    INPUT_FILE "${EXPECTED}"
+    RESULT_VARIABLE stdin_check_formatted)
+if(NOT stdin_check_formatted EQUAL 0)
+    message(FATAL_ERROR "hz fmt -check -stdin rejected formatted input")
+endif()
+
+execute_process(
+    COMMAND "${HZ}" fmt -w -stdin
+    INPUT_FILE "${SOURCE}"
+    RESULT_VARIABLE stdin_write_result)
+if(stdin_write_result EQUAL 0)
+    message(FATAL_ERROR "hz fmt -w -stdin should fail")
+endif()
+
 execute_process(
     COMMAND "${HZ}" fmt -check "${SOURCE}"
     RESULT_VARIABLE check_unformatted)
