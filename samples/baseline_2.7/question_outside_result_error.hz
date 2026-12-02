@@ -1,0 +1,10 @@
+// ? requires a Result-returning function.
+
+type Err = | Bad
+
+fn inner() Result[i32, Err] => OK(1)
+
+fn main() {
+    const value = inner()?
+    print(value)
+}

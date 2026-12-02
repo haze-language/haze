@@ -96,6 +96,7 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
             copy.body = clone_expr(*arm.body, subst);
         e->arms.push_back(std::move(copy));
     }
+    e->pattern = src.pattern;
     if (src.block)
         e->block = clone_block(*src.block, subst);
     return e;
@@ -113,6 +114,10 @@ TypePtr substitute_type(const TypePtr& t, const TypeSubst& subst) {
     }
     case Type::Kind::List:
         return t_list(substitute_type(t->elem, subst));
+    case Type::Kind::Option:
+        return t_option(substitute_type(t->elem, subst));
+    case Type::Kind::Result:
+        return t_result(substitute_type(t->elem, subst), substitute_type(t->err, subst));
     case Type::Kind::Function: {
         std::vector<TypePtr> params;
         for (auto& p : t->params)
@@ -165,9 +170,14 @@ void substitute_expr_types(Expr& e, const TypeSubst& subst) {
         substitute_expr_types(*e.arrow, subst);
     for (auto& a : e.args)
         substitute_expr_types(*a, subst);
-    for (auto& arm : e.arms)
+    for (auto& arm : e.arms) {
+        for (auto& bt : arm.pat.binder_types)
+            bt = substitute_type(bt, subst);
         if (arm.body)
             substitute_expr_types(*arm.body, subst);
+    }
+    for (auto& bt : e.pattern.binder_types)
+        bt = substitute_type(bt, subst);
     if (e.block)
         substitute_block_types(*e.block, subst);
 }
@@ -382,6 +392,12 @@ private:
             throw Error(p, "unknown type '" + t->name + "'");
         if (t->kind == Type::Kind::List)
             validate_type(t->elem, p);
+        if (t->kind == Type::Kind::Option)
+            validate_type(t->elem, p);
+        if (t->kind == Type::Kind::Result) {
+            validate_type(t->elem, p);
+            validate_type(t->err, p);
+        }
         if (t->kind == Type::Kind::Function) {
             for (auto& param : t->params)
                 validate_type(param, p);
@@ -677,8 +693,27 @@ private:
             return t_void();
         }
         case Stmt::Kind::Assign: {
-            if (s.expr->kind != Expr::Kind::Var)
-                throw Error(s.pos, "assignment target must be a variable");
+            if (s.expr->kind != Expr::Kind::Var && s.expr->kind != Expr::Kind::Index &&
+                s.expr->kind != Expr::Kind::Field)
+                throw Error(s.pos, "assignment target must be a variable, field, or index");
+            if (s.expr->kind != Expr::Kind::Var) {
+                if (s.op != "=")
+                    throw Error(s.pos, "compound assignment target must be a variable");
+                Expr* root = s.expr.get();
+                while (root->kind == Expr::Kind::Index || root->kind == Expr::Kind::Field)
+                    root = root->lhs.get();
+                if (root->kind == Expr::Kind::Var) {
+                    const VarInfo* rv = scope_->lookup(root->text);
+                    if (rv && rv->is_const)
+                        throw Error(s.pos, "cannot assign through const '" + root->text + "'");
+                }
+                TypePtr target = check_expr(*s.expr);
+                TypePtr rhs = check_expr(*s.rhs);
+                if (!value_assignable(target, rhs, *s.rhs))
+                    throw Error(s.pos,
+                                "cannot assign " + type_name(rhs) + " to " + type_name(target));
+                return t_void();
+            }
             const VarInfo* v = scope_->lookup(s.expr->text);
             if (!v)
                 throw Error(s.pos, "undefined variable '" + s.expr->text + "'");
@@ -964,6 +999,17 @@ private:
             return ft->ret;
         }
 
+        if (!ctors_.count(name) && (name == "Some" || name == "OK" || name == "Error")) {
+            if (e.args.size() != 1)
+                throw Error(e.pos, name + " expects exactly one argument");
+            TypePtr at = check_expr(*e.args[0]);
+            if (name == "Some")
+                return t_option(at);
+            if (name == "OK")
+                return t_result(at, t_unknown("?"));
+            return t_result(t_unknown("?"), at);
+        }
+
         auto ctor = ctors_.find(name);
         if (ctor != ctors_.end()) {
             const Variant& v = *ctor->second.variant;
@@ -1081,6 +1127,70 @@ private:
         return sig.ret;
     }
 
+    void bind_pattern(const TypePtr& s, Pattern& pat) {
+        pat.binder_types.clear();
+        if (s->kind == Type::Kind::Option) {
+            if (pat.ctor == "Some") {
+                if (pat.binders.size() != 1)
+                    throw Error(pat.pos, "Some expects one binding");
+                pat.binder_types.push_back(s->elem);
+            } else if (pat.ctor == "None") {
+                if (!pat.binders.empty())
+                    throw Error(pat.pos, "None takes no bindings");
+            } else {
+                throw Error(pat.pos, "Option pattern must be Some or None");
+            }
+            return;
+        }
+        if (s->kind == Type::Kind::Result) {
+            if (pat.ctor == "OK" || pat.ctor == "Error") {
+                if (pat.binders.size() != 1)
+                    throw Error(pat.pos, pat.ctor + " expects one binding");
+                pat.binder_types.push_back(pat.ctor == "OK" ? s->elem : s->err);
+            } else {
+                throw Error(pat.pos, "Result pattern must be OK or Error");
+            }
+            return;
+        }
+        if (s->kind == Type::Kind::Enum) {
+            size_t dot = pat.ctor.rfind('.');
+            if (dot == std::string::npos)
+                throw Error(pat.pos, "enum pattern must be qualified as Type.Variant");
+            std::string type_part = pat.ctor.substr(0, dot);
+            std::string variant = pat.ctor.substr(dot + 1);
+            bool matches = type_part == s->name;
+            if (!matches && s->name.size() > type_part.size() + 2 &&
+                s->name.compare(s->name.size() - type_part.size() - 2, 2, "::") == 0 &&
+                s->name.substr(s->name.size() - type_part.size()) == type_part)
+                matches = true;
+            if (!matches)
+                throw Error(pat.pos, "pattern '" + pat.ctor + "' does not belong to " +
+                                         type_name(s));
+            bool found = false;
+            for (auto& v : s->variants)
+                if (v.name == variant)
+                    found = true;
+            if (!found)
+                throw Error(pat.pos, "enum '" + type_name(s) + "' has no variant '" +
+                                         variant + "'");
+            if (!pat.binders.empty())
+                throw Error(pat.pos, "enum variants take no bindings");
+            return;
+        }
+        auto c = ctors_.find(pat.ctor);
+        if (c == ctors_.end())
+            throw Error(pat.pos, "unknown constructor '" + pat.ctor + "'");
+        if (!same_type(s, c->second.sum))
+            throw Error(pat.pos, "pattern '" + pat.ctor + "' does not belong to " +
+                                     type_name(s));
+        const Variant& v = *c->second.variant;
+        if (pat.binders.size() != v.fields.size())
+            throw Error(pat.pos, "pattern '" + pat.ctor + "' expects " +
+                                     std::to_string(v.fields.size()) + " bindings");
+        for (auto& f : v.fields)
+            pat.binder_types.push_back(f.type);
+    }
+
     TypePtr check_expr(Expr& e) {
         TypePtr t;
         switch (e.kind) {
@@ -1097,6 +1207,10 @@ private:
             t = t_str();
             break;
         case Expr::Kind::Var: {
+            if (e.text == "None" && !ctors_.count("None")) {
+                t = t_option(t_unknown("?"));
+                break;
+            }
             const VarInfo* v = scope_->lookup(e.text);
             if (v) {
                 t = v->type;
@@ -1170,6 +1284,29 @@ private:
         case Expr::Kind::Call:
             t = check_call(e);
             break;
+        case Expr::Kind::Is: {
+            TypePtr s = check_expr(*e.lhs);
+            if (s->kind != Type::Kind::Sum && s->kind != Type::Kind::Enum &&
+                s->kind != Type::Kind::Option && s->kind != Type::Kind::Result)
+                throw Error(e.pos, "is requires a sum, enum, Option, or Result value, got " +
+                                       type_name(s));
+            bind_pattern(s, e.pattern);
+            t = t_bool();
+            break;
+        }
+        case Expr::Kind::Try: {
+            TypePtr inner = check_expr(*e.lhs);
+            if (inner->kind != Type::Kind::Result)
+                throw Error(e.pos, "'?' requires a Result value");
+            if (current_ret_->kind != Type::Kind::Result)
+                throw Error(e.pos, "'?' requires the enclosing function to return Result");
+            if (!same_type(inner->err, current_ret_->err))
+                throw Error(e.pos, "'?' error type " + type_name(inner->err) +
+                                       " does not match function error type " +
+                                       type_name(current_ret_->err));
+            t = inner->elem;
+            break;
+        }
         case Expr::Kind::Cast: {
             if (!e.ty)
                 throw Error(e.pos, "cast requires a target type");
@@ -1205,8 +1342,21 @@ private:
             TypePtr c = check_expr(*e.cond);
             if (c->kind != Type::Kind::Bool)
                 throw Error(e.pos, "if condition must be bool");
-            TypePtr a = e.then_e->kind == Expr::Kind::Block ? check_block(*e.then_e->block)
-                                                            : check_expr(*e.then_e);
+            TypePtr a;
+            if (e.cond->kind == Expr::Kind::Is) {
+                scope_->push();
+                for (size_t i = 0; i < e.cond->pattern.binders.size(); i++)
+                    if (e.cond->pattern.binders[i] != "_")
+                        scope_->declare(e.cond->pattern.binders[i],
+                                        e.cond->pattern.binder_types[i], true,
+                                        e.cond->pattern.pos);
+                a = e.then_e->kind == Expr::Kind::Block ? check_block(*e.then_e->block)
+                                                        : check_expr(*e.then_e);
+                scope_->pop();
+            } else {
+                a = e.then_e->kind == Expr::Kind::Block ? check_block(*e.then_e->block)
+                                                        : check_expr(*e.then_e);
+            }
             TypePtr b = t_void();
             if (e.else_e) {
                 b = e.else_e->kind == Expr::Kind::Block ? check_block(*e.else_e->block)
@@ -1231,8 +1381,9 @@ private:
         }
         case Expr::Kind::Match: {
             TypePtr s = check_expr(*e.lhs);
-            if (s->kind != Type::Kind::Sum)
-                throw Error(e.pos, "match requires a sum type");
+            if (s->kind != Type::Kind::Sum && s->kind != Type::Kind::Enum &&
+                s->kind != Type::Kind::Option && s->kind != Type::Kind::Result)
+                throw Error(e.pos, "match requires a sum, enum, Option, or Result type");
             if (e.arms.empty())
                 throw Error(e.pos, "match requires at least one arm");
             TypePtr result = t_void();
@@ -1240,19 +1391,10 @@ private:
             for (auto& arm : e.arms) {
                 scope_->push();
                 if (!arm.pat.wildcard) {
-                    auto c = ctors_.find(arm.pat.ctor);
-                    if (c == ctors_.end())
-                        throw Error(arm.pat.pos, "unknown constructor '" + arm.pat.ctor + "'");
-                    if (!same_type(s, c->second.sum))
-                        throw Error(arm.pat.pos, "pattern '" + arm.pat.ctor +
-                                                     "' does not belong to " + type_name(s));
-                    const Variant& v = *c->second.variant;
-                    if (arm.pat.binders.size() != v.fields.size())
-                        throw Error(arm.pat.pos, "pattern '" + arm.pat.ctor + "' expects " +
-                                                     std::to_string(v.fields.size()) + " bindings");
+                    bind_pattern(s, arm.pat);
                     for (size_t i = 0; i < arm.pat.binders.size(); i++)
                         if (arm.pat.binders[i] != "_")
-                            scope_->declare(arm.pat.binders[i], v.fields[i].type, true,
+                            scope_->declare(arm.pat.binders[i], arm.pat.binder_types[i], true,
                                             arm.pat.pos);
                 }
                 TypePtr bt = arm.body->kind == Expr::Kind::Block ? check_block(*arm.body->block)
@@ -1334,6 +1476,22 @@ private:
             break;
         }
         case Expr::Kind::Field: {
+            if (e.lhs->kind == Expr::Kind::Var) {
+                auto it = types_.find(e.lhs->text);
+                if (it != types_.end() && it->second->kind == Type::Kind::Enum) {
+                    TypePtr et = it->second;
+                    bool found = false;
+                    for (auto& v : et->variants)
+                        if (v.name == e.text)
+                            found = true;
+                    if (!found)
+                        throw Error(e.pos, "enum '" + et->name + "' has no variant '" +
+                                               e.text + "'");
+                    e.lhs->ty = et;
+                    t = et;
+                    break;
+                }
+            }
             TypePtr base = check_expr(*e.lhs);
             if (base->kind == Type::Kind::List && e.text == "len") {
                 t = t_i32();

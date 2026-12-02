@@ -1,0 +1,8 @@
+// ? does not unwrap Option values.
+
+fn maybe() Option[i32] => Some(1)
+
+fn main() {
+    const value = maybe()?
+    print(value)
+}

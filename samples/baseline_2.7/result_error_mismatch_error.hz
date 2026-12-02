@@ -1,0 +1,20 @@
+// Propagated errors must have exactly the enclosing Result error type.
+
+type FirstError enum {
+    A
+}
+
+type SecondError enum {
+    B
+}
+
+fn inner() Result[i32, FirstError] => OK(1)
+
+fn outer() Result[i32, SecondError] {
+    const value = inner()?
+    return OK(value)
+}
+
+fn main() {
+    print(1)
+}

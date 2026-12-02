@@ -144,6 +144,20 @@ private:
             expect(Tok::RBracket, "']' after list element type");
             return t_list(std::move(elem));
         }
+        if (name == "option" || name == "Option") {
+            expect(Tok::LBracket, "'[' after Option");
+            TypePtr elem = parse_type();
+            expect(Tok::RBracket, "']' after Option element type");
+            return t_option(std::move(elem));
+        }
+        if (name == "result" || name == "Result") {
+            expect(Tok::LBracket, "'[' after Result");
+            TypePtr ok = parse_type();
+            expect(Tok::Comma, "',' between Result types");
+            TypePtr err = parse_type();
+            expect(Tok::RBracket, "']' after Result types");
+            return t_result(std::move(ok), std::move(err));
+        }
         if (name == "fn") {
             expect(Tok::LParen, "'(' in function type");
             std::vector<TypePtr> params;
@@ -173,6 +187,25 @@ private:
         std::string name = expect_ident("type name");
         if (named_types_.count(name))
             throw Error(p, "duplicate type '" + name + "'");
+
+        if (is_ident("enum")) {
+            advance();
+            auto t = t_enum(name);
+            t->pub = pub;
+            named_types_[name] = t;
+            expect(Tok::LBrace, "'{' in enum declaration");
+            while (!at(Tok::RBrace)) {
+                if (at(Tok::End))
+                    throw Error(cur().pos, "unterminated enum declaration");
+                Variant v;
+                v.pos = cur().pos;
+                v.name = expect_ident("enum variant");
+                t->variants.push_back(std::move(v));
+                match(Tok::Comma);
+            }
+            expect(Tok::RBrace, "'}' after enum variants");
+            return t;
+        }
 
         bool is_sum = match(Tok::Assign);
         if (!is_sum && at(Tok::Pipe))
@@ -717,6 +750,28 @@ private:
         return e;
     }
 
+    Pattern parse_pattern() {
+        Pattern pat;
+        pat.pos = cur().pos;
+        if (is_ident("_")) {
+            pat.wildcard = true;
+            advance();
+            return pat;
+        }
+        pat.ctor = expect_ident("pattern constructor");
+        while (match(Tok::Dot))
+            pat.ctor += "." + expect_ident("variant name after '.'");
+        if (match(Tok::LParen)) {
+            while (!at(Tok::RParen)) {
+                pat.binders.push_back(expect_ident("pattern binding"));
+                if (!match(Tok::Comma))
+                    break;
+            }
+            expect(Tok::RParen, "')' after pattern bindings");
+        }
+        return pat;
+    }
+
     ExprPtr parse_match_expr() {
         Pos p = cur().pos;
         expect_ident("match");
@@ -729,21 +784,7 @@ private:
             if (at(Tok::End))
                 throw Error(cur().pos, "unterminated match");
             MatchArm arm;
-            arm.pat.pos = cur().pos;
-            if (is_ident("_")) {
-                arm.pat.wildcard = true;
-                advance();
-            } else {
-                arm.pat.ctor = expect_ident("pattern constructor");
-                if (match(Tok::LParen)) {
-                    while (!at(Tok::RParen)) {
-                        arm.pat.binders.push_back(expect_ident("pattern binding"));
-                        if (!match(Tok::Comma))
-                            break;
-                    }
-                    expect(Tok::RParen, "')' after pattern bindings");
-                }
-            }
+            arm.pat = parse_pattern();
             expect(Tok::Arrow, "'=>' in match arm");
             arm.body = parse_expr();
             e->arms.push_back(std::move(arm));
@@ -940,6 +981,14 @@ private:
                 e = std::move(index);
                 continue;
             }
+            if (match(Tok::Question)) {
+                auto attempt = std::make_unique<Expr>();
+                attempt->kind = Expr::Kind::Try;
+                attempt->pos = e->pos;
+                attempt->lhs = std::move(e);
+                e = std::move(attempt);
+                continue;
+            }
             break;
         }
         return e;
@@ -1017,13 +1066,26 @@ private:
         return l;
     }
 
-    ExprPtr parse_equality() {
+    ExprPtr parse_is() {
         ExprPtr l = parse_comparison();
+        if (match_ident("is")) {
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::Kind::Is;
+            e->pos = l->pos;
+            e->lhs = std::move(l);
+            e->pattern = parse_pattern();
+            return e;
+        }
+        return l;
+    }
+
+    ExprPtr parse_equality() {
+        ExprPtr l = parse_is();
         while (at(Tok::EqEq) || at(Tok::NotEq)) {
             Pos p = cur().pos;
             std::string op = at(Tok::EqEq) ? "==" : "!=";
             advance();
-            l = make_binary(op, std::move(l), parse_comparison(), p);
+            l = make_binary(op, std::move(l), parse_is(), p);
         }
         return l;
     }

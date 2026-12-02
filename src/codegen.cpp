@@ -214,6 +214,11 @@ private:
             if (e.lhs)
                 scan_free_expr(*e.lhs, locals, captures, seen);
             break;
+        case Expr::Kind::Is:
+        case Expr::Kind::Try:
+            if (e.lhs)
+                scan_free_expr(*e.lhs, locals, captures, seen);
+            break;
         case Expr::Kind::Binary:
             if (e.lhs)
                 scan_free_expr(*e.lhs, locals, captures, seen);
@@ -865,6 +870,11 @@ private:
             return Value{e.ty, "$" + sym, true};
         }
         case Expr::Kind::Var: {
+            if (e.text == "None" && !ctors_.count("None")) {
+                Value obj = alloc_object(16);
+                store_at(obj, kObjectHeader, Value{t_i32(), "0", true}, t_i32());
+                return Value{e.ty, obj.s, true};
+            }
             Local* l = lookup_local(e.text);
             if (l)
                 return load_slot(l->slot, l->ty);
@@ -903,6 +913,10 @@ private:
             return gen_unary(e);
         case Expr::Kind::Cast:
             return gen_cast(e);
+        case Expr::Kind::Is:
+            return gen_is_value(e);
+        case Expr::Kind::Try:
+            return gen_try(e);
         case Expr::Kind::Binary:
             return gen_binary(e);
         case Expr::Kind::Call:
@@ -924,6 +938,174 @@ private:
         default:
             throw Error(e.pos, "unsupported expression");
         }
+    }
+
+    size_t builtin_pattern_tag(const TypePtr& s, const Pattern& p) {
+        if (s->kind == Type::Kind::Option)
+            return p.ctor == "Some" ? 1 : 0;
+        if (s->kind == Type::Kind::Result)
+            return p.ctor == "Error" ? 1 : 0;
+        if (s->kind == Type::Kind::Enum) {
+            size_t dot = p.ctor.rfind('.');
+            std::string name = dot == std::string::npos ? p.ctor : p.ctor.substr(dot + 1);
+            for (size_t i = 0; i < s->variants.size(); i++)
+                if (s->variants[i].name == name)
+                    return i;
+            return 0;
+        }
+        if (s->kind == Type::Kind::Sum) {
+            auto c = ctors_.find(p.ctor);
+            if (c != ctors_.end()) {
+                for (size_t i = 0; i < s->variants.size(); i++)
+                    if (&s->variants[i] == c->second.variant)
+                        return i;
+            }
+        }
+        return 0;
+    }
+
+    Value gen_wrapped(Expr& e, const std::string& name) {
+        Value arg = gen_expr(*e.args[0]);
+        Value obj = alloc_object(16);
+        int tag = name == "OK" ? 0 : 1;
+        store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(tag), true}, t_i32());
+        store_at(obj, kObjectHeader + 8, arg, arg.ty);
+        return Value{e.ty, obj.s, true};
+    }
+
+    Value gen_is_value(Expr& e) {
+        Value subject = gen_expr(*e.lhs);
+        if (e.pattern.wildcard)
+            return Value{t_bool(), "1", true};
+        Value tag = subject.ty && subject.ty->kind == Type::Kind::Enum
+                        ? subject
+                        : load_at(subject, kObjectHeader, t_i32());
+        std::string cmp = new_temp();
+        emit(cmp + " =w ceqw " + tag.s + ", " +
+             std::to_string(builtin_pattern_tag(subject.ty, e.pattern)));
+        return Value{t_bool(), cmp, true};
+    }
+
+    Value gen_try(Expr& e) {
+        Value result = gen_expr(*e.lhs);
+        Value tag = load_at(result, kObjectHeader, t_i32());
+        std::string is_ok = new_temp();
+        emit(is_ok + " =w ceqw " + tag.s + ", 0");
+        std::string ok_label = new_label("try.ok");
+        std::string error_label = new_label("try.error");
+        branch(Value{t_bool(), is_ok, true}, ok_label, error_label);
+        start_block(error_label);
+        emit_ret(result, true);
+        start_block(ok_label);
+        return load_at(result, kObjectHeader + 8, e.ty);
+    }
+
+    Value gen_lvalue(Expr& e) {
+        if (e.kind == Expr::Kind::Var) {
+            Local* l = lookup_local(e.text);
+            if (!l)
+                throw Error(e.pos, "undefined variable '" + e.text + "'");
+            return Value{l->ty, l->slot, true};
+        }
+        if (e.kind == Expr::Kind::Field) {
+            Value base = gen_expr(*e.lhs);
+            if (!base.ty || base.ty->kind != Type::Kind::Record)
+                throw Error(e.pos, "field assignment requires a record");
+            FieldLayout lay = layout_fields(base.ty->fields, 0);
+            for (size_t i = 0; i < base.ty->fields.size(); i++) {
+                if (base.ty->fields[i].name == e.text) {
+                    std::string addr = new_temp();
+                    emit(addr + " =l add " + base.s + ", " +
+                         std::to_string(kObjectHeader + lay.offsets[i]));
+                    return Value{base.ty->fields[i].type, addr, true};
+                }
+            }
+            throw Error(e.pos, "record has no field '" + e.text + "'");
+        }
+        if (e.kind == Expr::Kind::Index) {
+            Value base = gen_expr(*e.lhs);
+            if (!base.ty || base.ty->kind != Type::Kind::List)
+                throw Error(e.pos, "index assignment requires a list");
+            Value idx = gen_expr(*e.rhs);
+            size_t stride = slot_size(base.ty->elem);
+            Value wide = coerce(idx, t_i64());
+            std::string off = new_temp();
+            emit(off + " =l mul " + wide.s + ", " + std::to_string(stride));
+            std::string addr = new_temp();
+            emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 8));
+            std::string final_addr = new_temp();
+            emit(final_addr + " =l add " + addr + ", " + off);
+            return Value{base.ty->elem, final_addr, true};
+        }
+        throw Error(e.pos, "invalid assignment target");
+    }
+
+    Value gen_match_builtin(Expr& e, const TypePtr& s) {
+        Value scrutinee = gen_expr(*e.lhs);
+        Value tag = s->kind == Type::Kind::Enum
+                        ? scrutinee
+                        : load_at(scrutinee, kObjectHeader, t_i32());
+        TypePtr rt = e.ty;
+        bool want = rt && rt->kind != Type::Kind::Void;
+        std::string slot;
+        if (want)
+            slot = alloc_slot(rt);
+        std::string end = new_label("match.end");
+
+        std::vector<std::string> labels(e.arms.size());
+        std::string fallback;
+        for (size_t i = 0; i < e.arms.size(); i++) {
+            labels[i] = new_label("match.arm");
+            if (e.arms[i].pat.wildcard && fallback.empty())
+                fallback = labels[i];
+        }
+        bool has_wildcard = !fallback.empty();
+        if (!has_wildcard)
+            fallback = new_label("match.fail");
+
+        for (size_t i = 0; i < e.arms.size(); i++) {
+            if (e.arms[i].pat.wildcard)
+                continue;
+            std::string cmp = new_temp();
+            emit(cmp + " =w ceqw " + tag.s + ", " +
+                 std::to_string(builtin_pattern_tag(s, e.arms[i].pat)));
+            std::string next = new_label("match.next");
+            emit("jnz " + cmp + ", " + labels[i] + ", " + next);
+            blocks_[cur_].terminated = true;
+            start_block(next);
+        }
+        jump(fallback);
+
+        for (size_t i = 0; i < e.arms.size(); i++) {
+            start_block(labels[i]);
+            push_scope();
+            if (!e.arms[i].pat.wildcard) {
+                for (size_t j = 0; j < e.arms[i].pat.binders.size(); j++) {
+                    const std::string& name = e.arms[i].pat.binders[j];
+                    if (name == "_")
+                        continue;
+                    TypePtr bt = e.arms[i].pat.binder_types[j];
+                    declare_local(name, bt, load_at(scrutinee, kObjectHeader + 8, bt));
+                }
+            }
+            Value bv = gen_branch_value(*e.arms[i].body);
+            if (!terminated()) {
+                if (want) {
+                    bv = coerce(bv, rt);
+                    store_local(Local{rt, slot, -1}, bv);
+                }
+                jump(end);
+            }
+            pop_scope();
+        }
+        if (!has_wildcard) {
+            start_block(fallback);
+            panic_block("match: no arm matched");
+        }
+        start_block(end);
+        if (want)
+            return load_slot(slot, rt);
+        return Value{};
     }
 
     Value gen_construct(const std::string& name, std::vector<Value> args) {
@@ -981,6 +1163,16 @@ private:
     }
 
     Value gen_field(Expr& e) {
+        if (e.lhs->kind == Expr::Kind::Var) {
+            auto it = types_.find(e.lhs->text);
+            if (it != types_.end() && it->second->kind == Type::Kind::Enum) {
+                auto& variants = it->second->variants;
+                for (size_t i = 0; i < variants.size(); i++)
+                    if (variants[i].name == e.text)
+                        return Value{it->second, std::to_string(i), true};
+                throw Error(e.pos, "enum has no variant '" + e.text + "'");
+            }
+        }
         Value base = gen_expr(*e.lhs);
         if (base.ty->kind == Type::Kind::List && e.text == "len")
             return load_at(base, kObjectHeader, t_i32());
@@ -1013,6 +1205,10 @@ private:
     }
 
     Value gen_match(Expr& e) {
+        if (e.lhs->ty && (e.lhs->ty->kind == Type::Kind::Option ||
+                          e.lhs->ty->kind == Type::Kind::Result ||
+                          e.lhs->ty->kind == Type::Kind::Enum))
+            return gen_match_builtin(e, e.lhs->ty);
         Value scrutinee = gen_expr(*e.lhs);
         Value tag = load_at(scrutinee, kObjectHeader, t_i32());
         TypePtr rt = e.ty;
@@ -1296,7 +1492,85 @@ private:
         return load_slot(slot, t_bool());
     }
 
+    Value gen_if_is(Expr& e) {
+        Value subject = gen_expr(*e.cond->lhs);
+        TypePtr s = subject.ty;
+        TypePtr rt = e.ty;
+        bool want = rt && rt->kind != Type::Kind::Void;
+        std::string slot;
+        if (want)
+            slot = alloc_slot(rt);
+
+        std::string then_l = new_label("then");
+        std::string else_l = new_label("else");
+        std::string end_l = new_label("endif");
+
+        if (e.cond->pattern.wildcard) {
+            emit("jmp " + then_l);
+            blocks_[cur_].terminated = true;
+        } else {
+            Value tag = s->kind == Type::Kind::Enum
+                            ? subject
+                            : load_at(subject, kObjectHeader, t_i32());
+            std::string cmp = new_temp();
+            emit(cmp + " =w ceqw " + tag.s + ", " +
+                 std::to_string(builtin_pattern_tag(s, e.cond->pattern)));
+            branch(Value{t_bool(), cmp, true}, then_l, else_l);
+        }
+
+        start_block(then_l);
+        push_scope();
+        if (!e.cond->pattern.wildcard) {
+            for (size_t j = 0; j < e.cond->pattern.binders.size(); j++) {
+                const std::string& name = e.cond->pattern.binders[j];
+                if (name == "_")
+                    continue;
+                TypePtr bt = e.cond->pattern.binder_types[j];
+                Value payload;
+                if (s->kind == Type::Kind::Sum) {
+                    auto c = ctors_.find(e.cond->pattern.ctor);
+                    const Variant& v = *c->second.variant;
+                    FieldLayout lay = layout_fields(v.fields, 8);
+                    payload = load_at(subject, kObjectHeader + lay.offsets[j], bt);
+                } else {
+                    payload = load_at(subject, kObjectHeader + 8, bt);
+                }
+                declare_local(name, bt, payload);
+            }
+        }
+        Value a = gen_branch_value(*e.then_e);
+        if (!terminated()) {
+            if (want) {
+                a = coerce(a, rt);
+                store_local(Local{rt, slot, -1}, a);
+            }
+            jump(end_l);
+        }
+        pop_scope();
+
+        start_block(else_l);
+        if (e.else_e) {
+            Value b = gen_branch_value(*e.else_e);
+            if (!terminated()) {
+                if (want) {
+                    b = coerce(b, rt);
+                    store_local(Local{rt, slot, -1}, b);
+                }
+                jump(end_l);
+            }
+        } else {
+            jump(end_l);
+        }
+
+        start_block(end_l);
+        if (want)
+            return load_slot(slot, rt);
+        return Value{};
+    }
+
     Value gen_if(Expr& e) {
+        if (e.cond->kind == Expr::Kind::Is)
+            return gen_if_is(e);
         Value cond = gen_expr(*e.cond);
         TypePtr rt = e.ty;
         bool want = rt && rt->kind != Type::Kind::Void;
@@ -1393,6 +1667,9 @@ private:
         std::vector<Value> args;
         for (auto& a : e.args)
             args.push_back(gen_expr(*a));
+
+        if (!ctors_.count(name) && (name == "Some" || name == "OK" || name == "Error"))
+            return gen_wrapped(e, name);
 
         if (ctors_.count(name))
             return gen_construct(name, std::move(args));
@@ -1506,8 +1783,14 @@ private:
             break;
         }
         case Stmt::Kind::Assign: {
-            if (s.expr->kind != Expr::Kind::Var)
-                throw Error(s.pos, "assignment target must be a variable");
+            if (s.expr->kind != Expr::Kind::Var) {
+                Value addr = gen_lvalue(*s.expr);
+                Value v = gen_expr(*s.rhs);
+                v = coerce(v, s.expr->ty);
+                emit(std::string("store") + store_suffix(s.expr->ty) + " " + v.s + ", " +
+                     addr.s);
+                break;
+            }
             Local* l = lookup_local(s.expr->text);
             if (!l)
                 throw Error(s.pos, "undefined variable '" + s.expr->text + "'");

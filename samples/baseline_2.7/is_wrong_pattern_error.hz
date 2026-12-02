@@ -1,0 +1,10 @@
+// The is-pattern must match the scrutinee type.
+
+fn maybe() Option[i32] => Some(1)
+
+fn main() {
+    const value = maybe()
+    if value is OK(v) {
+        print(v)
+    }
+}

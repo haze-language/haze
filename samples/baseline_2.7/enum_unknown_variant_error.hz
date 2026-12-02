@@ -1,0 +1,11 @@
+// Enum variants must exist.
+
+type Color enum {
+    Red
+    Green
+}
+
+fn main() {
+    const color = Color.Purple
+    print(1)
+}

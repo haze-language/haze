@@ -1,0 +1,14 @@
+// Enum patterns are qualified.
+
+type Color enum {
+    Red
+    Green
+}
+
+fn main() {
+    const color = Color.Red
+    match color {
+        Red => print(1)
+        Green => print(2)
+    }
+}

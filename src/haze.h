@@ -37,9 +37,28 @@ struct Variant {
 };
 
 struct Type {
-    enum class Kind { Void, I8, I16, I32, I64, Bool, Str, Ptr, List, Record, Sum, Function, Param, Unknown };
+    enum class Kind {
+        Void,
+        I8,
+        I16,
+        I32,
+        I64,
+        Bool,
+        Str,
+        Ptr,
+        List,
+        Record,
+        Sum,
+        Enum,
+        Option,
+        Result,
+        Function,
+        Param,
+        Unknown
+    };
     Kind kind = Kind::Unknown;
     TypePtr elem;
+    TypePtr err;
     std::string name;
     std::vector<Field> fields;
     std::vector<Variant> variants;
@@ -60,6 +79,9 @@ TypePtr t_ptr();
 TypePtr t_list(TypePtr elem);
 TypePtr t_record(const std::string& name);
 TypePtr t_sum(const std::string& name);
+TypePtr t_enum(const std::string& name);
+TypePtr t_option(TypePtr elem);
+TypePtr t_result(TypePtr ok, TypePtr err);
 TypePtr t_function(std::vector<TypePtr> params, TypePtr ret);
 TypePtr t_param(const std::string& name);
 TypePtr t_unknown(const std::string& name);
@@ -113,6 +135,8 @@ enum class Tok {
     Bang,
     Lt,
     Gt,
+    Question,
+    At,
 };
 
 struct Token {
@@ -140,6 +164,7 @@ struct Pattern {
     bool wildcard = false;
     std::string ctor;
     std::vector<std::string> binders;
+    std::vector<TypePtr> binder_types;
     Pos pos;
 };
 
@@ -167,6 +192,8 @@ struct Expr {
         Assign,
         Lambda,
         Cast,
+        Is,
+        Try,
     };
     Kind kind = Kind::Int;
     Pos pos;
@@ -187,6 +214,7 @@ struct Expr {
     std::vector<Param> params;
     TypePtr lambda_ret;
     BlockPtr block;
+    Pattern pattern;
 };
 
 struct Stmt;
