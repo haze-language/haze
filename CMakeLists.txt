@@ -74,6 +74,17 @@ else()
     target_compile_options(hazert PRIVATE -fno-exceptions -fno-rtti)
 endif()
 
+set(EMBEDDED_RUNTIME "${CMAKE_CURRENT_BINARY_DIR}/embedded_runtime.cpp")
+add_custom_command(
+    OUTPUT "${EMBEDDED_RUNTIME}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT=$<TARGET_FILE:hazert>"
+        "-DOUTPUT=${EMBEDDED_RUNTIME}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_runtime.cmake"
+    DEPENDS hazert "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_runtime.cmake"
+    COMMENT "Embedding libhazert.a into hz"
+    VERBATIM)
+
 add_executable(hz
     src/codegen.cpp
     src/driver.cpp
@@ -81,6 +92,7 @@ add_executable(hz
     src/parser.cpp
     src/sema.cpp
     src/types.cpp
+    ${EMBEDDED_RUNTIME}
     ${UQBE_SOURCES})
 target_include_directories(hz PRIVATE
     src
@@ -92,3 +104,6 @@ target_link_libraries(hz PRIVATE hazert)
 
 add_executable(hazert_test EXCLUDE_FROM_ALL tests/runtime_test.cpp)
 target_link_libraries(hazert_test PRIVATE hazert)
+
+include(GNUInstallDirs)
+install(TARGETS hz RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
