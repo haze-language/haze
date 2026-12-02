@@ -1,0 +1,77 @@
+pub const PI f64 = 3.14159265358979323846
+pub const E f64 = 2.71828182845904523536
+pub const TAU f64 = 6.28318530717958647692
+
+pub extern (C) sqrt(x f64) f64 = "sqrt"
+pub extern (C) pow(x f64, y f64) f64 = "pow"
+pub extern (C) sin(x f64) f64 = "sin"
+pub extern (C) cos(x f64) f64 = "cos"
+pub extern (C) tan(x f64) f64 = "tan"
+pub extern (C) asin(x f64) f64 = "asin"
+pub extern (C) acos(x f64) f64 = "acos"
+pub extern (C) atan(x f64) f64 = "atan"
+pub extern (C) atan2(y f64, x f64) f64 = "atan2"
+pub extern (C) exp(x f64) f64 = "exp"
+pub extern (C) log(x f64) f64 = "log"
+pub extern (C) log2(x f64) f64 = "log2"
+pub extern (C) log10(x f64) f64 = "log10"
+pub extern (C) floor(x f64) f64 = "floor"
+pub extern (C) ceil(x f64) f64 = "ceil"
+pub extern (C) round(x f64) f64 = "round"
+pub extern (C) trunc(x f64) f64 = "trunc"
+pub extern (C) fabs(x f64) f64 = "fabs"
+
+pub pure fn abs_i32(x i32) i32 => if x < 0 { -x } else { x }
+
+pub pure fn abs_i64(x i64) i64 => if x < 0 { -x } else { x }
+
+pub pure fn min_i32(a i32, b i32) i32 => if a < b { a } else { b }
+
+pub pure fn max_i32(a i32, b i32) i32 => if a > b { a } else { b }
+
+pub pure fn clamp_i32(x i32, lo i32, hi i32) i32
+    : pre lo <= hi
+    => if x < lo { lo } else { if x > hi { hi } else { x } }
+
+pub pure fn min_f64(a f64, b f64) f64 => if a < b { a } else { b }
+
+pub pure fn max_f64(a f64, b f64) f64 => if a > b { a } else { b }
+
+pub pure fn gcd(a i32, b i32) i32 {
+    var x = a
+    var y = b
+    if x < 0
+        x = -x
+    if y < 0
+        y = -y
+    for x != 0 {
+        const t = x
+        x = y % x
+        y = t
+    }
+    return y
+}
+
+pub pure fn lcm(a i32, b i32) i32
+    : pre a != 0
+    : pre b != 0
+    => abs_i32(a / gcd(a, b) * b)
+
+pub pure fn pow_i32(base i32, exponent i32) i32
+    : pre exponent >= 0
+{
+    var result = 1
+    var b = base
+    var e = exponent
+    for e > 0 {
+        if e % 2 == 1
+            result = result * b
+        b = b * b
+        e = e / 2
+    }
+    return result
+}
+
+pub pure fn is_even(n i32) bool => n % 2 == 0
+
+pub pure fn is_odd(n i32) bool => n % 2 != 0

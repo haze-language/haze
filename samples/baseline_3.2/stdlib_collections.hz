@@ -1,0 +1,40 @@
+use std/collections {
+    map_of, map_put, map_get, map_contains, map_remove, map_len, map_keys,
+    hash_map_of, hash_map_put, hash_map_get, hash_map_len,
+    index_map_of, index_map_put, index_map_keys,
+    mut_map_of, mut_map_put, mut_map_get
+}
+
+fn main() {
+    var map = map_of("a", 1)
+    map = map_put(map, "b", 2)
+    map = map_put(map, "a", 3)
+    print(map_len(map))
+    match map_get(map, "a") {
+        Some(value) => print(value)
+        None => print(-1)
+    }
+    print(map_contains(map, "b"))
+    map = map_remove(map, "a")
+    print(map_len(map))
+
+    var hashed = hash_map_of(1, "one")
+    hashed = hash_map_put(hashed, 2, "two")
+    hashed = hash_map_put(hashed, 1, "ONE")
+    print(hash_map_len(hashed))
+    match hash_map_get(hashed, 1) {
+        Some(value) => print(value)
+        None => print("missing")
+    }
+
+    var indexed = index_map_of(1, "x")
+    indexed = index_map_put(indexed, 2, "y")
+    print(index_map_keys(indexed).len)
+
+    var mut = mut_map_of("k", 1)
+    mut = mut_map_put(mut, "v", 2)
+    match mut_map_get(mut, "v") {
+        Some(value) => print(value)
+        None => print(-1)
+    }
+}

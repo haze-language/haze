@@ -1,0 +1,7 @@
+use std/collections {map_of, map_put}
+
+fn main() {
+    var map = map_of([1], 2)
+    map = map_put(map, [2], 3)
+    print(1)
+}

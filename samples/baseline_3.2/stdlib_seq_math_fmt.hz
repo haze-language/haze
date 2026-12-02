@@ -1,0 +1,22 @@
+use std/seq {range, map, filter, fold, sum_i32, contains, reverse, flatten}
+use std/math {sqrt, gcd, pow_i32, abs_i32, PI}
+use std/fmt {i32_to_str, join_i32, hex_u32, repeat}
+
+fn main() {
+    const xs = range(1, 6)
+    print(sum_i32(xs))
+    print(sum_i32(map(xs, fn(x i32) => x * 2)))
+    print(sum_i32(filter(xs, fn(x i32) => x % 2 == 0)))
+    print(contains(xs, 3))
+    print(reverse(xs)[0])
+    print(flatten([[1, 2], [3]]).len)
+    print(sqrt(9.0))
+    print(gcd(48, 18))
+    print(pow_i32(2, 10))
+    print(abs_i32(-5))
+    print(PI > 3.14)
+    print(i32_to_str(42))
+    print(join_i32(xs, ","))
+    print(hex_u32(255))
+    print(repeat("ab", 3))
+}

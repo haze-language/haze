@@ -909,7 +909,7 @@ private:
             last = check_stmt(*s);
         }
         scope_->pop();
-        return last;
+        return last ? last : t_void();
     }
 
     TypePtr check_stmt(Stmt& s) {
@@ -1275,8 +1275,7 @@ private:
         }
 
         if (!ctors_.count(name) && !generic_ctors_.count(name) &&
-            (name == "Some" || name == "OK" || name == "Error")) {
-            if (e.args.size() != 1)
+            (name == "Some" || name == "OK" || name == "Error")) {            if (e.args.size() != 1)
                 throw Error(e.pos, name + " expects exactly one argument");
             TypePtr at = check_expr(*e.args[0]);
             if (name == "Some")
@@ -1344,9 +1343,21 @@ private:
             return inst;
         }
 
+        if (name == "hash") {
+            if (e.args.size() != 1)
+                throw Error(e.pos, "hash expects exactly one argument");
+            TypePtr t = check_expr(*e.args[0]);
+            if (!(is_int(t) || is_float(t) || is_rune(t) ||
+                  t->kind == Type::Kind::Bool || t->kind == Type::Kind::Str ||
+                  t->kind == Type::Kind::Enum))
+                throw Error(e.pos, "cannot hash " + type_name(t));
+            return t_u64();
+        }
+
         if (name == "cstr::from_str" || name == "cstr::to_str" ||
             name == "cstr::to_bytes" || name == "cstr::is_null" || name == "cstr::null" ||
-            name == "ptr::null") {
+            name == "cstr::from_ptr" || name == "ptr::null" || name == "ptr::add" ||
+            name == "ptr::from_cstr") {
             for (auto& a : e.args)
                 check_expr(*a);
             auto require = [&](size_t count) {
@@ -1358,6 +1369,12 @@ private:
                 require(1);
                 if (e.args[0]->ty->kind != Type::Kind::Str)
                     throw Error(e.pos, "cstr::from_str expects str");
+                return t_cstr();
+            }
+            if (name == "cstr::from_ptr") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::Ptr)
+                    throw Error(e.pos, "cstr::from_ptr expects ptr");
                 return t_cstr();
             }
             if (name == "cstr::to_str") {
@@ -1381,6 +1398,18 @@ private:
             if (name == "cstr::null") {
                 require(0);
                 return t_cstr();
+            }
+            if (name == "ptr::add") {
+                require(2);
+                if (e.args[0]->ty->kind != Type::Kind::Ptr || !is_int(e.args[1]->ty))
+                    throw Error(e.pos, "ptr::add expects (ptr, integer)");
+                return t_ptr();
+            }
+            if (name == "ptr::from_cstr") {
+                require(1);
+                if (e.args[0]->ty->kind != Type::Kind::CStr)
+                    throw Error(e.pos, "ptr::from_cstr expects cstr");
+                return t_ptr();
             }
             require(0);
             return t_ptr();
@@ -1800,7 +1829,10 @@ private:
                 } else if (!(a->kind == Type::Kind::Bool && b->kind == Type::Kind::Bool) &&
                            !(a->kind == Type::Kind::Str && b->kind == Type::Kind::Str) &&
                            !(a->kind == Type::Kind::Ptr && b->kind == Type::Kind::Ptr) &&
-                           !(a->kind == Type::Kind::CStr && b->kind == Type::Kind::CStr)) {
+                           !(a->kind == Type::Kind::CStr && b->kind == Type::Kind::CStr) &&
+                           !(a->kind == Type::Kind::Enum && b->kind == Type::Kind::Enum &&
+                             same_type(a, b)) &&
+                           !(is_rune(a) && is_rune(b))) {
                     throw Error(e.pos, "operands are not comparable");
                 }
                 t = t_bool();

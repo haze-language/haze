@@ -1,0 +1,23 @@
+use std/crypto/random {bytes, u32, u64, u32_below}
+
+fn main() {
+    match bytes(32) {
+        OK(value) => {
+            print(value.len)
+            print(value[0] <= 255)
+        }
+        Error(err) => print(false)
+    }
+    match u32() {
+        OK(value) => print(value <= 4294967295)
+        Error(err) => print(false)
+    }
+    match u64() {
+        OK(value) => print(value <= 18446744073709551615)
+        Error(err) => print(false)
+    }
+    match u32_below(10) {
+        OK(value) => print(value < 10)
+        Error(err) => print(false)
+    }
+}

@@ -1,0 +1,6 @@
+use std/crypto/random {bytes}
+
+fn main() {
+    const value = bytes(-1)
+    print(1)
+}

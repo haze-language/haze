@@ -520,6 +520,9 @@ int main(int argc, char** argv) {
 
         haze::set_compile_target(haze::target_for_qbe(target));
 
+        fs::path exe_dir = executable_dir(argv[0]);
+        haze::set_stdlib_root((exe_dir / "hazelib").string());
+
         haze::Program program = haze::load_program(input.string());
         program.release = opt.release;
         haze::check_program(program);
@@ -560,7 +563,6 @@ int main(int argc, char** argv) {
         }
 
         std::string cc = find_cc(opt);
-        fs::path exe_dir = executable_dir(argv[0]);
         std::string runtime = find_runtime(opt, exe_dir, tmp);
 
         if (opt.emit_obj) {

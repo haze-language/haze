@@ -1,0 +1,5 @@
+use std/seq {not_a_real_symbol}
+
+fn main() {
+    print(not_a_real_symbol())
+}

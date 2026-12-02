@@ -1,0 +1,313 @@
+pub type FsError =
+    | FsNotFound(path str)
+    | FsPermissionDenied(path str)
+    | FsIo(operation str, path str)
+    | FsUnsupported(path str)
+
+extern (C) fopen(path cstr, mode cstr) ptr = "fopen"
+extern (C) fclose(file ptr) i32 = "fclose"
+extern (C) fread(buffer ptr, size u64, count u64, file ptr) u64 = "fread"
+extern (C) fwrite(buffer ptr, size u64, count u64, file ptr) u64 = "fwrite"
+extern (C) fseek(file ptr, offset i64, whence i32) i32 = "fseek"
+extern (C) ftell(file ptr) i64 = "ftell"
+extern (C) remove(path cstr) i32 = "remove"
+extern (C) rename(from cstr, to cstr) i32 = "rename"
+
+@cfg(family == unix)
+extern (C) access(path cstr, mode i32) i32 = "access"
+
+@cfg(family == windows)
+extern (C) _access(path cstr, mode i32) i32 = "_access"
+
+@cfg(family == unix)
+extern (C) mkdir(path cstr, mode u32) i32 = "mkdir"
+
+@cfg(family == windows)
+extern (C) _mkdir(path cstr) i32 = "_mkdir"
+
+@cfg(family == unix)
+extern (C) rmdir(path cstr) i32 = "rmdir"
+
+@cfg(family == windows)
+extern (C) _rmdir(path cstr) i32 = "_rmdir"
+
+@cfg(family == unix)
+extern (C) opendir(path cstr) ptr = "opendir"
+
+@cfg(family == unix)
+extern (C) readdir(directory ptr) ptr = "readdir"
+
+@cfg(family == unix)
+extern (C) closedir(directory ptr) i32 = "closedir"
+
+@cfg(family == unix)
+extern (C) getcwd(buffer ptr, size u64) ptr = "getcwd"
+
+@cfg(family == unix)
+extern (C) chdir(path cstr) i32 = "chdir"
+
+@cfg(family == windows)
+extern (C) _getcwd(buffer ptr, size u64) ptr = "_getcwd"
+
+@cfg(family == windows)
+extern (C) _chdir(path cstr) i32 = "_chdir"
+
+pub const SEEKDIR_SET i32 = 0
+pub const SEEKDIR_END i32 = 2
+
+const DIRENT_NAME_OFFSET i64 = @cfg {
+    os == linux => 19
+    os == macos => 21
+    os == freebsd => 24
+    os == dragonflybsd => 24
+    os == netbsd => 24
+    os == openbsd => 24
+    family == windows => 0
+}
+
+fn open_failed(path str) FsError => FsNotFound(path)
+
+pub fn read_bytes(path str) Result[bytes, FsError] {
+    const file = fopen(cstr::from_str(path), cstr::from_str("rb"))
+    if file == ptr::null()
+        return Error(open_failed(path))
+    if fseek(file, 0, SEEKDIR_END) != 0 {
+        fclose(file)
+        return Error(FsIo("seek", path))
+    }
+    const size = ftell(file)
+    if size < 0 {
+        fclose(file)
+        return Error(FsIo("tell", path))
+    }
+    fseek(file, 0, SEEKDIR_SET)
+    var data = bytes::new(cast[u64](size))
+    if size > 0 {
+        const read = fread(bytes::ptr(data), 1, cast[u64](size), file)
+        if read != cast[u64](size) {
+            fclose(file)
+            return Error(FsIo("read", path))
+        }
+    }
+    fclose(file)
+    return OK(data)
+}
+
+pub fn read_file(path str) Result[str, FsError] {
+    return match read_bytes(path) {
+        OK(data) => OK(bytes::to_str(data))
+        Error(err) => Error(err)
+    }
+}
+
+pub fn write_bytes(path str, data bytes) Result[bool, FsError] {
+    const file = fopen(cstr::from_str(path), cstr::from_str("wb"))
+    if file == ptr::null()
+        return Error(open_failed(path))
+    if data.len > 0 {
+        const written = fwrite(bytes::ptr(data), 1, data.len, file)
+        if written != data.len {
+            fclose(file)
+            return Error(FsIo("write", path))
+        }
+    }
+    fclose(file)
+    return OK(true)
+}
+
+pub fn append_bytes(path str, data bytes) Result[bool, FsError] {
+    const file = fopen(cstr::from_str(path), cstr::from_str("ab"))
+    if file == ptr::null()
+        return Error(open_failed(path))
+    if data.len > 0 {
+        const written = fwrite(bytes::ptr(data), 1, data.len, file)
+        if written != data.len {
+            fclose(file)
+            return Error(FsIo("write", path))
+        }
+    }
+    fclose(file)
+    return OK(true)
+}
+
+pub fn write_file(path str, text str) Result[bool, FsError] =>
+    write_bytes(path, bytes::from_str(text))
+
+pub fn append_file(path str, text str) Result[bool, FsError] =>
+    append_bytes(path, bytes::from_str(text))
+
+pub fn exists(path str) bool {
+    @cfg(family == unix) {
+        return access(cstr::from_str(path), 0) == 0
+    }
+    @cfg(family == windows) {
+        return _access(cstr::from_str(path), 0) == 0
+    }
+    return false
+}
+
+pub fn remove_file(path str) Result[bool, FsError] {
+    if remove(cstr::from_str(path)) != 0
+        return Error(FsNotFound(path))
+    return OK(true)
+}
+
+pub fn rename_path(from str, to str) Result[bool, FsError] {
+    if rename(cstr::from_str(from), cstr::from_str(to)) != 0
+        return Error(FsIo("rename", from))
+    return OK(true)
+}
+
+pub fn make_dir(path str) Result[bool, FsError] {
+    @cfg(family == unix) {
+        if mkdir(cstr::from_str(path), 511) != 0
+            return Error(FsIo("mkdir", path))
+        return OK(true)
+    }
+    @cfg(family == windows) {
+        if _mkdir(cstr::from_str(path)) != 0
+            return Error(FsIo("mkdir", path))
+        return OK(true)
+    }
+    return Error(FsUnsupported(path))
+}
+
+pub fn remove_dir(path str) Result[bool, FsError] {
+    @cfg(family == unix) {
+        if rmdir(cstr::from_str(path)) != 0
+            return Error(FsIo("rmdir", path))
+        return OK(true)
+    }
+    @cfg(family == windows) {
+        if _rmdir(cstr::from_str(path)) != 0
+            return Error(FsIo("rmdir", path))
+        return OK(true)
+    }
+    return Error(FsUnsupported(path))
+}
+
+pub fn cwd() Result[str, FsError] {
+    @cfg(family == unix) {
+        const buffer = bytes::new(4096)
+        const result = getcwd(bytes::ptr(buffer), buffer.len)
+        if result == ptr::null()
+            return Error(FsIo("getcwd", "."))
+        return match cstr::to_str(cstr::from_ptr(result)) {
+            OK(path) => OK(path)
+            Error(err) => Error(FsIo("getcwd", "."))
+        }
+    }
+    @cfg(family == windows) {
+        const buffer = bytes::new(4096)
+        const result = _getcwd(bytes::ptr(buffer), buffer.len)
+        if result == ptr::null()
+            return Error(FsIo("getcwd", "."))
+        return match cstr::to_str(cstr::from_ptr(result)) {
+            OK(path) => OK(path)
+            Error(err) => Error(FsIo("getcwd", "."))
+        }
+    }
+    return Error(FsUnsupported("."))
+}
+
+pub fn chdir_to(path str) Result[bool, FsError] {
+    @cfg(family == unix) {
+        if chdir(cstr::from_str(path)) != 0
+            return Error(FsPermissionDenied(path))
+        return OK(true)
+    }
+    @cfg(family == windows) {
+        if _chdir(cstr::from_str(path)) != 0
+            return Error(FsPermissionDenied(path))
+        return OK(true)
+    }
+    return Error(FsUnsupported(path))
+}
+
+pub fn list_dir(path str) Result[list[str], FsError] {
+    @cfg(family == unix) {
+        const directory = opendir(cstr::from_str(path))
+        if directory == ptr::null()
+            return Error(FsNotFound(path))
+        var names list[str] = []
+        for true {
+            const entry = readdir(directory)
+            if entry == ptr::null()
+                break
+            const name_ptr = ptr::add(entry, DIRENT_NAME_OFFSET)
+            match cstr::to_str(cstr::from_ptr(name_ptr)) {
+                OK(name) => {
+                    if name != "." && name != ".."
+                        names += [name]
+                }
+                Error(err) => {}
+            }
+        }
+        closedir(directory)
+        return OK(names)
+    }
+    @cfg(family == windows) {
+        return Error(FsUnsupported(path))
+    }
+    return Error(FsUnsupported(path))
+}
+
+pub fn file_size(path str) Result[u64, FsError] {
+    return match read_bytes(path) {
+        OK(data) => OK(data.len)
+        Error(err) => Error(err)
+    }
+}
+
+pub fn is_dir(path str) bool {
+    @cfg(family == unix) {
+        const directory = opendir(cstr::from_str(path))
+        if directory == ptr::null()
+            return false
+        closedir(directory)
+        return true
+    }
+    @cfg(family == windows) {
+        return false
+    }
+    return false
+}
+
+pub fn is_file(path str) bool {
+    if is_dir(path)
+        return false
+    return exists(path)
+}
+
+pub pure fn join(left str, right str) str {
+    if left.len == 0
+        return right
+    if right.len == 0
+        return left
+    const last = left[left.len - 1]
+    if last == 47 || last == 92
+        return left + right
+    return left + "/" + right
+}
+
+pub pure fn basename(path str) str {
+    var start u64 = 0
+    for i in 0..path.len {
+        const ch = path[i]
+        if ch == 47 || ch == 92
+            start = i + 1
+    }
+    return str::slice(path, start, path.len)
+}
+
+pub pure fn dirname(path str) str {
+    var end u64 = 0
+    for i in 0..path.len {
+        const ch = path[i]
+        if ch == 47 || ch == 92
+            end = i
+    }
+    if end == 0
+        return "."
+    return str::slice(path, 0, end)
+}
