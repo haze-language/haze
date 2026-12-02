@@ -636,7 +636,7 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i) {
     if (prev == "(" || prev == "[" || prev == "." || prev == "::")
         return false;
     if (cur == ":")
-        return false;
+        return i > 0 && i + 1 < tokens.size() && tokens[i + 1].text == "invariant";
     if (prev == ":")
         return true;
     if (cur == "(") {
