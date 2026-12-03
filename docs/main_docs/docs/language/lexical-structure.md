@@ -3,35 +3,26 @@ title: Lexical Structure
 description: Source encoding, comments, identifiers, literals, strings, and interpolation.
 ---
 
-Haze source is a sequence of UTF-8 bytes. The lexer is intentionally small: identifiers are ASCII,
-punctuation is explicit, and most words that look like keywords are recognized by the parser in
-context. Whitespace separates tokens and, in a few constructs, indentation supplies the body of a
-control statement.
+Haze source is a sequence of UTF-8 bytes. Identifiers are ASCII. Whitespace separates tokens, and in some constructs indentation supplies the body of a control statement.
 
 ## Comments and Whitespace
 
-Line comments begin with `//` and run to the end of the line. Block comments begin with `/*` and end
-with `*/`; they do not nest. Whitespace between tokens is insignificant except at line boundaries
-where the parser uses indentation to find the body of an `if` or `for`.
+Line comments begin with `//` and run to the end of the line. There are no block comments.
 
 ```haze
 // A line comment.
-/* A block comment that may span
-   several lines. */
 fn main() {
     print("comments are ignored")
 }
 ```
 
-Haze does not use semicolons. A statement ends at the end of its syntactic form, and a newline
-usually marks the next statement. Expressions may continue across lines when the line ends with an
-operator, a comma, a dot, an opening bracket, or an opening parenthesis.
+Whitespace between tokens is insignificant except at line boundaries where the parser uses indentation to find the body of an `if` or `for`.
+
+Haze does not use semicolons. A statement ends at the end of its syntactic form. Expressions may continue across lines when the line ends with an operator, a comma, a dot, an opening bracket, or an opening parenthesis.
 
 ## Identifiers and Names
 
-An identifier begins with an ASCII letter or an underscore and continues with ASCII letters, digits,
-or underscores. Upper-case identifiers are not a separate token class; the parser uses capitalization
-only to decide whether a name followed by `{` is a record literal.
+An identifier begins with an ASCII letter or an underscore and continues with ASCII letters, digits, or underscores. Upper-case identifiers are not a separate token class; capitalization only decides whether a name followed by `{` is a record literal.
 
 | Kind | Example | Convention |
 |---|---|---|
@@ -41,15 +32,11 @@ only to decide whether a name followed by `{` is a record literal.
 | Module path segment | `std/seq`, `orders`, `a/b/c` | `snake_case` |
 | Enum or sum variant | `Color.Red`, `Some`, `Cons` | `PascalCase` |
 
-Names beginning with two underscores are reserved for the compiler and runtime. The built-in
-namespaces `str`, `bytes`, `rune`, `cstr`, and `ptr` are recognized as qualified value prefixes and
-should not be shadowed.
+Names beginning with two underscores are reserved for the compiler and runtime. The built-in namespaces `str`, `bytes`, `rune`, `cstr`, and `ptr` should not be shadowed.
 
 ## Keywords and Contextual Words
 
-Haze has no separate keyword token. The parser recognizes the following words in declaration and
-statement positions. Some of them remain valid identifiers in other positions, but using them as
-ordinary names makes code harder to read.
+Haze has no separate keyword token. The parser recognizes the following words in declaration and statement positions. Some remain valid identifiers elsewhere.
 
 | Context | Words |
 |---|---|
@@ -60,15 +47,11 @@ ordinary names makes code harder to read.
 | Type declarations | `type`, `enum`, `extern`, `of` |
 | Conditional compilation | `@cfg`, `all`, `any`, `not` |
 
-The words `interface` and `import` are explicitly rejected as unsupported declarations. `while` is
-not a keyword; the equivalent loop is `for condition { ... }`.
+`interface` and `import` are rejected as unsupported declarations. `while` is not a keyword; use `for condition { ... }`.
 
 ## Integer Literals
 
-Decimal literals use digits and may contain underscores for grouping. Hexadecimal literals start
-with `0x` or `0X` and use hexadecimal digits. There is no binary or octal integer literal syntax.
-A decimal literal that fits `i32` has type `i32`; a larger literal that fits `i64` has type `i64`;
-a literal above the signed 64-bit range has type `u64`. Unary minus is a separate operator.
+Decimal literals use digits and may contain underscores. Hexadecimal literals start with `0x` or `0X`. There is no binary or octal integer literal syntax. A decimal literal that fits `i32` has type `i32`; a larger literal that fits `i64` has type `i64`; a literal above the signed 64-bit range has type `u64`. Unary minus is a separate operator.
 
 ```haze
 const decimal = 1_000_000
@@ -79,8 +62,7 @@ const huge = 18446744073709551615
 
 ## Floating-Point Literals
 
-Floating-point literals contain a decimal point or an exponent. The only floating-point type is
-`f64`. Underscores may group digits in the integer and fraction parts.
+Floating-point literals contain a decimal point or an exponent. The only floating-point type is `f64`. Underscores may group digits.
 
 ```haze
 const simple = 1.5
@@ -90,8 +72,7 @@ const grouped = 1_000.25
 
 ## Boolean and Absent Values
 
-`true` and `false` are boolean literals. `None` is the empty `Option` constructor and requires a
-contextual type when the element type cannot be inferred. There is no null literal.
+`true` and `false` are boolean literals. `None` is the empty `Option` constructor and requires a contextual type when the element type cannot be inferred. There is no null literal.
 
 ```haze
 const enabled = true
@@ -100,8 +81,7 @@ const absent Option[i32] = None
 
 ## String Literals
 
-A string literal is enclosed in double quotes. The escape sequences below are recognized inside
-ordinary strings.
+A string literal is enclosed in double quotes.
 
 | Escape | Meaning |
 |---|---|
@@ -113,9 +93,7 @@ ordinary strings.
 | `\"` | Double quote |
 | `\xNN` | One byte written as two hexadecimal digits |
 
-A backslash before a newline removes the newline. Other escaped characters are preserved as the
-character after the backslash. Strings are immutable sequences of UTF-8 bytes; indexing a string
-yields a `u8` byte, not a `rune`.
+A backslash before a newline removes the newline. Other escaped characters are preserved as the character after the backslash. Strings are immutable sequences of UTF-8 bytes; indexing a string yields a `u8`, not a `rune`.
 
 ```haze
 const path = "docs\\guide"
@@ -125,10 +103,7 @@ const byte = "\x41"        // "A"
 
 ## Multiline Strings
 
-A multiline string begins with two backslashes and reads one line at a time. Each continuation line
-must begin with optional spaces or tabs followed by two backslashes. The leading whitespace before
-the continuation marker is removed, and the lines are joined with newline characters. The string
-ends at the first line that does not begin with a continuation marker.
+A multiline string begins with two backslashes and reads one line at a time. Each continuation line must begin with optional spaces or tabs followed by two backslashes. The leading whitespace before the continuation marker is removed, and lines are joined with newline characters. The string ends at the first line that does not begin with a continuation marker.
 
 ```haze
 const message = \\first line
@@ -140,10 +115,7 @@ The value of `message` is `"first line\nsecond line\nthird line"`.
 
 ## Interpolated Strings
 
-An interpolated string begins with `$"` and embeds expressions in braces. A literal brace is written
-as `{{` or `}}`. The expression inside the braces is parsed as a normal Haze expression and is
-converted to text using the same formatting rules as `print`. Interpolation supports nested strings
-and nested interpolated strings.
+An interpolated string begins with `$"` and embeds expressions in braces. A literal brace is written as `{{` or `}}`. The expression inside braces is parsed as a normal Haze expression and formatted as by `print`. Interpolation supports nested strings and nested interpolated strings.
 
 ```haze
 const name = "Haze"
@@ -153,8 +125,7 @@ print($"literal braces {{n}} and {{}}")
 print($"nested {"quoted text"} inside")
 ```
 
-An expression may carry a format specification after a colon, as in `{value:spec}`. The
-specification is not a general expression; it is a small formatting language.
+An expression may carry a format specification after a colon, as in `{value:spec}`. The specification is a small formatting language, not a general expression.
 
 | Part | Meaning | Example |
 |---|---|---|
@@ -167,12 +138,7 @@ specification is not a general expression; it is a small formatting language.
 | Float type | `f`, `e`, or `g` | `.2f` |
 | Text type | `s` | `s` |
 
-The integer type `x` and `X` produce lower- and upper-case hexadecimal, `b` produces binary, and
-`o` produces octal. The `u` type prints a rune as its decimal Unicode scalar value. Integer
-formatting does not accept precision. Text formatting accepts only `s`. Enums, `Option`, and
-`Result` may be interpolated without a format specification, but a specification is rejected for
-those types. Records and lists cannot be interpolated directly; interpolate their fields or
-elements instead.
+`x` and `X` produce lower- and upper-case hexadecimal, `b` binary, and `o` octal. `u` prints a rune as its decimal Unicode scalar value. Integer formatting does not accept precision. Text formatting accepts only `s`. Enums, `Option`, and `Result` may be interpolated without a specification; a specification is rejected for those types. Records and lists cannot be interpolated directly.
 
 ```haze
 const x = 42

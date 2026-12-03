@@ -1,24 +1,19 @@
 ---
 title: Haze
-description: A design-by-contract language with a precise Immix collector, sum types, traits, and functional ergonomics in an imperative syntax.
+description: A design-by-contract language with a precise Immix collector, sum types, and traits.
 ---
 
-Haze is a statically typed, contract-first language designed around three commitments: a program's
-obligations should be written next to its code, memory should be reclaimed without ceremony, and
-functional composition should be available without abandoning imperative control flow. Contracts,
-refinement types, and type invariants are ordinary parts of the language, not ad-hoc annotations bolted
-onto a runtime.
+Haze is a statically typed design-by-contract language. Preconditions, postconditions, invariants, and refinement types are part of the language. Memory is managed by a precise tracing Immix collector.
 
-
-- [Why Haze exists](getting-started/why-haze.md)
+- [Why Haze](getting-started/why-haze.md)
 - [Installation](getting-started/installation.md)
 - [First program](getting-started/first-program.md)
-- [Tour of the language](getting-started/language-tour.md)
+- [Language tour](getting-started/language-tour.md)
 
-The reference chapters cover the:
+Reference:
 
 - [Type system](types/overview.md)
 - [Contracts](contracts/overview.md)
 - [Command-line tool](reference/cli.md)
 
-The chapter that matters most is [Writing Idiomatic Haze Code](idiomatic/index.md): it explains the design-by-contract discipline and the functional-imperative style that the rest of the language is built to support.
+See [Writing Idiomatic Haze Code](idiomatic/index.md) for the contract and style conventions used throughout the guide.

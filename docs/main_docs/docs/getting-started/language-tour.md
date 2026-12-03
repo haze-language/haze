@@ -1,16 +1,11 @@
 ---
 title: Language Tour
-description: A guided tour of Haze's values, types, contracts, generics, and modules.
+description: A tour of Haze values, types, contracts, generics, and modules.
 ---
-
-This tour is a map, not a reference. Each section shows a representative fragment and explains the
-idea behind it; the detailed chapters follow the same order and fill in the rules.
 
 ## Bindings and Functions
 
-Haze distinguishes a binding that may be reassigned (`var`) from one that may not (`const`).
-Function parameters are local bindings, and a function may return a value with `=>` or with `return`
-inside a block.
+`var` declares a binding that may be reassigned; `const` declares one that may not. Parameters are local bindings. A function returns with `=>` or with `return` inside a block.
 
 ```haze
 fn add(a i32, b i32) i32 => a + b
@@ -24,14 +19,9 @@ fn sum_to(n i32) i32 {
 }
 ```
 
-Integer literals default to `i32` when they fit and `i64` otherwise. Wider integers are available
-from `i8` to `i64` and `u8` to `u64`, alongside `f64`, `bool`, `str`, `rune`, `bytes`, `cstr`, and
-`ptr`. The [Primitive Types](../types/primitives.md) chapter gives the ranges and conversion rules.
+Integer literals default to `i32` when they fit and `i64` otherwise. The primitive types are `i8` to `i64`, `u8` to `u64`, `f64`, `bool`, `str`, `rune`, `bytes`, `cstr`, and `ptr`. See [Primitive Types](../types/primitives.md).
 
 ## Records and Invariants
-
-A record groups named fields. A type may add invariants between its fields, and those invariants are
-checked at construction.
 
 ```haze
 type Account {
@@ -47,15 +37,11 @@ type Transfer : invariant src.id != dst.id {
 }
 ```
 
-A refinement type such as `Positive` is a distinct type with the same representation as its base. A
-value of the base type is not automatically a `Positive`; it must be built and checked. The
-[Refinement Types](../types/refinements.md) and [Checked Construction](../contracts/checked-construction.md)
-chapters explain the rules, including why arithmetic on a refinement produces the base type.
+A refinement type such as `Positive` is a distinct type with the same representation as its base. A base value is not automatically a `Positive`; it must be built and checked. Arithmetic on a refinement produces the base type. See [Refinement Types](../types/refinements.md) and [Checked Construction](../contracts/checked-construction.md).
 
 ## Contracts
 
-A function can constrain its inputs and its result. Clauses may be repeated inline, or a named
-contract may package a reusable set of clauses.
+Clauses may be written inline or packaged in a named contract.
 
 ```haze
 contract Funded(account Account, amount i64) {
@@ -70,16 +56,9 @@ fn withdraw(account Account, amount i64) Account
 => Account { id = account.id, balance = account.balance - amount }
 ```
 
-Contracts are evaluated at compile time when the arguments are constant. Otherwise they become
-runtime checks unless the program is built with `-release`. A failed runtime precondition or
-postcondition is a panic; only checked construction returns an error value. The
-[Contracts](../contracts/overview.md) chapter covers the evaluation model, and
-[Loop Invariants](../contracts/loop-invariants.md) covers the loop form.
+Contracts are evaluated at compile time when the arguments are constant and become runtime checks otherwise. A failed runtime precondition or postcondition aborts; only checked construction returns an error value. See [Contracts](../contracts/overview.md) and [Loop Invariants](../contracts/loop-invariants.md).
 
-## Sum Types and Matching
-
-A sum type is a value that is exactly one of several variants. Variants may carry fields. Pattern
-matching binds those fields and selects a branch.
+## Sum Types
 
 ```haze
 type Shape =
@@ -92,16 +71,11 @@ fn area(shape Shape) f64 => match shape {
 }
 ```
 
-A wildcard arm uses `_`. A refinement can also be used as a pattern: `n is Positive(p)` tests the
-invariant and binds the value when it holds. Patterns are covered in
-[Pattern Matching](../language/pattern-matching.md), and the built-in `Option` and `Result` types are
-covered in [Option and Result](../types/option-and-result.md).
+A wildcard arm uses `_`. A refinement can be used as a pattern: `n is Positive(p)` tests the invariant and binds the value when it holds. See [Pattern Matching](../language/pattern-matching.md) and [Option and Result](../types/option-and-result.md).
 
-## Lists and Pipelines
+## Lists
 
-Lists are written with square brackets and have element type `List[T]`. The empty list needs a
-contextual element type, which a declaration annotation supplies. Lists support indexing, `len`,
-concatenation with `+`, and appending with `+=` inside a `var` binding.
+Lists use square brackets and have element type `List[T]`. An empty list needs a contextual element type from an annotation.
 
 ```haze
 fn even_squares(xs List[i32]) List[i32] {
@@ -115,9 +89,7 @@ fn even_squares(xs List[i32]) List[i32] {
 }
 ```
 
-Free functions that take a list as their first parameter can be called with method syntax. The
-standard library's `map`, `filter`, and `fold` are ordinary generic functions, so a pipeline reads
-naturally.
+A free function whose first parameter is a list can be called with method syntax. `map`, `filter`, and `fold` are ordinary generic functions.
 
 ```haze
 const values = [1, 2, 3, 4, 5]
@@ -125,12 +97,11 @@ const values = [1, 2, 3, 4, 5]
     .filter(fn(x) => x > 4)
 ```
 
-The [Lists](../types/lists.md) chapter gives the full set of operations and the aliasing rules.
+See [Lists](../types/lists.md).
 
 ## Generics
 
-A generic function declares type parameters in square brackets. The compiler infers them from the
-arguments, and a type parameter may carry a trait bound.
+Type parameters are declared in square brackets and inferred from the arguments. A type parameter may carry a trait bound.
 
 ```haze
 fn identity[T](value T) T => value
@@ -143,15 +114,9 @@ fn largest[T Ord](a T, b T) T {
 }
 ```
 
-Generic records and sum types declare their parameters after the type name, as in `Pair[A, B]`.
-Instantiations use the same bracket syntax in types and record literals, as in
-`Pair[i32, str] { first = 1, second = "one" }`. The [Generics](../types/generics.md) chapter covers
-inference and bounds.
+Generic records and sum types declare parameters after the name, as in `Pair[A, B]`. Instantiations use the same bracket syntax: `Pair[i32, str] { first = 1, second = "one" }`. See [Generics](../types/generics.md).
 
 ## Traits
-
-A trait declares a set of methods. An implementation provides those methods for a concrete type.
-Traits may have default methods, generic parameters, base traits, and contracts on their methods.
 
 ```haze
 trait Eq {
@@ -167,14 +132,11 @@ impl i32 of Eq {
 }
 ```
 
-The `Self` type stands for the implementing type. A bound such as `T Ord` makes the methods of `Ord`
-available on values of type `T`. The [Traits](../types/traits.md) chapter explains composition,
-defaults, and implementations for built-in and generic types.
+`Self` is the implementing type. A bound such as `T Ord` makes `Ord` methods available on `T`. See [Traits](../types/traits.md).
 
 ## Modules
 
-Every file is a module. A file imports another with `use`, optionally naming the symbols it wants.
-Only `pub` declarations cross a module boundary.
+Every file is a module. `use` imports another module, optionally naming symbols. Only `pub` declarations cross a module boundary.
 
 ```haze
 use std/seq {map, filter}
@@ -187,15 +149,11 @@ fn main() {
 }
 ```
 
-Module paths resolve relative to the importing file, and `core.hz` is the conventional file name for
-a directory module. The [Modules](../language/modules.md) chapter covers visibility, wildcard imports,
-relative paths, and the standard library search rule.
+Module paths resolve relative to the importing file. `core.hz` is the conventional file name for a directory module. See [Modules](../language/modules.md).
 
 ## Defer
 
-`defer` registers a call or block to run when the enclosing scope exits. Defers run in last-in,
-first-out order, once per loop iteration, and during returns, breaks, continues, and `?`
-propagation.
+`defer` registers a call or block to run when the enclosing scope exits. Defers run in last-in, first-out order, once per loop iteration, and during returns, breaks, continues, and `?` propagation.
 
 ```haze
 fn copy(input str, output str) Result[bool, str] {
@@ -207,20 +165,8 @@ fn copy(input str, output str) Result[bool, str] {
 }
 ```
 
-The [Defer](../language/defer.md) chapter covers scope behaviour, evaluation time, and the restrictions
-inside deferred code.
+See [Defer](../language/defer.md).
 
-## Memory and Runtime
+## Memory
 
-Managed values are reclaimed automatically. The compiler tracks roots, so closures and local
-references remain valid across allocation points. `str` and `cstr` are different: `str` is an
-immutable string value, while `cstr` is a raw C string used at the FFI boundary. The
-[Memory and Garbage Collection](../reference/memory-and-gc.md) chapter explains the model, and
-[Extern and C FFI](../reference/extern-and-ffi.md) explains the boundary.
-
-## The Next Step
-
-The tour shows the vocabulary. The next chapters define the grammar and semantics precisely, and
-the [Writing Idiomatic Haze Code](../idiomatic/index.md) chapter turns the vocabulary into a style. Readers who
-want the shortest path to writing good Haze should read [Contracts First](../idiomatic/contracts-first.md)
-immediately after the contract chapters.
+Managed values are reclaimed automatically. The compiler tracks roots, so closures and local references remain valid across allocation points. `str` is an immutable string value; `cstr` is a raw C string used at the FFI boundary. See [Memory and Garbage Collection](../reference/memory-and-gc.md) and [Extern and C FFI](../reference/extern-and-ffi.md).

@@ -3,14 +3,11 @@ title: Traits
 description: Interfaces, implementations, Self, defaults, bounds, composition, and generic targets.
 ---
 
-A trait declares a set of related methods that a type can provide. Traits are how Haze expresses
-shared behaviour across unrelated types without inheritance. They are statically resolved: there is no
-trait object, no dynamic dispatch, and no runtime method table.
+A trait declares a set of methods. Traits are statically resolved: there are no trait objects, dynamic dispatch, or runtime method tables.
 
 ## Declaring a Trait
 
-A trait declaration contains method signatures and, optionally, default bodies. Methods may be marked
-`pub` and `pure`, and may carry contracts.
+A trait contains method signatures and optional default bodies. Methods may be marked `pub` and `pure`, and may carry contracts.
 
 ```haze
 trait Eq {
@@ -22,8 +19,7 @@ trait Eq {
 }
 ```
 
-`Self` stands for the type that implements the trait. In a trait method, the first parameter may omit
-its type; an omitted type means `Self`. A subsequent parameter must be written explicitly.
+`Self` is the implementing type. The first parameter may omit its type, which means `Self`. Subsequent parameters must be written explicitly.
 
 ```haze
 trait Number[T] {
@@ -32,13 +28,9 @@ trait Number[T] {
 }
 ```
 
-The trait above is parameterized by `T`, but its methods use `T` directly rather than `Self`. A trait
-may mix `Self` and its own type parameters when the operation relates several types.
-
 ## Implementing a Trait
 
-An implementation names the target type first, then `of`, then the trait and any trait arguments. The
-methods provide the bodies for the declarations.
+An implementation names the target type, then `of`, then the trait and any arguments.
 
 ```haze
 impl i32 of Eq {
@@ -50,9 +42,7 @@ impl Account of Eq {
 }
 ```
 
-The target may be a built-in type, a record, a refinement type, a generic instantiation, or a
-parameterized built-in such as `List[i32]`. The implementation is not a member of the target type's
-declaration; it can live in another module, provided the trait is visible.
+The target may be a built-in type, record, refinement, generic instantiation, or parameterized built-in such as `List[i32]`. The implementation may live in another module if the trait is visible.
 
 ```haze
 trait Size {
@@ -68,15 +58,9 @@ impl str of Size {
 }
 ```
 
-An implementation method may have its own contracts. Trait method declarations may also carry
-contracts; those clauses are copied onto an implementation method automatically, with the trait
-parameter names mapped to the implementation's names. The implementation may add further clauses.
-This makes the trait declaration's obligations apply to every implementation without repeating the
-clauses by hand.
+Contracts on trait method declarations are copied onto implementation methods, with parameter names mapped. An implementation may add further clauses.
 
 ## Calling Trait Methods
-
-A method is called with method syntax on the receiver. The receiver becomes the first argument.
 
 ```haze
 fn main() {
@@ -87,15 +71,11 @@ fn main() {
 }
 ```
 
-Method resolution first looks for a trait implementation whose target matches the receiver type and
-whose method name matches. If none is found, the compiler falls back to an ordinary free function with
-the same name and the receiver as its first parameter. This is why a free function and a trait method
-can share a call syntax without conflict.
+Method resolution first looks for a trait implementation matching the receiver type and method name. If none is found, the compiler falls back to a free function with the same name.
 
 ## Default Methods
 
-A method with a body in the trait declaration is a default method. An implementation may inherit it or
-override it.
+A method with a body in the trait declaration is a default. An implementation may inherit or override it.
 
 ```haze
 trait Counter[T] {
@@ -119,9 +99,7 @@ impl Box of Counter {
 }
 ```
 
-`Box.doubled()` calls the default method, which in turn calls the overridden `base`. `Box.reset()`
-constructs a `Self` value, so the default can be written once and reused by every implementing type.
-An implementation may override a default when the generic definition is not the best one.
+`Box.doubled()` calls the default, which calls the overridden `base`. `Box.reset()` constructs a `Self` value.
 
 ```haze
 impl Box of Counter {
@@ -132,8 +110,7 @@ impl Box of Counter {
 
 ## Bounds
 
-A bound makes a trait's methods available on a type parameter. It is written after the parameter name,
-with a space rather than a colon.
+A bound is written after the parameter name, separated by a space.
 
 ```haze
 fn largest[T Ord](a T, b T) T {
@@ -144,8 +121,7 @@ fn largest[T Ord](a T, b T) T {
 }
 ```
 
-The bound is checked when `largest` is instantiated. Both `Box` and `i32` can be passed if both have an
-`Ord` implementation. A parameterized bound uses brackets.
+The bound is checked when `largest` is instantiated. A parameterized bound uses brackets.
 
 ```haze
 trait Convert[A] {
@@ -155,13 +131,9 @@ trait Convert[A] {
 fn read[T Convert[i64]](value T) i64 => value.convert()
 ```
 
-A function may have several type parameters, each with its own bound. Bounds can also refer to a
-composed trait, in which case the methods of every base trait are available.
+## Composition
 
-## Trait Composition
-
-A trait may extend one or more base traits. The colon introduces the bases, and the composed trait
-inherits their method declarations and default methods.
+A trait may extend base traits. The colon introduces the bases; the composed trait inherits their declarations and default methods.
 
 ```haze
 trait Eq {
@@ -184,8 +156,7 @@ trait Ord : Eq {
 }
 ```
 
-An implementation of `Ord` must provide `lt` and `eq`, because `Eq` is a base. It inherits `neq` and
-`largest`. A bound of `T Ord` therefore exposes all four methods.
+An implementation of `Ord` must provide `lt` and `eq`, and inherits `neq` and `largest`.
 
 ```haze
 type Box {
@@ -200,13 +171,11 @@ impl Box of Ord {
 fn same[T Ord](a T, b T) bool => a.eq(b)
 ```
 
-Parameterized bases use explicit arguments, as in `trait Derived[B] : Base[B]`. The arguments are
-substituted into the base methods when the composed trait is instantiated.
+Parameterized bases use explicit arguments, as in `trait Derived[B] : Base[B]`.
 
-## Generic Traits and Explicit Arguments
+## Generic Traits
 
-A generic trait is declared with type parameters and implemented with concrete arguments. The target
-may be generic as well.
+A generic trait is declared with type parameters and implemented with concrete arguments. The target may also be generic.
 
 ```haze
 trait Sum[T] {
@@ -218,9 +187,7 @@ impl Box[i64] of Sum {
 }
 ```
 
-When the trait has one type parameter and the implementation does not write it, the compiler can often
-infer it from `Self` or from the method signatures. When the trait has several parameters, write the
-arguments explicitly to avoid ambiguity.
+When the trait has several parameters, write the arguments explicitly.
 
 ```haze
 trait Convert[A] {
@@ -232,13 +199,11 @@ impl Meter of Convert[Meter, i64] {
 }
 ```
 
-The exact arity must match the trait declaration. An implementation with the wrong number of trait
-arguments is rejected.
+The arity must match the trait declaration.
 
-## Implementations for Refinements and Built-ins
+## Refinements and Built-ins
 
-A refinement type is a distinct target. An implementation for `Positive` does not apply to `i64`, and
-an implementation for `i64` does not apply to `Positive`.
+A refinement is a distinct target. An implementation for `Positive` does not apply to `i64`, and an implementation for `i64` does not apply to `Positive`.
 
 ```haze
 trait Ord {
@@ -252,14 +217,11 @@ impl Positive of Ord {
 }
 ```
 
-Built-in targets are useful for adapting standard operations to the trait vocabulary. An
-implementation for `List[i32]` applies only to lists of `i32`; a separate implementation is needed for
-`List[str]`.
+An implementation for `List[i32]` applies only to `List[i32]`; a separate implementation is needed for `List[str]`.
 
 ## External Implementations
 
-The entry module may implement its own trait for a type imported from another module. This is useful
-for adapting a library type to a local abstraction without modifying the library.
+The entry module may implement its own trait for an imported type.
 
 ```haze
 use lib/trait_types {Quantity}
@@ -273,19 +235,13 @@ impl Quantity of Sum {
 }
 ```
 
-The target type must be visible, and the trait must be in scope. The implementation does not change the
-type's declaration; it adds a method set that the compiler can resolve in the current program.
+The target type must be visible and the trait must be in scope.
 
 ## Static Resolution
 
-Trait calls are resolved at compile time. There is no `dyn` type, no virtual table, and no mechanism
-for storing a value of an unknown implementing type. This is a deliberate trade: generic code is
-monomorphized and fast, and the set of implementations is visible to the compiler.
+Trait calls are resolved at compile time. There is no `dyn` type, virtual table, or runtime interface. Generic code is monomorphized.
 
-The cost is that a trait cannot be used as a runtime interface for heterogeneous collections. Model a
-heterogeneous collection with a sum type whose variants carry the different concrete types, then match
-on the variant and call the appropriate method. The [Sum Types and Enums](sum-types-and-enums.md)
-chapter shows the pattern.
+A heterogeneous collection is modelled with a sum type whose variants carry the concrete types. See [Sum Types and Enums](sum-types-and-enums.md).
 
 ## Summary
 

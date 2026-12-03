@@ -1,17 +1,13 @@
 ---
 title: Expressions and Operators
-description: Precedence, arithmetic, comparison, conversion, calls, indexing, and expression forms.
+description: Precedence, arithmetic, comparison, conversion, calls, and indexing.
 ---
 
-Haze expressions are built from literals, names, calls, field access, indexing, unary and binary
-operators, and a small set of control-flow expressions. Assignment is a statement, not an
-expression, which keeps the evaluation order of ordinary expressions predictable.
+Assignment is a statement, not an expression.
 
 ## Precedence
 
-Operators are listed from lowest to highest precedence. All binary operators are left-associative
-except the ones whose syntax requires a right-hand form. Parentheses may always be used to make the
-intended grouping explicit.
+Operators are listed from lowest to highest precedence. Binary operators are left-associative. Parentheses may be used to make grouping explicit.
 
 | Level | Operators | Notes |
 |---|---|---|
@@ -29,15 +25,11 @@ intended grouping explicit.
 | 12 | `-`, `!`, `~` | Unary minus, logical not, bitwise complement |
 | 13 | call, field, index, `?` | Postfix forms |
 
-The `is` operator sits between equality and comparison because its right-hand side is a pattern, not
-an ordinary expression. A `?` applies to the expression immediately to its left.
+The right-hand side of `is` is a pattern. `?` applies to the expression immediately to its left.
 
 ## Arithmetic
 
-Integer arithmetic unifies the operand types. If both operands have the same signedness, the result
-uses the wider rank, with a minimum of `i32` or `u32`. If the signedness differs, the result follows
-the rank rules implemented by the compiler; in practice, mixing signed and unsigned values is a
-source of surprise and should be avoided in application code.
+Integer arithmetic unifies operand types. If both operands have the same signedness, the result uses the wider rank, with a minimum of `i32` or `u32`.
 
 | Expression | Result type | Note |
 |---|---|---|
@@ -49,8 +41,7 @@ source of surprise and should be avoided in application code.
 | `f64 + f64` | `f64` | The only floating-point type |
 | `i32 + f64` | `f64` | Numeric coercion applies |
 
-Narrowing is never implicit. Assigning an `i64` to an `i32` requires an explicit conversion, and a
-constant is checked for range at compile time.
+Narrowing is never implicit. Assigning an `i64` to an `i32` requires an explicit conversion. A constant is checked for range at compile time.
 
 ```haze
 var wide i64 = 10
@@ -58,19 +49,13 @@ var narrow i32 = trunc[i32](wide)
 var widened i64 = cast[i64](narrow)
 ```
 
-`%` is defined for integers only; applying it to floating-point values is an error. Unary minus
-requires a signed integer or `f64`, and unary complement requires an integer. `!` requires `bool`.
+`%` is defined for integers only. Unary minus requires a signed integer or `f64`; unary complement requires an integer; `!` requires `bool`.
 
-Runtime integer arithmetic uses the width and signedness of the operand type. Compile-time folding
-rejects a constant result that does not fit the target type, so a contract or constant expression
-cannot silently wrap. At runtime, use a wider type or an explicit check when overflow is possible.
+Compile-time folding rejects a constant result that does not fit the target type. At runtime, use a wider type or an explicit check when overflow is possible.
 
-## Comparison and Equality
+## Comparison
 
-Ordering comparisons require two numeric operands of compatible type, or two runes. They produce
-`bool`. Equality is more restrictive: Haze compares integers, floats, booleans, strings, runes,
-pointers, C strings, and enum values of the same type. Records, lists, closures, and sum values are
-not comparable with `==`; compare a meaningful field or write a predicate instead.
+Ordering comparisons require two numeric operands of compatible type, or two runes. They produce `bool`. Equality compares integers, floats, booleans, strings, runes, pointers, C strings, and enum values of the same type. Records, lists, closures, and sum values are not comparable with `==`.
 
 ```haze
 const same = "haze" == "haze"
@@ -78,13 +63,11 @@ const ordered = 3 < 8
 const colour = Color.Red == Color.Red
 ```
 
-There is no structural equality operator for records or lists. A type that needs equality should
-expose a function or implement a trait such as `Eq`.
+A type that needs structural equality should expose a function or implement a trait such as `Eq`.
 
 ## Logical Operators
 
-`&&` and `||` require `bool` operands and short-circuit. The right-hand side is not evaluated when
-the left-hand side determines the result. This makes guarded expressions safe.
+`&&` and `||` require `bool` operands and short-circuit.
 
 ```haze
 fn safe_ratio(n i32, d i32) i32
@@ -92,14 +75,9 @@ fn safe_ratio(n i32, d i32) i32
 => if d == 0 { 0 } else { n / d }
 ```
 
-The `if` expression is preferred for clarity when both branches produce a value. Short-circuiting is
-most useful inside contracts, where it prevents a division by zero in the unselected branch.
+## Bitwise and Shift
 
-## Bitwise and Shift Operators
-
-Bitwise operators `&`, `|`, `^`, and `~` require integer operands. Shifts `<<` and `>>` require an
-integer value and an integer shift count. Narrow integer operands are promoted to `i32` or `u32` for
-the operation, and a right shift of an unsigned value is logical.
+`&`, `|`, `^`, and `~` require integer operands. `<<` and `>>` require an integer value and an integer shift count. Narrow operands are promoted to `i32` or `u32`. A right shift of an unsigned value is logical.
 
 ```haze
 const mask = 0xFF
@@ -108,15 +86,11 @@ const doubled = value << 1
 const high = cast[u32](value) >> 24
 ```
 
-Bitwise operators are not defined for `f64`. Shift counts outside the width of the value are not
-statically rejected by the type checker; keep shift counts in range as part of the function's
-precondition when the input is untrusted.
+Bitwise operators are not defined for `f64`. Shift counts are not checked statically; keep them in range as a precondition when the input is untrusted.
 
 ## Conversion
 
-Two conversion forms exist. `cast[T](value)` converts between numeric types and widens integers.
-`trunc[T](value)` narrows an integer to a strictly narrower integer type. `truncate` is an accepted
-synonym for `trunc`. Both forms are expressions and both require the target type in square brackets.
+`cast[T](value)` converts between numeric types and widens integers. `trunc[T](value)` narrows an integer to a strictly narrower type. `truncate` is a synonym. Both require the target type in square brackets.
 
 ```haze
 const as_float = cast[f64](42)
@@ -125,15 +99,9 @@ const small = trunc[u8](300)
 const back = cast[i32](small)
 ```
 
-A cast between `str` and a numeric type is rejected; strings are not numbers. A narrowing cast
-without `trunc` is rejected even when the value would fit. This is deliberate: the spelling makes the
-possible loss of information visible at the call site.
+Casting between `str` and a numeric type is rejected. A narrowing cast without `trunc` is rejected even when the value would fit.
 
-## Calls and Method Syntax
-
-A call names a function and supplies arguments in parentheses. A method call is syntactic sugar: the
-receiver is inserted as the first argument. This works for ordinary free functions as well as trait
-methods.
+## Calls
 
 ```haze
 fn scale(value i32, factor i32) i32 => value * factor
@@ -144,14 +112,11 @@ fn main() {
 }
 ```
 
-The two calls above are equivalent. Method syntax reads well when the first parameter is the subject
-of the operation, which is why collection functions and trait methods use it. It is only sugar; the
-receiver is not a special hidden parameter and there is no separate method table for free functions.
+`receiver.name(arguments)` is rewritten to `name(receiver, arguments)`. This works for free functions and trait methods. The receiver is an ordinary first argument.
 
 ## Field Access and Indexing
 
-A record exposes its fields with `.`. A list, string, or byte buffer supports indexing with `[...]`.
-The `len` property is available on lists (as `i32`), strings, and bytes (as `u64`).
+Records expose fields with `.`. Lists, strings, and byte buffers support indexing with `[...]`. `len` is available on lists as `i32`, and on strings and bytes as `u64`.
 
 ```haze
 type Point {
@@ -168,10 +133,7 @@ fn main() {
 }
 ```
 
-Indexing performs a runtime bounds check. Index assignment is permitted for lists and byte buffers;
-strings are immutable and their bytes cannot be assigned. The built-in `get(list, index)` returns
-`Option[T]` instead of failing, and it may be called with method syntax as `list.get(index)` when no
-user-defined `get` shadows it.
+Indexing performs a runtime bounds check. Index assignment is permitted for lists and byte buffers; strings are immutable. `get(list, index)` returns `Option[T]` instead of failing. It may be called as `list.get(index)` when no user-defined `get` shadows it.
 
 ```haze
 const xs = [10, 20, 30]
@@ -184,9 +146,7 @@ if xs.get(5) is Some(value) {
 
 ## Conditional and Match Expressions
 
-An `if` with both branches is an expression whose type is the common type of the branches. A missing
-`else` makes it a statement of type `void`. A `match` is an expression when every arm produces a
-value and a statement when the arms produce none.
+An `if` with both branches is an expression whose type is the common type of the branches. A missing `else` makes it a statement. A `match` is an expression when every arm produces a value.
 
 ```haze
 const label = if n > 0 { "positive" } else { "non-positive" }
@@ -197,14 +157,11 @@ const text = match value {
 }
 ```
 
-All value-producing arms of a match must have compatible types. A match without a wildcard arm can
-fail at runtime if the value does not match any arm; see [Pattern Matching](pattern-matching.md).
+All value-producing arms of a match must have compatible types. See [Pattern Matching](pattern-matching.md).
 
 ## Block Expressions
 
-Braces in expression position form a block expression. The value of the block is the value of its
-final expression, or `void` if the final statement does not produce a value. Declarations and
-statements inside the block are scoped to it.
+A block in expression position produces the value of its final expression, or `void` if the final statement produces no value.
 
 ```haze
 const result = {
@@ -214,16 +171,9 @@ const result = {
 }
 ```
 
-A block expression is useful for keeping a temporary calculation local. Use it sparingly; a named
-function is usually clearer when the block grows beyond a few lines.
-
 ## The `?` Postfix
 
-The `?` operator unwraps a `Result` when it is `Success` and returns the contained `Error` from the
-enclosing function when it is `Error`. It is also used after a record literal to request checked
-construction, as in `Positive { n }?`. Both uses are described in
-[Option and Result](../types/option-and-result.md) and
-[Checked Construction](../contracts/checked-construction.md).
+`?` unwraps a `Result` when it is `Success` and returns the contained `Error` from the enclosing function when it is `Error`. After a record literal, it requests checked construction, as in `Positive { n }?`. See [Option and Result](../types/option-and-result.md) and [Checked Construction](../contracts/checked-construction.md).
 
 ```haze
 fn twice(value Result[i32, str]) Result[i32, str] {
@@ -232,14 +182,11 @@ fn twice(value Result[i32, str]) Result[i32, str] {
 }
 ```
 
-The enclosing function must return a `Result` with a compatible error type. There is no `unwrap` and
-no implicit panic path for a failed `Result`.
+The enclosing function must return a `Result` with a compatible error type. There is no `unwrap`.
 
-## Printing and Interpolation
+## Printing
 
-`print` accepts one value of a printable type: integers, floats, booleans, runes, and strings.
-Records, lists, sums, `Option`, and `Result` are not directly printable. Use interpolation to render
-components, or write an explicit formatting function.
+`print` accepts integers, floats, booleans, runes, and strings. Records, lists, sums, `Option`, and `Result` are not directly printable; interpolate their components.
 
 ```haze
 print(42)
