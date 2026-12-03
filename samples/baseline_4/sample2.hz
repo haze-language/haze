@@ -1,26 +1,26 @@
-type List[T] =
+type ListCon[T] =
     | Nil
-    | Cons(head T, tail List[T])
+    | Cons(head T, tail ListCon[T])
 
-interface Ord {
+trait Ord {
     fn lt(self Self, other Self) bool
 }
 
-impl i32 : Ord {
+impl i32 of Ord {
     fn lt(self i32, other i32) bool => self < other
 }
 
-pure fn len[T](xs List[T]) i32 => match xs {
+pure fn len[T](xs ListCon[T]) i32 => match xs {
     Nil        => 0
     Cons(_, t) => 1 + len(t)
 }
 
-pure fn sorted[T Ord](xs List[T]) bool => match xs {
+pure fn sorted[T Ord](xs ListCon[T]) bool => match xs {
     Cons(a, Cons(b, _) as rest) => !b.lt(a) && sorted(rest)
-    _                           => true
+    _ => true
 }
 
-contract Inserted[T Ord](x T, xs List[T]) {
+contract Inserted[T Ord](x T, xs ListCon[T]) {
     pre sorted(xs)
     post r => {
         sorted(r)
@@ -29,8 +29,8 @@ contract Inserted[T Ord](x T, xs List[T]) {
 }
 
 // Do some stuff...
-fn insert[T Ord](x T, xs List[T]) List[T] : Inserted(x, xs) => match xs {
-    Nil => Cons(x, Nil)
+fn insert[T Ord](x T, xs ListCon[T]) ListCon[T] : Inserted(x, xs) => match xs {
+    Nil        => Cons(x, Nil)
     Cons(h, t) => {
         if x.lt(h) {
             return Cons(x, xs)
@@ -39,12 +39,14 @@ fn insert[T Ord](x T, xs List[T]) List[T] : Inserted(x, xs) => match xs {
     }
 }
 
-fn sort[T Ord](xs List[T]) List[T] : { post r => sorted(r) && len(r) == len(xs) } => match xs {
-    Nil        => Nil
+fn sort[T Ord](xs ListCon[T]) ListCon[T] : {
+    post r => sorted(r) && len(r) == len(xs)
+} => match xs {
+    Nil => Nil
     Cons(h, t) => insert(h, sort(t))
 }
 
-fn print_list(xs List[i32]) {
+fn print_list(xs ListCon[i32]) {
     match xs {
         Nil        => print("end")
         Cons(h, t) => {

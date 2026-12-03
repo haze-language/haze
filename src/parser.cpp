@@ -97,8 +97,7 @@ public:
                 continue;
             }
             if (is_ident("interface") || is_ident("import"))
-                throw Error(cur().pos, "'" + cur().text +
-                                           "' declarations are not supported by this milestone");
+                throw Error(cur().pos, "'" + cur().text + "' declarations are not supported");
             throw Error(cur().pos,
                         "expected 'fn', 'type', 'const', 'contract', 'trait', 'impl', or 'use' "
                         "at top level");
@@ -151,8 +150,7 @@ private:
             a = b;
     }
     static long long pos_key(Pos p) {
-        return (static_cast<long long>(p.line) << 32) |
-               static_cast<unsigned int>(p.col);
+        return (static_cast<long long>(p.line) << 32) | static_cast<unsigned int>(p.col);
     }
     Pos token_end(Pos p) const {
         auto it = token_ends_.find(pos_key(p));
@@ -1306,8 +1304,7 @@ private:
                     throw Error(cur().pos, "unterminated generic parameter list");
                 std::string param = expect_decl_ident("type parameter name");
                 type_params.push_back(param);
-                if (at(Tok::Ident) && !is_ident("pub") && !is_ident("pure") &&
-                    !is_ident("fn")) {
+                if (at(Tok::Ident) && !is_ident("pub") && !is_ident("pure") && !is_ident("fn")) {
                     TraitBound bound;
                     bound.pos = cur().pos;
                     bound.name = expect_ident("trait bound");
@@ -1344,8 +1341,7 @@ private:
             Param param;
             param.pos = cur().pos;
             param.name = expect_decl_ident("parameter name");
-            if (method && fn->params.empty() &&
-                (at(Tok::Comma) || at(Tok::RParen)))
+            if (method && fn->params.empty() && (at(Tok::Comma) || at(Tok::RParen)))
                 param.type = t_param("Self");
             else
                 param.type = parse_type();
