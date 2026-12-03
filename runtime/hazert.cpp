@@ -902,8 +902,7 @@ void Heap::scan_object(void* obj, MarkWorkerCtx& ctx) {
                                       std::memory_order_acquire))
         return;
 
-    uint8_t header_flags =
-        std::atomic_ref<uint8_t>(h->flags).load(std::memory_order_acquire);
+    uint8_t header_flags = std::atomic_ref<uint8_t>(h->flags).load(std::memory_order_acquire);
     if (!(header_flags & LARGE) && !large_object) {
         uint32_t b = block_index(obj);
         uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
@@ -1230,8 +1229,7 @@ void Heap::collect() {
         spin_lock(mutator_lock);
         uint32_t need = 0;
         for (uint32_t i = 0; i < nmutators; i++)
-            if (!(std::atomic_ref<uint32_t>(mutators[i]->flags)
-                      .load(std::memory_order_acquire) &
+            if (!(std::atomic_ref<uint32_t>(mutators[i]->flags).load(std::memory_order_acquire) &
                   IN_NATIVE))
                 need++;
         spin_unlock(mutator_lock);
@@ -1405,9 +1403,7 @@ void install_fatal_signal_handlers() {
 #if defined(SIGBUS)
         SIGBUS,
 #endif
-        SIGFPE,
-        SIGILL,
-        SIGSEGV,
+        SIGFPE,  SIGILL, SIGSEGV,
 #if defined(SIGTRAP)
         SIGTRAP,
 #endif
@@ -1459,7 +1455,7 @@ uint32_t haze_type_for_size(uint32_t total_size) {
 }
 
 uint32_t haze_register_type(uint32_t total_size, uint32_t pointer_count,
-                           const uint32_t* pointer_offsets) {
+                            const uint32_t* pointer_offsets) {
     g_heap.init();
     return g_heap.register_type(total_size, pointer_count, pointer_offsets);
 }
@@ -1677,8 +1673,7 @@ static uint8_t* haze_bytes_data(void* object) {
 void* haze_bytes_new(uint64_t len) {
     if (len > 0xffffffffu)
         std::abort();
-    uint8_t* object = static_cast<uint8_t*>(
-        haze_alloc_slow(static_cast<uint32_t>(16 + len), 0));
+    uint8_t* object = static_cast<uint8_t*>(haze_alloc_slow(static_cast<uint32_t>(16 + len), 0));
     *reinterpret_cast<uint64_t*>(object + 8) = len;
     *reinterpret_cast<uint64_t*>(object + 16) = len;
     return object;
@@ -1715,8 +1710,7 @@ void* haze_bytes_append(void* object, uint32_t byte) {
     uint64_t next_cap = cap ? cap * 2 : 8;
     uint8_t* grown = static_cast<uint8_t*>(haze_bytes_new(next_cap));
     if (len)
-        std::memcpy(haze_bytes_data(grown), haze_bytes_data(object),
-                    static_cast<size_t>(len));
+        std::memcpy(haze_bytes_data(grown), haze_bytes_data(object), static_cast<size_t>(len));
     haze_bytes_data(grown)[len] = static_cast<uint8_t>(byte);
     *reinterpret_cast<uint64_t*>(grown + 8) = len + 1;
     return grown;
@@ -1727,8 +1721,7 @@ static void* haze_list_alloc(uint32_t capacity, uint32_t stride) {
     payload = (payload + 7) & ~static_cast<uint64_t>(7);
     if (payload > 0xffffffffu)
         std::abort();
-    uint8_t* list = static_cast<uint8_t*>(
-        haze_alloc_slow(static_cast<uint32_t>(payload), 0));
+    uint8_t* list = static_cast<uint8_t*>(haze_alloc_slow(static_cast<uint32_t>(payload), 0));
     *reinterpret_cast<uint32_t*>(list + 8) = 0;
     *reinterpret_cast<uint32_t*>(list + 12) = capacity;
     return list;
@@ -1763,8 +1756,7 @@ void* haze_list_extend(void* dest, void* src, uint32_t stride) {
         return dest;
     }
 
-    uint32_t next_capacity =
-        haze_list_growth(capacity, static_cast<uint32_t>(needed));
+    uint32_t next_capacity = haze_list_growth(capacity, static_cast<uint32_t>(needed));
     uint8_t* grown = static_cast<uint8_t*>(haze_list_alloc(next_capacity, stride));
     if (dlen)
         std::memcpy(grown + 16, d + 16, static_cast<size_t>(dlen) * stride);
@@ -1813,8 +1805,7 @@ void* haze_bytes_slice(void* object, uint64_t start, uint64_t end) {
     uint64_t n = end - start;
     uint8_t* out = static_cast<uint8_t*>(haze_bytes_new(n));
     if (n)
-        std::memcpy(haze_bytes_data(out), haze_bytes_data(object) + start,
-                    static_cast<size_t>(n));
+        std::memcpy(haze_bytes_data(out), haze_bytes_data(object) + start, static_cast<size_t>(n));
     return out;
 }
 
@@ -1959,8 +1950,8 @@ static void* haze_rune_list(const uint8_t* s, size_t len, bool lossy) {
                 index++;
             count++;
         }
-        uint8_t* list = static_cast<uint8_t*>(
-            haze_alloc_slow(static_cast<uint32_t>(8 + count * 4), 0));
+        uint8_t* list =
+            static_cast<uint8_t*>(haze_alloc_slow(static_cast<uint32_t>(8 + count * 4), 0));
         *reinterpret_cast<uint32_t*>(list + 8) = static_cast<uint32_t>(count);
         *reinterpret_cast<uint32_t*>(list + 12) = static_cast<uint32_t>(count);
         index = 0;
@@ -1985,8 +1976,7 @@ static void* haze_rune_list(const uint8_t* s, size_t len, bool lossy) {
             return nullptr;
         count++;
     }
-    uint8_t* list = static_cast<uint8_t*>(
-        haze_alloc_slow(static_cast<uint32_t>(8 + count * 4), 0));
+    uint8_t* list = static_cast<uint8_t*>(haze_alloc_slow(static_cast<uint32_t>(8 + count * 4), 0));
     *reinterpret_cast<uint32_t*>(list + 8) = static_cast<uint32_t>(count);
     *reinterpret_cast<uint32_t*>(list + 12) = static_cast<uint32_t>(count);
     index = 0;
@@ -2263,8 +2253,8 @@ static FmtSpec haze_parse_fmt_spec(const char* spec) {
     return out;
 }
 
-static void haze_fmt_padded(FmtBuilder* b, const char* value, size_t len,
-                            const FmtSpec& spec, bool numeric) {
+static void haze_fmt_padded(FmtBuilder* b, const char* value, size_t len, const FmtSpec& spec,
+                            bool numeric) {
     if (spec.width <= 0 || static_cast<int>(len) >= spec.width) {
         haze_fmt_append_n(b, value, len);
         return;
@@ -2303,8 +2293,8 @@ static void haze_fmt_padded(FmtBuilder* b, const char* value, size_t len,
     }
 }
 
-static size_t haze_format_uint(unsigned long long value, int base, bool upper,
-                               char* buffer, size_t cap) {
+static size_t haze_format_uint(unsigned long long value, int base, bool upper, char* buffer,
+                               size_t cap) {
     const char* lower = "0123456789abcdef";
     const char* upper_digits = "0123456789ABCDEF";
     const char* digits = upper ? upper_digits : lower;
@@ -2326,8 +2316,7 @@ static size_t haze_format_uint(unsigned long long value, int base, bool upper,
     return n;
 }
 
-static void haze_fmt_int(FmtBuilder* b, long long value, bool is_signed,
-                         const FmtSpec& spec) {
+static void haze_fmt_int(FmtBuilder* b, long long value, bool is_signed, const FmtSpec& spec) {
     int base = 10;
     if (spec.type == 'x' || spec.type == 'X')
         base = 16;
@@ -2347,8 +2336,7 @@ static void haze_fmt_int(FmtBuilder* b, long long value, bool is_signed,
     size_t at = 0;
     if (negative)
         buffer[at++] = '-';
-    at += haze_format_uint(magnitude, base, spec.type == 'X', buffer + at,
-                           sizeof(buffer) - at);
+    at += haze_format_uint(magnitude, base, spec.type == 'X', buffer + at, sizeof(buffer) - at);
     haze_fmt_padded(b, buffer, at, spec, true);
 }
 
@@ -2387,8 +2375,7 @@ void haze_fmt_text(void* handle, const char* text, uint64_t len) {
 }
 
 void haze_fmt_i64(void* handle, int64_t value, const char* spec) {
-    haze_fmt_int(static_cast<FmtBuilder*>(handle), value, true,
-                 haze_parse_fmt_spec(spec));
+    haze_fmt_int(static_cast<FmtBuilder*>(handle), value, true, haze_parse_fmt_spec(spec));
 }
 
 void haze_fmt_u64(void* handle, uint64_t value, const char* spec) {
@@ -2415,8 +2402,8 @@ void haze_fmt_str(void* handle, const char* value, const char* spec) {
 void haze_fmt_rune(void* handle, uint32_t value, const char* spec) {
     FmtBuilder* b = static_cast<FmtBuilder*>(handle);
     FmtSpec parsed = haze_parse_fmt_spec(spec);
-    if (parsed.type == 'x' || parsed.type == 'X' || parsed.type == 'b' ||
-        parsed.type == 'o' || parsed.type == 'u') {
+    if (parsed.type == 'x' || parsed.type == 'X' || parsed.type == 'b' || parsed.type == 'o' ||
+        parsed.type == 'u') {
         if (parsed.type == 'u')
             parsed.type = 0;
         haze_fmt_int(b, value, false, parsed);
@@ -2457,7 +2444,6 @@ const char* haze_fmt_finish(void* handle) {
     std::free(b);
     return result;
 }
-
 
 void haze_print_bool(int32_t value) {
     std::fputs(value ? "true\n" : "false\n", stdout);

@@ -81,7 +81,7 @@ void usage(FILE* f) {
                     "  -Ldir            add a linker library search directory\n"
                     "  -llib            link an external C library\n"
                     "  -v               print version\n"
-                    "  -h               print this help\n"
+                    "  -h               print this help\n");
 }
 
 std::string lower(std::string s) {
