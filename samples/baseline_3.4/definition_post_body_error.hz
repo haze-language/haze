@@ -1,0 +1,14 @@
+// A postcondition is checked against the function body when the final value is known.
+
+contract IsNotZero(n i32) {
+    pre n != 0
+    post n != 0
+}
+
+fn whatever(n i32) : IsNotZero(n) {
+    n = 0
+}
+
+fn main() {
+    whatever(2)
+}

@@ -99,9 +99,13 @@ public:
             if (fn->arrow) {
                 fold_expr(*fn->arrow, env);
                 check_refined_value(fn->ret, *fn->arrow, env, fn->arrow->pos, false);
+                check_postconditions(*fn, env, eval_expr(*fn->arrow, env));
             }
-            if (fn->body)
+            if (fn->body) {
+                Env definition_env = env;
                 fold_block(*fn->body, env);
+                check_definition_postconditions(*fn, definition_env);
+            }
             current_fn_ = nullptr;
         }
     }
@@ -790,6 +794,32 @@ private:
         return true;
     }
 
+    void check_postconditions(Function& fn, Env env, const std::optional<ConstValue>& result) {
+        for (auto& c : fn.contracts)
+            if (c.kind == Contract::Kind::Post) {
+                check_contracts(fn, Contract::Kind::Post, env, result, 0);
+                return;
+            }
+    }
+
+    void check_definition_postconditions(Function& fn, Env env) {
+        bool has_post = false;
+        for (auto& c : fn.contracts)
+            if (c.kind == Contract::Kind::Post)
+                has_post = true;
+        if (!has_post || !fn.body)
+            return;
+
+        Flow flow = eval_block(*fn.body, env, 0);
+        if (!flow.known)
+            return;
+
+        std::optional<ConstValue> result;
+        if (fn.ret && fn.ret->kind != Type::Kind::Void)
+            result = flow.value;
+        check_postconditions(fn, env, result);
+    }
+
     void check_definition_contracts(Function& fn) {
         Env env = globals_;
         for (auto& p : fn.params)
@@ -1276,8 +1306,10 @@ private:
         case Stmt::Kind::Return:
             if (s.expr) {
                 fold_expr(*s.expr, env);
-                if (current_fn_)
+                if (current_fn_) {
                     check_refined_value(current_fn_->ret, *s.expr, env, s.pos, false);
+                    check_postconditions(*current_fn_, env, eval_expr(*s.expr, env));
+                }
             }
             break;
         case Stmt::Kind::Assert:
