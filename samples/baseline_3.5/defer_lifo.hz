@@ -1,0 +1,13 @@
+// Defers in the same scope run in last-in, first-out order.
+// Output: body, third, second, first.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    defer note("first")
+    defer note("second")
+    defer note("third")
+    print("body")
+}

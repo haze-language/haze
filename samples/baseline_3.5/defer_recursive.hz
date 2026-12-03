@@ -1,0 +1,17 @@
+// Each recursive activation has its own function scope and cleanup order.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn countdown(n i32) {
+    defer note("leave")
+    print(n)
+    if n > 0 {
+        countdown(n - 1)
+    }
+}
+
+fn main() {
+    countdown(2)
+}

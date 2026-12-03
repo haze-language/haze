@@ -1,0 +1,17 @@
+// Defer captures the lexical binding, not a later shadowing declaration.
+// Output: 99, 2, 2.
+
+fn show(n i32) {
+    print(n)
+}
+
+fn main() {
+    var x = 1
+    defer show(x)
+    {
+        var x = 99
+        show(x)
+    }
+    x = 2
+    show(x)
+}

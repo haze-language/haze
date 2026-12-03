@@ -901,6 +901,20 @@ private:
             return s;
         }
 
+        if (match_ident("defer")) {
+            auto s = std::make_unique<Stmt>();
+            s->kind = Stmt::Kind::Defer;
+            s->pos = p;
+            if (at(Tok::LBrace)) {
+                s->block = parse_block();
+            } else {
+                s->expr = parse_expr();
+                if (s->expr->kind != Expr::Kind::Call)
+                    throw Error(p, "defer requires a call or a block");
+            }
+            return s;
+        }
+
         if (match_ident("for")) {
             auto s = std::make_unique<Stmt>();
             s->pos = p;

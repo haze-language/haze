@@ -1,0 +1,17 @@
+// A later shadowing local in the same block does not change the deferred binding.
+// Output: 100, 1, done.
+
+fn show(n i32) {
+    print(n)
+}
+
+fn main() {
+    var x = 1
+    {
+        defer show(x)
+        var x = 99
+        x = 100
+        print(x)
+    }
+    print("done")
+}

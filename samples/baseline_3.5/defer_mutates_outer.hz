@@ -1,0 +1,17 @@
+// A defer block may update a variable from an enclosing scope.
+// Output: inside, 2.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    var value = 1
+    {
+        defer {
+            value = 2
+        }
+        note("inside")
+    }
+    print(value)
+}

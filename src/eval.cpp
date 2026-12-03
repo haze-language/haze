@@ -115,6 +115,7 @@ private:
     int invariant_depth_ = 0;
     std::unordered_map<std::string, Function*> functions_;
     Env globals_;
+    std::vector<std::vector<const Stmt*>> defer_scopes_;
 
     static bool is_int(const ConstValue& v) {
         return v.kind == ConstValue::Kind::Int || v.kind == ConstValue::Kind::UInt;
@@ -1317,6 +1318,14 @@ private:
         case Stmt::Kind::Expr:
             fold_expr(*s.expr, env);
             break;
+        case Stmt::Kind::Defer:
+            if (s.expr)
+                fold_expr(*s.expr, env);
+            if (s.block) {
+                Env inner = env;
+                fold_block(*s.block, inner);
+            }
+            break;
         case Stmt::Kind::Break:
         case Stmt::Kind::Continue:
             break;
@@ -1416,6 +1425,7 @@ private:
     }
 
     Flow eval_block(const Block& b, Env& env, int depth) {
+        defer_scopes_.emplace_back();
         struct Saved {
             std::string name;
             bool present = false;
@@ -1449,6 +1459,18 @@ private:
                 flow.broke = stmt.broke;
                 flow.continued = stmt.continued;
                 break;
+            }
+        }
+
+        std::vector<const Stmt*> defers = std::move(defer_scopes_.back());
+        defer_scopes_.pop_back();
+        if (flow.known) {
+            for (auto it = defers.rbegin(); it != defers.rend(); ++it) {
+                const Stmt& d = **it;
+                if (d.expr)
+                    eval_expr(*d.expr, env, depth + 1);
+                else if (d.block)
+                    eval_block(*d.block, env, depth + 1);
             }
         }
 
@@ -1683,6 +1705,10 @@ private:
             }
             break;
         }
+        case Stmt::Kind::Defer:
+            if (!defer_scopes_.empty())
+                defer_scopes_.back().push_back(&s);
+            break;
         case Stmt::Kind::Break:
             flow.broke = true;
             break;

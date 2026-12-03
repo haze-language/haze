@@ -1,0 +1,7 @@
+fn show(n i32) {
+    print(n)
+}
+
+fn main() {
+    defer show("wrong")
+}

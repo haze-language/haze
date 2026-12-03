@@ -1,0 +1,17 @@
+// Only the executed branch registers its defer.
+// Output: taken, taken cleanup, after.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    if true {
+        defer note("taken cleanup")
+        note("taken")
+    } else {
+        defer note("other cleanup")
+        note("other")
+    }
+    note("after")
+}

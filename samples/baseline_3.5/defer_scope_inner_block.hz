@@ -1,0 +1,15 @@
+// Defer is scope-based: the inner block runs its cleanup before the function ends.
+// Output: inner body, inner cleanup, after inner, function cleanup.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    defer note("function cleanup")
+    {
+        defer note("inner cleanup")
+        note("inner body")
+    }
+    note("after inner")
+}

@@ -1,0 +1,15 @@
+// Many defers in one scope are still strictly LIFO.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    defer note("1")
+    defer note("2")
+    defer note("3")
+    defer note("4")
+    defer note("5")
+    defer note("6")
+    print("body")
+}

@@ -1,0 +1,13 @@
+// Calls in a defer see the latest values when the scope exits.
+// Output: body, 2.
+
+fn show(n i32) {
+    print(n)
+}
+
+fn main() {
+    var x = 1
+    defer show(x)
+    x = 2
+    print("body")
+}

@@ -1,0 +1,18 @@
+// A return unwinds every open scope, running inner defers before outer defers.
+// Output: inner defer, outer defer, 5.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn value() i32 {
+    defer note("outer defer")
+    {
+        defer note("inner defer")
+        return 5
+    }
+}
+
+fn main() {
+    print(value())
+}

@@ -121,6 +121,14 @@ struct Local {
 struct LoopCtx {
     std::string break_label;
     std::string continue_label;
+    size_t defer_depth = 0;
+};
+
+struct DeferEntry {
+    Expr* expr = nullptr;
+    Block* block = nullptr;
+    std::string flag_slot;
+    std::unordered_map<std::string, Local> locals;
 };
 
 struct BlockOut {
@@ -202,6 +210,8 @@ private:
     std::vector<std::string> allocs_;
     std::vector<std::string> entry_;
     std::vector<std::unordered_map<std::string, Local>> scopes_;
+    std::vector<std::vector<DeferEntry>> defer_scopes_;
+    std::vector<size_t> lookup_floors_;
     std::vector<LoopCtx> loops_;
     bool has_root_frame_ = false;
     std::string root_frame_;
@@ -705,9 +715,11 @@ private:
     }
 
     Local* lookup_local(const std::string& name) {
-        for (auto it = scopes_.rbegin(); it != scopes_.rend(); ++it) {
-            auto f = it->find(name);
-            if (f != it->end())
+        for (size_t i = scopes_.size(); i-- > 0;) {
+            if (!lookup_floors_.empty() && i < lookup_floors_.back())
+                break;
+            auto f = scopes_[i].find(name);
+            if (f != scopes_[i].end())
                 return &f->second;
         }
         return nullptr;
@@ -715,9 +727,11 @@ private:
 
     void push_scope() {
         scopes_.emplace_back();
+        defer_scopes_.emplace_back();
     }
     void pop_scope() {
         scopes_.pop_back();
+        defer_scopes_.pop_back();
     }
 
     Local& declare_local(const std::string& name, TypePtr ty, Value init) {
@@ -793,7 +807,62 @@ private:
         }
     }
 
+    std::unordered_map<std::string, Local> capture_visible_locals() {
+        std::unordered_map<std::string, Local> captured;
+        for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope)
+            for (auto& entry : *scope)
+                captured.emplace(entry.first, entry.second);
+        return captured;
+    }
+
+    std::string alloc_defer_flag() {
+        std::string slot = alloc_slot(t_bool());
+        entry_.push_back("storew 0, " + slot);
+        return slot;
+    }
+
+    void emit_defer_entry(const DeferEntry& defer) {
+        std::string run = new_label("defer.run");
+        std::string skip = new_label("defer.skip");
+        branch(load_slot(defer.flag_slot, t_bool()), run, skip);
+
+        start_block(run);
+        emit("storew 0, " + defer.flag_slot);
+        scopes_.push_back(defer.locals);
+        defer_scopes_.emplace_back();
+        lookup_floors_.push_back(scopes_.size() - 1);
+        if (defer.expr)
+            gen_expr(*defer.expr);
+        else if (defer.block)
+            gen_block_stmt(*defer.block);
+        lookup_floors_.pop_back();
+        defer_scopes_.pop_back();
+        scopes_.pop_back();
+        if (!terminated())
+            jump(skip);
+
+        start_block(skip);
+    }
+
+    void emit_defers_down_to(size_t from_depth) {
+        if (defer_scopes_.empty() || from_depth >= defer_scopes_.size())
+            return;
+        for (size_t depth = defer_scopes_.size(); depth-- > from_depth;) {
+            std::vector<DeferEntry> entries = defer_scopes_[depth];
+            for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+                if (terminated())
+                    return;
+                emit_defer_entry(*it);
+            }
+        }
+    }
+
     void emit_ret(Value v, bool has_value) {
+        if (!checking_post_) {
+            emit_defers_down_to(0);
+            if (terminated())
+                return;
+        }
         if (has_value && has_post_ && !checking_post_) {
             checking_post_ = true;
             gen_post_checks(v);
@@ -861,6 +930,12 @@ private:
                 return true;
             if (s->kind == Stmt::Kind::Assign && s->expr && expr_has_managed(*s->expr))
                 return true;
+            if (s->kind == Stmt::Kind::Defer) {
+                if (s->expr && expr_has_managed(*s->expr))
+                    return true;
+                if (s->block && block_has_managed(*s->block))
+                    return true;
+            }
         }
         return false;
     }
@@ -933,6 +1008,8 @@ private:
         allocs_.clear();
         entry_.clear();
         scopes_.clear();
+        defer_scopes_.clear();
+        lookup_floors_.clear();
         loops_.clear();
         root_count_ = 0;
         has_post_ = false;
@@ -1110,6 +1187,8 @@ private:
                 gen_stmt(*b.stmts[i]);
             }
         }
+        if (!terminated() && !defer_scopes_.empty())
+            emit_defers_down_to(defer_scopes_.size() - 1);
         pop_scope();
         return result;
     }
@@ -1121,6 +1200,8 @@ private:
                 break;
             gen_stmt(*s);
         }
+        if (!terminated() && !defer_scopes_.empty())
+            emit_defers_down_to(defer_scopes_.size() - 1);
         pop_scope();
     }
 
@@ -2727,10 +2808,14 @@ private:
             gen_for_cond(s);
             break;
         case Stmt::Kind::Break:
-            jump(loops_.back().break_label);
+            emit_defers_down_to(loops_.back().defer_depth);
+            if (!terminated())
+                jump(loops_.back().break_label);
             break;
         case Stmt::Kind::Continue:
-            jump(loops_.back().continue_label);
+            emit_defers_down_to(loops_.back().defer_depth);
+            if (!terminated())
+                jump(loops_.back().continue_label);
             break;
         case Stmt::Kind::Expr:
             gen_expr(*s.expr);
@@ -2738,6 +2823,18 @@ private:
         case Stmt::Kind::Block:
             gen_block_stmt(*s.block);
             break;
+        case Stmt::Kind::Defer: {
+            DeferEntry entry;
+            entry.expr = s.expr.get();
+            entry.block = s.block.get();
+            entry.flag_slot = alloc_defer_flag();
+            entry.locals = capture_visible_locals();
+            emit("storew 1, " + entry.flag_slot);
+            if (defer_scopes_.empty())
+                break;
+            defer_scopes_.back().push_back(std::move(entry));
+            break;
+        }
         }
     }
 
@@ -2803,7 +2900,7 @@ private:
         branch(Value{t_bool(), c, true}, body, end);
 
         start_block(body);
-        loops_.push_back(LoopCtx{end, incr});
+        loops_.push_back(LoopCtx{end, incr, defer_scopes_.size()});
         gen_block_stmt(*s.block);
         loops_.pop_back();
         if (!terminated())
@@ -2867,7 +2964,7 @@ private:
         emit(ev + " =" + qbe_type(elem) + " load" + load_suffix(elem) + " " + final_addr);
         store_local(eleml, Value{elem, ev, true});
 
-        loops_.push_back(LoopCtx{end, incr});
+        loops_.push_back(LoopCtx{end, incr, defer_scopes_.size()});
         gen_block_stmt(*s.block);
         loops_.pop_back();
         if (!terminated())
@@ -2896,7 +2993,7 @@ private:
         branch(c, body, end);
 
         start_block(body);
-        loops_.push_back(LoopCtx{end, cond});
+        loops_.push_back(LoopCtx{end, cond, defer_scopes_.size()});
         gen_block_stmt(*s.block);
         loops_.pop_back();
         if (!terminated())

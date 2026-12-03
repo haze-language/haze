@@ -1,0 +1,15 @@
+// Inner-loop defers run before the enclosing iteration finishes.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    for i in 0..2 {
+        defer note("outer cleanup")
+        for j in 0..2 {
+            defer note("inner cleanup")
+            print(i * 10 + j)
+        }
+    }
+}

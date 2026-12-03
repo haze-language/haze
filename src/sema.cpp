@@ -486,6 +486,7 @@ private:
     Scope* scope_ = nullptr;
     TypePtr current_ret_;
     int loop_depth_ = 0;
+    int defer_depth_ = 0;
     std::string current_fn_;
 
     void warn(Pos p, const std::string& message) {
@@ -732,6 +733,14 @@ private:
                     validate_contract_expr(*s->expr, names);
                 break;
             case Stmt::Kind::Block: {
+                std::unordered_set<std::string> inner = names;
+                if (s->block)
+                    validate_contract_block(*s->block, inner);
+                break;
+            }
+            case Stmt::Kind::Defer: {
+                if (s->expr)
+                    validate_contract_expr(*s->expr, names);
                 std::unordered_set<std::string> inner = names;
                 if (s->block)
                     validate_contract_block(*s->block, inner);
@@ -1261,6 +1270,7 @@ private:
         current_ret_ = fn.ret;
         current_fn_ = fn.name;
         loop_depth_ = 0;
+        defer_depth_ = 0;
 
         for (auto& p : fn.params) {
             validate_type(p.type, p.pos);
@@ -1476,6 +1486,8 @@ private:
             return t_void();
         }
         case Stmt::Kind::Return: {
+            if (defer_depth_ > 0)
+                throw Error(s.pos, "cannot return from inside a defer body");
             if (s.expr) {
                 TypePtr t = check_expr(*s.expr);
                 if (current_ret_->kind == Type::Kind::Void)
@@ -1545,10 +1557,14 @@ private:
             return t_void();
         }
         case Stmt::Kind::Break:
+            if (defer_depth_ > 0 && !loop_depth_)
+                throw Error(s.pos, "cannot break out of a defer body");
             if (!loop_depth_)
                 throw Error(s.pos, "break outside a loop");
             return t_void();
         case Stmt::Kind::Continue:
+            if (defer_depth_ > 0 && !loop_depth_)
+                throw Error(s.pos, "cannot continue out of a defer body");
             if (!loop_depth_)
                 throw Error(s.pos, "continue outside a loop");
             return t_void();
@@ -1557,6 +1573,21 @@ private:
             return (s.expr->ty && s.expr->ty->kind != Type::Kind::Void) ? s.expr->ty : t_void();
         case Stmt::Kind::Block:
             return check_block(*s.block);
+        case Stmt::Kind::Defer: {
+            int saved_loop = loop_depth_;
+            loop_depth_ = 0;
+            defer_depth_++;
+            if (s.expr) {
+                check_expr(*s.expr);
+            } else if (s.block) {
+                check_block(*s.block);
+            } else {
+                throw Error(s.pos, "defer requires a call or a block");
+            }
+            defer_depth_--;
+            loop_depth_ = saved_loop;
+            return t_void();
+        }
         }
         return t_void();
     }
@@ -1664,8 +1695,12 @@ private:
         std::string name = current_fn_ + "$lambda" + std::to_string(lambda_counter_++);
         std::string saved_fn = current_fn_;
         TypePtr saved_ret = current_ret_;
+        int saved_loop = loop_depth_;
+        int saved_defer = defer_depth_;
         current_fn_ = name;
         current_ret_ = e.lambda_ret ? e.lambda_ret : (exp_fn ? exp_fn->ret : t_void());
+        loop_depth_ = 0;
+        defer_depth_ = 0;
 
         scope_->push();
         for (size_t i = 0; i < e.params.size(); i++)
@@ -1692,6 +1727,8 @@ private:
         scope_->pop();
         current_fn_ = saved_fn;
         current_ret_ = saved_ret;
+        loop_depth_ = saved_loop;
+        defer_depth_ = saved_defer;
 
         auto fn = std::make_unique<Function>();
         fn->name = name;
@@ -2358,6 +2395,8 @@ private:
             break;
         }
         case Expr::Kind::Try: {
+            if (defer_depth_ > 0)
+                throw Error(e.pos, "'?' is not allowed inside a defer body");
             if (e.lhs->kind == Expr::Kind::RecordLit) {
                 e.lhs->checked_construction = true;
                 TypePtr inner = check_expr(*e.lhs);

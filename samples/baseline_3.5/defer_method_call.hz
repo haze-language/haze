@@ -1,0 +1,17 @@
+// The single-call form works with method syntax.
+// Output: using, deinit, resource.
+
+type Resource {
+    name str
+}
+
+fn deinit(self Resource) {
+    print("deinit")
+    print(self.name)
+}
+
+fn main() {
+    const resource = Resource { name = "resource" }
+    defer resource.deinit()
+    print("using")
+}

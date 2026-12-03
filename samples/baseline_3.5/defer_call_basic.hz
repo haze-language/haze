@@ -1,0 +1,15 @@
+// Basic defer: the call is evaluated when the scope exits.
+// Output: hello then yo.
+
+fn some_function() {
+    print("yo")
+}
+
+fn hello() {
+    defer some_function()
+    print("hello")
+}
+
+fn main() {
+    hello()
+}

@@ -1,0 +1,14 @@
+// A defer inside a block expression runs when that block finishes, before its value is used.
+// Output: block cleanup, 7.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    const value = {
+        defer note("block cleanup")
+        7
+    }
+    print(value)
+}

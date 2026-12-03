@@ -1,0 +1,19 @@
+// continue and break both leave the loop-body scope and must run its defer.
+// Output: 0, cleanup, cleanup, 2, cleanup, cleanup.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    for i in 0..5 {
+        defer note("cleanup")
+        if i == 1 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+        print(i)
+    }
+}

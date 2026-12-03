@@ -1,0 +1,21 @@
+// A defer block can group several cleanups.
+// Output: doing stuff..., then deinit first, then deinit second.
+
+type Resource {
+    name str
+}
+
+fn deinit(self Resource) {
+    print("deinit")
+    print(self.name)
+}
+
+fn main() {
+    var first = Resource { name = "first" }
+    var second = Resource { name = "second" }
+    defer {
+        first.deinit()
+        second.deinit()
+    }
+    print("doing stuff...")
+}

@@ -1,0 +1,14 @@
+// A later local declaration must not change names resolved at defer registration.
+// Output: body, 100.
+
+const LIMIT i32 = 100
+
+fn show(n i32) {
+    print(n)
+}
+
+fn main() {
+    defer show(LIMIT)
+    const LIMIT = 5
+    print("body")
+}

@@ -1,0 +1,15 @@
+// Compile-time contract evaluation also honours defers in pure functions.
+
+pure fn with_cleanup() i32 {
+    var value = 1
+    defer {
+        value = 2
+    }
+    return value
+}
+
+fn check(n i32) i32 : pre with_cleanup() == 1 => n
+
+fn main() {
+    print(check(0))
+}

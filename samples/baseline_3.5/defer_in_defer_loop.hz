@@ -1,0 +1,15 @@
+// break inside a loop that is itself inside a defer body is allowed.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    defer {
+        for i in 0..3 {
+            note("once")
+            break
+        }
+    }
+    note("body")
+}

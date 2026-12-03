@@ -220,6 +220,8 @@ std::string stmt_kind_name(Stmt::Kind kind) {
         return "Expr";
     case Stmt::Kind::Block:
         return "Block";
+    case Stmt::Kind::Defer:
+        return "Defer";
     }
     return "Stmt";
 }

@@ -1,0 +1,14 @@
+// Lambda bodies are function scopes, so their defers run when the lambda returns.
+// Output: lambda cleanup, 5.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    const f = fn(x i32) i32 {
+        defer note("lambda cleanup")
+        return x + 1
+    }
+    print(f(4))
+}

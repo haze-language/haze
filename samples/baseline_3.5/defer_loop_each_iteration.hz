@@ -1,0 +1,13 @@
+// A loop body is a fresh scope, so its defer runs once per iteration.
+// Output: 0, cleanup, 1, cleanup, 2, cleanup.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    for i in 0..3 {
+        defer note("cleanup")
+        print(i)
+    }
+}

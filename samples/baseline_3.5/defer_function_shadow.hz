@@ -1,0 +1,12 @@
+// A later local with the same name as a function does not hijack the deferred call.
+// Output: body, cleanup.
+
+fn cleanup() {
+    print("cleanup")
+}
+
+fn main() {
+    defer cleanup()
+    const cleanup = 1
+    print("body")
+}
