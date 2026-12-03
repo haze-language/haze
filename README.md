@@ -32,7 +32,7 @@ fn main() {
 The first call is checked at compile time, and the second is rejected with an error that points at both the failing call and the contract it broke:
 
 ```
-error[E0303]: invariant not satisfied
+error: invariant not satisfied
   --> main.hz:5:16
    |
  1 | type Positive = i32 : invariant self > 0
