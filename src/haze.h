@@ -336,6 +336,7 @@ struct Expr {
     bool checked_construction = false;
     bool needs_runtime_check = false;
     bool const_verified = false;
+    bool builtin_list_get = false;
 };
 
 struct Stmt;
