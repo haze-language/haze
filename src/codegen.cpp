@@ -1026,8 +1026,10 @@ private:
         push_scope();
         start_block("@start");
 
-        if (fn.name == "main")
+        if (fn.name == "main") {
+            emit("call $haze_runtime_init()");
             emit("call $haze_set_args(w %argc, l %argv)");
+        }
 
         if (has_root_frame_)
             emit_root_frame_init();
@@ -1648,6 +1650,7 @@ private:
             Value base = gen_expr(*e.lhs);
             Value idx = gen_expr(*e.rhs);
             Value wide = index_to_long(idx);
+            gen_index_bounds_check(base, wide, e.pos);
             if (base.ty && base.ty->kind == Type::Kind::Bytes) {
                 std::string addr = new_temp();
                 emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 16));
@@ -1877,10 +1880,44 @@ private:
         return Value{t_i64(), t, true};
     }
 
+    void gen_index_bounds_check(const Value& base, const Value& index, const Pos& pos) {
+        if (program_.release || !base.ty)
+            return;
+        Value len;
+        if (base.ty->kind == Type::Kind::List) {
+            Value raw = load_at(base, kObjectHeader, t_i32());
+            std::string wide = new_temp();
+            emit(wide + " =l extsw " + raw.s);
+            len = Value{t_i64(), wide, true};
+        } else if (base.ty->kind == Type::Kind::Bytes) {
+            len = load_at(base, kObjectHeader, t_u64());
+        } else if (base.ty->kind == Type::Kind::Str) {
+            std::string wide = new_temp();
+            emit(wide + " =l call $haze_str_len(l " + base.s + ")");
+            len = Value{t_u64(), wide, true};
+        } else {
+            return;
+        }
+
+        std::string below = new_temp();
+        emit(below + " =w csltl " + index.s + ", 0");
+        std::string above = new_temp();
+        emit(above + " =w csgel " + index.s + ", " + len.s);
+        std::string bad = new_temp();
+        emit(bad + " =w or " + below + ", " + above);
+        std::string ok = new_label("index.ok");
+        std::string fail = new_label("index.fail");
+        branch(Value{t_bool(), bad, true}, fail, ok);
+        start_block(fail);
+        panic_block("index out of bounds (" + source_name_ + ":" + std::to_string(pos.line) + ")");
+        start_block(ok);
+    }
+
     Value gen_index(Expr& e) {
         Value base = gen_expr(*e.lhs);
         Value idx = gen_expr(*e.rhs);
         Value wide = index_to_long(idx);
+        gen_index_bounds_check(base, wide, e.pos);
         if (base.ty->kind == Type::Kind::Str || base.ty->kind == Type::Kind::Bytes) {
             std::string addr = new_temp();
             size_t data_offset = base.ty->kind == Type::Kind::Bytes ? kObjectHeader + 16 : 0;
