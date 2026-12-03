@@ -1,0 +1,14 @@
+fn main() {
+    if true { print("ok") }
+    if a { print("a") } else { print("b") }
+    if a { if b { print("nested") } }
+    for i in 0..3 { print(i) }
+}
+
+fn one() i32 { return 1 }
+
+fn record() Pair[i32, i32] => Pair { x = 1, y = 2 }
+
+fn keep_inline() {
+    const p = Pair { x = 1, y = 2 }
+}

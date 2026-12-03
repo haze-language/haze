@@ -769,6 +769,184 @@ std::string indent(int depth) {
     return std::string(static_cast<size_t>(depth < 0 ? 0 : depth) * 4, ' ');
 }
 
+size_t block_construct_index(const std::vector<FmtToken>& tokens) {
+    size_t i = 0;
+    while (i < tokens.size() && tokens[i].kind == FmtToken::Kind::Comment)
+        i++;
+    if (i >= tokens.size())
+        return static_cast<size_t>(-1);
+
+    if (tokens[i].text == "}") {
+        i++;
+        while (i < tokens.size() && tokens[i].kind == FmtToken::Kind::Comment)
+            i++;
+        if (i < tokens.size() && tokens[i].text == "else")
+            return i;
+        return static_cast<size_t>(-1);
+    }
+
+    size_t j = i;
+    while (j < tokens.size() && tokens[j].kind == FmtToken::Kind::Word &&
+           (tokens[j].text == "pub" || tokens[j].text == "pure" || tokens[j].text == "extern"))
+        j++;
+    if (j < tokens.size() && tokens[j].kind == FmtToken::Kind::Word) {
+        const std::string& word = tokens[j].text;
+        if (word == "fn" || word == "if" || word == "else" || word == "for" || word == "while" ||
+            word == "match" || word == "contract" || word == "test" || word == "type")
+            return j;
+    }
+
+    if (tokens[i].text == "return") {
+        j = i + 1;
+    } else if (tokens[i].text == "const" || tokens[i].text == "var" || tokens[i].text == "let") {
+        int parens = 0;
+        int brackets = 0;
+        size_t assign = static_cast<size_t>(-1);
+        for (size_t k = i + 1; k < tokens.size(); k++) {
+            if (tokens[k].kind == FmtToken::Kind::Comment)
+                break;
+            if (tokens[k].text == "(")
+                parens++;
+            else if (tokens[k].text == ")")
+                parens--;
+            else if (tokens[k].text == "[")
+                brackets++;
+            else if (tokens[k].text == "]")
+                brackets--;
+            else if (tokens[k].text == "=" && parens == 0 && brackets == 0) {
+                assign = k;
+                break;
+            }
+        }
+        if (assign == static_cast<size_t>(-1))
+            return static_cast<size_t>(-1);
+        j = assign + 1;
+    } else {
+        return static_cast<size_t>(-1);
+    }
+
+    while (j < tokens.size() && tokens[j].kind == FmtToken::Kind::Comment)
+        j++;
+    if (j < tokens.size() && tokens[j].kind == FmtToken::Kind::Word &&
+        (tokens[j].text == "if" || tokens[j].text == "match" || tokens[j].text == "for" ||
+         tokens[j].text == "while"))
+        return j;
+    return static_cast<size_t>(-1);
+}
+
+std::string last_non_comment_text(const std::vector<FmtToken>& tokens) {
+    for (size_t i = tokens.size(); i > 0; i--)
+        if (tokens[i - 1].kind != FmtToken::Kind::Comment)
+            return tokens[i - 1].text;
+    return {};
+}
+
+bool inline_block_open(const std::vector<FmtToken>& tokens) {
+    size_t construct = block_construct_index(tokens);
+    if (construct != static_cast<size_t>(-1)) {
+        if (tokens[construct].text == "fn") {
+            int parens = 0;
+            int brackets = 0;
+            for (size_t i = construct + 1; i < tokens.size(); i++) {
+                if (tokens[i].kind == FmtToken::Kind::Comment)
+                    break;
+                if (tokens[i].text == "(")
+                    parens++;
+                else if (tokens[i].text == ")")
+                    parens--;
+                else if (tokens[i].text == "[")
+                    brackets++;
+                else if (tokens[i].text == "]")
+                    brackets--;
+                else if (tokens[i].text == "=>" && parens == 0 && brackets == 0)
+                    return false;
+            }
+        }
+        return true;
+    }
+    return last_non_comment_text(tokens) == "=>";
+}
+
+bool expand_inline_line(const FmtLine& line, std::vector<FmtLine>& out) {
+    std::vector<FmtToken> current;
+    std::vector<bool> braces;
+    int parens = 0;
+    int brackets = 0;
+    bool complete_block = false;
+
+    auto flush = [&]() {
+        if (current.empty())
+            return;
+        FmtLine expanded;
+        expanded.orig_col = line.orig_col;
+        expanded.tokens = std::move(current);
+        out.push_back(std::move(expanded));
+        current.clear();
+    };
+
+    for (const auto& token : line.tokens) {
+        if (token.kind == FmtToken::Kind::Comment) {
+            current.push_back(token);
+            continue;
+        }
+        if (token.text == "(") {
+            parens++;
+        } else if (token.text == ")") {
+            if (parens > 0)
+                parens--;
+        } else if (token.text == "[") {
+            brackets++;
+        } else if (token.text == "]") {
+            if (brackets > 0)
+                brackets--;
+        } else if (token.text == "{") {
+            bool inside_literal = !braces.empty() && !braces.back();
+            bool block = !inside_literal && parens == 0 && brackets == 0 &&
+                         inline_block_open(current);
+            braces.push_back(block);
+            current.push_back(token);
+            if (block)
+                flush();
+            continue;
+        } else if (token.text == "}") {
+            bool block = false;
+            if (!braces.empty()) {
+                block = braces.back();
+                braces.pop_back();
+            }
+            if (block) {
+                flush();
+                complete_block = true;
+            }
+            current.push_back(token);
+            continue;
+        }
+        current.push_back(token);
+    }
+
+    flush();
+    return complete_block;
+}
+
+void expand_inline_blocks(std::vector<FmtLine>& lines) {
+    std::vector<FmtLine> result;
+    result.reserve(lines.size());
+    for (auto& line : lines) {
+        if (line.removed || line.raw || !has_code(line)) {
+            result.push_back(std::move(line));
+            continue;
+        }
+        std::vector<FmtLine> expanded;
+        if (expand_inline_line(line, expanded)) {
+            for (auto& entry : expanded)
+                result.push_back(std::move(entry));
+        } else {
+            result.push_back(std::move(line));
+        }
+    }
+    lines = std::move(result);
+}
+
 void wrap_long_arrow_lines(std::vector<FmtLine>& lines) {
     int depth = 0;
     int bracket_depth = 0;
@@ -816,7 +994,7 @@ void wrap_long_arrow_lines(std::vector<FmtLine>& lines) {
             }
         }
 
-        for (auto& token : line.tokens) {
+        for (auto& token : lines[i].tokens) {
             if (token.kind == FmtToken::Kind::Comment)
                 continue;
             if (token.text == "{")
@@ -1014,6 +1192,7 @@ std::string format_source(const std::string& source) {
     join_else_lines(lines);
     collapse_for_true(lines);
     move_braces_after_chains(lines);
+    expand_inline_blocks(lines);
     flatten_single_return_functions(lines);
     wrap_long_arrow_lines(lines);
     align_declarations(lines);
