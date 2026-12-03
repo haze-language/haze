@@ -1,0 +1,11 @@
+pub trait Compare {
+    pub fn before(x, y Self) bool
+}
+
+pub type Item {
+    value i64
+}
+
+impl Item of Compare {
+    pub fn before(x, y Self) bool => x.value < y.value
+}

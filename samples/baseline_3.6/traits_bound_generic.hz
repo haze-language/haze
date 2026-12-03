@@ -1,0 +1,32 @@
+// Bounds may use generic traits with inferred or explicit type arguments.
+
+trait Add[T] {
+    pub fn plus(x, y T) T
+}
+
+trait Convert[A] {
+    pub fn convert(x Self) A
+}
+
+type Num {
+    value i64
+}
+
+impl Num of Add {
+    pub fn plus(x, y Self) Self => Self { value = x.value + y.value }
+}
+
+impl Num of Convert[i64] {
+    pub fn convert(x Self) i64 => x.value
+}
+
+fn add_twice[T Add](a T, b T) T => a.plus(b)
+
+fn read[T Convert[i64]](x T) i64 => x.convert()
+
+fn main() {
+    var a = Num { value = 3 }
+    var b = Num { value = 9 }
+    print(add_twice(a, b).value)
+    print(read(a))
+}

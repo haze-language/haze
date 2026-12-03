@@ -409,6 +409,7 @@ public:
                 validate_type(method.ret, method.pos);
             }
         }
+        validate_trait_bases();
 
         register_impls();
 
@@ -479,7 +480,9 @@ public:
 
         for (size_t i = 0; i < program_.functions.size(); i++) {
             Function& fn = *program_.functions[i];
-            if (fn.is_lambda || fn.is_extern || !fn.type_params.empty())
+            if (fn.is_lambda || fn.is_extern)
+                continue;
+            if (!fn.type_params.empty() && fn.type_bounds.empty())
                 continue;
             check_function(fn);
         }
@@ -496,6 +499,28 @@ private:
         const Variant* variant;
     };
 
+    struct ResolvedMethod {
+        TraitMethod* method = nullptr;
+        TraitDecl* owner = nullptr;
+        TypeSubst subst;
+    };
+
+    struct ResolvedBound {
+        TraitDecl* trait = nullptr;
+        TypeSubst subst;
+        Pos pos;
+    };
+
+    struct BoundSet {
+        std::vector<ResolvedBound> traits;
+        std::vector<ResolvedMethod> methods;
+    };
+
+    struct ImplTraitInfo {
+        TraitDecl* trait = nullptr;
+        std::vector<TypePtr> args;
+    };
+
     Program& program_;
     SigMap sigs_;
     std::unordered_map<std::string, TypePtr> types_;
@@ -504,6 +529,8 @@ private:
     std::unordered_map<std::string, ContractDecl*> contracts_;
     std::unordered_map<std::string, TraitDecl*> traits_;
     std::unordered_map<std::string, std::string> methods_;
+    std::unordered_map<std::string, std::vector<ImplTraitInfo>> impl_traits_;
+    std::unordered_map<std::string, BoundSet> current_bounds_;
     std::unordered_map<std::string, TypePtr> globals_;
     std::unordered_map<std::string, Function*> functions_by_name_;
     std::unordered_map<std::string, std::string> instances_;
@@ -602,6 +629,234 @@ private:
         return target;
     }
 
+    void collect_trait_methods(TraitDecl& trait, const TypeSubst& subst,
+                               std::vector<TraitDecl*>& stack, std::vector<ResolvedMethod>& out) {
+        if (std::find(stack.begin(), stack.end(), &trait) != stack.end())
+            throw Error(trait.pos, "recursive trait composition involving '" + trait.name + "'");
+        stack.push_back(&trait);
+
+        for (auto& base : trait.bases) {
+            auto it = traits_.find(base.name);
+            if (it == traits_.end())
+                throw Error(base.pos, "unknown base trait '" + base.name + "'");
+            TraitDecl& parent = *it->second;
+            if (base.args.size() != parent.type_params.size())
+                throw Error(base.pos, "trait '" + parent.name + "' expects " +
+                                          std::to_string(parent.type_params.size()) +
+                                          " type arguments");
+            TypeSubst parent_subst;
+            for (size_t i = 0; i < parent.type_params.size(); i++)
+                parent_subst[parent.type_params[i]] = substitute_type(base.args[i], subst);
+            collect_trait_methods(parent, parent_subst, stack, out);
+        }
+
+        for (auto& method : trait.methods) {
+            bool skip = false;
+            for (auto& existing : out) {
+                if (existing.method->name != method.name)
+                    continue;
+                if (existing.method == &method) {
+                    skip = true;
+                    break;
+                }
+                throw Error(method.pos, "trait '" + trait.name +
+                                             "' inherits conflicting method '" + method.name +
+                                             "'");
+            }
+            if (!skip)
+                out.push_back(ResolvedMethod{&method, &trait, subst});
+        }
+
+        stack.pop_back();
+    }
+
+    void validate_trait_bases() {
+        for (auto& tr : program_.traits) {
+            TypeSubst none;
+            std::vector<TraitDecl*> stack;
+            std::vector<ResolvedMethod> methods;
+            collect_trait_methods(*tr, none, stack, methods);
+        }
+    }
+
+    static bool trait_args_match(const std::vector<TypePtr>& actual,
+                                 const std::vector<TypePtr>& expected) {
+        if (actual.size() != expected.size())
+            return false;
+        for (size_t i = 0; i < actual.size(); i++)
+            if (!same_type(actual[i], expected[i]))
+                return false;
+        return true;
+    }
+
+    std::vector<TypePtr> trait_args(const TraitDecl& trait, const TypeSubst& subst) {
+        std::vector<TypePtr> args;
+        for (auto& param : trait.type_params) {
+            auto it = subst.find(param);
+            args.push_back(it == subst.end() ? t_unknown("?") : it->second);
+        }
+        return args;
+    }
+
+    bool trait_lineage_contains(TraitDecl& source, const TypeSubst& subst, TraitDecl& target,
+                                const std::vector<TypePtr>& target_args,
+                                std::vector<TraitDecl*>& stack) {
+        if (std::find(stack.begin(), stack.end(), &source) != stack.end())
+            return false;
+        stack.push_back(&source);
+        bool found = source.name == target.name &&
+                     trait_args_match(trait_args(source, subst), target_args);
+        if (!found) {
+            for (auto& base : source.bases) {
+                auto it = traits_.find(base.name);
+                if (it == traits_.end())
+                    continue;
+                TraitDecl& parent = *it->second;
+                TypeSubst parent_subst;
+                for (size_t i = 0; i < parent.type_params.size() && i < base.args.size(); i++)
+                    parent_subst[parent.type_params[i]] = substitute_type(base.args[i], subst);
+                if (trait_lineage_contains(parent, parent_subst, target, target_args, stack)) {
+                    found = true;
+                    break;
+                }
+            }
+        }
+        stack.pop_back();
+        return found;
+    }
+
+    bool type_satisfies(const TypePtr& type, const ResolvedBound& bound) {
+        std::vector<TypePtr> wanted = trait_args(*bound.trait, bound.subst);
+        if (type && type->kind == Type::Kind::Param) {
+            auto it = current_bounds_.find(type->name);
+            if (it == current_bounds_.end())
+                return false;
+            for (auto& candidate : it->second.traits) {
+                std::vector<TraitDecl*> stack;
+                if (trait_lineage_contains(*candidate.trait, candidate.subst, *bound.trait, wanted,
+                                           stack))
+                    return true;
+            }
+            return false;
+        }
+
+        auto it = impl_traits_.find(type_name(type));
+        if (it == impl_traits_.end())
+            return false;
+        for (auto& info : it->second) {
+            if (info.trait->name == bound.trait->name && trait_args_match(info.args, wanted))
+                return true;
+        }
+        return false;
+    }
+
+    std::unordered_map<std::string, BoundSet> resolve_function_bounds(Function& fn) {
+        std::unordered_map<std::string, BoundSet> result;
+        for (auto& param : fn.type_params) {
+            auto bound_it = fn.type_bounds.find(param);
+            if (bound_it == fn.type_bounds.end())
+                continue;
+            BoundSet& set = result[param];
+            for (auto& raw : bound_it->second) {
+                auto it = traits_.find(raw.name);
+                if (it == traits_.end())
+                    throw Error(raw.pos, "unknown trait '" + raw.name + "'");
+                TraitDecl& trait = *it->second;
+                TypeSubst subst;
+                if (raw.args.size() != trait.type_params.size()) {
+                    if (raw.args.empty() && trait.type_params.size() == 1) {
+                        subst[trait.type_params[0]] = t_param(param);
+                    } else {
+                        throw Error(raw.pos, "trait '" + trait.name + "' expects " +
+                                                 std::to_string(trait.type_params.size()) +
+                                                 " type arguments");
+                    }
+                } else {
+                    for (size_t i = 0; i < trait.type_params.size(); i++)
+                        subst[trait.type_params[i]] = raw.args[i];
+                }
+                subst["Self"] = t_param(param);
+                set.traits.push_back(ResolvedBound{&trait, subst, raw.pos});
+                std::vector<TraitDecl*> stack;
+                collect_trait_methods(trait, subst, stack, set.methods);
+            }
+        }
+        return result;
+    }
+
+    void validate_generic_bounds(Function& fn, const TypeSubst& subst, Pos p) {
+        auto bounds = resolve_function_bounds(fn);
+        for (auto& param : fn.type_params) {
+            auto bound_it = bounds.find(param);
+            if (bound_it == bounds.end())
+                continue;
+            auto actual_it = subst.find(param);
+            if (actual_it == subst.end())
+                continue;
+            for (auto& raw_bound : bound_it->second.traits) {
+                ResolvedBound bound = raw_bound;
+                TypeSubst self_actual;
+                self_actual[param] = actual_it->second;
+                for (auto& entry : bound.subst)
+                    entry.second = substitute_type(entry.second, self_actual);
+                if (!type_satisfies(actual_it->second, bound))
+                    throw Error(p, "type '" + type_name(actual_it->second) +
+                                       "' does not implement trait '" + bound.trait->name +
+                                       "' required by type parameter '" + param + "'");
+            }
+        }
+    }
+
+    std::unique_ptr<Function> trait_method_function(const TraitMethod& method,
+                                                    const std::string& module) {
+        auto fn = std::make_unique<Function>();
+        fn->name = method.name;
+        fn->module = module;
+        fn->pure = method.pure;
+        fn->pub = method.pub;
+        fn->pos = method.pos;
+        fn->ret = method.ret;
+        for (auto& p : method.params)
+            fn->params.push_back(p);
+        for (auto& c : method.contracts) {
+            Contract copy;
+            copy.kind = c.kind;
+            copy.result_name = c.result_name;
+            copy.name = c.name;
+            copy.pos = c.pos;
+            for (auto& arg : c.args)
+                copy.args.push_back(clone_expr(*arg, {}));
+            if (c.expr)
+                copy.expr = clone_expr(*c.expr, {});
+            fn->contracts.push_back(std::move(copy));
+        }
+        if (method.arrow)
+            fn->arrow = clone_expr(*method.arrow, {});
+        if (method.body)
+            fn->body = clone_block(*method.body, {});
+        return fn;
+    }
+
+    void record_impl_trait(TraitDecl& trait, const TypeSubst& subst, const TypePtr& target) {
+        std::vector<TypePtr> args = trait_args(trait, subst);
+        auto& list = impl_traits_[type_name(target)];
+        for (auto& existing : list) {
+            if (existing.trait == &trait && trait_args_match(existing.args, args))
+                return;
+        }
+        list.push_back(ImplTraitInfo{&trait, std::move(args)});
+        for (auto& base : trait.bases) {
+            auto it = traits_.find(base.name);
+            if (it == traits_.end())
+                continue;
+            TraitDecl& parent = *it->second;
+            TypeSubst parent_subst;
+            for (size_t i = 0; i < parent.type_params.size() && i < base.args.size(); i++)
+                parent_subst[parent.type_params[i]] = substitute_type(base.args[i], subst);
+            record_impl_trait(parent, parent_subst, target);
+        }
+    }
+
     void register_impls() {
         for (auto& impl : program_.impls) {
             TypePtr target = resolve_impl_target(*impl);
@@ -628,6 +883,20 @@ private:
                 throw Error(impl->pos, "unknown trait '" + impl->trait_name + "'");
             TraitDecl& trait = *trait_it->second;
 
+            TypeSubst trait_subst;
+            if (!impl->trait_args.empty()) {
+                if (impl->trait_args.size() != trait.type_params.size())
+                    throw Error(impl->pos, "trait '" + trait.name + "' expects " +
+                                               std::to_string(trait.type_params.size()) +
+                                               " type arguments");
+                for (size_t i = 0; i < trait.type_params.size(); i++)
+                    trait_subst[trait.type_params[i]] = impl->trait_args[i];
+            } else if (trait.type_params.size() == 1) {
+                trait_subst[trait.type_params[0]] = target;
+            } else if (!trait.type_params.empty()) {
+                throw Error(impl->pos, "trait '" + trait.name + "' requires type arguments");
+            }
+
             TypeSubst self_subst;
             self_subst["Self"] = target;
 
@@ -648,54 +917,65 @@ private:
                 methods_[key] = generated->name;
             }
 
-            validate_impl(*impl, trait, target, implemented);
+            std::vector<ResolvedMethod> required;
+            std::vector<TraitDecl*> stack;
+            TypeSubst trait_method_subst = trait_subst;
+            trait_method_subst["Self"] = target;
+            collect_trait_methods(trait, trait_method_subst, stack, required);
+            validate_impl(*impl, trait, target, required, implemented);
+            record_impl_trait(trait, trait_method_subst, target);
         }
         program_.impls.clear();
     }
 
     void validate_impl(ImplDecl& impl, TraitDecl& trait, const TypePtr& target,
+                       const std::vector<ResolvedMethod>& required,
                        std::unordered_map<std::string, Function*>& implemented) {
-        TypeSubst subst;
-        subst["Self"] = target;
-        if (!impl.trait_args.empty()) {
-            if (impl.trait_args.size() != trait.type_params.size())
-                throw Error(impl.pos, "trait '" + trait.name + "' expects " +
-                                          std::to_string(trait.type_params.size()) +
-                                          " type arguments");
-            for (size_t i = 0; i < trait.type_params.size(); i++)
-                subst[trait.type_params[i]] = impl.trait_args[i];
-        } else if (trait.type_params.size() == 1) {
-            subst[trait.type_params[0]] = target;
-        } else if (!trait.type_params.empty()) {
-            throw Error(impl.pos, "trait '" + trait.name + "' requires type arguments");
-        }
-
-        for (auto& expected : trait.methods) {
-            auto it = implemented.find(expected.name);
-            if (it == implemented.end())
-                throw Error(impl.pos, "type '" + type_name(target) +
-                                          "' does not implement method '" + expected.name +
-                                          "' required by trait '" + trait.name + "'");
-            Function& actual = *it->second;
-            if (actual.params.size() != expected.params.size())
-                throw Error(actual.pos, "method '" + expected.name + "' has " +
-                                            std::to_string(actual.params.size()) +
-                                            " parameters, but the trait declares " +
-                                            std::to_string(expected.params.size()));
-            for (size_t i = 0; i < expected.params.size(); i++) {
-                TypePtr want = substitute_type(expected.params[i].type, subst);
-                if (!same_type(want, actual.params[i].type))
-                    throw Error(actual.params[i].pos,
-                                "method '" + expected.name + "' parameter " +
-                                    std::to_string(i + 1) + " has type " +
-                                    type_name(actual.params[i].type) + ", expected " +
-                                    type_name(want) + " from trait '" + trait.name + "'");
+        for (auto& expected : required) {
+            TypeSubst subst = expected.subst;
+            subst["Self"] = target;
+            auto it = implemented.find(expected.method->name);
+            if (it != implemented.end()) {
+                Function& actual = *it->second;
+                if (actual.params.size() != expected.method->params.size())
+                    throw Error(actual.pos, "method '" + expected.method->name + "' has " +
+                                                std::to_string(actual.params.size()) +
+                                                " parameters, but the trait declares " +
+                                                std::to_string(expected.method->params.size()));
+                for (size_t i = 0; i < expected.method->params.size(); i++) {
+                    TypePtr want = substitute_type(expected.method->params[i].type, subst);
+                    if (!same_type(want, actual.params[i].type))
+                        throw Error(actual.params[i].pos,
+                                    "method '" + expected.method->name + "' parameter " +
+                                        std::to_string(i + 1) + " has type " +
+                                        type_name(actual.params[i].type) + ", expected " +
+                                        type_name(want) + " from trait '" + trait.name + "'");
+                }
+                TypePtr want = substitute_type(expected.method->ret, subst);
+                if (!same_type(want, actual.ret))
+                    throw Error(actual.pos, "method '" + expected.method->name + "' returns " +
+                                                type_name(actual.ret) + ", expected " +
+                                                type_name(want) + " from trait '" + trait.name +
+                                                "'");
+                continue;
             }
-            TypePtr want = substitute_type(expected.ret, subst);
-            if (!same_type(want, actual.ret))
-                throw Error(actual.pos, "method '" + expected.name + "' returns " +
-                                            type_name(actual.ret) + ", expected " +
-                                            type_name(want) + " from trait '" + trait.name + "'");
+
+            if (!expected.method->body && !expected.method->arrow)
+                throw Error(impl.pos, "type '" + type_name(target) +
+                                          "' does not implement method '" +
+                                          expected.method->name + "' required by trait '" +
+                                          trait.name + "'");
+
+            std::string key = type_name(target) + "." + expected.method->name;
+            if (methods_.count(key))
+                throw Error(expected.method->pos, "type '" + type_name(target) +
+                                                      "' already implements method '" +
+                                                      expected.method->name + "'");
+            auto temp = trait_method_function(*expected.method, expected.owner->module);
+            auto generated = instantiate_function_ast(*temp, subst, key);
+            program_.functions.push_back(std::move(generated));
+            implemented[expected.method->name] = program_.functions.back().get();
+            methods_[key] = program_.functions.back()->name;
         }
     }
 
@@ -1402,6 +1682,11 @@ private:
     }
 
     void check_function(Function& fn) {
+        auto saved_bounds = std::move(current_bounds_);
+        current_bounds_.clear();
+        if (!fn.type_params.empty())
+            current_bounds_ = resolve_function_bounds(fn);
+
         scope_ = new Scope();
         current_ret_ = fn.ret;
         current_fn_ = fn.name;
@@ -1475,6 +1760,7 @@ private:
 
         delete scope_;
         scope_ = nullptr;
+        current_bounds_ = std::move(saved_bounds);
     }
 
     static bool contains_return(const Block& b) {
@@ -1783,6 +2069,7 @@ private:
 
     std::string instantiate_generic(const std::string& name, const TypeSubst& subst, Pos p) {
         Function* original = functions_by_name_[name];
+        validate_generic_bounds(*original, subst, p);
         std::string key = name;
         for (auto& param : original->type_params) {
             auto it = subst.find(param);
@@ -1925,6 +2212,49 @@ private:
                 e.lhs->text = method->second;
                 e.lhs->ty = function_type(sig);
                 return sig.ret;
+            }
+
+            if (recv && recv->kind == Type::Kind::Param) {
+                auto bound_it = current_bounds_.find(recv->name);
+                if (bound_it != current_bounds_.end()) {
+                    const ResolvedMethod* found = nullptr;
+                    for (auto& candidate : bound_it->second.methods) {
+                        if (candidate.method->name != method_name)
+                            continue;
+                        if (found && found->method != candidate.method)
+                            throw Error(e.pos, "ambiguous method '" + method_name +
+                                                   "' for type parameter '" + recv->name + "'");
+                        found = &candidate;
+                    }
+                    if (found) {
+                        TypeSubst subst = found->subst;
+                        subst["Self"] = recv;
+                        std::vector<TypePtr> params;
+                        for (auto& p : found->method->params)
+                            params.push_back(substitute_type(p.type, subst));
+                        TypePtr ret = substitute_type(found->method->ret, subst);
+                        if (e.args.size() != params.size())
+                            throw Error(e.pos, "method '" + method_name + "' expects " +
+                                                   std::to_string(params.size() - 1) +
+                                                   " arguments");
+                        for (size_t i = 0; i < e.args.size(); i++) {
+                            TypePtr at;
+                            if (i == 0)
+                                at = recv;
+                            else if (e.args[i]->kind == Expr::Kind::Lambda)
+                                at = check_lambda(*e.args[i], params[i]);
+                            else
+                                at = check_expr(*e.args[i]);
+                            if (!value_assignable(params[i], at, *e.args[i]))
+                                throw Error(e.args[i]->pos,
+                                            "argument " + std::to_string(i + 1) + " has type " +
+                                                type_name(at) + ", expected " +
+                                                type_name(params[i]));
+                        }
+                        e.lhs->ty = t_function(params, ret);
+                        return ret;
+                    }
+                }
             }
         }
 
@@ -2292,7 +2622,40 @@ private:
                 arg_types[i] = check_lambda(*e.args[i], expected);
                 infer_type(expected, arg_types[i], subst, e.args[i]->pos);
             }
-            std::string instance = instantiate_generic(name, subst, e.pos);
+            std::string instance;
+            validate_generic_bounds(*original, subst, e.pos);
+
+            bool unresolved = false;
+            for (auto& param : original->type_params) {
+                auto found = subst.find(param);
+                if (found != subst.end() && contains_type_param(found->second))
+                    unresolved = true;
+            }
+            for (auto& type : arg_types)
+                if (type && contains_type_param(type))
+                    unresolved = true;
+
+            if (unresolved) {
+                FuncSig abstract_sig;
+                abstract_sig.ret = substitute_type(sig.ret, subst);
+                for (auto& param : sig.params)
+                    abstract_sig.params.push_back(substitute_type(param, subst));
+                if (e.args.size() != abstract_sig.params.size())
+                    throw Error(e.pos, "function '" + name + "' expects " +
+                                           std::to_string(abstract_sig.params.size()) +
+                                           " arguments");
+                for (size_t i = 0; i < e.args.size(); i++) {
+                    if (!value_assignable(abstract_sig.params[i], arg_types[i], *e.args[i]))
+                        throw Error(e.args[i]->pos,
+                                    "argument " + std::to_string(i + 1) + " has type " +
+                                        type_name(arg_types[i]) + ", expected " +
+                                        type_name(abstract_sig.params[i]));
+                }
+                e.lhs->ty = function_type(abstract_sig);
+                return abstract_sig.ret;
+            }
+
+            instance = instantiate_generic(name, subst, e.pos);
             FuncSig& instantiated = sigs_[instance];
             if (e.args.size() != instantiated.params.size())
                 throw Error(e.pos, "function '" + name + "' expects " +

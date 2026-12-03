@@ -73,10 +73,34 @@ public:
         }
 
         for (auto& trait : current_.program.traits) {
+            for (auto& base : trait->bases) {
+                base.name = resolve_trait_name(base.name, base.pos);
+                for (auto& arg : base.args)
+                    arg = resolve_type(arg, base.pos);
+            }
             for (auto& method : trait->methods) {
-                for (auto& p : method.params)
+                push();
+                for (auto& p : method.params) {
                     p.type = resolve_type(p.type, p.pos);
+                    declare(p.name);
+                }
                 method.ret = resolve_type(method.ret, method.pos);
+                for (auto& c : method.contracts) {
+                    if (!c.name.empty())
+                        c.name = resolve_contract_name(c.name, c.pos);
+                    for (auto& a : c.args)
+                        resolve_expr(*a);
+                    if (!c.expr)
+                        continue;
+                    if (c.kind == Contract::Kind::Post && !c.result_name.empty())
+                        declare(c.result_name);
+                    resolve_expr(*c.expr);
+                }
+                if (method.arrow)
+                    resolve_expr(*method.arrow);
+                if (method.body)
+                    resolve_block(*method.body);
+                pop();
             }
         }
 
@@ -145,6 +169,13 @@ public:
                 declare(p.name);
             }
             fn->ret = resolve_type(fn->ret, fn->pos);
+            for (auto& entry : fn->type_bounds) {
+                for (auto& bound : entry.second) {
+                    bound.name = resolve_trait_name(bound.name, bound.pos);
+                    for (auto& arg : bound.args)
+                        arg = resolve_type(arg, bound.pos);
+                }
+            }
             for (auto& c : fn->contracts) {
                 if (!c.name.empty())
                     c.name = resolve_contract_name(c.name, c.pos);

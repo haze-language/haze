@@ -1,0 +1,13 @@
+// Bound method calls are checked at generic declaration time.
+
+trait Ord {
+    pub fn lt(x, y Self) bool
+}
+
+fn broken[T Ord](a T, b T) bool {
+    return a.lt(b, b)
+}
+
+fn main() {
+    print("unreachable")
+}

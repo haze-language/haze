@@ -1,0 +1,18 @@
+// Default method bodies are checked once instantiated for a concrete type.
+
+trait Broken {
+    pub fn value(x Self) i64 {
+        return x.missing()
+    }
+}
+
+type Box {
+    value i64
+}
+
+impl Box of Broken {
+}
+
+fn main() {
+    print("unreachable")
+}

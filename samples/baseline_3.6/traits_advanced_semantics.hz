@@ -1,0 +1,168 @@
+// Assertion-based coverage for bounds, defaults, and trait composition.
+
+trait Eq {
+    pub fn eq(x, y Self) bool
+
+    pub fn neq(x, y Self) bool {
+        return !x.eq(y)
+    }
+}
+
+trait Ord : Eq {
+    pub fn lt(x, y Self) bool
+
+    pub fn largest(x, y Self) Self {
+        if x.lt(y) {
+            return y
+        }
+        return x
+    }
+}
+
+trait Counter[T] {
+    pub fn base(x T) i64
+
+    pub fn doubled(x T) i64 {
+        return x.base() * 2
+    }
+
+    pub fn reset(x T) T {
+        return Self { value = 0 }
+    }
+
+    pub fn label(x T) str {
+        return "default"
+    }
+}
+
+trait Base[A] {
+    pub fn get(x A) A {
+        return x
+    }
+}
+
+trait Derived[B] : Base[B] {
+    pub fn value(x B) i64
+}
+
+trait Add[T] {
+    pub fn plus(x, y T) T
+}
+
+trait Convert[A] {
+    pub fn convert(x Self) A
+}
+
+type Box {
+    value i64
+}
+
+impl Box of Ord {
+    pub fn eq(x, y Self) bool => x.value == y.value
+    pub fn lt(x, y Self) bool => x.value < y.value
+}
+
+impl i32 of Ord {
+    pub fn eq(x, y Self) bool => x == y
+    pub fn lt(x, y Self) bool => x < y
+}
+
+impl Box of Counter {
+    pub fn base(x Self) i64 => x.value
+    pub fn label(x Self) str => "custom"
+}
+
+impl Box of Derived {
+    pub fn value(x Self) i64 => x.value
+}
+
+impl Box of Add {
+    pub fn plus(x, y Self) Self => Self { value = x.value + y.value }
+}
+
+impl Box of Convert[i64] {
+    pub fn convert(x Self) i64 => x.value
+}
+
+fn same[T Ord](a T, b T) bool => a.eq(b)
+
+fn same_base[T Eq](a T, b T) bool => a.eq(b)
+
+fn forward_base[T Ord](a T, b T) bool => same_base(a, b)
+
+fn largest[T Ord](a T, b T) T => a.largest(b)
+
+fn pick[T Ord](a T, b T) T => largest(a, b)
+
+fn add_twice[T Add](a T, b T) T => a.plus(b)
+
+fn read[T Convert[i64]](x T) i64 => x.convert()
+
+fn via_derived[T Derived](x T) T => x.get()
+
+fn both_ordered[T Ord, U Ord](a T, b T, c U, d U) bool => a.lt(b) && c.lt(d)
+
+test "default methods call overridden methods" {
+    var box = Box { value = 6 }
+    assert box.doubled() == 12
+}
+
+test "default methods can construct Self" {
+    var box = Box { value = 9 }
+    assert box.reset().value == 0
+}
+
+test "impls may override default methods" {
+    var box = Box { value = 1 }
+    assert box.label() == "custom"
+}
+
+test "composed traits inherit base defaults" {
+    var a = Box { value = 1 }
+    var b = Box { value = 2 }
+    assert a.neq(b)
+    assert !a.eq(b)
+}
+
+test "composed generic traits inherit parameterized base defaults" {
+    var box = Box { value = 4 }
+    assert box.get().value == 4
+    assert box.value() == 4
+    assert via_derived(box).value == 4
+}
+
+test "bounds expose composed trait methods" {
+    var a = Box { value = 3 }
+    var b = Box { value = 3 }
+    assert same(a, b)
+    assert same_base(a, b)
+    assert forward_base(a, b)
+}
+
+test "bounds support default methods and nested generic calls" {
+    var a = Box { value = 3 }
+    var b = Box { value = 8 }
+    assert largest(a, b).value == 8
+    assert pick(a, b).value == 8
+}
+
+test "bounds support generic traits with inferred arguments" {
+    var a = Box { value = 2 }
+    var b = Box { value = 5 }
+    assert add_twice(a, b).value == 7
+}
+
+test "bounds support explicit trait arguments" {
+    var box = Box { value = 11 }
+    assert read(box) == 11
+}
+
+test "multiple type parameters may each have bounds" {
+    var a = Box { value = 1 }
+    var b = Box { value = 2 }
+    assert both_ordered(a, b, 3, 4)
+}
+
+fn main() {
+    print("advanced traits semantics")
+}

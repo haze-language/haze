@@ -415,6 +415,12 @@ struct Use {
     Pos pos;
 };
 
+struct TraitBound {
+    std::string name;
+    std::vector<TypePtr> args;
+    Pos pos;
+};
+
 struct Function {
     std::string name;
     std::vector<Param> params;
@@ -423,6 +429,7 @@ struct Function {
     ExprPtr arrow;
     std::vector<Contract> contracts;
     std::vector<std::string> type_params;
+    std::unordered_map<std::string, std::vector<TraitBound>> type_bounds;
     std::vector<Param> captures;
     std::string module;
     std::string extern_symbol;
@@ -446,12 +453,24 @@ struct TraitMethod {
     std::string name;
     std::vector<Param> params;
     TypePtr ret;
+    BlockPtr body;
+    ExprPtr arrow;
+    std::vector<Contract> contracts;
+    bool pure = false;
+    bool pub = false;
+    Pos pos;
+};
+
+struct TraitBase {
+    std::string name;
+    std::vector<TypePtr> args;
     Pos pos;
 };
 
 struct TraitDecl {
     std::string name;
     std::vector<std::string> type_params;
+    std::vector<TraitBase> bases;
     std::vector<TraitMethod> methods;
     bool pub = false;
     std::string module;

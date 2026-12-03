@@ -1,0 +1,21 @@
+// Implementing a derived trait requires the base trait's methods too.
+
+trait Eq {
+    pub fn eq(x, y Self) bool
+}
+
+trait Ord : Eq {
+    pub fn lt(x, y Self) bool
+}
+
+type Box {
+    value i64
+}
+
+impl Box of Ord {
+    pub fn lt(x, y Self) bool => x.value < y.value
+}
+
+fn main() {
+    print("unreachable")
+}

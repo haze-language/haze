@@ -1,0 +1,30 @@
+// Bounds on composed traits expose base-trait methods, and implementing a
+// derived trait also satisfies bounds on its base traits.
+
+trait Eq {
+    pub fn eq(x, y Self) bool
+}
+
+trait Ord : Eq {
+    pub fn lt(x, y Self) bool
+}
+
+type Box {
+    value i64
+}
+
+impl Box of Ord {
+    pub fn eq(x, y Self) bool => x.value == y.value
+    pub fn lt(x, y Self) bool => x.value < y.value
+}
+
+fn same[T Ord](a T, b T) bool => a.eq(b)
+
+fn same_base[T Eq](a T, b T) bool => a.eq(b)
+
+fn main() {
+    var a = Box { value = 4 }
+    var b = Box { value = 4 }
+    print(same(a, b))
+    print(same_base(a, b))
+}

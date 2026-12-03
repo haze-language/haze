@@ -1,0 +1,30 @@
+// A concrete type passed to a bounded generic function must implement the bound.
+
+trait Ord {
+    pub fn lt(x, y Self) bool
+}
+
+type Box {
+    value i64
+}
+
+type Plain {
+    value i64
+}
+
+impl Box of Ord {
+    pub fn lt(x, y Self) bool => x.value < y.value
+}
+
+fn max[T Ord](a T, b T) T {
+    if a.lt(b) {
+        return b
+    }
+    return a
+}
+
+fn main() {
+    var a = Plain { value = 1 }
+    var b = Plain { value = 2 }
+    print(max(a, b).value)
+}

@@ -247,6 +247,11 @@ add_test(
     COMMAND $<TARGET_FILE:hz> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.6/traits_semantics.hz")
 
+add_test(
+    NAME traits_advanced_semantics
+    COMMAND $<TARGET_FILE:hz> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.6/traits_advanced_semantics.hz")
+
 add_test(NAME runtime COMMAND hazert_test)
 set_tests_properties(runtime PROPERTIES
     ENVIRONMENT "HAZE_GC_WORKERS=4;HAZE_GC_VERIFY=1")

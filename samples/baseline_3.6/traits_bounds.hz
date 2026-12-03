@@ -1,0 +1,36 @@
+// Trait bounds are checked at the call site and allow methods on type parameters.
+
+trait Ord {
+    pub fn lt(x, y Self) bool
+}
+
+type Box {
+    value i64
+}
+
+impl Box of Ord {
+    pub fn lt(x, y Self) bool => x.value < y.value
+}
+
+impl i32 of Ord {
+    pub fn lt(x, y Self) bool => x < y
+}
+
+fn max[T Ord](a T, b T) T {
+    if a.lt(b) {
+        return b
+    }
+    return a
+}
+
+fn both_ordered[T Ord, U Ord](a T, b T, c U, d U) bool {
+    return a.lt(b) && c.lt(d)
+}
+
+fn main() {
+    var a = Box { value = 1 }
+    var b = Box { value = 5 }
+    print(max(a, b).value)
+    print(max(3, 8))
+    print(both_ordered(a, b, 10, 20))
+}

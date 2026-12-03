@@ -1,0 +1,26 @@
+// Parameterized base traits use explicit type arguments, including defaults
+// inherited through composition.
+
+trait Base[A] {
+    pub fn get(x A) A {
+        return x
+    }
+}
+
+trait Derived[B] : Base[B] {
+    pub fn value(x B) i64
+}
+
+type Box {
+    value i64
+}
+
+impl Box of Derived {
+    pub fn value(x Self) i64 => x.value
+}
+
+fn main() {
+    var box = Box { value = 7 }
+    print(box.value())
+    print(box.get().value)
+}
