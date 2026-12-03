@@ -3,15 +3,11 @@ title: Syntax and Operators
 description: A compact reference for the grammar, literals, declarations, statements, expressions, and precedence.
 ---
 
-This chapter is a reference, not a tutorial. It collects the surface syntax and the operator table in
-one place. The explanatory chapters remain the place to learn the semantics.
-
 ## Lexical Elements
 
 | Element | Form |
 |---|---|
 | Line comment | `// text` to the end of the line |
-| Block comment | `/* text */`, non-nesting |
 | Identifier | ASCII letter or `_`, then ASCII letters, digits, or `_` |
 | Integer | Decimal or `0x` hexadecimal, `_` separators allowed |
 | Float | Decimal with `.` or exponent, `_` separators allowed |
@@ -24,8 +20,7 @@ one place. The explanatory chapters remain the place to learn the semantics.
 | C string | No literal; use `cstr::from_str` or `cstr::null` |
 | Pointer | No literal; use `ptr::null` |
 
-Whitespace and newlines separate tokens. There are no semicolons. A control body may be a brace block
-or a single statement indented on a following line.
+Whitespace and newlines separate tokens. There are no semicolons. A control body may be a brace block or a single statement indented on a following line.
 
 ## Keywords and Contextual Words
 
@@ -69,8 +64,8 @@ or a single statement indented on a following line.
 | Record | `type Name { field Type ... }` |
 | Record with invariant | `type Name : invariant expr { field Type ... }` |
 | Generic record | `type Name[T] { ... }` |
-| Sum type | `type Name = | Variant | Variant(field Type, ...)` |
-| Generic sum | `type Name[T] = | ...` |
+| Sum type | `type Name = \| Variant \| Variant(field Type, ...)` |
+| Generic sum | `type Name[T] = \| ...` |
 | Enum | `type Name enum { Variant Variant }` |
 | Extern record | `type Name extern { field Type ... }` |
 | Refinement | `type Name = Base : invariant expr` |
@@ -133,8 +128,7 @@ or a single statement indented on a following line.
 
 ## Operator Precedence
 
-From lowest to highest. Binary operators are left-associative; `is` is a single non-associative test;
-postfix forms chain left to right.
+From lowest to highest. Binary operators are left-associative; `is` is a non-associative test; postfix forms chain left to right.
 
 | Level | Operators | Associativity |
 |---|---|---|
@@ -152,8 +146,7 @@ postfix forms chain left to right.
 | 12 | unary `-`, `!`, `~` | Right |
 | 13 | call, field, index, `?` | Left-to-right chain |
 
-Assignment and `++`/`--` are statements, not operators in the expression table. `..` appears only in a
-range loop header. `::` is a qualified-name separator, not an operator.
+Assignment and `++`/`--` are statements. `..` appears only in a range loop header. `::` is a qualified-name separator.
 
 ## Operator Semantics
 
@@ -172,10 +165,9 @@ range loop header. `::` is a qualified-name separator, not an operator.
 | `is` | Sum, enum, Option, Result, or refinement | `bool` |
 | `?` | `Result` or checked construction | Payload or propagated error |
 
-Records, lists, bytes, sums, `Option`, `Result`, and functions do not support `==`. Strings compare by
-content; pointers and C strings compare by address; enums compare by variant within the same enum type.
+Records, lists, bytes, sums, `Option`, `Result`, and functions do not support `==`. Strings compare by content; pointers and C strings compare by address; enums compare by variant within the same enum type.
 
-## Literal and Conversion Rules
+## Conversion Rules
 
 | Source | Target | Form |
 |---|---|---|
@@ -187,8 +179,7 @@ content; pointers and C strings compare by address; enums compare by variant wit
 | `f64` | Integer | `cast[T](x)` |
 | Constant integer | Any integer type that can represent it | Implicit at the declaration |
 
-A narrowing `cast` is rejected. A `trunc` that does not narrow is rejected. Casting to or from `str` is
-rejected. Boolean, record, list, sum, and enum values cannot be cast to numeric types.
+A narrowing `cast` is rejected. A `trunc` that does not narrow is rejected. Casting to or from `str` is rejected. Boolean, record, list, sum, and enum values cannot be cast to numeric types.
 
 ## Compile-Time Configuration
 
@@ -198,27 +189,12 @@ rejected. Boolean, record, list, sum, and enum values cannot be cast to numeric 
 | `@cfg(condition) { ... }` | Statement block |
 | `@cfg { condition => expr ... }` | Expression |
 
-The condition language supports `os`, `arch`, `family`, `endian`, `ptr_width`, boolean and integer
-literals, `!`, `-`, `&&`, `||`, `==`, `!=`, `<`, `<=`, `>`, `>=`, and the predicates `all`, `any`,
-and `not`. The condition must produce a boolean.
+The condition language supports `os`, `arch`, `family`, `endian`, `ptr_width`, boolean and integer literals, `!`, `-`, `&&`, `||`, `==`, `!=`, `<`, `<=`, `>`, `>=`, and `all`, `any`, `not`. The condition must produce a boolean.
 
 ## Grammar Notes
 
-A record literal is recognized when an identifier is followed by `{` and the identifier is a known
-record, is uppercase-initial, has explicit type arguments, or was imported. A refinement literal is
-recognized only when the type is already known as a refinement at parse time, so declare a refinement
-before using its value-style constructor.
+A record literal is recognized when an identifier is followed by `{` and the identifier is a known record, is uppercase-initial, has explicit type arguments, or was imported. A refinement literal is recognized only when the type is already known as a refinement at parse time, so declare a refinement before using its value-style constructor.
 
-A function contract clause is `: pre expr`, `: post expr`, `: post name => expr`, or `: Name(args)`.
-A braced clause after `pre` or `post` is a sequence of separate conjunctive clauses, both on a function
-and inside a contract declaration.
+A function contract clause is `: pre expr`, `: post expr`, `: post name => expr`, or `: Name(args)`. A braced clause after `pre` or `post` is a sequence of separate conjunctive clauses.
 
-A match arm is `Pattern => Expr`, with no comma. Patterns are a wildcard, a constructor, or a
-constructor with binders. There are no nested patterns, guards, literal patterns, or `as` bindings.
-
-## Summary
-
-The reference table is deliberately flat. The semantics of each form are covered in the chapters on
-[values](../language/values-and-mutability.md), [expressions](../language/expressions-and-operators.md),
-[types](../types/overview.md), and [contracts](../contracts/overview.md). When the table and a chapter
-disagree, the chapter explains the rule and the table is the quick lookup.
+A match arm is `Pattern => Expr`, with no comma. Patterns are a wildcard, a constructor, or a constructor with binders. There are no nested patterns, guards, literal patterns, or `as` bindings.

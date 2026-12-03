@@ -1,11 +1,9 @@
 ---
 title: Memory and Garbage Collection
-description: Managed values, roots, allocation, reclamation, aliasing, and the boundary with unmanaged memory.
+description: Managed values, roots, allocation, reclamation, aliasing, and unmanaged memory.
 ---
 
-Haze manages memory automatically. The compiler identifies the values that need tracing, emits root
-maps at collection points, and lets the runtime reclaim objects that are no longer reachable. The
-language has no manual `free`, no reference-count annotations, and no lifetime parameters.
+The compiler identifies values that need tracing, emits root maps at collection points, and lets the runtime reclaim unreachable objects. There is no manual `free`, reference counting, or lifetime parameters.
 
 ## Managed and Unmanaged Values
 
@@ -16,15 +14,11 @@ language has no manual `free`, no reference-count annotations, and no lifetime p
 | Unmanaged scalar | Integers, `f64`, `bool`, `rune`, enums | Copied by value |
 | Foreign | `cstr`, extern records | C representation; not traced; lifetime is the program's responsibility |
 
-The distinction matters when a value crosses an FFI boundary. A managed record cannot be stored in an
-extern record or passed as an opaque pointer and expected to remain valid. Convert it to a C
-representation at the boundary, and convert the result back immediately.
+A managed record cannot be stored in an extern record or passed as an opaque pointer and expected to remain valid.
 
 ## Reference Semantics
 
-A managed value is represented by a reference. Assigning it to another binding copies the reference,
-not the object. Field and element mutation is visible through every binding that refers to the same
-object.
+A managed value is represented by a reference. Assignment copies the reference, not the object. Field and element mutation is visible through every binding referring to the same object.
 
 ```haze
 type Point {
@@ -38,8 +32,7 @@ second.x = 9
 print(first.x)       // 9
 ```
 
-Reassigning a binding does not affect another binding. The distinction between mutating an object and
-rebinding a name is the key to reasoning about aliasing.
+Reassigning a binding does not affect another binding.
 
 ```haze
 var values = [1, 2]
@@ -48,102 +41,58 @@ alias[0] = 9
 print(values[0])     // 9
 
 alias = [7, 8]
-print(values[0])     // 9: only the binding changed
+print(values[0])     // 9
 ```
 
-Lists and byte buffers may reuse capacity when they grow. An append through one binding can therefore
-be visible through another, or the two can diverge after a reallocation. Treat a mutable collection as
-shared state unless the program is written so that only one binding reaches it.
+Lists and byte buffers may reuse capacity when they grow. An append through one binding can be visible through another, or the bindings can diverge after reallocation. Treat a mutable collection as shared state unless only one binding reaches it.
 
 ## Allocation
 
-A list literal allocates a list object with its length and capacity set to the number of elements.
-Record construction allocates a record object with its fields initialized before publication. A sum
-constructor allocates a tagged object, and an `Option` or `Result` constructor allocates a small tagged
-object. A closure allocates a closure object containing a function pointer and its captured values.
-Managed fields are described to the collector, so a record or list reached only through a root keeps
-its nested heap values alive across collection.
+A list literal allocates a list object with length and capacity equal to the number of elements. Record construction allocates a record object with fields initialized before publication. A sum constructor allocates a tagged object, and `Option` and `Result` constructors allocate small tagged objects. A closure allocates a closure object containing a function pointer and captured values.
 
-Lists grow by allocating a larger buffer or by using spare capacity. Bytes buffers grow in the same
-way. A list concatenation with `+` always produces a new list; an append with `+=` may reuse the
-existing storage. Element assignment mutates the existing storage.
+Lists grow by allocating a larger buffer or using spare capacity. `+` always produces a new list; `+=` may reuse existing storage. Element assignment mutates existing storage.
 
 ## Roots
 
-The collector needs to know which managed values are reachable from the running program. The compiler
-emits a root frame for every function that has managed locals, parameters, a managed return value, or
-captures. The frame contains a descriptor and the addresses of the managed slots. The runtime walks
-the frames of every attached thread when it marks.
+The compiler emits a root frame for every function with managed locals, parameters, a managed return value, or captures. The frame contains a descriptor and the addresses of managed slots. The runtime walks the frames of every attached thread when marking.
 
-A closure keeps its captured managed values reachable through the closure object. A local variable
-that holds a managed value keeps that value reachable until the variable's scope ends. A module
-constant may be a managed value only when its initializer is a form the compiler can publish safely;
-managed module constants should be treated as immutable and few.
+A closure keeps captured managed values reachable through the closure object. A local variable keeps a managed value reachable until its scope ends. Managed module constants should be immutable and few.
 
 ## Collection
 
-The runtime is a precise tracing collector. Collection is triggered by allocation pressure and by
-explicit polls at function entry and loop back edges. A collection marks reachable objects from the
-roots, then sweeps unreachable storage. The design specification in the repository describes the
-intended Immix mark-region collector; the current runtime implements a parallel mark-and-sweep subset.
-The language-level model is the same either way: a managed value remains valid while it is reachable,
-and the program does not control when reclamation happens.
+The runtime is a precise tracing collector. Collection is triggered by allocation pressure and by polls at function entry and loop back edges. A collection marks reachable objects from the roots, then sweeps unreachable storage. The repository's design specification describes the intended Immix mark-region collector; the current runtime implements a parallel mark-and-sweep subset. A managed value remains valid while reachable; the program does not control when reclamation happens.
 
-The collector does not provide finalizers, weak references, or prompt reclamation. An object may
-remain allocated after it becomes unreachable until the next collection. Do not use memory pressure or
-destructor timing as part of a program's semantics.
+There are no finalizers, weak references, or prompt reclamation. Do not use memory pressure or destructor timing as part of a program's semantics.
 
 ## Cycles
 
-Reclamation is tracing, not reference counting. A cycle of managed values is not a special case at the
-language level; whether it is reclaimed depends on the collector's tracing of the object graph. The
-language does not expose a way to break a cycle manually, and it does not provide weak references.
-Avoid designing long-lived cyclic structures unless the domain requires them.
+Reclamation is tracing, not reference counting. A cycle of managed values is reclaimed when no root reaches the cycle. The language does not expose a way to break a cycle manually and does not provide weak references.
 
-## The FFI Boundary
+## FFI Boundary
 
-String concatenation and slicing create immutable runtime-owned storage. That storage is not part of
-the traced heap, so the collector does not reclaim it; keep large or unbounded string construction in
-mind when designing a long-running program.
+String concatenation and slicing create immutable runtime-owned storage that is not part of the traced heap.
 
-A `cstr` points to unmanaged memory. A `ptr` is an opaque address. An extern record has C layout and is
-copied by value. None of these values carries a Haze lifetime, and the collector does not trace through
-them.
+A `cstr` points to unmanaged memory. A `ptr` is an opaque address. An extern record has C layout and is copied by value. None carries a Haze lifetime, and the collector does not trace through them.
 
-A managed value should not be passed to C as an opaque pointer unless the runtime explicitly supports
-that operation. The supported bridge types are `cstr`, `bytes::ptr`, and extern records. Even then,
-the foreign code must not retain the pointer beyond the call unless the program has arranged for the
-pointee to remain valid. The [Extern and C FFI](extern-and-ffi.md) chapter lists the exact
-restrictions.
+A managed value should not be passed to C as an opaque pointer unless the runtime explicitly supports it. The supported bridge types are `cstr`, `bytes::ptr`, and extern records. Foreign code must not retain a pointer beyond the call unless the pointee is kept valid. See [Extern and C FFI](extern-and-ffi.md).
 
 ## Errors and Unwinding
 
-A failed checked construction returns an `Error` from the enclosing function. The scopes between the
-construction and the return are exited, and their defers run. The values that were live in those scopes
-become unreachable according to ordinary scope rules; the collector reclaims them later.
+A failed checked construction returns an `Error` from the enclosing function. Scopes between the construction and the return are exited, and their defers run. Values that were live in those scopes become unreachable according to ordinary scope rules.
 
-A runtime contract failure or assertion failure panics. The runtime does not run Haze defers during a
-panic, because a panic is not a structured exit from the function. Do not rely on cleanup running
-after a contract violation; the program is already in a state its author said was impossible.
+A runtime contract failure or assertion failure aborts. The runtime does not run Haze defers during a panic.
 
 ## Release Mode
 
-`-release` removes runtime contract and invariant checks. It does not remove index bounds checks, and
-it does not disable allocation, root tracking, or collection. A release build still has the same
-managed-value semantics; it simply has fewer contract checks.
+`-release` removes runtime contract and invariant checks. It does not remove index bounds checks, allocation, root tracking, or collection.
 
-Index bounds checks remain a runtime safety property. An out-of-range index is a panic even in a
-release build. Use `-release` only after the program has been verified by testing and reasoning.
+An out-of-range index aborts even in a release build.
 
 ## Concurrency
 
-The runtime supports multiple mutators and parallel collection for embedding and runtime tests. The
-Haze language in this tree has no thread, async, or synchronization syntax. A Haze program can use
-operating-system processes through the standard library, but it cannot spawn a Haze thread from the
-language. Do not assume that a managed value is safe to share across threads unless the embedding layer
-provides a synchronization protocol.
+The runtime supports multiple mutators and parallel collection for embedding and runtime tests. The language has no thread, async, or synchronization syntax. A Haze program can use operating-system processes through the standard library but cannot spawn a Haze thread. Do not assume a managed value is safe to share across threads unless the embedding layer provides a synchronization protocol.
 
-## Practical Rules
+## Rules
 
 | Rule | Reason |
 |---|---|
@@ -154,6 +103,3 @@ provides a synchronization protocol.
 | Avoid long-lived cycles unless the domain requires them | Reclamation depends on tracing the graph |
 | Do not depend on collection timing | Reclamation is not prompt and has no finalizer guarantee |
 | Keep release builds verified | `-release` removes contract and invariant checks |
-
-The next chapter, [Extern and C FFI](extern-and-ffi.md), describes the foreign boundary in
-detail.

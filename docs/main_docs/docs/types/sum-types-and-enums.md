@@ -1,17 +1,13 @@
 ---
 title: Sum Types and Enums
-description: Variants, payloads, generic sums, recursive types, enums, matching, and the absence of structural equality.
+description: Variants, payloads, generic sums, recursive types, enums, and matching.
 ---
 
-A sum type is a value that is exactly one of a fixed set of variants. Some variants carry fields;
-some carry none. An enum is a simpler sum whose variants are bare names. Sum types are the main tool
-for modelling alternatives, and they replace sentinel values, nullable pointers, and error codes in
-idiomatic Haze.
+A sum type is exactly one of a fixed set of variants. A variant may carry fields. An enum is a sum whose variants are bare names.
 
 ## Declaring a Sum Type
 
-A sum declaration lists its variants after a leading pipe. Each variant may have a parenthesized list
-of named fields.
+Variants follow a leading pipe. Each variant may have a parenthesized list of named fields.
 
 ```haze
 type Shape =
@@ -20,12 +16,9 @@ type Shape =
     | Dot
 ```
 
-The leading pipe is required in the `=` form. A variant with no fields is written as a bare name. A
-variant with fields uses `name Type` pairs, separated by commas. The declaration may span several
-lines; the formatter aligns the variant bodies.
+A variant without fields is a bare name. Fields are written as `name Type` pairs separated by commas.
 
-A sum type may be generic. Type parameters appear after the type name and may be used in variant
-fields. A sum may also be recursive, as long as the recursion passes through a managed reference.
+A sum type may be generic and recursive, provided recursion passes through a managed reference.
 
 ```haze
 type Maybe[T] = | Nothing | Just(value T)
@@ -35,13 +28,11 @@ type Tree[T] =
     | Node(left Tree[T], value T, right Tree[T])
 ```
 
-Sum types are managed values. They are allocated when constructed and traced by the collector.
-Enums, by contrast, are scalar values.
+Sum types are managed values. Enums are scalar values.
 
 ## Constructing a Sum Value
 
-A variant with fields is constructed with call syntax. A variant without fields is a bare expression.
-The compiler infers the type arguments from the fields when possible.
+A variant with fields uses call syntax. A variant without fields is a bare expression. Type arguments are inferred from the fields when possible.
 
 ```haze
 const circle = Circle(2.0)
@@ -49,21 +40,16 @@ const tree = Node(Leaf, 2, Node(Leaf, 3, Leaf))
 const maybe = Just(7)
 ```
 
-When a generic sum has a variant with no fields, or the field types do not determine the type
-argument, annotate the binding.
+Annotate the binding when the type argument cannot be inferred.
 
 ```haze
 const nothing Maybe[i32] = Nothing
 const text Maybe[str] = Just("hello")
 ```
 
-A sum type cannot declare invariants. If a constraint applies to all variants, enforce it in the
-constructor functions or wrap the sum in a record with an invariant.
+A sum type cannot declare invariants. Enforce constraints in constructor functions or wrap the sum in a record with an invariant.
 
-## Matching a Sum Value
-
-A `match` inspects the variant and binds its fields. The arm body may be an expression or a block. The
-match is an expression when every arm produces a value.
+## Matching
 
 ```haze
 fn area(shape Shape) f64 => match shape {
@@ -73,8 +59,7 @@ fn area(shape Shape) f64 => match shape {
 }
 ```
 
-The number of bindings must match the number of fields. An underscore in a binding position ignores a
-field. A bare `_` arm is a wildcard and matches any remaining variant.
+The number of bindings must match the number of fields. `_` in a binding position ignores a field. A bare `_` arm matches any remaining variant.
 
 ```haze
 fn radius_or_zero(shape Shape) f64 => match shape {
@@ -83,14 +68,9 @@ fn radius_or_zero(shape Shape) f64 => match shape {
 }
 ```
 
-A match with no wildcard must list every variant; the compiler rejects one that leaves a variant
-unhandled. A sum that may grow should include a deliberate wildcard arm so that adding a variant does
-not break existing matches.
+A match without a wildcard must list every variant.
 
 ## Testing a Sum Value
-
-The `is` operator tests one variant without selecting a branch. Bindings from the pattern are visible
-in the then branch when `is` is used as an `if` condition.
 
 ```haze
 if shape is Circle(radius) {
@@ -102,13 +82,9 @@ if value is Just(v) {
 }
 ```
 
-`is` is best for a single case. Use `match` when two or more variants need handling or when the result
-must be a value.
+Use `is` for a single case and `match` for two or more.
 
 ## Recursive Sums
-
-Recursive sums are the natural representation of trees, lists, and syntax. The recursive field has
-the sum type itself, which is a managed reference.
 
 ```haze
 type Expr =
@@ -123,12 +99,11 @@ fn evaluate(expr Expr) i32 => match expr {
 }
 ```
 
-The base case must eventually reach a variant that does not recurse. A recursive value with no base
-case cannot be constructed.
+A recursive value must eventually reach a variant that does not recurse.
 
 ## Enums
 
-An enum declares a fixed set of bare variants. The keyword `enum` appears after the type name.
+The keyword `enum` appears after the type name.
 
 ```haze
 type Color enum {
@@ -145,21 +120,18 @@ type Direction enum {
 }
 ```
 
-A variant is accessed through the type name with `.`.
+Variants are accessed through the type name with `.`.
 
 ```haze
 const colour = Color.Green
 const direction = Direction.North
 ```
 
-An enum is a scalar value with no payload. It is unmanaged and can be compared with `==` when both
-operands have the same enum type. Enum variants may not carry fields; use a sum type when payloads are
-needed.
+An enum is an unmanaged scalar with no payload. Values of the same enum type can be compared with `==`.
 
 ## Matching an Enum
 
-An enum pattern must be qualified by the enum type. An unqualified variant name is not an enum
-pattern.
+An enum pattern is qualified by the enum type.
 
 ```haze
 fn code(colour Color) i32 => match colour {
@@ -169,33 +141,24 @@ fn code(colour Color) i32 => match colour {
 }
 ```
 
-`is` tests an enum variant directly.
-
 ```haze
 if colour is Color.Green {
     print("go")
 }
 ```
 
-An enum match that omits a variant and has no wildcard is rejected by the compiler. List every
-variant when the enum is closed and stable; add a wildcard with a deliberate default when the enum is
-expected to grow.
+An enum match that omits a variant and has no wildcard is rejected.
 
 ## Printing and Equality
 
-Sum types, `Option`, and `Result` can be interpolated into a string, but they cannot be printed with
-`print` directly. Enums can be interpolated because they are scalar values with a known variant name;
-`print` itself accepts only integers, floats, booleans, runes, and strings, so an enum is normally
-shown through interpolation. Records and lists cannot be interpolated directly.
+Sum types, `Option`, and `Result` can be interpolated but not printed directly. Enums can be interpolated. `print` accepts integers, floats, booleans, runes, and strings.
 
 ```haze
 print($"colour = {colour}")
 print($"result = {Some(5)}")
 ```
 
-Sum values do not support `==`. Two values that look structurally equal are not comparable with the
-built-in operator. Write a function or a trait implementation that matches both values and compares
-their contents when structural equality is needed.
+Sum values do not support `==`. Write a function or trait implementation that matches both values.
 
 ```haze
 trait Eq {
@@ -213,16 +176,9 @@ impl Expr of Eq {
 }
 ```
 
-The implementation above is intentionally incomplete for `Add` and `Multiply`; a real implementation
-must recurse through every variant. The example shows the shape of the solution, not a finished
-equality function.
+A real implementation must recurse through every variant.
 
-## Choosing Between a Sum and an Enum
-
-Use an enum when the value is a label with no data and the set of labels is closed. Use a sum when a
-variant carries information, when the alternatives need different payloads, or when a function must
-return one of several outcomes. Use `Option` for presence and `Result` for success or failure; they
-are built-in sums with standard constructors and matching rules.
+## Choosing a Type
 
 | Type | Payload | Managed | Equality | Typical use |
 |---|---|---|---|---|
@@ -231,10 +187,6 @@ are built-in sums with standard constructors and matching rules.
 | `Option[T]` | One value | Yes | No | A value that may be absent |
 | `Result[T, E]` | Success or error value | Yes | No | An operation that may fail |
 
-## Sum Types and the Collector
+## Collector
 
-A sum value is allocated when it is constructed, and its tag and fields are initialized before it is
-published. The collector traces the value while it is reachable. A recursive structure is collected
-when no root refers to it, including cycles, because the collector is a tracing collector rather than
-a reference counter. The language does not expose a way to inspect the tag directly; use `match` or
-`is` so that the compiler can generate the correct dispatch.
+A sum value is allocated at construction; its tag and fields are initialized before publication. The collector traces the value while reachable. Cycles are collected because the collector traces rather than counts references. The tag is not accessible; use `match` or `is`.

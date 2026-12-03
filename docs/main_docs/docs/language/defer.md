@@ -3,14 +3,11 @@ title: Defer
 description: Scope-based cleanup, ordering, capture, unwinding, and restrictions.
 ---
 
-`defer` registers a call or block to run when the current scope exits. It is the language's
-structured replacement for manual teardown, and it works with early return, loop control, and error
-propagation.
+`defer` registers a call or block to run when the current scope exits.
 
 ## Forms
 
-A defer takes either a single call or a block. The call form is concise for one cleanup operation.
-The block form groups several operations that belong to the same scope.
+A defer takes either a single call or a block.
 
 ```haze
 fn write_report(path str) Result[bool, str] {
@@ -29,15 +26,11 @@ fn use_resources(first Resource, second Resource) {
 }
 ```
 
-A defer must be a statement inside a function or block. It cannot appear at module scope. The call
-form requires an actual call expression; `defer 1 + 2` is rejected.
+A defer must be a statement inside a function or block. It cannot appear at module scope. The call form requires a call expression; `defer 1 + 2` is rejected.
 
 ## Execution Time
 
-A defer runs when control leaves the scope in which it was registered. That includes normal fallthrough
-to the end of the block, `return`, `break`, `continue`, a propagated `?`, and a failed checked
-construction. The deferred code does not run when the defer statement is reached; only the binding
-and capture happen then.
+A defer runs when control leaves the scope in which it was registered: normal fallthrough, `return`, `break`, `continue`, a propagated `?`, or a failed checked construction. The deferred code does not run when the defer statement is reached. Only the binding and capture happen then.
 
 ```haze
 fn example() i32 {
@@ -47,14 +40,11 @@ fn example() i32 {
 }
 ```
 
-The output is `inside`, then `leaving`. The return value is computed before the deferred code runs, so
-a defer cannot change the value that the function returns. It can, however, mutate an outer variable
-or perform side effects.
+The output is `inside`, then `leaving`. The return value is computed before the deferred code runs, so a defer cannot change it. It can mutate an outer variable or perform side effects.
 
 ## Ordering
 
-Defers in the same scope run in last-in, first-out order. Nested scopes unwind from the inside out.
-Each loop iteration creates a fresh body scope, so a defer inside a loop runs once per iteration.
+Defers in the same scope run in last-in, first-out order. Nested scopes unwind from the inside out. Each loop iteration creates a fresh body scope, so a defer inside a loop runs once per iteration.
 
 ```haze
 fn ordering() {
@@ -77,15 +67,11 @@ fn nested() {
 }
 ```
 
-The output is `work`, `inner`, `outer`. A `break`, `continue`, or `return` that leaves several scopes
-runs every defer on the way out, innermost first.
+The output is `work`, `inner`, `outer`. A `break`, `continue`, or `return` that leaves several scopes runs every defer on the way out, innermost first.
 
-## Capture and Late Evaluation
+## Capture
 
-A defer captures the lexical binding that is visible at registration time, not a later shadowing
-declaration. The value read by the call is the value at execution time. This distinction is useful:
-a defer can observe the final state of a counter, but a later `const` with the same name does not
-hijack the call.
+A defer captures the lexical binding visible at registration time, not a later shadowing declaration. The value read by the call is the value at execution time.
 
 ```haze
 fn show(n i32) {
@@ -100,8 +86,7 @@ fn main() {
 }
 ```
 
-The output is `body`, then `2`. The defer resolves `x` to the variable declared before it and reads
-the current value when the scope exits.
+The output is `body`, then `2`.
 
 ```haze
 fn main() {
@@ -111,14 +96,11 @@ fn main() {
 }
 ```
 
-The deferred call still refers to the function `show`, not to the later local binding. Name
-resolution happens at registration.
+The deferred call refers to the function `show`, not the later local binding. Name resolution happens at registration.
 
-## Defer and Loops
+## Loops
 
-A loop body is a scope. A defer inside the body runs at the end of each iteration, including
-iterations ended by `continue` or `break`. A defer registered before a loop runs when the enclosing
-function or block exits, not after each iteration.
+A loop body is a scope. A defer in the body runs at the end of each iteration, including iterations ended by `continue` or `break`. A defer registered before a loop runs when the enclosing function or block exits.
 
 ```haze
 fn main() {
@@ -129,14 +111,9 @@ fn main() {
 }
 ```
 
-The output interleaves each iteration's body and cleanup. Nested loops run the inner defer before the
-outer defer for each outer iteration.
+## Error Propagation
 
-## Defer and Error Propagation
-
-When `?` propagates an error, every scope between the expression and the enclosing function returns
-is exited in order, and each scope's defers run. This makes `defer` reliable for releasing resources
-on the failure path.
+When `?` propagates an error, every scope between the expression and the enclosing function return is exited in order, and each scope's defers run.
 
 ```haze
 fn guarded() Result[i32, str] {
@@ -146,15 +123,11 @@ fn guarded() Result[i32, str] {
 }
 ```
 
-If `fail()` returns `Error`, the defer runs before `guarded` returns the error. A failed checked
-construction behaves the same way: the scope unwinds and the construction returns an error.
+If `fail()` returns `Error`, the defer runs before `guarded` returns the error. A failed checked construction behaves the same way.
 
 ## Restrictions
 
-A defer body is executed at scope exit, so control-flow statements that would leave the defer body
-are restricted. A `return` inside a defer is rejected because it would override the function's
-already-computed result. A `break` or `continue` may target a loop that is entirely inside the defer
-body, but it may not jump out of the defer into the surrounding function.
+A `return` inside a defer is rejected because it would override the function's already-computed result. A `break` or `continue` may target a loop entirely inside the defer body, but may not jump out of the defer.
 
 ```haze
 fn invalid() {
@@ -164,12 +137,9 @@ fn invalid() {
 }
 ```
 
-The `?` operator is also rejected inside a defer body. A defer runs during unwinding, and propagating
-a second error from cleanup would obscure the original outcome. Handle the cleanup failure explicitly
-or perform it before the defer is needed.
+`?` is rejected inside a defer body. Handle the cleanup failure explicitly or perform it before the defer is needed.
 
-A defer may contain another defer. The inner defer runs at the end of the outer defer block, not at
-the end of the surrounding function.
+A defer may contain another defer. The inner defer runs at the end of the outer defer block, not at the end of the surrounding function.
 
 ```haze
 fn nested() {
@@ -184,12 +154,9 @@ fn nested() {
 
 The output is `body`, `outer start`, `outer end`, `inner`.
 
-## Defer and Managed Values
+## Managed Values
 
-A defer may capture managed values. The compiler keeps the captured values reachable while the defer
-is registered, and the deferred code participates in root tracking in the same way as ordinary code.
-This is why a defer can safely build a string or call a method on a record after the main body has
-finished.
+A defer may capture managed values. The compiler keeps captured values reachable while the defer is registered, and deferred code participates in root tracking.
 
 ```haze
 fn announce(n i32) {
@@ -201,9 +168,6 @@ fn announce(n i32) {
 }
 ```
 
-## When to Use Defer
+## Use
 
-Use `defer` when a scope acquires something that must be released, when cleanup must run on every
-exit path, or when several operations form one logical teardown. Do not use it to hide ordinary
-sequencing; a plain statement is clearer when cleanup always happens at a known point. Do not rely on
-a defer to change a return value; compute the value explicitly and let the defer perform side effects.
+Use `defer` when a scope acquires something that must be released on every exit path, or when several operations form one teardown. Do not use it to hide ordinary sequencing. Do not rely on a defer to change a return value.

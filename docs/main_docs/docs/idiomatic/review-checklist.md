@@ -1,11 +1,9 @@
 ---
 title: Review Checklist
-description: A compact set of questions for reviewing Haze code against the idiomatic standard.
+description: A compact set of questions for reviewing Haze code.
 ---
 
-This checklist is a practical summary of the idiomatic chapters. It is not a scoring rubric. A "no"
-answer is a prompt to justify the choice, and a "yes" answer is only meaningful when the surrounding
-code supports it.
+A "no" answer is a prompt to justify the choice.
 
 ## Contracts
 
@@ -16,7 +14,7 @@ code supports it.
 | Is every non-obvious property in the narrowest type possible? | A refinement or invariant removes repeated checks |
 | Are contract predicates pure and named after domain rules? | Pure predicates fold and read clearly |
 | Are result names used only in postconditions? | Result names are not body variables |
-| Is the function free of parameter mutation? | Haze has no `old`; postconditions see final values |
+| Is the function free of parameter mutation? | There is no `old`; postconditions see final values |
 | Are loop invariants present where correctness is not obvious? | The invariant is the loop's contract |
 | Is `-release` treated as a performance switch, not a way to hide failures? | Compile-time checks remain; runtime checks disappear |
 
@@ -106,12 +104,9 @@ code supports it.
 | Is the formatting produced by `hz fmt`? | Consistency removes noise from review |
 | Does the code avoid unnecessary abstraction? | A generic helper used once is usually worse than the concrete operation |
 
-## The Review Sequence
+## Review Sequence
 
-A practical review reads the code in the order in which the guarantees are established. Start with the
-types and ask whether the domain is represented precisely. Then read the contracts and ask whether the
-caller and callee responsibilities are clear. Then read the bodies and ask whether the implementation
-makes the contracts obvious. Finally read the tests and ask whether the boundary cases are covered.
+Read the code in the order in which the guarantees are established. Start with the types and ask whether the domain is represented precisely. Read the contracts and ask whether caller and callee responsibilities are clear. Read the bodies and ask whether the implementation makes the contracts obvious. Read the tests and ask whether boundary cases are covered.
 
 ```haze
 type Positive = i32 : invariant self > 0
@@ -128,17 +123,4 @@ fn withdraw(account Account, amount i64) Account
 => Account { id = account.id, balance = account.balance - amount }
 ```
 
-The type says what a positive value is. The contract says what a funded withdrawal requires. The
-postconditions say what the caller receives. The body is an expression because the design has already
-made the operation total. A reviewer can check each layer independently, and a change to one layer has
-a clear effect on the others.
-
-## The Final Standard
-
-Idiomatic Haze code makes its guarantees visible at the smallest scope that can carry them. A type
-carries what it can. A contract carries what the type cannot. A test carries a concrete example. A
-comment carries the reasoning that none of the others can express.
-
-A function is ready when a caller can read its signature, know what is required, know what is
-guaranteed, and handle the expected failures without reading the body. That is the standard the rest
-of the language is designed to support.
+The type defines a positive value. The contract defines a funded withdrawal. The postconditions define what the caller receives. The body is an expression because the design has already made the operation total.

@@ -3,8 +3,7 @@ title: Tests
 description: Test blocks, assertions, the runner, module behaviour, and the relationship to contracts.
 ---
 
-Haze tests are top-level blocks that the compiler can compile into a runnable program. A normal
-compile ignores them; `hz test` collects them and runs them.
+Test blocks are top-level blocks that the compiler can compile into a runnable program. A normal compile ignores them; `hz test` collects and runs them.
 
 ## Test Blocks
 
@@ -16,13 +15,11 @@ test "addition is commutative" {
 }
 ```
 
-The name must be a plain string, not an interpolated string. Test blocks are top-level only. They may
-contain ordinary statements, local declarations, loops, matches, calls, and `defer`.
+The name must be a plain string, not an interpolated string. Test blocks are top-level only. They may contain ordinary statements, local declarations, loops, matches, calls, and `defer`.
 
 ## Assertions
 
-`assert` takes a boolean expression. It is only allowed inside a test block. A false assertion panics
-with a message that includes the test name, file, and line.
+`assert` takes a boolean expression and is only allowed inside a test block. A false assertion aborts with a message that includes the test name, file, and line.
 
 ```haze
 test "range covers the half-open interval" {
@@ -31,34 +28,24 @@ test "range covers the half-open interval" {
 }
 ```
 
-An assertion is a concrete check, not a contract. It runs once per test execution and does not protect
-a production call. Use `Result` for expected failures and a contract for a property that must hold for
-every input.
+An assertion is a concrete check, not a contract. It runs once per test execution. Use `Result` for expected failures and a contract for a property that must hold for every input.
 
 ## Running Tests
 
-`hz test path` accepts a file or a directory. A directory is searched recursively for `.hz` files.
-Each file is loaded as an entry module, its tests are compiled into a generated `main`, and the
-resulting program is run.
+`hz test path` accepts a file or a directory. A directory is searched recursively for `.hz` files. Each file is loaded as an entry module, its tests are compiled into a generated `main`, and the program is run.
 
 ```sh
 hz test tests/account_test.hz
 hz test tests
 ```
 
-A file with no test blocks is skipped. A file whose tests panic is reported as failed, and the runner
-continues with the next file. On success the output includes a count such as
-`ok: 3 test(s) in 1 file(s)`.
+A file with no test blocks is skipped. A file whose tests abort is reported as failed, and the runner continues with the next file. On success the output includes a count such as `ok: 3 test(s) in 1 file(s)`.
 
-The generated program renames a user `main` to an internal function and does not call it. The tests
-run in source order. Each test is a separate generated function, so a panic in one test stops that
-file's run; the runner does not isolate each test in a separate process.
+The generated program renames a user `main` to an internal function and does not call it. Tests run in source order. Each test is a separate generated function, so an abort in one test stops that file's run; tests are not isolated in separate processes.
 
 ## Tests and Modules
 
-Only the entry module's tests are retained by the normal module loader. Tests in an imported module are
-not run when the importer is tested. To run a module's own tests, pass that module's file to `hz test`
-or pass a directory containing it.
+Only the entry module's tests are retained by the normal module loader. Tests in an imported module are not run when the importer is tested. To run a module's own tests, pass that module's file to `hz test` or pass a directory containing it.
 
 ```haze
 use account {Account, deposit}
@@ -69,39 +56,28 @@ test "deposit increases the balance" {
 }
 ```
 
-A test file is still a module and follows the same import and visibility rules. It may import the
-module under test, and it may define local helpers. A test helper is an ordinary function, not a
-special kind of declaration.
+A test file is a module and follows the same import and visibility rules. A test helper is an ordinary function.
 
-## Assertions and Release Mode
+## Release Mode
 
-`-release` removes runtime contract and invariant checks from the generated program. It does not
-remove test assertions or index bounds checks. A test run with `-release` therefore still checks its assertions, but the
-contracts on the functions it calls are no longer enforced at runtime. Use release mode for tests only
-when the difference is deliberate.
+`-release` removes runtime contract and invariant checks. It does not remove test assertions or index bounds checks. A test run with `-release` still checks its assertions, but contracts on the functions it calls are not enforced at runtime.
 
 ## Contracts, Tests, and Helpers
 
-A test should exercise the behaviour that the contract does not. A contract says that every output is
-sorted; a test supplies a particular list and checks the exact order. A contract says that a checked
-construction returns an error for an invalid invariant; a test supplies an invalid runtime value and
-asserts the error.
+A test should exercise behaviour the contract does not. A contract says every output is sorted; a test supplies a list and checks the exact order. A contract says checked construction returns an error for an invalid invariant; a test supplies an invalid runtime value and asserts the error.
 
 | Tool | Scope | Failure | Best use |
 |---|---|---|---|
-| Contract | Every call or construction | Compile error or panic | Universal properties |
-| `assert` | One test execution | Panic | Concrete examples |
+| Contract | Every call or construction | Compile error or abort | Universal properties |
+| `assert` | One test execution | Abort | Concrete examples |
 | `Result` | Every call | Returned value | Expected failure |
 | `Option` | Every call | `None` | Expected absence |
 
-Do not duplicate a contract as an assertion. A call with a constant that violates a precondition does
-not compile, and a call with a runtime value that violates it panics at the contract rather than
-reaching the assertion. Test the behaviour the contract leaves open.
+Do not duplicate a contract as an assertion. A call with a constant that violates a precondition does not compile; a call with a runtime value that violates it aborts at the contract.
 
 ## Testing Error Paths
 
-A `Result` is tested with `is` or `match`. The `is` form is concise when only the variant matters; the
-`match` form is used when the payload matters.
+A `Result` is tested with `is` or `match`. `is` is concise when only the variant matters; `match` is used when the payload matters.
 
 ```haze
 test "parse rejects an empty string" {
@@ -126,9 +102,7 @@ test "parse reports the failing digit" {
 }
 ```
 
-A checked construction that needs a runtime check must be placed in a helper that returns
-`Result[_, str]`. The generated test function returns `void`, so the test calls the helper and asserts
-on its result.
+A checked construction that needs a runtime check must be placed in a helper that returns `Result[_, str]`, because the generated test function returns `void`.
 
 ```haze
 fn build(n i32) Result[Positive, str] => Success(Positive { n }?)
@@ -141,8 +115,7 @@ test "checked construction boundary" {
 
 ## Setup and Teardown
 
-Haze does not have a test setup or teardown hook. A test declares its own state and uses `defer` for
-cleanup.
+There are no setup or teardown hooks. A test declares its own state and uses `defer` for cleanup.
 
 ```haze
 test "defer runs on every exit path" {
@@ -154,20 +127,18 @@ test "defer runs on every exit path" {
 }
 ```
 
-The assertion runs before the test function returns, so it observes the pre-cleanup state. A second
-test would need its own state; tests do not share locals.
+The assertion runs before the test function returns, so it observes the pre-cleanup state.
 
-## Test Organisation
+## Organisation
 
 | Layout | Advantage |
 |---|---|
 | Tests in the same file as the code | The test is close to the contract and the implementation |
-| A `tests/` directory with one file per module | The runner output is easy to read and each file compiles independently |
+| A `tests/` directory with one file per module | Runner output is easy to read and each file compiles independently |
 | A dedicated test module imported by a test file | Shared fixtures are explicit and reusable |
 | Tests in an imported module | Not run by the importer; pass the module file to `hz test` |
 
-The runner treats every file as an entry, so a test file must be a valid module. It does not need a
-`main` unless it also compiles as a normal program; the test runner generates one.
+The runner treats every file as an entry, so a test file must be a valid module. It does not need a `main` unless it also compiles as a normal program.
 
 ## Summary
 
@@ -177,11 +148,8 @@ The runner treats every file as an entry, so a test file must be a valid module.
 | Assertion | `assert expr`, test blocks only |
 | Runner | `hz test file-or-directory` |
 | Order | Source order within a file |
-| Isolation | A panic stops the file's run; the runner continues with the next file |
+| Isolation | An abort stops the file's run; the runner continues with the next file |
 | Imported tests | Not run implicitly |
 | Release mode | Removes contract and invariant checks, not assertions or bounds checks |
 | Setup and teardown | No hooks; use locals and `defer` |
-| Failure model | Assertions panic; expected failures use `Result` |
-
-The guide ends with the [Review Checklist](../idiomatic/review-checklist.md), which turns the contract,
-type, error, loop, and FFI advice into a compact set of review questions.
+| Failure model | Assertions abort; expected failures use `Result` |

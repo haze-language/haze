@@ -79,8 +79,7 @@ std::vector<std::string> split_lines(const std::string& src) {
     return lines;
 }
 
-std::vector<FmtToken> tokenize_line(const std::string& line, bool& block_comment,
-                                    bool& multiline_string) {
+std::vector<FmtToken> tokenize_line(const std::string& line, bool& multiline_string) {
     std::vector<FmtToken> out;
     size_t i = 0;
     while (i < line.size()) {
@@ -97,17 +96,6 @@ std::vector<FmtToken> tokenize_line(const std::string& line, bool& block_comment
         if (c == '/' && i + 1 < line.size() && line[i + 1] == '/') {
             out.push_back(FmtToken{FmtToken::Kind::Comment, line.substr(i)});
             break;
-        }
-        if (c == '/' && i + 1 < line.size() && line[i + 1] == '*') {
-            size_t end = line.find("*/", i + 2);
-            if (end == std::string::npos) {
-                out.push_back(FmtToken{FmtToken::Kind::Comment, line.substr(i)});
-                block_comment = true;
-                break;
-            }
-            out.push_back(FmtToken{FmtToken::Kind::Comment, line.substr(i, end + 2 - i)});
-            i = end + 2;
-            continue;
         }
         if (c == '$' && i + 1 < line.size() && line[i + 1] == '"') {
             size_t start = i;
@@ -235,7 +223,6 @@ std::vector<FmtToken> tokenize_line(const std::string& line, bool& block_comment
 std::vector<FmtLine> scan_lines(const std::string& src) {
     std::vector<std::string> raw = split_lines(src);
     std::vector<FmtLine> lines;
-    bool block_comment = false;
     bool multiline_string = false;
 
     for (auto& source_line : raw) {
@@ -246,15 +233,6 @@ std::vector<FmtLine> scan_lines(const std::string& src) {
             line.orig_col++;
         std::string text = rstrip(source_line);
         std::string trimmed = lstrip(text);
-
-        if (block_comment) {
-            line.raw = true;
-            line.tokens.push_back(FmtToken{FmtToken::Kind::Raw, trimmed});
-            if (trimmed.find("*/") != std::string::npos)
-                block_comment = false;
-            lines.push_back(std::move(line));
-            continue;
-        }
 
         if (multiline_string) {
             if (starts_with(trimmed, "\\\\")) {
@@ -274,7 +252,7 @@ std::vector<FmtLine> scan_lines(const std::string& src) {
             continue;
         }
 
-        line.tokens = tokenize_line(text, block_comment, multiline_string);
+        line.tokens = tokenize_line(text, multiline_string);
         lines.push_back(std::move(line));
     }
     return lines;

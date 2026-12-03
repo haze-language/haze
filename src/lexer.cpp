@@ -73,17 +73,6 @@ private:
                     take();
                 continue;
             }
-            if (c == '/' && peek(1) == '*') {
-                take();
-                take();
-                while (peek() && !(peek() == '*' && peek(1) == '/'))
-                    take();
-                if (peek()) {
-                    take();
-                    take();
-                }
-                continue;
-            }
             break;
         }
     }

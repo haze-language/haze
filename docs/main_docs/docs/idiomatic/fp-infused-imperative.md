@@ -3,16 +3,11 @@ title: Functional Imperative Style
 description: Pipelines, loops, local mutation, small pure functions, and the imperative shell around a pure core.
 ---
 
-Idiomatic Haze is neither a functional language with imperative escape hatches nor an imperative
-language with a few callbacks. It is an imperative language whose expression forms make small
-transformations pleasant. The style that gets the most out of it is a pure core surrounded by an
-imperative shell.
+The style that gets the most out of Haze is a pure core surrounded by an imperative shell.
 
-## The Pure Core
+## Pure Core
 
-A pure function depends only on its arguments and returns a value without effects. Pure functions are
-easy to test, easy to compose, and available to the compiler for contract folding. They are also the
-natural place for domain rules.
+Pure functions depend only on their arguments, are easy to test and compose, and can be folded by the compiler. They are the natural place for domain rules.
 
 ```haze
 type Order {
@@ -34,19 +29,11 @@ pure fn discount(order Order) i64 => if is_bulk(order) {
 pure fn net_total(order Order) i64 => total(order) - discount(order)
 ```
 
-Each function does one thing and names a domain concept. `net_total` reads as a sentence because the
-intermediate concepts have names. A contract or an invariant that calls these helpers can be evaluated
-at compile time when the arguments are constant.
-
-The imperative shell is the part that reads input, writes output, manages resources, and decides
-what to do with a `Result`. It calls the pure core for every decision that can be expressed as a
-value.
+The imperative shell reads input, writes output, manages resources, and decides what to do with a `Result`.
 
 ## Small Expressions, Named Steps
 
-An expression-bodied function is the right shape for a short computation. A block body is the right
-shape when the function needs local bindings, control flow, or a loop. Do not force a block when an
-expression is clearer, and do not force a chain when a loop is clearer.
+Use an expression body for a short computation and a block body when the function needs local bindings, control flow, or a loop.
 
 ```haze
 pure fn eligible(order Order) bool =>
@@ -59,15 +46,11 @@ pure fn label(order Order) str => if is_bulk(order) {
 }
 ```
 
-`eligible` and `label` are one-liners because the domain rule is one line. A longer rule should be
-split into named helpers rather than written as a deeply nested expression. The goal is readability,
-not a competition for the shortest body.
+Split a longer rule into named helpers.
 
-## Pipelines for Transformations
+## Pipelines
 
-When the operation is a transformation of a collection, a pipeline describes it better than a loop with
-mutable temporaries. `map` transforms each element, `filter` selects a subset, and `fold` reduces the
-collection to a single value.
+`map` transforms each element, `filter` selects a subset, and `fold` reduces to one value.
 
 ```haze
 fn bulk_order_ids(orders List[Order]) List[i32] =>
@@ -79,19 +62,13 @@ fn subtotal(orders List[Order]) i64 =>
     orders.fold(0, fn(acc, order) => acc + total(order))
 ```
 
-The pipeline is ordinary function application. `orders.filter(is_bulk)` means `filter(orders, is_bulk)`,
-and the method syntax is available because `filter` is a free function whose first parameter is the
-list. The lambda in `map` is inferred from the element type.
+A pipeline is ordinary function application. `orders.filter(is_bulk)` means `filter(orders, is_bulk)`.
 
-A pipeline is not a performance claim. It is a description of the shape of the computation. When the
-operation needs an index, an early exit, or a running state that is not a simple fold, a loop is the
-better description.
+Use a loop when the operation needs an index, an early exit, or running state that is not a simple fold.
 
-## Local Mutation for Accumulation
+## Local Mutation
 
-A `var` inside a function is idiomatic when it is the clearest way to accumulate a result. The
-restriction is at the boundary: do not mutate a parameter or a shared object unless mutation is the
-purpose of the function.
+A local `var` is idiomatic when it is the clearest way to accumulate a result. Do not mutate a parameter or shared object unless mutation is the purpose of the function.
 
 ```haze
 fn running_total(values List[i32]) List[i32] {
@@ -105,17 +82,11 @@ fn running_total(values List[i32]) List[i32] {
 }
 ```
 
-The two locals are implementation details. The function returns a new list and leaves the input
-unchanged. A caller can use the result without worrying about aliasing.
-
-The same computation can be expressed as a fold, but the fold does not naturally produce the
-intermediate list without carrying a pair. The loop is clearer here because the process is sequential
-and stateful. A `map` would be wrong because each output depends on the previous input.
+The locals are implementation details. The input is unchanged.
 
 ## Loops as Processes
 
-A loop says that the computation is a process. Use a loop when the algorithm needs an index, a
-neighbouring element, an early exit, or a state that changes in a way that is not a simple reduction.
+Use a loop when the algorithm needs an index, a neighbouring element, an early exit, or changing state that is not a simple reduction.
 
 ```haze
 fn adjacent_differences(values List[i32]) List[i32] {
@@ -136,14 +107,9 @@ fn first_negative(values List[i32]) Option[i32] {
 }
 ```
 
-`adjacent_differences` needs the index and the next element. `first_negative` needs an early exit.
-Both are clearer as loops than as pipelines. The functional style is not a rule that forbids loops; it
-is a preference for the form that matches the intent.
-
 ## Iteration and Invariants
 
-A loop whose correctness depends on an accumulator should carry an invariant. The invariant is the
-loop's contract, and it makes the relationship between the loop variable and the state explicit.
+A loop whose correctness depends on an accumulator should carry an invariant.
 
 ```haze
 fn percentages(values List[i32], total i32) List[i32]
@@ -161,15 +127,11 @@ fn percentages(values List[i32], total i32) List[i32]
 }
 ```
 
-The invariant is simple and checkable. A more ambitious invariant, such as "the sum of the output is
-approximately 100", is a postcondition about the whole result rather than a statement about the loop
-header. Use the invariant for what the loop maintains; use a postcondition for what the function
-guarantees.
+Use the invariant for what the loop maintains and a postcondition for what the function guarantees.
 
 ## Higher-Order Functions
 
-A function that takes a function can express a family of operations without repeating the traversal.
-The standard sequence helpers are the common example, but the pattern is general.
+A function that takes a function expresses a family of operations without repeating the traversal.
 
 ```haze
 fn apply_all[T, U](values List[T], transform fn(T) U) List[U] {
@@ -191,14 +153,9 @@ fn select[T](values List[T], keep fn(T) bool) List[T] {
 }
 ```
 
-`apply_all` and `select` are the shapes of `map` and `filter`. Writing them once makes the traversal
-correct once; callers supply the domain-specific part. The lambdas are small because the traversal is
-not repeated in every caller.
+## Defer
 
-## Defer for the Imperative Shell
-
-The shell often acquires a resource that must be released on every path. `defer` expresses the cleanup
-at the point of acquisition and guarantees it on normal exit, early return, and error propagation.
+Use `defer` for cleanup at the point of acquisition.
 
 ```haze
 fn process(path str) Result[i32, str] {
@@ -210,15 +167,9 @@ fn process(path str) Result[i32, str] {
 }
 ```
 
-The cleanup is one line, and it is impossible to forget on the error path. The alternative, a manual
-`close` before every return, duplicates the cleanup and creates a path where the resource leaks. The
-[Defer](../language/defer.md) chapter covers the ordering and restrictions.
+The cleanup runs on normal exit, early return, and error propagation. See [Defer](../language/defer.md).
 
 ## Contracts and Composition
-
-A pure helper can be used in a contract. A contract can state the relationship between the helper's
-result and the function's output. This is how the pure core and the contract system reinforce each
-other.
 
 ```haze
 pure fn order_total(order Order) i64 => cast[i64](order.qty) * order.price
@@ -236,24 +187,13 @@ fn checkout(orders List[Order]) i64
 }
 ```
 
-The helper is a named domain concept, the postcondition is a guarantee about the result, and the loop
-invariant is a local property that supports the postcondition. None of the three repeats the others.
+The helper names a domain concept, the postcondition guarantees a property of the result, and the loop invariant states a local property.
 
-## Avoid Over-Abstraction
+## Over-Abstraction
 
-Functional style can be taken too far. A chain of five higher-order functions that is read once is
-often worse than a loop with two named locals. A generic helper used once is usually worse than the
-concrete operation. A tiny function with a name that restates its body is noise.
+A chain of five higher-order functions read once is often worse than a loop with two named locals. A generic helper used once is usually worse than the concrete operation. Inline an abstraction that neither names a repeated concept nor makes a complex operation easier to read.
 
-The test is whether the abstraction names a concept that appears more than once or makes a complex
-operation easier to read. If it does neither, inline it. Haze rewards clarity, not a particular ratio of
-functions to lines.
-
-## A Complete Example
-
-The following program combines the ideas in this chapter. It has a pure core, a pipeline for a
-transformation, a loop for a stateful total, a checked parse at the boundary, and contracts on the
-public operations.
+## Complete Example
 
 ```haze
 type Order {
@@ -300,10 +240,6 @@ fn main() {
 }
 ```
 
-The pure helpers state the pricing rules. The pipeline selects the bulk identifiers. The loop
-accumulates revenue with an invariant. The contracts on `revenue` state a property that holds for
-every list of orders. Each part is small enough to read on its own, and the composition is the program.
-
 ## Choosing the Form
 
 | Intent | Preferred form |
@@ -313,11 +249,8 @@ every list of orders. Each part is small enough to read on its own, and the comp
 | Reduce to one value | `fold` |
 | Need the index or a neighbour | `for` over a range |
 | Need an early exit | `for` with `return` or `break` |
-| Accumulate a changing state | `for` with a local `var` and an invariant |
+| Accumulate changing state | `for` with a local `var` and an invariant |
 | Acquire and release a resource | `defer` |
 | Describe a domain rule | Pure named function |
 | Express a relationship between input and output | Postcondition |
 | Express a stable property of a value | Refinement or record invariant |
-
-The next chapter, [Errors as Values](errors-as-values.md), explains how the imperative shell
-handles failure without losing the guarantees of the pure core.

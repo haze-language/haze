@@ -1,11 +1,9 @@
 ---
 title: Type System Overview
-description: Nominal types, managed and unmanaged values, inference, assignability, and conversion.
+description: Nominal types, managed values, inference, assignability, and conversion.
 ---
 
-Haze is statically typed and nominal. Every declared type has an identity, not merely a shape, so two
-records with identical fields are different types and cannot be substituted for one another. The type
-system is small enough to describe in tables, and the rules below apply throughout the reference.
+Haze is statically typed and nominal. Every declared type has an identity; two records with identical fields are different types.
 
 ## Type Categories
 
@@ -14,16 +12,14 @@ system is small enough to describe in tables, and the rules below apply througho
 | Scalar | `i8` through `i64`, `u8` through `u64`, `f64`, `bool`, `rune`, `enum` | No | Built-in or declared |
 | Text | `str`, `cstr` | `str` is immutable and runtime-owned; `cstr` is raw | Built-in |
 | Buffer | `bytes` | Yes | Built-in |
-| Pointer | `ptr` | Yes as a root, but points to unmanaged memory | Built-in |
+| Pointer | `ptr` | Root value; points to unmanaged memory | Built-in |
 | Collection | `List[T]` | Yes | Built-in generic |
 | Product | record | Yes | Yes |
 | Sum | sum type, `Option[T]`, `Result[T, E]` | Yes | Yes |
 | Function | `fn(T) U` | Yes when it is a closure | Structural |
 | Refinement | `type Positive = i32 : invariant ...` | Follows the base | Yes |
 
-`void` is a type only in return position. A parameter cannot have type `void`, and a variable cannot
-have type `void`. Function values, lists, options, and results are parameterized by other types;
-there are no higher-kinded types, associated types, or type classes beyond traits.
+`void` is a type only in return position. It cannot be used for a parameter, variable, list element, option payload, or generic argument. There are no higher-kinded types or associated types.
 
 ## Type Syntax
 
@@ -38,72 +34,52 @@ there are no higher-kinded types, associated types, or type classes beyond trait
 | `Name[A, B]` | An instantiation of a generic declared type |
 | `T` | A type parameter inside a generic declaration |
 
-There are no transparent type aliases. Writing `type Foo = Bar` is a refinement declaration and
-requires at least one `: invariant` clause; it does not create an alternate spelling for `Bar`.
+There are no transparent type aliases. `type Foo = Bar` is a refinement declaration and requires an `: invariant` clause.
 
 ## Inference
 
-The compiler infers local variable types from initializers, generic function type arguments from
-arguments, generic constructor arguments from fields, and lambda parameter types from the expected
-function type.
+The compiler infers local variable types from initializers, generic arguments from call arguments, generic constructor arguments from fields, and lambda parameter types from the expected function type.
 
 ```haze
 const n = 42                       // i32
 const values = [1, 2, 3]           // List[i32]
 const pair = Pair { first = 1, second = "one" }
-const twice = fn(x) => x * 2       // inferred from the context where it is used
+const twice = fn(x) => x * 2
 ```
 
-An empty list and `None` have no element type of their own. They need a surrounding declaration or a
-parameter type that supplies one.
+An empty list and `None` have no element type. They need a surrounding declaration or parameter type.
 
 ```haze
-var values List[i32] = []          // element type comes from the annotation
+var values List[i32] = []
 const absent Option[str] = None
 ```
 
-When inference cannot determine a type parameter, the compiler reports an error rather than choosing
-`Unknown` silently. Annotate the binding, add a parameter type to the lambda, or pass a value that
-makes the type unambiguous.
+When inference cannot determine a type parameter, the compiler reports an error. Annotate the binding, add a lambda parameter type, or pass a value that makes the type unambiguous.
 
 ## Assignability
-
-Assignability is narrower than the set of conversions. The table lists the allowed directions.
 
 | From | To | Allowed | Note |
 |---|---|---|---|
 | Same type | Same type | Yes | Identity |
 | Narrower integer of the same signedness | Wider integer | Implicitly | `i8` to `i32`, `u8` to `u64` |
 | Wider integer | Narrower integer | Only with `trunc` | Explicit narrowing |
-| Signed integer | Unsigned integer | Only with explicit conversion | Avoid implicit mixed-sign code |
+| Signed integer | Unsigned integer | Only with explicit conversion | Avoid mixed-sign code |
 | Integer | `f64` | With `cast` | Numeric conversion |
 | `f64` | Integer | With `cast` | Fractional part is discarded |
 | Refinement `R` | Its base type | Implicitly | The value satisfies the weaker type |
 | Base type | Refinement `R` | Only with a check | Constants may be verified; runtime values use checked construction |
-| Generic instantiation with compatible arguments | Another instantiation | Yes | Arguments must be assignable |
-| Any type | `Unknown` | During inference | Not a user-facing type |
+| Generic instantiation | Another instantiation with compatible arguments | Yes | Arguments must be assignable |
+| Any type | `Unknown` | During inference | Not user-facing |
 
-No other implicit conversions exist. In particular, there is no implicit conversion from `bool` to an
-integer, from `str` to `bytes`, from a record to a structurally identical record, or from a sum type to
-one of its variants.
+No other implicit conversions exist. There is no implicit conversion from `bool` to integer, `str` to `bytes`, a record to a structurally identical record, or a sum type to a variant.
 
 ## Managed and Unmanaged Values
 
-Managed values live on the Haze heap and are traced by the collector. They include records, sum
-values, `Option`, `Result`, `List`, `bytes`, `ptr`, and closures. Unmanaged values include scalars,
-enums, `str`, `cstr`, and extern records. The distinction matters at the FFI boundary and when
-reasoning about aliasing, but ordinary Haze code should not need to manage either category manually.
-
-A managed value is passed by reference. Assigning it to another binding copies the reference, not the
-object. A scalar is copied. The [Values and Mutability](../language/values-and-mutability.md) chapter
-explains the practical consequences for mutation and function arguments.
+Managed values are traced by the collector: records, sum values, `Option`, `Result`, `List`, `bytes`, `ptr`, and closures. Unmanaged values include scalars, enums, `str`, `cstr`, and extern records. A managed value is passed by reference. A scalar is copied. See [Values and Mutability](../language/values-and-mutability.md).
 
 ## Nominal Identity
 
-Records, sums, enums, and refinements are nominal. Two declarations with the same fields are distinct
-types. A function that takes `Account` does not accept a structurally identical `Customer`, even if
-both have an `id` and a `balance` field. This prevents accidental mixing of domain concepts and makes
-the type name carry meaning.
+Records, sums, enums, and refinements are nominal. A function that takes `Account` does not accept a structurally identical `Customer`.
 
 ```haze
 type Account {
@@ -122,14 +98,11 @@ fn deposit(account Account, amount i64) Account => Account {
 }
 ```
 
-The explicit construction also makes the domain transition visible. A conversion between the two
-types should be a named function with a contract, not an implicit coercion.
+A conversion between two such types should be a named function with a contract.
 
 ## Generic Instantiations
 
-A generic type is not a type until it is instantiated. `Box` alone is a declaration; `Box[i32]` is a
-type. The compiler instantiates generic functions and types as needed and checks each instantiation
-against its bounds.
+`Box` alone is a declaration; `Box[i32]` is a type. The compiler instantiates generic functions and types as needed and checks each instantiation against its bounds.
 
 ```haze
 type Box[T] {
@@ -140,15 +113,11 @@ const integers Box[i32] = Box[i32] { value = 1 }
 const strings Box[str] = Box[str] { value = "one" }
 ```
 
-Instantiation is part of the type's identity. `Box[i32]` and `Box[str]` are different types. A trait
-implementation may target a specific instantiation, as in `impl Box[i64] of Sum`, in which case the
-methods are available only for that instantiation.
+`Box[i32]` and `Box[str]` are different types. A trait implementation may target a specific instantiation, as in `impl Box[i64] of Sum`.
 
 ## Refinements
 
-A refinement type is a distinct type with the same representation as its base, plus one or more
-invariants. Values of the refinement satisfy the invariants by construction; values of the base do
-not automatically satisfy them.
+A refinement type is a distinct type with the same representation as its base, plus invariants. Values of the refinement satisfy the invariants by construction; base values do not.
 
 ```haze
 type Positive = i32 : invariant self > 0
@@ -157,15 +126,11 @@ const n = Positive { 5 }        // accepted at compile time
 const bad = Positive { 0 }      // compile-time error
 ```
 
-The [Refinement Types](refinements.md) chapter covers composition, checked construction, and the
-rules for assignment. The [Checked Construction](../contracts/checked-construction.md) chapter explains
-the runtime path for values that are not compile-time constants.
+See [Refinement Types](refinements.md) and [Checked Construction](../contracts/checked-construction.md).
 
-## The Type of a Function
+## Function Types
 
-A function type is written `fn(parameters) result`. A free function name may be used as a first-class
-value when its signature is concrete. A generic function and an extern function cannot be used as
-values because they do not have a single concrete signature.
+A function type is written `fn(parameters) result`. A free function name may be used as a value when its signature is concrete. Generic and extern functions cannot be used as values.
 
 ```haze
 fn apply(value i32, transform fn(i32) i32) i32 => transform(value)
@@ -178,5 +143,4 @@ fn main() {
 }
 ```
 
-Function types are structural: two function types with the same parameter and result types are the
-same type. There are no effects in the function type, so `pure` does not change assignability.
+Function types are structural. `pure` does not change assignability.
