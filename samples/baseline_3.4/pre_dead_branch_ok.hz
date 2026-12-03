@@ -1,0 +1,12 @@
+// Division in a statically dead expression must not be diagnosed.
+
+pure fn safe(x i32) i32 {
+    if false {
+        return 1 / 0
+    }
+    return x
+}
+
+fn main() {
+    print(safe(7))
+}

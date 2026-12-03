@@ -1,0 +1,11 @@
+// Contract arguments are ordinary expressions and must resolve.
+
+contract Marker(x i32) {
+    pre true
+}
+
+fn take(n i32) i32 : Marker(missing) => n
+
+fn main() {
+    print(take(1))
+}

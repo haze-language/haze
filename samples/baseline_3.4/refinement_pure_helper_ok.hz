@@ -1,0 +1,9 @@
+pure fn even(n i32) bool => n % 2 == 0
+
+type Even = i32 : invariant even(self)
+
+const value = Even { 12 }
+
+fn main() {
+    print(value)
+}

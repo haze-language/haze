@@ -1,0 +1,10 @@
+contract NonNegative(x i32) {
+    pre x >= 0
+}
+
+fn take(x i32) i32 : NonNegative(x) => x
+
+fn main() {
+    print(take(0))
+    print(take(9))
+}

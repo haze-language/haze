@@ -1,0 +1,7 @@
+const n i32 = 100
+
+fn check(n i32) i32 : pre n < 10 => n
+
+fn main() {
+    print(check(30))
+}

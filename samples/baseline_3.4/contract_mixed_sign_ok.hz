@@ -1,0 +1,8 @@
+// u32 and a signed literal widen to a common i64 operand type.
+
+fn above_negative(n u32) u32 : pre n > -1 => n
+
+fn main() {
+    print(above_negative(0))
+    print(above_negative(4294967295))
+}

@@ -1,0 +1,9 @@
+contract Pair(a i32, b i32) {
+    pre a < b
+}
+
+fn take(x i32) i32 : Pair(x) => x
+
+fn main() {
+    print(take(1))
+}

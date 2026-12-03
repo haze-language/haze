@@ -1,0 +1,9 @@
+// Type invariants use the same fixed-width arithmetic as generated code.
+
+type Fixed = u32 : invariant self * self == 1
+
+const value = Fixed { 4294967295 }
+
+fn main() {
+    print(value)
+}

@@ -1,0 +1,7 @@
+pure fn even(n i32) bool => (n & 1) == 0
+
+fn use_even(n i32) i32 : pre even(n) => n
+
+fn main() {
+    print(use_even(3))
+}

@@ -1,0 +1,5 @@
+pure fn double(x i32) i32 : post r => r == x * 2 => x * 2 + 1
+
+fn main() {
+    print(double(7))
+}

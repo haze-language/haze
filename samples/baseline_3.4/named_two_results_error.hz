@@ -1,0 +1,10 @@
+contract TwoResults(x i32) {
+    post r => r == x
+    post s => s == r + 1
+}
+
+pure fn identity(x i32) i32 : TwoResults(x) => x
+
+fn main() {
+    print(identity(5))
+}

@@ -1,0 +1,11 @@
+// A contract body may only see its own parameters and module-level names.
+
+contract Bad(x i32) {
+    pre x == y
+}
+
+fn take(n i32, y i32) i32 : Bad(n) => n
+
+fn main() {
+    print(take(1, 1))
+}

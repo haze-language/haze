@@ -1,0 +1,16 @@
+// Contract declarations can use module globals and pure helpers.
+
+const FLOOR i32 = 3
+
+pure fn bigger(a i32, b i32) bool => a > b
+
+contract AboveFloor(x i32) {
+    pre bigger(x, FLOOR)
+}
+
+fn take(x i32) i32 : AboveFloor(x) => x
+
+fn main() {
+    print(take(4))
+    print(take(10))
+}

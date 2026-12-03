@@ -1,0 +1,9 @@
+// A global declared after its user is still folded before contracts run.
+
+fn below(n i32) i32 : pre n < LIMIT => n
+
+const LIMIT i32 = 10
+
+fn main() {
+    print(below(3))
+}

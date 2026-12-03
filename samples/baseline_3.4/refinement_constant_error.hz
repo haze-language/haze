@@ -1,0 +1,7 @@
+type Positive = i32 : invariant self > 0
+
+const value = Positive { 0 }
+
+fn main() {
+    print(value)
+}

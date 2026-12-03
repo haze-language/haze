@@ -1,0 +1,10 @@
+// Constant-true clauses are discharged at definition time.
+
+fn f() i32
+    : pre 1 == 1
+    : post 2 > 1
+    => 7
+
+fn main() {
+    print(f())
+}

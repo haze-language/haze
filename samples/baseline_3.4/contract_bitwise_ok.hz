@@ -1,0 +1,9 @@
+// Contract expressions fold bitwise operators with the operands' integer width.
+
+fn even_bits(n i32) i32 : pre (n & 1) == 0 => n
+fn mixed(n i32) i32 : pre ((n & 3) | 8) == 10 => n
+
+fn main() {
+    print(even_bits(6))
+    print(mixed(6))
+}

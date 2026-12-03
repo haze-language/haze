@@ -1,0 +1,11 @@
+type Pair : invariant lo <= hi {
+    lo i32
+    hi i32
+}
+
+const value = Pair { lo = 1, hi = 5 }
+
+fn main() {
+    print(value.lo)
+    print(value.hi)
+}

@@ -1,0 +1,8 @@
+fn show(n i32) i32 : pre n > 0 {
+    print(n)
+    return n
+}
+
+fn main() {
+    print(show(0))
+}

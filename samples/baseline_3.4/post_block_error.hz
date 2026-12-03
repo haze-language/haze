@@ -1,0 +1,10 @@
+pure fn next(n i32) i32
+    : post r => {
+        r > n
+        r < n
+    }
+    => n + 1
+
+fn main() {
+    print(next(5))
+}

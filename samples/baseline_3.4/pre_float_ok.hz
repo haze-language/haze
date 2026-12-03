@@ -1,0 +1,8 @@
+pure fn positive(x f64) bool => x > 0.0
+
+fn need(x f64) f64 : pre positive(x) => x
+
+fn main() {
+    print(need(1.5))
+    print(need(0.25))
+}

@@ -1,0 +1,5 @@
+fn need(t bool) i32 : pre t => 1
+
+fn main() {
+    print(need(false))
+}

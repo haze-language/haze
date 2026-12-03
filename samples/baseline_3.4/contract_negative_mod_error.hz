@@ -1,0 +1,5 @@
+fn remainder(n i32) i32 : pre n % 3 == 1 => n
+
+fn main() {
+    print(remainder(-4))
+}

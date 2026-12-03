@@ -1,0 +1,16 @@
+pure fn factorial(n i32) i32
+    : pre n >= 0
+    : pre n <= 12
+    : post r => r >= 1
+{
+    if n <= 1 {
+        return 1
+    }
+    return n * factorial(n - 1)
+}
+
+fn main() {
+    print(factorial(0))
+    print(factorial(5))
+    print(factorial(12))
+}

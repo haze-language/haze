@@ -1,0 +1,5 @@
+fn even_bits(n i32) i32 : pre (n & 1) == 0 => n
+
+fn main() {
+    print(even_bits(3))
+}

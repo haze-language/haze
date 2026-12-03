@@ -1,0 +1,12 @@
+// An impure helper keeps the precondition as a runtime check instead of a compile error.
+
+fn check(n i32) bool {
+    print(n)
+    return n > 0
+}
+
+fn need(n i32) i32 : pre check(n) => n
+
+fn main() {
+    print(need(3))
+}

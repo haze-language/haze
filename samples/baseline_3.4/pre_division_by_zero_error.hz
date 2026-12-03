@@ -1,0 +1,7 @@
+// A reachable zero divisor in a contract is reported at compile time.
+
+fn checked(d i32) i32 : pre 10 / d > 0 => d
+
+fn main() {
+    print(checked(0))
+}

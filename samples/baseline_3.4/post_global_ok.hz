@@ -1,0 +1,7 @@
+const FACTOR i32 = 3
+
+pure fn scale(x i32) i32 : post r => r == x * FACTOR => x * FACTOR
+
+fn main() {
+    print(scale(4))
+}

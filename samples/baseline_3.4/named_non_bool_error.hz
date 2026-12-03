@@ -1,0 +1,9 @@
+// Contract declarations must be predicates even when they are never used.
+
+contract NotABool(x i32) {
+    pre 42
+}
+
+fn main() {
+    print(1)
+}

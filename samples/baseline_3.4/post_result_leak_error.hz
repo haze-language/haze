@@ -1,0 +1,10 @@
+// The post result name is only in scope inside postconditions, not in preconditions.
+
+pure fn leak(n i32) i32
+    : post r => r == n
+    : pre r == n
+    => n
+
+fn main() {
+    print(leak(5))
+}

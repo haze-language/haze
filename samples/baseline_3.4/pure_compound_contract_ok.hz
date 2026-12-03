@@ -1,0 +1,11 @@
+pure fn plus_one(n u32) u32 {
+    var x = n
+    x += 1
+    return x
+}
+
+fn check(n u32) u32 : pre plus_one(n) == n + cast[u32](1) => n
+
+fn main() {
+    print(check(5))
+}

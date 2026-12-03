@@ -1,0 +1,5 @@
+fn low_bit(n i32) i32 : pre (n << 31) > 0 => n
+
+fn main() {
+    print(low_bit(1))
+}
