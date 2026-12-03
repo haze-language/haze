@@ -121,6 +121,83 @@ private:
     static bool is_bool(const ConstValue& v) {
         return v.kind == ConstValue::Kind::Bool;
     }
+    static std::string value_text(const ConstValue& v) {
+        switch (v.kind) {
+        case ConstValue::Kind::Int:
+            return std::to_string(v.integer);
+        case ConstValue::Kind::UInt:
+            return std::to_string(v.uinteger);
+        case ConstValue::Kind::Float: {
+            std::string s = std::to_string(v.floating);
+            while (s.size() > 1 && s.back() == '0')
+                s.pop_back();
+            if (!s.empty() && s.back() == '.')
+                s.pop_back();
+            return s;
+        }
+        case ConstValue::Kind::Bool:
+            return v.boolean ? "true" : "false";
+        case ConstValue::Kind::String:
+            return "\"" + v.string + "\"";
+        }
+        return "?";
+    }
+    static void collect_vars(const Expr& e, std::vector<std::string>& out) {
+        switch (e.kind) {
+        case Expr::Kind::Var:
+            out.push_back(e.text);
+            break;
+        case Expr::Kind::Unary:
+        case Expr::Kind::Field:
+        case Expr::Kind::Cast:
+        case Expr::Kind::Try:
+            if (e.lhs)
+                collect_vars(*e.lhs, out);
+            break;
+        case Expr::Kind::Is:
+            if (e.lhs)
+                collect_vars(*e.lhs, out);
+            break;
+        case Expr::Kind::Binary:
+        case Expr::Kind::Index:
+        case Expr::Kind::Assign:
+            if (e.lhs)
+                collect_vars(*e.lhs, out);
+            if (e.rhs)
+                collect_vars(*e.rhs, out);
+            break;
+        case Expr::Kind::Call:
+            if (e.lhs)
+                collect_vars(*e.lhs, out);
+            for (auto& arg : e.args)
+                if (arg)
+                    collect_vars(*arg, out);
+            break;
+        default:
+            break;
+        }
+    }
+    static void collect_conjuncts(const Expr& e, std::vector<const Expr*>& out) {
+        if (e.kind == Expr::Kind::Binary && e.op == "&&" && e.lhs && e.rhs) {
+            collect_conjuncts(*e.lhs, out);
+            collect_conjuncts(*e.rhs, out);
+        } else {
+            out.push_back(&e);
+        }
+    }
+    static std::string unknown_text(const std::vector<const Expr*>& unknown) {
+        std::string all;
+        for (auto* inv : unknown) {
+            std::vector<const Expr*> leaves;
+            collect_conjuncts(*inv, leaves);
+            for (auto* leaf : leaves) {
+                if (!all.empty())
+                    all += " or ";
+                all += "`" + expr_to_string(*leaf) + "`";
+            }
+        }
+        return all;
+    }
 
     static void set_const(Expr& e, const ConstValue& v) {
         e.lhs.reset();
@@ -411,12 +488,12 @@ private:
                 return ConstValue::from_uint(x * y);
             if (e.op == "/") {
                 if (y == 0)
-                    throw Error(e.pos, "division by zero");
+                    throw Error(e.pos, "division by zero").at(e.end);
                 return ConstValue::from_uint(x / y);
             }
             if (e.op == "%") {
                 if (y == 0)
-                    throw Error(e.pos, "remainder by zero");
+                    throw Error(e.pos, "remainder by zero").at(e.end);
                 return ConstValue::from_uint(x % y);
             }
             if (e.op == "<")
@@ -440,12 +517,12 @@ private:
             return ConstValue::from_int(x * y);
         if (e.op == "/") {
             if (y == 0)
-                throw Error(e.pos, "division by zero");
+                throw Error(e.pos, "division by zero").at(e.end);
             return ConstValue::from_int(x / y);
         }
         if (e.op == "%") {
             if (y == 0)
-                throw Error(e.pos, "remainder by zero");
+                throw Error(e.pos, "remainder by zero").at(e.end);
             return ConstValue::from_int(x % y);
         }
         if (e.op == "<")
@@ -505,14 +582,33 @@ private:
                 continue;
             Env inv_env = call_env;
             inv_env["self"] = args[i];
-            auto result = eval_type_invariants(pt, inv_env);
-            if (result && !*result)
-                throw Error(e.args[i]->pos,
-                            "invariant for '" + type_name(pt) + "' failed at compile time");
-            if (!result && !(e.args[i]->ty && same_type(pt, e.args[i]->ty)))
-                throw Error(e.args[i]->pos, "cannot verify invariant for '" + type_name(pt) +
-                                                "' at compile time; use checked "
-                                                "construction '?'");
+            auto check = eval_type_invariants_detail(pt, inv_env);
+            if (check.result && !*check.result) {
+                const Expr* leaf = check.failed.empty()
+                                       ? nullptr
+                                       : first_false_leaf(*check.failed.front(), inv_env);
+                Error err("invariant not satisfied", e.args[i]->pos);
+                err.at(e.args[i]->end);
+                for (auto* inv : check.failed)
+                    err.label(inv->pos, inv->end, "required by this invariant");
+                err.primary_message = leaf ? explain_false(*leaf, inv_env)
+                                           : "argument violates the invariant of '" +
+                                                 type_name(pt) + "'";
+                throw err;
+            }
+            if (!check.result && !(e.args[i]->ty && same_type(pt, e.args[i]->ty))) {
+                Error err("cannot establish invariant", e.args[i]->pos);
+                err.at(e.args[i]->end);
+                std::string all = unknown_text(check.unknown);
+                for (auto* inv : check.unknown)
+                    err.label(inv->pos, inv->end, "required by this invariant");
+                err.primary_message =
+                    "cannot prove invariant for parameter '" + fn.params[i].name + "`" +
+                    (all.empty() ? "" : " (" + all + ")");
+                for (auto& note : type_notes(pt, nullptr))
+                    err.note(note);
+                throw err;
+            }
         }
 
         if (!check_contracts(fn, Contract::Kind::Pre, call_env, std::nullopt, depth + 1))
@@ -576,7 +672,11 @@ private:
                 std::string message = kind == Contract::Kind::Pre
                                           ? "precondition failed at compile time"
                                           : "postcondition failed at compile time";
-                throw Error(c.expr->pos, message);
+                const Expr* leaf = first_false_leaf(*c.expr, clause_env);
+                throw Error(c.expr->pos, message)
+                    .at(c.expr->end)
+                    .primary(leaf ? explain_false(*leaf, clause_env)
+                                  : "this contract does not hold");
             }
         }
         return true;
@@ -591,14 +691,21 @@ private:
             Env clause_env = env;
             if (!c.result_name.empty())
                 clause_env.erase(c.result_name);
-            fold_expr(*c.expr, clause_env);
             auto v = eval_expr(*c.expr, clause_env);
+            if (!v || !is_bool(*v)) {
+                fold_expr(*c.expr, clause_env);
+                v = eval_expr(*c.expr, clause_env);
+            }
             if (v && is_bool(*v)) {
                 if (!v->boolean) {
                     std::string message = c.kind == Contract::Kind::Pre
                                               ? "precondition failed at compile time"
                                               : "postcondition failed at compile time";
-                    throw Error(c.expr->pos, message);
+                    const Expr* leaf = first_false_leaf(*c.expr, clause_env);
+                    throw Error(c.expr->pos, message)
+                        .at(c.expr->end)
+                        .primary(leaf ? explain_false(*leaf, clause_env)
+                                      : "this contract does not hold");
                 }
                 continue;
             }
@@ -611,11 +718,19 @@ private:
         std::vector<ExprPtr> kept;
         for (auto& inv : s.invariants) {
             Env local = env;
-            fold_expr(*inv, local);
             auto v = eval_expr(*inv, local);
+            if (!v || !is_bool(*v)) {
+                fold_expr(*inv, local);
+                v = eval_expr(*inv, local);
+            }
             if (v && is_bool(*v)) {
-                if (!v->boolean)
-                    throw Error(inv->pos, "loop invariant failed at compile time");
+                if (!v->boolean) {
+                    const Expr* leaf = first_false_leaf(*inv, local);
+                    throw Error(inv->pos, "loop invariant failed at compile time")
+                        .at(inv->end)
+                        .primary(leaf ? explain_false(*leaf, local)
+                                      : "the loop invariant does not hold");
+                }
                 continue;
             }
             kept.push_back(std::move(inv));
@@ -630,7 +745,13 @@ private:
         program_.warnings.push_back(Warning{p, message});
     }
 
-    std::optional<bool> eval_type_invariants(const TypePtr& type, const Env& env) {
+    struct InvariantCheck {
+        std::optional<bool> result;
+        std::vector<const Expr*> failed;
+        std::vector<const Expr*> unknown;
+    };
+
+    InvariantCheck eval_type_invariants_detail(const TypePtr& type, const Env& env) {
         struct DepthGuard {
             int& depth;
             explicit DepthGuard(int& d) : depth(d) {
@@ -640,23 +761,128 @@ private:
                 --depth;
             }
         } guard(invariant_depth_);
-        bool unknown = false;
+        InvariantCheck check;
         for (auto& inv : type->invariants) {
             auto v = eval_expr(*inv, env);
             if (!v || !is_bool(*v)) {
-                unknown = true;
+                check.unknown.push_back(inv.get());
                 continue;
             }
             if (!v->boolean)
-                return false;
+                check.failed.push_back(inv.get());
         }
-        if (unknown)
-            return std::nullopt;
-        return true;
+        if (!check.failed.empty())
+            check.result = false;
+        else if (!check.unknown.empty())
+            check.result = std::nullopt;
+        else
+            check.result = true;
+        return check;
+    }
+
+    std::optional<bool> eval_type_invariants(const TypePtr& type, const Env& env) {
+        return eval_type_invariants_detail(type, env).result;
+    }
+
+    const Expr* first_false_leaf(const Expr& e, const Env& env, int depth = 0) {
+        if (depth > 64)
+            return &e;
+        if (e.kind == Expr::Kind::Binary && e.op == "&&") {
+            if (e.lhs) {
+                auto l = eval_expr(*e.lhs, env);
+                if (l && is_bool(*l) && !l->boolean)
+                    return first_false_leaf(*e.lhs, env, depth + 1);
+            }
+            if (e.rhs) {
+                auto r = eval_expr(*e.rhs, env);
+                if (r && is_bool(*r) && !r->boolean)
+                    return first_false_leaf(*e.rhs, env, depth + 1);
+            }
+        }
+        return &e;
+    }
+
+    std::string explain_false(const Expr& e, const Env& env) {
+        if (e.kind == Expr::Kind::Binary &&
+            (e.op == ">" || e.op == ">=" || e.op == "<" || e.op == "<=" || e.op == "==" ||
+             e.op == "!=")) {
+            auto l = e.lhs ? eval_expr(*e.lhs, env) : std::nullopt;
+            auto r = e.rhs ? eval_expr(*e.rhs, env) : std::nullopt;
+            bool rhs_literal = e.rhs && (e.rhs->kind == Expr::Kind::Int ||
+                                         e.rhs->kind == Expr::Kind::Float ||
+                                         e.rhs->kind == Expr::Kind::Bool ||
+                                         e.rhs->kind == Expr::Kind::String);
+            if (l && r && !rhs_literal)
+                return "`" + expr_to_string(*e.lhs) + "` is " + value_text(*l) + " and `" +
+                       expr_to_string(*e.rhs) + "` is " + value_text(*r) + ", but `" +
+                       expr_to_string(e) + "` must hold";
+            if (l)
+                return "`" + expr_to_string(*e.lhs) + "` is " + value_text(*l) + ", but `" +
+                       expr_to_string(e) + "` must hold";
+            if (r)
+                return "`" + expr_to_string(*e.rhs) + "` is " + value_text(*r) + ", but `" +
+                       expr_to_string(e) + "` must hold";
+        }
+        if (e.kind == Expr::Kind::Call)
+            return "`" + expr_to_string(e) + "` is false";
+        return "`" + expr_to_string(e) + "` does not hold";
+    }
+
+    std::vector<std::string> type_notes(const TypePtr& type, const Expr* record) {
+        std::vector<std::string> notes;
+        std::unordered_map<std::string, std::vector<std::string>> groups;
+        if (record && record->ty && record->ty->kind == Type::Kind::Record) {
+            for (auto& field : record->ty->fields) {
+                if (!field.type || !field.type->has_invariants())
+                    continue;
+                bool present = record->names.empty();
+                for (auto& name : record->names)
+                    if (name == field.name)
+                        present = true;
+                if (!present)
+                    continue;
+                groups[type_name(field.type)].push_back("`" + field.name + "`");
+            }
+        } else if (type && type->has_invariants()) {
+            groups[type_name(type)].push_back("the value");
+        }
+        for (auto& entry : groups) {
+            std::string names;
+            for (size_t i = 0; i < entry.second.size(); i++) {
+                if (i)
+                    names += i + 1 == entry.second.size() ? " and " : ", ";
+                names += entry.second[i];
+            }
+            const TypePtr* found = nullptr;
+            if (record && record->ty) {
+                for (auto& field : record->ty->fields)
+                    if (field.type && type_name(field.type) == entry.first) {
+                        found = &field.type;
+                        break;
+                    }
+            }
+            if (!found && type && type_name(type) == entry.first)
+                found = &type;
+            std::string guarantees;
+            if (found && *found) {
+                for (auto& inv : (*found)->invariants) {
+                    if (!guarantees.empty())
+                        guarantees += " and ";
+                    guarantees += "`" + expr_to_string(*inv) + "`";
+                }
+            }
+            if (guarantees.empty())
+                notes.push_back(names + " are `" + entry.first + "`");
+            else
+                notes.push_back(names + " are `" + entry.first +
+                                "`, which only guarantees " + guarantees);
+        }
+        return notes;
     }
 
     void check_refined_value(const TypePtr& type, const Expr& value, const Env& env, Pos p,
                              bool checked) {
+        (void)p;
         if (!type || !type->refinement || type->invariants.empty())
             return;
         auto v = eval_expr(value, env);
@@ -665,18 +891,41 @@ private:
                 return;
             if (value.ty && same_type(type, value.ty))
                 return;
-            throw Error(p, "normal construction of '" + type_name(type) +
-                               "' requires a compile-time constant; use checked "
-                               "construction '?'");
+            throw Error(value.pos, "normal construction of '" + type_name(type) +
+                                       "' requires a compile-time constant; use checked "
+                                       "construction '?'")
+                .at(value.end);
         }
         Env inv_env = env;
         inv_env["self"] = *v;
-        auto result = eval_type_invariants(type, inv_env);
-        if (result && !*result)
-            throw Error(p, "invariant for '" + type_name(type) + "' failed at compile time");
-        if (!result && !checked && !(value.ty && same_type(type, value.ty)))
-            throw Error(p, "cannot verify invariant for '" + type_name(type) +
-                               "' at compile time; use checked construction '?'");
+        auto check = eval_type_invariants_detail(type, inv_env);
+        if (check.result && !*check.result) {
+            const Expr* leaf = check.failed.empty()
+                                   ? nullptr
+                                   : first_false_leaf(*check.failed.front(), inv_env);
+            Error err("invariant not satisfied", value.pos);
+            err.at(value.end);
+            for (auto* inv : check.failed)
+                err.label(inv->pos, inv->end, "required by this invariant");
+            if (leaf)
+                err.primary_message = explain_false(*leaf, inv_env);
+            else
+                err.primary_message = "invariant for '" + type_name(type) + "' does not hold";
+            throw err;
+        }
+        if (!check.result && !checked && !(value.ty && same_type(type, value.ty))) {
+            Error err("cannot establish invariant", value.pos);
+            err.at(value.end);
+            std::string all = unknown_text(check.unknown);
+            for (auto* inv : check.unknown)
+                err.label(inv->pos, inv->end, "required by this invariant");
+            err.primary_message = "cannot prove " + (all.empty() ? "the invariant" : all);
+            for (auto& note : type_notes(type, &value))
+                err.note(note);
+            if (value.kind == Expr::Kind::RecordLit)
+                err.hint("use checked construction: `" + expr_to_string(value) + "?`");
+            throw err;
+        }
     }
 
     void check_record_literal(Expr& e, const Env& env) {
@@ -697,21 +946,45 @@ private:
             if (v) {
                 Env inv_env = env;
                 inv_env["self"] = *v;
-                auto result = eval_type_invariants(e.ty, inv_env);
-                if (result && !*result)
-                    throw Error(e.pos,
-                                "invariant for '" + type_name(e.ty) + "' failed at compile time");
-                if (result)
+                auto check = eval_type_invariants_detail(e.ty, inv_env);
+                if (check.result && !*check.result) {
+                    const Expr* leaf = check.failed.empty()
+                                           ? nullptr
+                                           : first_false_leaf(*check.failed.front(), inv_env);
+                    const Expr& primary = e.args.size() == 1 ? *e.args[0] : e;
+                    Error err("invariant not satisfied", primary.pos);
+                    err.at(primary.end);
+                    for (auto* inv : check.failed)
+                        err.label(inv->pos, inv->end, "required by this invariant");
+                    err.primary_message = leaf ? explain_false(*leaf, inv_env)
+                                               : "invariant for '" + type_name(e.ty) +
+                                                     "' does not hold";
+                    throw err;
+                }
+                if (check.result)
                     e.const_verified = true;
-                else if (!e.checked_construction)
-                    throw Error(e.pos, "cannot verify invariant for '" + type_name(e.ty) +
-                                           "' at compile time; use checked "
-                                           "construction '?'");
+                else if (!e.checked_construction) {
+                    const Expr& primary = e.args.size() == 1 ? *e.args[0] : e;
+                    Error err("cannot establish invariant", primary.pos);
+                    err.at(primary.end);
+                    std::string all = unknown_text(check.unknown);
+                    for (auto* inv : check.unknown)
+                        err.label(inv->pos, inv->end, "required by this invariant");
+                    err.primary_message = "cannot prove " + (all.empty() ? "the invariant" : all);
+                    for (auto& note : type_notes(e.ty, &e))
+                        err.note(note);
+                    err.hint("use checked construction: `" + expr_to_string(e) + "?`");
+                    throw err;
+                }
             } else if (!e.checked_construction) {
-                if (!(e.args.size() == 1 && e.args[0]->ty && same_type(e.ty, e.args[0]->ty)))
-                    throw Error(e.pos, "normal construction of '" + type_name(e.ty) +
-                                           "' requires a compile-time constant; use "
-                                           "checked construction '?'");
+                if (!(e.args.size() == 1 && e.args[0]->ty && same_type(e.ty, e.args[0]->ty))) {
+                    const Expr& primary = e.args.size() == 1 ? *e.args[0] : e;
+                    throw Error(primary.pos,
+                                "normal construction of '" + type_name(e.ty) +
+                                    "' requires a compile-time constant; use checked "
+                                    "construction '?'")
+                        .at(primary.end);
+                }
                 e.const_verified = true;
             } else if (e.args.size() == 1 && e.args[0]->ty && same_type(e.ty, e.args[0]->ty)) {
                 e.const_verified = true;
@@ -739,21 +1012,43 @@ private:
             if (it != field_values.end()) {
                 Env inv_env = env;
                 inv_env["self"] = it->second;
-                auto result = eval_type_invariants(field->type, inv_env);
-                if (result && !*result)
-                    throw Error(e.args[i]->pos, "invariant for '" + type_name(field->type) +
-                                                    "' failed at compile time");
-                if (!result && !e.checked_construction && !already)
-                    throw Error(e.args[i]->pos, "cannot verify invariant for field '" +
-                                                    field->name +
-                                                    "' at compile time; use checked "
-                                                    "construction '?'");
-                if (!result && e.checked_construction && !already)
+                auto check = eval_type_invariants_detail(field->type, inv_env);
+                if (check.result && !*check.result) {
+                    const Expr* leaf = check.failed.empty()
+                                           ? nullptr
+                                           : first_false_leaf(*check.failed.front(), inv_env);
+                    Error err("invariant not satisfied", e.args[i]->pos);
+                    err.at(e.args[i]->end);
+                    for (auto* inv : check.failed)
+                        err.label(inv->pos, inv->end, "required by this invariant");
+                    err.primary_message = leaf ? explain_false(*leaf, inv_env)
+                                               : "invariant for field '" + field->name +
+                                                     "' does not hold";
+                    throw err;
+                }
+                if (!check.result && !e.checked_construction && !already) {
+                    Error err("cannot establish invariant", e.args[i]->pos);
+                    err.at(e.args[i]->end);
+                    std::string all = unknown_text(check.unknown);
+                    for (auto* inv : check.unknown)
+                        err.label(inv->pos, inv->end, "required by this invariant");
+                    err.primary_message =
+                        "cannot prove invariant for field `" + field->name + "`" +
+                        (all.empty() ? "" : " (" + all + ")");
+                    for (auto& note : type_notes(field->type, nullptr))
+                        err.note(note);
+                    if (e.args[i]->kind == Expr::Kind::RecordLit)
+                        err.hint("use checked construction: `" + expr_to_string(*e.args[i]) +
+                                 "?`");
+                    throw err;
+                }
+                if (!check.result && e.checked_construction && !already)
                     field_check_pending = true;
             } else if (!already && !e.checked_construction) {
                 throw Error(e.args[i]->pos, "normal construction requires a "
                                             "compile-time constant for field '" +
-                                                field->name + "'; use checked construction '?'");
+                                                field->name + "'; use checked construction '?'")
+                    .at(e.args[i]->end);
             } else if (!already) {
                 field_check_pending = true;
             }
@@ -761,24 +1056,70 @@ private:
 
         if (e.ty->has_invariants()) {
             if (!all_known) {
-                if (!e.checked_construction)
-                    throw Error(e.pos, "normal construction of '" + type_name(e.ty) +
-                                           "' requires compile-time constant fields; "
-                                           "use checked construction '?'");
+                if (!e.checked_construction) {
+                    Error err("cannot establish invariant", e.pos);
+                    err.at(e.end);
+                    std::vector<const Expr*> unknown;
+                    for (auto& inv : e.ty->invariants) {
+                        unknown.push_back(inv.get());
+                        err.label(inv->pos, inv->end, "required by this invariant");
+                    }
+                    std::string all = unknown_text(unknown);
+                    err.primary_message = "cannot prove " + (all.empty() ? "the invariant" : all);
+                    for (auto& note : type_notes(e.ty, &e))
+                        err.note(note);
+                    err.hint("use checked construction: `" + expr_to_string(e) + "?`");
+                    throw err;
+                }
             } else {
                 Env inv_env = env;
                 for (auto& entry : field_values)
                     inv_env[entry.first] = entry.second;
-                auto result = eval_type_invariants(e.ty, inv_env);
-                if (result && !*result)
-                    throw Error(e.pos,
-                                "invariant for '" + type_name(e.ty) + "' failed at compile time");
-                if (result)
+                auto check = eval_type_invariants_detail(e.ty, inv_env);
+                if (check.result && !*check.result) {
+                    const Expr* leaf = check.failed.empty()
+                                           ? nullptr
+                                           : first_false_leaf(*check.failed.front(), inv_env);
+                    const Expr* primary = &e;
+                    if (leaf) {
+                        std::vector<std::string> vars;
+                        collect_vars(*leaf, vars);
+                        for (auto& var : vars) {
+                            bool done = false;
+                            for (size_t i = 0; i < e.names.size() && i < e.args.size(); i++) {
+                                if (e.names[i] == var) {
+                                    primary = e.args[i].get();
+                                    done = true;
+                                    break;
+                                }
+                            }
+                            if (done)
+                                break;
+                        }
+                    }
+                    Error err("invariant not satisfied", primary->pos);
+                    err.at(primary->end);
+                    for (auto* inv : check.failed)
+                        err.label(inv->pos, inv->end, "required by this invariant");
+                    err.primary_message = leaf ? explain_false(*leaf, inv_env)
+                                               : "invariant for '" + type_name(e.ty) +
+                                                     "' does not hold";
+                    throw err;
+                }
+                if (check.result) {
                     e.const_verified = true;
-                else if (!e.checked_construction)
-                    throw Error(e.pos, "cannot verify invariant for '" + type_name(e.ty) +
-                                           "' at compile time; use checked "
-                                           "construction '?'");
+                } else if (!e.checked_construction) {
+                    Error err("cannot establish invariant", e.pos);
+                    err.at(e.end);
+                    std::string all = unknown_text(check.unknown);
+                    for (auto* inv : check.unknown)
+                        err.label(inv->pos, inv->end, "required by this invariant");
+                    err.primary_message = "cannot prove " + (all.empty() ? "the invariant" : all);
+                    for (auto& note : type_notes(e.ty, &e))
+                        err.note(note);
+                    err.hint("use checked construction: `" + expr_to_string(e) + "?`");
+                    throw err;
+                }
             }
         } else if (!field_check_pending) {
             e.const_verified = true;
@@ -1107,8 +1448,13 @@ private:
                         flow.known = false;
                         return flow;
                     }
-                    if (!v->boolean)
-                        throw Error(inv->pos, "loop invariant failed at compile time");
+                    if (!v->boolean) {
+                        const Expr* leaf = first_false_leaf(*inv, env);
+                        throw Error(inv->pos, "loop invariant failed at compile time")
+                            .at(inv->end)
+                            .primary(leaf ? explain_false(*leaf, env)
+                                          : "the loop invariant does not hold");
+                    }
                 }
                 Flow inner = eval_block(*s.block, env, depth + 1);
                 if (!inner.known) {
@@ -1134,8 +1480,13 @@ private:
                         flow.known = false;
                         return flow;
                     }
-                    if (!v->boolean)
-                        throw Error(inv->pos, "loop invariant failed at compile time");
+                    if (!v->boolean) {
+                        const Expr* leaf = first_false_leaf(*inv, env);
+                        throw Error(inv->pos, "loop invariant failed at compile time")
+                            .at(inv->end)
+                            .primary(leaf ? explain_false(*leaf, env)
+                                          : "the loop invariant does not hold");
+                    }
                 }
             }
             if (previous)
@@ -1161,8 +1512,13 @@ private:
                         flow.known = false;
                         return flow;
                     }
-                    if (!v->boolean)
-                        throw Error(inv->pos, "loop invariant failed at compile time");
+                    if (!v->boolean) {
+                        const Expr* leaf = first_false_leaf(*inv, env);
+                        throw Error(inv->pos, "loop invariant failed at compile time")
+                            .at(inv->end)
+                            .primary(leaf ? explain_false(*leaf, env)
+                                          : "the loop invariant does not hold");
+                    }
                 }
                 if (!c->boolean)
                     break;

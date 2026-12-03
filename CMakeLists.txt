@@ -98,6 +98,7 @@ add_custom_target(haze-version
     VERBATIM)
 
 add_executable(hz
+    src/ast.cpp
     src/cfg.cpp
     src/codegen.cpp
     src/driver.cpp

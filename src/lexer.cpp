@@ -15,6 +15,7 @@ public:
         std::vector<Token> out;
         for (;;) {
             Token t = next();
+            t.end = Pos{line_, col_};
             out.push_back(t);
             if (t.kind == Tok::End)
                 break;
