@@ -12,7 +12,6 @@ The compiler is written in C++23 and uses a vendored UQBE backend. Generated pro
 | A C compiler               | Assembles and links generated code; `cc` by default                                      |
 | A supported target         | `amd64_sysv`, `amd64_apple`, `amd64_win`, `arm64`, `arm64_apple`, `arm64_win`, or `rv64` |
 | A C++23 compiler and CMake | Required to build the compiler                                                           |
-| LLVM                       | Not required                                                                             |
 
 ## Building
 
