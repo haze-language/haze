@@ -783,7 +783,9 @@ private:
             size_t saved_limit = limit_;
             if (boundary != kNoLimit)
                 limit_ = boundary;
-            if (cur().kind == Tok::Ident && at(1).kind == Tok::Ident && at(1).text == "in") {
+            bool bare = at(Tok::LBrace) || at(Tok::Colon) || cur().pos.line > p.line;
+            if (!bare && cur().kind == Tok::Ident && at(1).kind == Tok::Ident &&
+                at(1).text == "in") {
                 s->name = cur().text;
                 advance();
                 advance();
@@ -796,6 +798,13 @@ private:
                     s->kind = Stmt::Kind::ForIn;
                     s->expr = std::move(first);
                 }
+            } else if (bare) {
+                s->kind = Stmt::Kind::ForCond;
+                auto forever = std::make_unique<Expr>();
+                forever->kind = Expr::Kind::Bool;
+                forever->pos = p;
+                forever->bval = true;
+                s->cond = std::move(forever);
             } else {
                 s->kind = Stmt::Kind::ForCond;
                 s->cond = parse_expr();

@@ -741,6 +741,30 @@ std::string format_tokens(const std::vector<FmtToken>& tokens,
     return code;
 }
 
+void collapse_for_true(std::vector<FmtLine>& lines) {
+    for (auto& line : lines) {
+        if (line.removed || line.raw)
+            continue;
+        for (size_t i = 0; i + 1 < line.tokens.size(); i++) {
+            if (line.tokens[i].kind != FmtToken::Kind::Word ||
+                line.tokens[i].text != "for")
+                continue;
+            size_t next = i + 1;
+            if (line.tokens[next].kind != FmtToken::Kind::Word ||
+                line.tokens[next].text != "true")
+                break;
+            size_t after = next + 1;
+            bool collapse = after >= line.tokens.size() ||
+                            line.tokens[after].kind == FmtToken::Kind::Comment ||
+                            line.tokens[after].text == "{" ||
+                            line.tokens[after].text == ":";
+            if (collapse)
+                line.tokens.erase(line.tokens.begin() + next);
+            break;
+        }
+    }
+}
+
 std::string indent(int depth) {
     return std::string(static_cast<size_t>(depth < 0 ? 0 : depth) * 4, ' ');
 }
@@ -988,6 +1012,7 @@ std::string format_source(const std::string& source) {
 
     join_open_braces(lines);
     join_else_lines(lines);
+    collapse_for_true(lines);
     move_braces_after_chains(lines);
     flatten_single_return_functions(lines);
     wrap_long_arrow_lines(lines);
