@@ -9,21 +9,21 @@ Assignment is a statement, not an expression.
 
 Operators are listed from lowest to highest precedence. Binary operators are left-associative. Parentheses may be used to make grouping explicit.
 
-| Level | Operators | Notes |
-|---|---|---|
-| 1 | `\|\|` | Short-circuit logical or |
-| 2 | `&&` | Short-circuit logical and |
-| 3 | `\|` | Bitwise or |
-| 4 | `^` | Bitwise exclusive or |
-| 5 | `&` | Bitwise and |
-| 6 | `==`, `!=` | Equality |
-| 7 | `is` | Pattern test |
-| 8 | `<`, `<=`, `>`, `>=` | Ordering |
-| 9 | `<<`, `>>` | Shifts |
-| 10 | `+`, `-` | Addition, subtraction, string and list concatenation |
-| 11 | `*`, `/`, `%` | Multiplication, division, remainder |
-| 12 | `-`, `!`, `~` | Unary minus, logical not, bitwise complement |
-| 13 | call, field, index, `?` | Postfix forms |
+| Level | Operators               | Notes                                                |
+| ----- | ----------------------- | ---------------------------------------------------- |
+| 1     | `\|\|`                  | Short-circuit logical or                             |
+| 2     | `&&`                    | Short-circuit logical and                            |
+| 3     | `\|`                    | Bitwise or                                           |
+| 4     | `^`                     | Bitwise exclusive or                                 |
+| 5     | `&`                     | Bitwise and                                          |
+| 6     | `==`, `!=`              | Equality                                             |
+| 7     | `is`                    | Pattern test                                         |
+| 8     | `<`, `<=`, `>`, `>=`    | Ordering                                             |
+| 9     | `<<`, `>>`              | Shifts                                               |
+| 10    | `+`, `-`                | Addition, subtraction, string and list concatenation |
+| 11    | `*`, `/`, `%`           | Multiplication, division, remainder                  |
+| 12    | `-`, `!`, `~`           | Unary minus, logical not, bitwise complement         |
+| 13    | call, field, index, `?` | Postfix forms                                        |
 
 The right-hand side of `is` is a pattern. `?` applies to the expression immediately to its left.
 
@@ -31,15 +31,15 @@ The right-hand side of `is` is a pattern. `?` applies to the expression immediat
 
 Integer arithmetic unifies operand types. If both operands have the same signedness, the result uses the wider rank, with a minimum of `i32` or `u32`.
 
-| Expression | Result type | Note |
-|---|---|---|
-| `i32 + i32` | `i32` | No automatic promotion to `i64` |
-| `i8 + i8` | `i32` | Narrow integers are promoted for arithmetic |
-| `i32 + i64` | `i64` | Wider signed operand wins |
-| `u32 + u32` | `u32` | Unsigned arithmetic |
-| `i32 + u32` | `u32` or `i64` depending on rank | Prefer explicit conversion |
-| `f64 + f64` | `f64` | The only floating-point type |
-| `i32 + f64` | `f64` | Numeric coercion applies |
+| Expression  | Result type                      | Note                                        |
+| ----------- | -------------------------------- | ------------------------------------------- |
+| `i32 + i32` | `i32`                            | No automatic promotion to `i64`             |
+| `i8 + i8`   | `i32`                            | Narrow integers are promoted for arithmetic |
+| `i32 + i64` | `i64`                            | Wider signed operand wins                   |
+| `u32 + u32` | `u32`                            | Unsigned arithmetic                         |
+| `i32 + u32` | `u32` or `i64` depending on rank | Prefer explicit conversion                  |
+| `f64 + f64` | `f64`                            | The only floating-point type                |
+| `i32 + f64` | `f64`                            | Numeric coercion applies                    |
 
 Narrowing is never implicit. Assigning an `i64` to an `i32` requires an explicit conversion. A constant is checked for range at compile time.
 

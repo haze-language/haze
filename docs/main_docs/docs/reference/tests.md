@@ -66,12 +66,12 @@ A test file is a module and follows the same import and visibility rules. A test
 
 A test should exercise behaviour the contract does not. A contract says every output is sorted; a test supplies a list and checks the exact order. A contract says checked construction returns an error for an invalid invariant; a test supplies an invalid runtime value and asserts the error.
 
-| Tool | Scope | Failure | Best use |
-|---|---|---|---|
+| Tool     | Scope                      | Failure                | Best use             |
+| -------- | -------------------------- | ---------------------- | -------------------- |
 | Contract | Every call or construction | Compile error or abort | Universal properties |
-| `assert` | One test execution | Abort | Concrete examples |
-| `Result` | Every call | Returned value | Expected failure |
-| `Option` | Every call | `None` | Expected absence |
+| `assert` | One test execution         | Abort                  | Concrete examples    |
+| `Result` | Every call                 | Returned value         | Expected failure     |
+| `Option` | Every call                 | `None`                 | Expected absence     |
 
 Do not duplicate a contract as an assertion. A call with a constant that violates a precondition does not compile; a call with a runtime value that violates it aborts at the contract.
 
@@ -131,25 +131,25 @@ The assertion runs before the test function returns, so it observes the pre-clea
 
 ## Organisation
 
-| Layout | Advantage |
-|---|---|
-| Tests in the same file as the code | The test is close to the contract and the implementation |
-| A `tests/` directory with one file per module | Runner output is easy to read and each file compiles independently |
-| A dedicated test module imported by a test file | Shared fixtures are explicit and reusable |
-| Tests in an imported module | Not run by the importer; pass the module file to `hz test` |
+| Layout                                          | Advantage                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------------ |
+| Tests in the same file as the code              | The test is close to the contract and the implementation           |
+| A `tests/` directory with one file per module   | Runner output is easy to read and each file compiles independently |
+| A dedicated test module imported by a test file | Shared fixtures are explicit and reusable                          |
+| Tests in an imported module                     | Not run by the importer; pass the module file to `hz test`         |
 
 The runner treats every file as an entry, so a test file must be a valid module. It does not need a `main` unless it also compiles as a normal program.
 
 ## Summary
 
-| Rule | Detail |
-|---|---|
-| Test syntax | `test "name" { ... }`, top level only |
-| Assertion | `assert expr`, test blocks only |
-| Runner | `hz test file-or-directory` |
-| Order | Source order within a file |
-| Isolation | An abort stops the file's run; the runner continues with the next file |
-| Imported tests | Not run implicitly |
-| Release mode | Removes contract and invariant checks, not assertions or bounds checks |
-| Setup and teardown | No hooks; use locals and `defer` |
-| Failure model | Assertions abort; expected failures use `Result` |
+| Rule               | Detail                                                                 |
+| ------------------ | ---------------------------------------------------------------------- |
+| Test syntax        | `test "name" { ... }`, top level only                                  |
+| Assertion          | `assert expr`, test blocks only                                        |
+| Runner             | `hz test file-or-directory`                                            |
+| Order              | Source order within a file                                             |
+| Isolation          | An abort stops the file's run; the runner continues with the next file |
+| Imported tests     | Not run implicitly                                                     |
+| Release mode       | Removes contract and invariant checks, not assertions or bounds checks |
+| Setup and teardown | No hooks; use locals and `defer`                                       |
+| Failure model      | Assertions abort; expected failures use `Result`                       |

@@ -41,15 +41,15 @@ match rune::from_u32(0x263A) {
 
 ## Rune-Aware String Operations
 
-| Operation | Result | Meaning |
-|---|---|---|
-| `str::rune_count(text)` | `Result[u64, Utf8Error]` | Number of scalar values, rejecting invalid UTF-8 |
-| `str::rune_count_lossy(text)` | `u64` | Number of scalar values, replacing invalid bytes |
-| `str::rune_at(text, index)` | `Result[rune, Utf8Error]` | Scalar value at a scalar index |
-| `str::runes(text)` | `Result[List[rune], Utf8Error]` | All scalar values, rejecting invalid UTF-8 |
-| `str::runes_lossy(text)` | `List[rune]` | All scalar values, replacing invalid bytes |
-| `str::slice_runes(text, start, end)` | `Result[str, Utf8Error]` | Substring by scalar index |
-| `str::slice_runes_lossy(text, start, end)` | `str` | Substring by scalar index, replacing invalid bytes |
+| Operation                                  | Result                          | Meaning                                            |
+| ------------------------------------------ | ------------------------------- | -------------------------------------------------- |
+| `str::rune_count(text)`                    | `Result[u64, Utf8Error]`        | Number of scalar values, rejecting invalid UTF-8   |
+| `str::rune_count_lossy(text)`              | `u64`                           | Number of scalar values, replacing invalid bytes   |
+| `str::rune_at(text, index)`                | `Result[rune, Utf8Error]`       | Scalar value at a scalar index                     |
+| `str::runes(text)`                         | `Result[List[rune], Utf8Error]` | All scalar values, rejecting invalid UTF-8         |
+| `str::runes_lossy(text)`                   | `List[rune]`                    | All scalar values, replacing invalid bytes         |
+| `str::slice_runes(text, start, end)`       | `Result[str, Utf8Error]`        | Substring by scalar index                          |
+| `str::slice_runes_lossy(text, start, end)` | `str`                           | Substring by scalar index, replacing invalid bytes |
 
 Strict forms report `Utf8Error.InvalidEncoding` for malformed input and `Utf8Error.OutOfBounds` for an out-of-range index. Lossy forms substitute replacement bytes.
 
@@ -99,14 +99,14 @@ fn main() {
 }
 ```
 
-| Operation | Result |
-|---|---|
-| `cstr::from_str(text)` | A `cstr` view of a Haze string |
-| `cstr::from_ptr(pointer)` | A `cstr` from a raw pointer |
-| `cstr::to_str(value)` | `Result[str, CStrError]` |
-| `cstr::to_bytes(value)` | `Result[bytes, CStrError]` |
-| `cstr::is_null(value)` | `bool` |
-| `cstr::null()` | The null `cstr` |
+| Operation                 | Result                         |
+| ------------------------- | ------------------------------ |
+| `cstr::from_str(text)`    | A `cstr` view of a Haze string |
+| `cstr::from_ptr(pointer)` | A `cstr` from a raw pointer    |
+| `cstr::to_str(value)`     | `Result[str, CStrError]`       |
+| `cstr::to_bytes(value)`   | `Result[bytes, CStrError]`     |
+| `cstr::is_null(value)`    | `bool`                         |
+| `cstr::null()`            | The null `cstr`                |
 
 `CStrError` has variants `NullPointer` and `InvalidUtf8`. A null pointer cannot be converted to a string. Invalid UTF-8 is reported rather than replaced.
 

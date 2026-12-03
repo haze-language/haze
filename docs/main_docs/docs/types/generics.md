@@ -162,14 +162,14 @@ The body is well typed, but `empty()` cannot infer `T`. Haze does not provide ex
 
 ## Summary
 
-| Feature | Syntax | Note |
-|---|---|---|
-| Function parameters | `fn f[T, U](...)` | Inferred at each call |
-| Trait bound | `T Ord`, `T Convert[i64]` | Checked at instantiation |
-| Generic record | `type Box[T] { ... }` | Instantiate as `Box[i32]` |
-| Generic sum | `type Maybe[T] = | ...` | Constructor inference |
-| Recursive generic | `Tree[T]` fields | Managed recursion |
-| Trait implementation | `impl Box[i64] of Sum` | Per-instantiation methods |
-| Explicit call arguments | Not supported | Use inference or annotate values |
-| Generic contracts | Not supported | Use inline clauses or concrete types |
-| Generic enums | Not supported | Use a sum type with payloads |
+| Feature                 | Syntax                    | Note                                 |
+| ----------------------- | ------------------------- | ------------------------------------ | --------------------- |
+| Function parameters     | `fn f[T, U](...)`         | Inferred at each call                |
+| Trait bound             | `T Ord`, `T Convert[i64]` | Checked at instantiation             |
+| Generic record          | `type Box[T] { ... }`     | Instantiate as `Box[i32]`            |
+| Generic sum             | `type Maybe[T] =          | ...`                                 | Constructor inference |
+| Recursive generic       | `Tree[T]` fields          | Managed recursion                    |
+| Trait implementation    | `impl Box[i64] of Sum`    | Per-instantiation methods            |
+| Explicit call arguments | Not supported             | Use inference or annotate values     |
+| Generic contracts       | Not supported             | Use inline clauses or concrete types |
+| Generic enums           | Not supported             | Use a sum type with payloads         |

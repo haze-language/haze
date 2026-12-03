@@ -56,15 +56,15 @@ fn deposit(account Account, amount i64) Account
 
 ## Choose the Right Mechanism
 
-| Property | Best mechanism | Example |
-|---|---|---|
-| A value is positive | Refinement type | `type Positive = i32 : invariant self > 0` |
-| A range is ordered | Record invariant | `type Range : invariant lo <= hi` |
-| A list is non-empty for this call | Precondition | `pre values.len > 0` |
-| The result preserves the length | Postcondition | `post r => r.len == values.len` |
-| The result is sorted | Postcondition | `post r => sorted(r)` |
-| A loop maintains a relationship | Loop invariant | `invariant total == i * (i - 1) / 2` |
-| An error message is exactly this text | Test | `assert reason == "..."` |
+| Property                              | Best mechanism   | Example                                    |
+| ------------------------------------- | ---------------- | ------------------------------------------ |
+| A value is positive                   | Refinement type  | `type Positive = i32 : invariant self > 0` |
+| A range is ordered                    | Record invariant | `type Range : invariant lo <= hi`          |
+| A list is non-empty for this call     | Precondition     | `pre values.len > 0`                       |
+| The result preserves the length       | Postcondition    | `post r => r.len == values.len`            |
+| The result is sorted                  | Postcondition    | `post r => sorted(r)`                      |
+| A loop maintains a relationship       | Loop invariant   | `invariant total == i * (i - 1) / 2`       |
+| An error message is exactly this text | Test             | `assert reason == "..."`                   |
 
 A repeated `pre n > 0` on every function that accepts a count becomes a `Positive` parameter. A repeated check that two fields are ordered becomes a record invariant.
 
@@ -156,13 +156,13 @@ fn running_total(values List[i32]) List[i32]
 
 ## Contract Density
 
-| Function kind | Suggested contract density |
-|---|---|
-| Public API | Preconditions for every non-obvious domain restriction; postconditions for every guarantee callers rely on |
-| Private helper with a narrow purpose | A precondition when the caller obligation is not obvious; a postcondition when the result is non-trivial |
-| Pure predicate | No contract beyond its type; the body is the definition |
-| Trait method | Contracts on the implementation; contracts on the declaration for documentation and defaults |
-| Test helper | No contracts; assertions or `Result` are clearer |
+| Function kind                        | Suggested contract density                                                                                 |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| Public API                           | Preconditions for every non-obvious domain restriction; postconditions for every guarantee callers rely on |
+| Private helper with a narrow purpose | A precondition when the caller obligation is not obvious; a postcondition when the result is non-trivial   |
+| Pure predicate                       | No contract beyond its type; the body is the definition                                                    |
+| Trait method                         | Contracts on the implementation; contracts on the declaration for documentation and defaults               |
+| Test helper                          | No contracts; assertions or `Result` are clearer                                                           |
 
 A public function with no contract claims that every value in its parameter types is acceptable.
 
@@ -201,12 +201,12 @@ The operation is total within its domain. A caller that cannot prove the domain 
 
 ## Summary
 
-| Decision | Question | Mechanism |
-|---|---|---|
-| Domain | What inputs are acceptable? | Precondition or a narrower parameter type |
-| Guarantee | What may the caller rely on? | Postcondition |
-| Valid value | What makes a value of this type valid? | Refinement or record invariant |
-| Loop correctness | What remains true at the header? | Loop invariant |
-| Expected failure | Can this operation fail legitimately? | `Result` |
-| Absence | Can the value be missing? | `Option` |
-| Concrete example | Is this one behaviour correct? | Test with `assert` |
+| Decision         | Question                               | Mechanism                                 |
+| ---------------- | -------------------------------------- | ----------------------------------------- |
+| Domain           | What inputs are acceptable?            | Precondition or a narrower parameter type |
+| Guarantee        | What may the caller rely on?           | Postcondition                             |
+| Valid value      | What makes a value of this type valid? | Refinement or record invariant            |
+| Loop correctness | What remains true at the header?       | Loop invariant                            |
+| Expected failure | Can this operation fail legitimately?  | `Result`                                  |
+| Absence          | Can the value be missing?              | `Option`                                  |
+| Concrete example | Is this one behaviour correct?         | Test with `assert`                        |

@@ -7,13 +7,13 @@ A contract is a boolean expression stating an obligation or guarantee, written n
 
 ## Contract Forms
 
-| Form | Where it appears | What it states |
-|---|---|---|
-| Precondition | `: pre expr` on a function or trait method | What the caller must establish before the call |
-| Postcondition | `: post r => expr` on a function or trait method | What the callee guarantees about the result and final state |
-| Named contract | `contract Name(...) { ... }`, applied with `: Name(args)` | A reusable bundle of preconditions and postconditions |
-| Type invariant | `: invariant expr` on a refinement or record | Which values of the type are valid |
-| Loop invariant | `: invariant expr` on a `for` loop | What remains true at the loop header |
+| Form           | Where it appears                                          | What it states                                              |
+| -------------- | --------------------------------------------------------- | ----------------------------------------------------------- |
+| Precondition   | `: pre expr` on a function or trait method                | What the caller must establish before the call              |
+| Postcondition  | `: post r => expr` on a function or trait method          | What the callee guarantees about the result and final state |
+| Named contract | `contract Name(...) { ... }`, applied with `: Name(args)` | A reusable bundle of preconditions and postconditions       |
+| Type invariant | `: invariant expr` on a refinement or record              | Which values of the type are valid                          |
+| Loop invariant | `: invariant expr` on a `for` loop                        | What remains true at the loop header                        |
 
 `assert` is not a contract form; it is a test-only statement. See [Testing Contracts](testing-contracts.md).
 
@@ -69,14 +69,14 @@ A failed runtime precondition, postcondition, or loop invariant aborts the progr
 
 Expected failure is modelled with `Result`. Checked construction `T { ... }?` returns an error value when an invariant does not hold.
 
-| Situation | Mechanism | Failure behaviour |
-|---|---|---|
-| Input outside the function's domain | Precondition | Abort (caller bug) |
-| Callee breaks its guarantee | Postcondition | Abort (implementation bug) |
-| Loop does not maintain its invariant | Loop invariant | Abort (implementation bug) |
-| Expected operation failure | `Result[T, E]` | Returned as `Error` |
-| Expected absence | `Option[T]` | Returned as `None` |
-| Runtime value may violate a type invariant | `T { ... }?` | Returned as `Error` |
+| Situation                                  | Mechanism      | Failure behaviour          |
+| ------------------------------------------ | -------------- | -------------------------- |
+| Input outside the function's domain        | Precondition   | Abort (caller bug)         |
+| Callee breaks its guarantee                | Postcondition  | Abort (implementation bug) |
+| Loop does not maintain its invariant       | Loop invariant | Abort (implementation bug) |
+| Expected operation failure                 | `Result[T, E]` | Returned as `Error`        |
+| Expected absence                           | `Option[T]`    | Returned as `None`         |
+| Runtime value may violate a type invariant | `T { ... }?`   | Returned as `Error`        |
 
 ## Scope
 

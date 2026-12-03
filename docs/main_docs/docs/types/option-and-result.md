@@ -115,12 +115,12 @@ The enclosing function must return `Result[_, str]` when a runtime check is need
 
 ## Error Types
 
-| Error type | Use when |
-|---|---|
-| `str` | The caller only needs a message |
-| Sum type | Different failures need different recovery or messages |
-| Record | The error carries structured context such as a path, identifier, or cause |
-| `Option` | Absence is expected and there is no meaningful reason to report |
+| Error type | Use when                                                                  |
+| ---------- | ------------------------------------------------------------------------- |
+| `str`      | The caller only needs a message                                           |
+| Sum type   | Different failures need different recovery or messages                    |
+| Record     | The error carries structured context such as a path, identifier, or cause |
+| `Option`   | Absence is expected and there is no meaningful reason to report           |
 
 ```haze
 type ParseError =

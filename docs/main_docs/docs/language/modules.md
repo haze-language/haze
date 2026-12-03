@@ -9,13 +9,13 @@ Every Haze file is a module. There is no module declaration and no package manif
 
 The entry module is named after the entry file's stem. A dependency is named by its path relative to the entry file's directory, with `.hz` removed. A file named `core.hz` inside a directory takes the directory's name.
 
-| File | Module name when loaded from the entry directory |
-|---|---|
-| `main.hz` | `main` (the entry module) |
-| `orders.hz` | `orders` |
-| `lib/pair_mod.hz` | `lib/pair_mod` |
-| `std/seq/core.hz` | `std/seq` |
-| `a/b/c/deeper.hz` | `a/b/c/deeper` |
+| File              | Module name when loaded from the entry directory |
+| ----------------- | ------------------------------------------------ |
+| `main.hz`         | `main` (the entry module)                        |
+| `orders.hz`       | `orders`                                         |
+| `lib/pair_mod.hz` | `lib/pair_mod`                                   |
+| `std/seq/core.hz` | `std/seq`                                        |
+| `a/b/c/deeper.hz` | `a/b/c/deeper`                                   |
 
 The module name qualifies symbols internally and in diagnostics. Two modules can define the same private helper without a collision.
 

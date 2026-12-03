@@ -202,15 +202,15 @@ There is no `old` expression. A postcondition sees the current value of a parame
 
 ## Summary
 
-| Feature | Rule |
-|---|---|
-| Declaration | `type Name { field Type ... }` |
-| Construction | `Name { field = value, ... }`, all fields required |
-| Generics | `type Name[T] { ... }`, construct as `Name[T] { ... }` |
-| Field access | `value.field` |
+| Feature          | Rule                                                               |
+| ---------------- | ------------------------------------------------------------------ |
+| Declaration      | `type Name { field Type ... }`                                     |
+| Construction     | `Name { field = value, ... }`, all fields required                 |
+| Generics         | `type Name[T] { ... }`, construct as `Name[T] { ... }`             |
+| Field access     | `value.field`                                                      |
 | Field assignment | Only through `var`, and only when the record has no own invariants |
-| Invariants | `type Name : invariant expr { ... }`, fields in scope |
-| Methods | Free functions or trait implementations |
-| Equality | No structural `==` |
-| Patterns | No record patterns |
-| Memory | Managed reference |
+| Invariants       | `type Name : invariant expr { ... }`, fields in scope              |
+| Methods          | Free functions or trait implementations                            |
+| Equality         | No structural `==`                                                 |
+| Patterns         | No record patterns                                                 |
+| Memory           | Managed reference                                                  |

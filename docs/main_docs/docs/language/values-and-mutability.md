@@ -55,14 +55,14 @@ print(left[0])       // 9
 
 Scalars are copied on assignment. Managed values are references, so assignment copies the reference.
 
-| Value category | Assignment copies | Mutation visible through aliases | Rebinding visible through aliases |
-|---|---|---|---|
-| Integer, float, bool, rune, enum | The value | Not applicable | No |
-| `str` | The string reference | Strings are immutable | No |
-| Record, sum, `Option`, `Result` | The reference | Yes | No |
-| `List[T]`, `bytes` | The reference | Yes | No |
-| Closure | The reference | Captured state is by value; object state may be shared | No |
-| `ptr`, `cstr`, extern record | The address or C-layout value | Depends on the pointed-to memory | No |
+| Value category                   | Assignment copies             | Mutation visible through aliases                       | Rebinding visible through aliases |
+| -------------------------------- | ----------------------------- | ------------------------------------------------------ | --------------------------------- |
+| Integer, float, bool, rune, enum | The value                     | Not applicable                                         | No                                |
+| `str`                            | The string reference          | Strings are immutable                                  | No                                |
+| Record, sum, `Option`, `Result`  | The reference                 | Yes                                                    | No                                |
+| `List[T]`, `bytes`               | The reference                 | Yes                                                    | No                                |
+| Closure                          | The reference                 | Captured state is by value; object state may be shared | No                                |
+| `ptr`, `cstr`, extern record     | The address or C-layout value | Depends on the pointed-to memory                       | No                                |
 
 ## Mutation and Invariants
 

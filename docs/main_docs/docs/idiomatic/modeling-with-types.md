@@ -7,14 +7,14 @@ A property encoded in a type is checked at every construction and assignment. Mo
 
 ## Modelling Ladder
 
-| Level | Representation | Guarantees | Example |
-|---|---|---|---|
-| 1 | Primitive | None beyond the primitive's range | `i32` |
-| 2 | Refinement | A predicate on the value | `Positive` |
-| 3 | Record | A named product with typed fields | `Account` |
-| 4 | Invariant record | Relations between fields | `Range` with `lo <= hi` |
-| 5 | Sum | Exactly one of several alternatives | `AccountState` |
-| 6 | Generic container | A shape parameterized by element type | `List[Transaction]` |
+| Level | Representation    | Guarantees                            | Example                 |
+| ----- | ----------------- | ------------------------------------- | ----------------------- |
+| 1     | Primitive         | None beyond the primitive's range     | `i32`                   |
+| 2     | Refinement        | A predicate on the value              | `Positive`              |
+| 3     | Record            | A named product with typed fields     | `Account`               |
+| 4     | Invariant record  | Relations between fields              | `Range` with `lo <= hi` |
+| 5     | Sum               | Exactly one of several alternatives   | `AccountState`          |
+| 6     | Generic container | A shape parameterized by element type | `List[Transaction]`     |
 
 Move down the ladder when a property is stable, checkable at construction, and useful to more than one function. Stay lower when the property depends on the call context or on a relationship between input and output.
 
@@ -174,14 +174,14 @@ After `parse_quantity`, the caller does not re-check emptiness, digits, or posit
 
 ## Replace Sentinels
 
-| Sentinel pattern | Better representation |
-|---|---|
-| `-1` means not found | `Option[i32]` |
-| `""` means missing | `Option[NonEmpty]` |
-| `0` means unlimited | A sum with `Unlimited` and `Limited(count)` |
-| `null` pointer | `Option[T]` or a sum |
-| Error code plus out-parameter | `Result[T, E]` |
-| Several boolean flags | A sum type with one variant per state |
+| Sentinel pattern              | Better representation                       |
+| ----------------------------- | ------------------------------------------- |
+| `-1` means not found          | `Option[i32]`                               |
+| `""` means missing            | `Option[NonEmpty]`                          |
+| `0` means unlimited           | A sum with `Unlimited` and `Limited(count)` |
+| `null` pointer                | `Option[T]` or a sum                        |
+| Error code plus out-parameter | `Result[T, E]`                              |
+| Several boolean flags         | A sum type with one variant per state       |
 
 Sentinels may be appropriate in a low-level ABI or packed format.
 
@@ -263,13 +263,13 @@ Express shared behaviour as a trait and shared data as a field.
 
 ## Checklist
 
-| Question | If yes | If no |
-|---|---|---|
-| Is the value always one of a fixed set of alternatives? | Use a sum or enum | Use a record or scalar |
-| Does the value have a scalar domain rule? | Use a refinement | Use the scalar |
-| Do several fields constrain one another? | Use a record invariant | Use plain fields |
-| Can the value be absent? | Use `Option` | Use the value |
-| Can the operation fail for expected reasons? | Use `Result` | Return the value |
-| Is the value an identifier for a distinct concept? | Use a nominal refinement | Do not invent a wrapper |
-| Are two values easy to confuse? | Give them distinct types | Use names and comments |
-| Is the rule only true for this call? | Use a precondition | Move it to a type |
+| Question                                                | If yes                   | If no                   |
+| ------------------------------------------------------- | ------------------------ | ----------------------- |
+| Is the value always one of a fixed set of alternatives? | Use a sum or enum        | Use a record or scalar  |
+| Does the value have a scalar domain rule?               | Use a refinement         | Use the scalar          |
+| Do several fields constrain one another?                | Use a record invariant   | Use plain fields        |
+| Can the value be absent?                                | Use `Option`             | Use the value           |
+| Can the operation fail for expected reasons?            | Use `Result`             | Return the value        |
+| Is the value an identifier for a distinct concept?      | Use a nominal refinement | Do not invent a wrapper |
+| Are two values easy to confuse?                         | Give them distinct types | Use names and comments  |
+| Is the rule only true for this call?                    | Use a precondition       | Move it to a type       |

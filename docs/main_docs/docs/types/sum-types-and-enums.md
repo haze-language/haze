@@ -180,12 +180,12 @@ A real implementation must recurse through every variant.
 
 ## Choosing a Type
 
-| Type | Payload | Managed | Equality | Typical use |
-|---|---|---|---|---|
-| Enum | None | No | `==` | Mode, direction, colour, status label |
-| Sum | Per variant | Yes | User-defined | Syntax tree, domain event, protocol message |
-| `Option[T]` | One value | Yes | No | A value that may be absent |
-| `Result[T, E]` | Success or error value | Yes | No | An operation that may fail |
+| Type           | Payload                | Managed | Equality     | Typical use                                 |
+| -------------- | ---------------------- | ------- | ------------ | ------------------------------------------- |
+| Enum           | None                   | No      | `==`         | Mode, direction, colour, status label       |
+| Sum            | Per variant            | Yes     | User-defined | Syntax tree, domain event, protocol message |
+| `Option[T]`    | One value              | Yes     | No           | A value that may be absent                  |
+| `Result[T, E]` | Success or error value | Yes     | No           | An operation that may fail                  |
 
 ## Collector
 

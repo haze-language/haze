@@ -234,12 +234,12 @@ impl Pos of Number {
 
 ## Common Mistakes
 
-| Mistake | Consequence | Remedy |
-|---|---|---|
-| Writing a block when one predicate is intended | Each expression becomes a separate conjunct | Use `&&` inside one expression |
-| Referring to `old` | No such expression exists | Describe the result or use a separate function |
-| Mutating a parameter | Postconditions see the mutated value | Return a new value instead |
-| Calling an impure helper | Clause becomes a runtime check | Use a pure predicate |
-| Duplicating a type invariant in every precondition | Noise and drift | Let the type carry the property |
-| Writing a postcondition that restates the return type | Little value | State a relationship between input and output |
-| Using `-release` to hide a violated contract | Undefined behaviour in optimized builds | Fix the contract or the implementation |
+| Mistake                                               | Consequence                                 | Remedy                                         |
+| ----------------------------------------------------- | ------------------------------------------- | ---------------------------------------------- |
+| Writing a block when one predicate is intended        | Each expression becomes a separate conjunct | Use `&&` inside one expression                 |
+| Referring to `old`                                    | No such expression exists                   | Describe the result or use a separate function |
+| Mutating a parameter                                  | Postconditions see the mutated value        | Return a new value instead                     |
+| Calling an impure helper                              | Clause becomes a runtime check              | Use a pure predicate                           |
+| Duplicating a type invariant in every precondition    | Noise and drift                             | Let the type carry the property                |
+| Writing a postcondition that restates the return type | Little value                                | State a relationship between input and output  |
+| Using `-release` to hide a violated contract          | Undefined behaviour in optimized builds     | Fix the contract or the implementation         |

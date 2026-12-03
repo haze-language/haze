@@ -153,16 +153,16 @@ const result = [1, 2, 3, 4, 5]
 
 ## Operations
 
-| Operation | Syntax | Result |
-|---|---|---|
-| Length | `xs.len` | `i32` |
-| Index | `xs[i]` | `T` |
-| Checked index | `get(xs, i)` or `xs.get(i)` | `Option[T]` |
-| Element assignment | `xs[i] = value` | Updates the list |
-| Concatenation | `xs + ys` | `List[T]` |
-| Append and rebind | `xs += [value]` | `List[T]` |
-| Element iteration | `for x in xs` | Visits each `T` |
-| Index iteration | `for i in 0..xs.len` | Visits each index |
+| Operation          | Syntax                      | Result            |
+| ------------------ | --------------------------- | ----------------- |
+| Length             | `xs.len`                    | `i32`             |
+| Index              | `xs[i]`                     | `T`               |
+| Checked index      | `get(xs, i)` or `xs.get(i)` | `Option[T]`       |
+| Element assignment | `xs[i] = value`             | Updates the list  |
+| Concatenation      | `xs + ys`                   | `List[T]`         |
+| Append and rebind  | `xs += [value]`             | `List[T]`         |
+| Element iteration  | `for x in xs`               | Visits each `T`   |
+| Index iteration    | `for i in 0..xs.len`        | Visits each index |
 
 ## Contracts
 

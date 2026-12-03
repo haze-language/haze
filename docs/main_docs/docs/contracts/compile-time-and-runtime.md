@@ -24,47 +24,47 @@ fn main() {
 
 ## Evaluator Support
 
-| Construct | Evaluated at compile time | Note |
-|---|---|---|
-| Integer, float, boolean, string literals | Yes | Fixed-width arithmetic |
-| Variables in the constant environment | Yes | Parameters are unknown unless constant |
-| Unary `-`, `~`, `!` | Yes | Type-aware |
-| Binary arithmetic, comparison, bitwise, shifts | Yes | Wrapping at the operand width |
-| `&&`, `\|\|` | Yes | Short-circuit |
-| `if` | Yes | Only the selected branch |
-| Block expression | Yes | Final expression is the value |
-| `cast`, `trunc` | Yes | Fixed-width conversion |
-| Calls to non-generic functions with known arguments | Preconditions checked; pure body evaluated | Impure body not evaluated |
-| Field access, indexing | No | Runtime check |
-| Record literal, list literal | No | Runtime check |
-| `match`, `is` | No | Runtime check |
-| Interpolation, lambda | No | Runtime check |
-| Generic function body | Checked per instantiation | Only bounded bodies are checked at declaration |
+| Construct                                           | Evaluated at compile time                  | Note                                           |
+| --------------------------------------------------- | ------------------------------------------ | ---------------------------------------------- |
+| Integer, float, boolean, string literals            | Yes                                        | Fixed-width arithmetic                         |
+| Variables in the constant environment               | Yes                                        | Parameters are unknown unless constant         |
+| Unary `-`, `~`, `!`                                 | Yes                                        | Type-aware                                     |
+| Binary arithmetic, comparison, bitwise, shifts      | Yes                                        | Wrapping at the operand width                  |
+| `&&`, `\|\|`                                        | Yes                                        | Short-circuit                                  |
+| `if`                                                | Yes                                        | Only the selected branch                       |
+| Block expression                                    | Yes                                        | Final expression is the value                  |
+| `cast`, `trunc`                                     | Yes                                        | Fixed-width conversion                         |
+| Calls to non-generic functions with known arguments | Preconditions checked; pure body evaluated | Impure body not evaluated                      |
+| Field access, indexing                              | No                                         | Runtime check                                  |
+| Record literal, list literal                        | No                                         | Runtime check                                  |
+| `match`, `is`                                       | No                                         | Runtime check                                  |
+| Interpolation, lambda                               | No                                         | Runtime check                                  |
+| Generic function body                               | Checked per instantiation                  | Only bounded bodies are checked at declaration |
 
 The evaluator has a recursion depth limit of 512 and a loop iteration limit of 100,000. A computation beyond those limits remains a runtime check.
 
 ## Decision Matrix
 
-| Contract | Compile-time result | What happens |
-|---|---|---|
-| Precondition at a call site | All arguments known and true | Accepted |
-| Precondition at a call site | All arguments known and false | Compile error at the call site |
-| Precondition at a call site | Not evaluable | Runtime check before the body |
-| Precondition at definition | Constant false independent of parameters | Compile error |
-| Precondition at definition | Constant true independent of parameters | Clause removed |
-| Postcondition on a pure function | Body and result known and false | Compile error |
-| Postcondition on a pure function | Not evaluable | Runtime check at each return |
-| Postcondition on an impure function | Never body-evaluated | Runtime check |
-| Postcondition | Constant false independent of the result | Compile error |
-| Normal construction | Constants and invariant false | Compile error |
-| Normal construction | Constants and invariant true | Accepted, no runtime check |
-| Normal construction | Runtime value | Compile error; use `?` |
-| Checked construction | Provable | Warning: redundant check |
-| Checked construction | Known false | Compile error |
-| Checked construction | Runtime value | Runtime check; error on failure |
-| Loop invariant | Constant false | Compile error |
-| Loop invariant | Constant true | Clause removed |
-| Loop invariant | Not decidable | Runtime check at the loop header |
+| Contract                            | Compile-time result                      | What happens                     |
+| ----------------------------------- | ---------------------------------------- | -------------------------------- |
+| Precondition at a call site         | All arguments known and true             | Accepted                         |
+| Precondition at a call site         | All arguments known and false            | Compile error at the call site   |
+| Precondition at a call site         | Not evaluable                            | Runtime check before the body    |
+| Precondition at definition          | Constant false independent of parameters | Compile error                    |
+| Precondition at definition          | Constant true independent of parameters  | Clause removed                   |
+| Postcondition on a pure function    | Body and result known and false          | Compile error                    |
+| Postcondition on a pure function    | Not evaluable                            | Runtime check at each return     |
+| Postcondition on an impure function | Never body-evaluated                     | Runtime check                    |
+| Postcondition                       | Constant false independent of the result | Compile error                    |
+| Normal construction                 | Constants and invariant false            | Compile error                    |
+| Normal construction                 | Constants and invariant true             | Accepted, no runtime check       |
+| Normal construction                 | Runtime value                            | Compile error; use `?`           |
+| Checked construction                | Provable                                 | Warning: redundant check         |
+| Checked construction                | Known false                              | Compile error                    |
+| Checked construction                | Runtime value                            | Runtime check; error on failure  |
+| Loop invariant                      | Constant false                           | Compile error                    |
+| Loop invariant                      | Constant true                            | Clause removed                   |
+| Loop invariant                      | Not decidable                            | Runtime check at the loop header |
 
 A clause that depends on parameters and survives folding may still be re-checked at runtime.
 
@@ -76,16 +76,16 @@ A failed runtime precondition, postcondition, or loop invariant aborts. It does 
 
 `-release` removes runtime preconditions, postconditions, loop invariants, and checked-construction invariant checks. It does not disable compile-time folding and does not remove index bounds checks.
 
-| Check | Debug build | `-release` |
-|---|---|---|
-| Compile-time contract folding | Yes | Yes |
-| Compile-time definition checks | Yes | Yes |
-| Runtime preconditions | Yes | No |
-| Runtime postconditions | Yes | No |
-| Runtime loop invariants | Yes | No |
-| Runtime checked-construction invariants | Yes | No |
-| Index bounds checks | Yes | Yes |
-| `assert` in tests | Yes | Yes |
+| Check                                   | Debug build | `-release` |
+| --------------------------------------- | ----------- | ---------- |
+| Compile-time contract folding           | Yes         | Yes        |
+| Compile-time definition checks          | Yes         | Yes        |
+| Runtime preconditions                   | Yes         | No         |
+| Runtime postconditions                  | Yes         | No         |
+| Runtime loop invariants                 | Yes         | No         |
+| Runtime checked-construction invariants | Yes         | No         |
+| Index bounds checks                     | Yes         | Yes        |
+| `assert` in tests                       | Yes         | Yes        |
 
 ## Why the Evaluator Is Concrete
 

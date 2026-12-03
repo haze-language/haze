@@ -7,12 +7,12 @@ The compiler identifies values that need tracing, emits root maps at collection 
 
 ## Managed and Unmanaged Values
 
-| Category | Types | Management |
-|---|---|---|
-| Managed | `List[T]`, `bytes`, records, sum types, `Option`, `Result`, closures, `ptr` | Traced by the collector; `ptr` is traced as a root but its pointee is not |
-| Runtime-owned text | `str` | Immutable; storage is owned by the runtime; not reclaimed by the collector |
-| Unmanaged scalar | Integers, `f64`, `bool`, `rune`, enums | Copied by value |
-| Foreign | `cstr`, extern records | C representation; not traced; lifetime is the program's responsibility |
+| Category           | Types                                                                       | Management                                                                 |
+| ------------------ | --------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Managed            | `List[T]`, `bytes`, records, sum types, `Option`, `Result`, closures, `ptr` | Traced by the collector; `ptr` is traced as a root but its pointee is not  |
+| Runtime-owned text | `str`                                                                       | Immutable; storage is owned by the runtime; not reclaimed by the collector |
+| Unmanaged scalar   | Integers, `f64`, `bool`, `rune`, enums                                      | Copied by value                                                            |
+| Foreign            | `cstr`, extern records                                                      | C representation; not traced; lifetime is the program's responsibility     |
 
 A managed record cannot be stored in an extern record or passed as an opaque pointer and expected to remain valid.
 
@@ -94,12 +94,12 @@ The runtime supports multiple mutators and parallel collection for embedding and
 
 ## Rules
 
-| Rule | Reason |
-|---|---|
-| Prefer new values to shared mutation | Contracts describe arguments and results, not hidden aliasing |
-| Do not mutate a parameter unless it is the API's purpose | A postcondition sees the final parameter value |
-| Do not retain a `cstr` or raw `ptr` without a documented owner | The collector does not know the foreign lifetime |
-| Do not store managed values in extern records | C layout cannot describe a traced reference |
-| Avoid long-lived cycles unless the domain requires them | Reclamation depends on tracing the graph |
-| Do not depend on collection timing | Reclamation is not prompt and has no finalizer guarantee |
-| Keep release builds verified | `-release` removes contract and invariant checks |
+| Rule                                                           | Reason                                                        |
+| -------------------------------------------------------------- | ------------------------------------------------------------- |
+| Prefer new values to shared mutation                           | Contracts describe arguments and results, not hidden aliasing |
+| Do not mutate a parameter unless it is the API's purpose       | A postcondition sees the final parameter value                |
+| Do not retain a `cstr` or raw `ptr` without a documented owner | The collector does not know the foreign lifetime              |
+| Do not store managed values in extern records                  | C layout cannot describe a traced reference                   |
+| Avoid long-lived cycles unless the domain requires them        | Reclamation depends on tracing the graph                      |
+| Do not depend on collection timing                             | Reclamation is not prompt and has no finalizer guarantee      |
+| Keep release builds verified                                   | `-release` removes contract and invariant checks              |

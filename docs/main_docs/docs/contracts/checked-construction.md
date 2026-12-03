@@ -20,16 +20,16 @@ fn make(n i32) Result[Positive, str] => Success(Positive { n }?)
 
 ## Decision Table
 
-| Construction | Input state | Result |
-|---|---|---|
-| `T { ... }` | All inputs are compile-time constants and invariants hold | Accepted, type `T` |
-| `T { ... }` | A constant provably violates an invariant | Compile error |
-| `T { ... }` | Any input is not compile-time known and the value is not already of type `T` | Compile error, with a hint to use `?` |
-| `T { ... }` | The value already has type `T` | Accepted, no re-check |
-| `T { ... }?` | Compiler can verify the construction | Warning: redundant check; type `T` |
-| `T { ... }?` | Known to violate an invariant | Compile error, even with `?` |
-| `T { ... }?` | Runtime check needed, enclosing function returns `Result[_, str]` | Type `T` on success; `Error` on failure |
-| `T { ... }?` | Runtime check needed, enclosing function does not return `Result[_, str]` | Compile error |
+| Construction | Input state                                                                  | Result                                  |
+| ------------ | ---------------------------------------------------------------------------- | --------------------------------------- |
+| `T { ... }`  | All inputs are compile-time constants and invariants hold                    | Accepted, type `T`                      |
+| `T { ... }`  | A constant provably violates an invariant                                    | Compile error                           |
+| `T { ... }`  | Any input is not compile-time known and the value is not already of type `T` | Compile error, with a hint to use `?`   |
+| `T { ... }`  | The value already has type `T`                                               | Accepted, no re-check                   |
+| `T { ... }?` | Compiler can verify the construction                                         | Warning: redundant check; type `T`      |
+| `T { ... }?` | Known to violate an invariant                                                | Compile error, even with `?`            |
+| `T { ... }?` | Runtime check needed, enclosing function returns `Result[_, str]`            | Type `T` on success; `Error` on failure |
+| `T { ... }?` | Runtime check needed, enclosing function does not return `Result[_, str]`    | Compile error                           |
 
 The error type must be exactly `str`, because the runtime failure message is a string.
 
@@ -126,11 +126,11 @@ A plain record with no invariants does not need checked construction.
 
 ## Summary
 
-| Form | Requires `Result[_, str]` | Failure |
-|---|---|---|
-| `T { ... }` with constants | No | Compile error |
-| `T { ... }` with runtime values | Compile error | Must use `?` |
-| `T { ... }?` with a runtime check | Yes | Returns `Error("invariant failed for 'T'")` |
-| `T { ... }?` with a compile-time proof | No | Warning; value is `T` |
-| `T { ... }?` with a known violation | No | Compile error |
-| `result?` | Yes, matching error type | Returns the original `Error` |
+| Form                                   | Requires `Result[_, str]` | Failure                                     |
+| -------------------------------------- | ------------------------- | ------------------------------------------- |
+| `T { ... }` with constants             | No                        | Compile error                               |
+| `T { ... }` with runtime values        | Compile error             | Must use `?`                                |
+| `T { ... }?` with a runtime check      | Yes                       | Returns `Error("invariant failed for 'T'")` |
+| `T { ... }?` with a compile-time proof | No                        | Warning; value is `T`                       |
+| `T { ... }?` with a known violation    | No                        | Compile error                               |
+| `result?`                              | Yes, matching error type  | Returns the original `Error`                |
