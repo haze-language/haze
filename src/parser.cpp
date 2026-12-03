@@ -259,6 +259,17 @@ private:
         }
         for (auto& g : p.globals)
             span_expr(g.expr.get());
+        for (auto& trait : p.traits) {
+            for (auto& method : trait->methods) {
+                span_expr(method.arrow.get());
+                span_block(method.body.get());
+                for (auto& c : method.contracts) {
+                    for (auto& arg : c.args)
+                        span_expr(arg.get());
+                    span_expr(c.expr.get());
+                }
+            }
+        }
         for (auto& impl : p.impls) {
             for (auto& fn : impl->methods) {
                 span_expr(fn->arrow.get());
@@ -829,26 +840,48 @@ private:
         for (auto& param : trait->type_params)
             type_params_.insert(param);
 
+        while (match(Tok::Colon)) {
+            do {
+                TraitBase base;
+                base.pos = cur().pos;
+                base.name = expect_ident("base trait name");
+                if (match(Tok::LBracket)) {
+                    while (!at(Tok::RBracket)) {
+                        if (at(Tok::End))
+                            throw Error(cur().pos, "unterminated base trait arguments");
+                        base.args.push_back(parse_type());
+                        if (!match(Tok::Comma))
+                            break;
+                    }
+                    expect(Tok::RBracket, "']' after base trait arguments");
+                }
+                trait->bases.push_back(std::move(base));
+            } while (match(Tok::Comma));
+        }
+
         expect(Tok::LBrace, "'{' in trait declaration");
         while (!at(Tok::RBrace)) {
             if (at(Tok::End))
                 throw Error(cur().pos, "unterminated trait declaration");
             bool method_pub = false;
+            bool method_pure = false;
             for (;;) {
                 if (is_ident("pub")) {
                     method_pub = true;
                     advance();
                 } else if (is_ident("pure")) {
+                    method_pure = true;
                     advance();
                 } else {
                     break;
                 }
             }
-            (void)method_pub;
             if (!is_ident("fn"))
                 throw Error(cur().pos, "expected 'fn' in trait declaration");
             TraitMethod method;
             method.pos = cur().pos;
+            method.pub = method_pub;
+            method.pure = method_pure;
             advance();
             method.name = expect_decl_ident("trait method name");
             method.params = parse_method_params();
@@ -856,6 +889,38 @@ private:
                               !at(Tok::RBrace) && !at(Tok::End) && !is_ident("pub") &&
                               !is_ident("pure") && !is_ident("fn");
             method.ret = has_return ? parse_type() : t_void();
+            while (match(Tok::Colon)) {
+                if (match_ident("pre")) {
+                    Contract c;
+                    c.kind = Contract::Kind::Pre;
+                    c.pos = method.pos;
+                    c.expr = parse_expr();
+                    method.contracts.push_back(std::move(c));
+                } else if (match_ident("post")) {
+                    Contract c;
+                    c.kind = Contract::Kind::Post;
+                    c.pos = method.pos;
+                    if (cur().kind == Tok::Ident && at(1).kind == Tok::Arrow) {
+                        c.result_name = cur().text;
+                        advance();
+                        advance();
+                    }
+                    c.expr = parse_expr();
+                    method.contracts.push_back(std::move(c));
+                } else if (cur().kind == Tok::Ident) {
+                    Contract c;
+                    c.pos = method.pos;
+                    c.name = expect_ident("contract name");
+                    c.args = parse_args();
+                    method.contracts.push_back(std::move(c));
+                } else {
+                    throw Error(cur().pos, "expected a contract name after ':'");
+                }
+            }
+            if (match(Tok::Arrow))
+                method.arrow = parse_expr();
+            else if (at(Tok::LBrace))
+                method.body = parse_block();
             trait->methods.push_back(std::move(method));
         }
         expect(Tok::RBrace, "'}' after trait declaration");
@@ -1234,18 +1299,38 @@ private:
         fn->name = expect_decl_ident("function name");
 
         std::vector<std::string> type_params;
+        std::unordered_map<std::string, std::vector<TraitBound>> type_bounds;
         if (match(Tok::LBracket)) {
             while (!at(Tok::RBracket)) {
                 if (at(Tok::End))
                     throw Error(cur().pos, "unterminated generic parameter list");
-                type_params.push_back(expect_decl_ident("type parameter name"));
-                while (!at(Tok::Comma) && !at(Tok::RBracket) && !at(Tok::End))
-                    advance();
+                std::string param = expect_decl_ident("type parameter name");
+                type_params.push_back(param);
+                if (at(Tok::Ident) && !is_ident("pub") && !is_ident("pure") &&
+                    !is_ident("fn")) {
+                    TraitBound bound;
+                    bound.pos = cur().pos;
+                    bound.name = expect_ident("trait bound");
+                    if (match(Tok::LBracket)) {
+                        while (!at(Tok::RBracket)) {
+                            if (at(Tok::End))
+                                throw Error(cur().pos, "unterminated trait bound arguments");
+                            bound.args.push_back(parse_type());
+                            if (!match(Tok::Comma))
+                                break;
+                        }
+                        expect(Tok::RBracket, "']' after trait bound arguments");
+                    }
+                    type_bounds[param].push_back(std::move(bound));
+                }
+                if (!at(Tok::Comma) && !at(Tok::RBracket))
+                    throw Error(cur().pos, "expected ',' or ']' after type parameter");
                 match(Tok::Comma);
             }
             expect(Tok::RBracket, "']' after type parameters");
         }
         fn->type_params = type_params;
+        fn->type_bounds = std::move(type_bounds);
         auto saved_type_params = type_params_;
         bool has_self = type_params_.count("Self") != 0;
         type_params_.clear();

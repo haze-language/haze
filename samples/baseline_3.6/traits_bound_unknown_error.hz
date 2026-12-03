@@ -1,0 +1,7 @@
+// Bounds must name an existing trait.
+
+fn use_value[T Missing](value T) T => value
+
+fn main() {
+    print(use_value(1))
+}

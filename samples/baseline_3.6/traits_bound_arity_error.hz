@@ -1,0 +1,11 @@
+// A bound must supply the trait's type arguments when it has more than one.
+
+trait Convert[A, B] {
+    pub fn convert(x A) B
+}
+
+fn use_converter[T Convert](value T) T => value
+
+fn main() {
+    print("unreachable")
+}

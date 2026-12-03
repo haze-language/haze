@@ -1,0 +1,34 @@
+// Default trait methods are inherited, may call other trait methods, may use
+// Self construction, and may be overridden by an impl.
+
+trait Counter[T] {
+    pub fn base(x T) i64
+
+    pub fn doubled(x T) i64 : pre x.base() >= 0 {
+        return x.base() * 2
+    }
+
+    pub fn reset(x T) T {
+        return Self { value = 0 }
+    }
+
+    pub fn label(x T) str {
+        return "default"
+    }
+}
+
+type Box {
+    value i64
+}
+
+impl Box of Counter {
+    pub fn base(x Self) i64 => x.value
+    pub fn label(x Self) str => "custom"
+}
+
+fn main() {
+    var box = Box { value = 21 }
+    print(box.doubled())
+    print(box.label())
+    print(box.reset().value)
+}

@@ -1,0 +1,8 @@
+// The base trait named by a composed trait must exist.
+
+trait Broken : Missing {
+}
+
+fn main() {
+    print("unreachable")
+}

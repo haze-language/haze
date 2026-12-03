@@ -1,0 +1,16 @@
+// Base traits cannot contribute the same method name.
+
+trait Left {
+    pub fn value(x Self) i64
+}
+
+trait Right {
+    pub fn value(x Self) i64
+}
+
+trait Both : Left, Right {
+}
+
+fn main() {
+    print("unreachable")
+}

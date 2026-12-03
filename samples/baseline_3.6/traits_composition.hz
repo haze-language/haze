@@ -1,0 +1,31 @@
+// A composed trait inherits base methods and base default methods.
+
+trait Eq {
+    pub fn eq(x, y Self) bool
+
+    pub fn neq(x, y Self) bool {
+        return !x.eq(y)
+    }
+}
+
+trait Ord : Eq {
+    pub fn lt(x, y Self) bool
+}
+
+type Box {
+    value i64
+}
+
+impl Box of Ord {
+    pub fn eq(x, y Self) bool => x.value == y.value
+    pub fn lt(x, y Self) bool => x.value < y.value
+}
+
+fn main() {
+    var low = Box { value = 1 }
+    var high = Box { value = 2 }
+
+    print(low.eq(high))
+    print(low.neq(high))
+    print(low.lt(high))
+}

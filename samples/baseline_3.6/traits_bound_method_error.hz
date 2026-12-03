@@ -1,0 +1,13 @@
+// Generic bodies are checked against their bounds, even when never instantiated.
+
+trait Ord {
+    pub fn lt(x, y Self) bool
+}
+
+fn broken[T Ord](a T, b T) bool {
+    return a.missing(b)
+}
+
+fn main() {
+    print("unreachable")
+}

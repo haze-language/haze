@@ -1,0 +1,16 @@
+// Bounds may name traits imported from another module.
+
+use lib/trait_bounds_lib {Compare, Item}
+
+fn smallest[T Compare](a T, b T) T {
+    if a.before(b) {
+        return a
+    }
+    return b
+}
+
+fn main() {
+    var a = Item { value = 9 }
+    var b = Item { value = 3 }
+    print(smallest(a, b).value)
+}

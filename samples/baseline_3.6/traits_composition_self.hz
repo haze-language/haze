@@ -1,0 +1,25 @@
+// Base trait arguments may refer to Self.
+
+trait Base[A] {
+    pub fn get(x A) A {
+        return x
+    }
+}
+
+trait Derived : Base[Self] {
+}
+
+type Box {
+    value i64
+}
+
+impl Box of Derived {
+}
+
+fn get_self[T Derived](x T) T => x.get()
+
+fn main() {
+    var box = Box { value = 5 }
+    print(box.get().value)
+    print(get_self(box).value)
+}
