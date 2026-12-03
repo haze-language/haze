@@ -1,6 +1,7 @@
 #include "hazert.h"
 
 #include <atomic>
+#include <csignal>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
@@ -1314,11 +1315,129 @@ void Heap::report(const char* fmt, ...) {
     std::fputc('\n', stderr);
 }
 
+volatile sig_atomic_t g_handling_fatal_signal = 0;
+
+const char* fatal_signal_name(int sig) {
+    switch (sig) {
+#if defined(SIGSEGV)
+    case SIGSEGV:
+        return "segmentation fault (SIGSEGV)";
+#endif
+#if defined(SIGBUS)
+    case SIGBUS:
+        return "bus error (SIGBUS)";
+#endif
+#if defined(SIGFPE)
+    case SIGFPE:
+        return "floating point exception (SIGFPE)";
+#endif
+#if defined(SIGILL)
+    case SIGILL:
+        return "illegal instruction (SIGILL)";
+#endif
+#if defined(SIGTRAP)
+    case SIGTRAP:
+        return "trace/breakpoint trap (SIGTRAP)";
+#endif
+#if defined(SIGABRT)
+    case SIGABRT:
+        return "aborted (SIGABRT)";
+#endif
+#if defined(SIGSYS)
+    case SIGSYS:
+        return "bad system call (SIGSYS)";
+#endif
+#if defined(SIGXCPU)
+    case SIGXCPU:
+        return "CPU time limit exceeded (SIGXCPU)";
+#endif
+#if defined(SIGXFSZ)
+    case SIGXFSZ:
+        return "file size limit exceeded (SIGXFSZ)";
+#endif
+    default:
+        return "fatal signal";
+    }
+}
+
+void write_fatal_signal_message(const char* name) {
+#if defined(_WIN32)
+    std::fprintf(stderr, "haze: fatal signal: %s\n", name);
+    std::fflush(stderr);
+#else
+    const char prefix[] = "haze: fatal signal: ";
+    size_t name_len = 0;
+    while (name[name_len])
+        name_len++;
+    ssize_t written = write(STDERR_FILENO, prefix, sizeof(prefix) - 1);
+    written = write(STDERR_FILENO, name, name_len);
+    written = write(STDERR_FILENO, "\n", 1);
+    (void)written;
+#endif
+}
+
+void fatal_signal_handler(int sig) {
+    if (g_handling_fatal_signal) {
+        std::signal(sig, SIG_DFL);
+        std::raise(sig);
+        std::_Exit(128 + sig);
+    }
+    g_handling_fatal_signal = 1;
+    write_fatal_signal_message(fatal_signal_name(sig));
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+    std::_Exit(128 + sig);
+}
+
+void install_fatal_signal_handlers() {
+    static bool installed = false;
+    if (installed)
+        return;
+    installed = true;
+#if defined(_WIN32)
+    std::signal(SIGABRT, fatal_signal_handler);
+    std::signal(SIGFPE, fatal_signal_handler);
+    std::signal(SIGILL, fatal_signal_handler);
+    std::signal(SIGSEGV, fatal_signal_handler);
+#else
+    const int signals[] = {
+        SIGABRT,
+#if defined(SIGBUS)
+        SIGBUS,
+#endif
+        SIGFPE,
+        SIGILL,
+        SIGSEGV,
+#if defined(SIGTRAP)
+        SIGTRAP,
+#endif
+#if defined(SIGSYS)
+        SIGSYS,
+#endif
+#if defined(SIGXCPU)
+        SIGXCPU,
+#endif
+#if defined(SIGXFSZ)
+        SIGXFSZ,
+#endif
+    };
+    for (int sig : signals) {
+        struct sigaction action;
+        std::memset(&action, 0, sizeof(action));
+        action.sa_handler = fatal_signal_handler;
+        sigemptyset(&action.sa_mask);
+        action.sa_flags = SA_RESETHAND | SA_NODEFER;
+        sigaction(sig, &action, nullptr);
+    }
+#endif
+}
+
 } // namespace
 
 extern "C" {
 
 void haze_runtime_init(void) {
+    install_fatal_signal_handlers();
     g_heap.init();
 }
 
