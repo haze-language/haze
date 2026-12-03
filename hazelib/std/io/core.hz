@@ -70,7 +70,7 @@ pub fn eprintln(text str) Result[bool, IoError] => write_line(STDERR, text)
 
 pub fn read_stdin_line() Result[str, IoError] {
     var data = bytes::new(0)
-    for true {
+    for {
         const ch = getchar()
         if ch < 0
             break
@@ -83,7 +83,7 @@ pub fn read_stdin_line() Result[str, IoError] {
 
 pub fn read_stdin_all() Result[str, IoError] {
     var data = bytes::new(0)
-    for true {
+    for {
         const ch = getchar()
         if ch < 0
             break
@@ -105,7 +105,7 @@ pub fn flush(file File) bool => fflush(file.handle) == 0
 
 pub fn file_read_line(file File) Result[str, IoError] {
     var data = bytes::new(0)
-    for true {
+    for {
         const ch = fgetc(file.handle)
         if ch < 0
             break
@@ -118,7 +118,7 @@ pub fn file_read_line(file File) Result[str, IoError] {
 
 pub fn file_read_all(file File) Result[str, IoError] {
     var data = bytes::new(0)
-    for true {
+    for {
         const ch = fgetc(file.handle)
         if ch < 0
             break

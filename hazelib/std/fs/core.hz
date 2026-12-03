@@ -228,7 +228,7 @@ pub fn list_dir(path str) Result[List[str], FsError] {
         if directory == ptr::null()
             return Error(FsNotFound(path))
         var names List[str] = []
-        for true {
+        for {
             const entry = readdir(directory)
             if entry == ptr::null()
                 break

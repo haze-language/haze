@@ -80,7 +80,7 @@ pub fn output(command str) Result[str, ProcessError] {
         if stream == ptr::null()
             return Error(ProcessSpawnFailed(command))
         var data = bytes::new(0)
-        for true {
+        for {
             const ch = fgetc(stream)
             if ch < 0
                 break
@@ -94,7 +94,7 @@ pub fn output(command str) Result[str, ProcessError] {
         if stream == ptr::null()
             return Error(ProcessSpawnFailed(command))
         var data = bytes::new(0)
-        for true {
+        for {
             const ch = fgetc(stream)
             if ch < 0
                 break
