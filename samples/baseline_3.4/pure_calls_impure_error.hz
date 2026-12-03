@@ -1,0 +1,8 @@
+pure fn noisy(n i32) i32 {
+    print(n)
+    return n
+}
+
+fn main() {
+    print(noisy(1))
+}

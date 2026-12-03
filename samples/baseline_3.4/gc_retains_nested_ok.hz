@@ -1,0 +1,25 @@
+// A root record must keep its heap fields alive across collections.
+
+type Pair {
+    values List[i32]
+    label  i32
+}
+
+fn make() Pair {
+    const values = [11, 22, 33]
+    return Pair { values = values, label = 7 }
+}
+
+fn main() {
+    const pair = make()
+    var junk List[i32] = []
+    for i in 0..200000 {
+        junk += [i]
+        if i % 1000 == 0 {
+            junk = [i]
+        }
+    }
+    print(pair.values[0])
+    print(pair.values[2])
+    print(pair.label)
+}

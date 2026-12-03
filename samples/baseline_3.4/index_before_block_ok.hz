@@ -1,0 +1,13 @@
+// Indexing immediately before a block must parse as an index, not a generic record literal.
+
+fn increasing(values List[i32], i i32) bool {
+    if values[i] > values[i + 1] {
+        return false
+    }
+    return true
+}
+
+fn main() {
+    print(increasing([1, 2, 3], 0))
+    print(increasing([3, 2, 1], 0))
+}

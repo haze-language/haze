@@ -616,6 +616,156 @@ private:
         }
     }
 
+    void check_pure_expr(const Expr& e, const std::string& owner) {
+        switch (e.kind) {
+        case Expr::Kind::Call:
+            if (e.lhs && e.lhs->kind == Expr::Kind::Var) {
+                const std::string& name = e.lhs->text;
+                if (name == "print" || name.rfind("__gc_", 0) == 0)
+                    throw Error(e.pos, "pure function '" + owner + "' calls impure builtin '" +
+                                           name + "'");
+                auto it = functions_by_name_.find(name);
+                if (it != functions_by_name_.end() && !it->second->pure)
+                    throw Error(e.pos, "pure function '" + owner + "' calls impure function '" +
+                                           name + "'");
+            }
+            if (e.lhs)
+                check_pure_expr(*e.lhs, owner);
+            for (auto& a : e.args)
+                check_pure_expr(*a, owner);
+            break;
+        case Expr::Kind::Unary:
+        case Expr::Kind::Cast:
+        case Expr::Kind::Field:
+        case Expr::Kind::Try:
+        case Expr::Kind::Is:
+            if (e.lhs)
+                check_pure_expr(*e.lhs, owner);
+            break;
+        case Expr::Kind::Binary:
+        case Expr::Kind::Index:
+            if (e.lhs)
+                check_pure_expr(*e.lhs, owner);
+            if (e.rhs)
+                check_pure_expr(*e.rhs, owner);
+            break;
+        case Expr::Kind::If:
+            if (e.cond)
+                check_pure_expr(*e.cond, owner);
+            if (e.then_e)
+                check_pure_expr(*e.then_e, owner);
+            if (e.else_e)
+                check_pure_expr(*e.else_e, owner);
+            break;
+        case Expr::Kind::Match:
+            if (e.lhs)
+                check_pure_expr(*e.lhs, owner);
+            for (auto& arm : e.arms)
+                if (arm.body)
+                    check_pure_expr(*arm.body, owner);
+            break;
+        case Expr::Kind::Block:
+            if (e.block)
+                for (auto& s : e.block->stmts)
+                    check_pure_stmt(*s, owner);
+            break;
+        case Expr::Kind::List:
+        case Expr::Kind::RecordLit:
+            for (auto& a : e.args)
+                check_pure_expr(*a, owner);
+            break;
+        case Expr::Kind::Interp:
+            for (auto& part : e.interp)
+                if (part.expr)
+                    check_pure_expr(*part.expr, owner);
+            break;
+        case Expr::Kind::Lambda:
+            if (e.arrow)
+                check_pure_expr(*e.arrow, owner);
+            if (e.block)
+                for (auto& s : e.block->stmts)
+                    check_pure_stmt(*s, owner);
+            break;
+        default:
+            break;
+        }
+    }
+
+    void check_pure_stmt(const Stmt& s, const std::string& owner) {
+        if (s.expr)
+            check_pure_expr(*s.expr, owner);
+        if (s.rhs)
+            check_pure_expr(*s.rhs, owner);
+        if (s.cond)
+            check_pure_expr(*s.cond, owner);
+        if (s.lo)
+            check_pure_expr(*s.lo, owner);
+        if (s.hi)
+            check_pure_expr(*s.hi, owner);
+        for (auto& inv : s.invariants)
+            check_pure_expr(*inv, owner);
+        if (s.block)
+            for (auto& inner : s.block->stmts)
+                check_pure_stmt(*inner, owner);
+    }
+
+    void inherit_trait_contracts(Function& actual, const TraitMethod& decl) {
+        if (decl.contracts.empty())
+            return;
+
+        std::unordered_set<std::string> used;
+        for (auto& p : actual.params)
+            used.insert(p.name);
+        for (auto& c : actual.contracts)
+            if (!c.result_name.empty())
+                used.insert(c.result_name);
+
+        std::unordered_map<std::string, std::string> renamed_results;
+        for (auto& c : decl.contracts) {
+            if (c.result_name.empty() || renamed_results.count(c.result_name))
+                continue;
+            std::string name = c.result_name;
+            if (used.count(name)) {
+                name = "_trait_" + c.result_name;
+                int suffix = 1;
+                while (used.count(name))
+                    name = "_trait_" + c.result_name + std::to_string(suffix++);
+            }
+            renamed_results[c.result_name] = name;
+            used.insert(name);
+        }
+
+        std::vector<std::unique_ptr<Expr>> holders;
+        auto variable = [&](const std::string& name) {
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::Kind::Var;
+            e->text = name;
+            holders.push_back(std::move(e));
+            return holders.back().get();
+        };
+
+        Subst subst;
+        size_t count = std::min(decl.params.size(), actual.params.size());
+        for (size_t i = 0; i < count; i++)
+            subst[decl.params[i].name] = variable(actual.params[i].name);
+        for (auto& entry : renamed_results)
+            subst[entry.first] = variable(entry.second);
+
+        for (auto& c : decl.contracts) {
+            Contract copy;
+            copy.kind = c.kind;
+            copy.pos = c.pos;
+            copy.name = c.name;
+            auto renamed = renamed_results.find(c.result_name);
+            copy.result_name = renamed == renamed_results.end() ? c.result_name : renamed->second;
+            for (auto& arg : c.args)
+                copy.args.push_back(clone_expr(*arg, subst));
+            if (c.expr)
+                copy.expr = clone_expr(*c.expr, subst);
+            actual.contracts.push_back(std::move(copy));
+        }
+    }
+
     TypePtr resolve_impl_target(const ImplDecl& impl) {
         TypePtr target = impl.target;
         if (!target)
@@ -957,6 +1107,7 @@ private:
                                                 type_name(actual.ret) + ", expected " +
                                                 type_name(want) + " from trait '" + trait.name +
                                                 "'");
+                inherit_trait_contracts(actual, *expected.method);
                 continue;
             }
 
@@ -1732,11 +1883,20 @@ private:
         if (fn.arrow) {
             if (fn.ret->kind == Type::Kind::Void)
                 throw Error(fn.pos, "expression-bodied function must return a value");
+            if (fn.ret->kind == Type::Kind::List && fn.arrow->kind == Expr::Kind::List &&
+                fn.arrow->args.empty())
+                fn.arrow->ty = fn.ret;
             TypePtr t = check_expr(*fn.arrow);
             if (!value_assignable(fn.ret, t, *fn.arrow))
                 throw Error(fn.arrow->pos,
                             "function returns " + type_name(t) + ", expected " + type_name(fn.ret));
         } else if (fn.body) {
+            if (fn.ret->kind == Type::Kind::List && !fn.body->stmts.empty()) {
+                Stmt* last_stmt = fn.body->stmts.back().get();
+                if (last_stmt->kind == Stmt::Kind::Expr && last_stmt->expr &&
+                    last_stmt->expr->kind == Expr::Kind::List && last_stmt->expr->args.empty())
+                    last_stmt->expr->ty = fn.ret;
+            }
             TypePtr last = check_block(*fn.body);
             if (fn.ret->kind != Type::Kind::Void) {
                 bool implicit_ok =
@@ -1756,6 +1916,14 @@ private:
             }
         } else {
             throw Error(fn.pos, "function has no body");
+        }
+
+        if (fn.pure) {
+            if (fn.arrow)
+                check_pure_expr(*fn.arrow, fn.name);
+            if (fn.body)
+                for (auto& stmt : fn.body->stmts)
+                    check_pure_stmt(*stmt, fn.name);
         }
 
         delete scope_;
@@ -1911,6 +2079,9 @@ private:
             if (defer_depth_ > 0)
                 throw Error(s.pos, "cannot return from inside a defer body");
             if (s.expr) {
+                if (current_ret_->kind == Type::Kind::List && s.expr->kind == Expr::Kind::List &&
+                    s.expr->args.empty())
+                    s.expr->ty = current_ret_;
                 TypePtr t = check_expr(*s.expr);
                 if (current_ret_->kind == Type::Kind::Void)
                     throw Error(s.pos, "void function cannot return a value");
@@ -2750,6 +2921,48 @@ private:
             pat.binder_types.push_back(f.type);
     }
 
+    void check_match_exhaustive(const TypePtr& subject, const Expr& e) {
+        std::unordered_set<std::string> seen;
+        bool wildcard = false;
+        for (auto& arm : e.arms) {
+            if (arm.pat.wildcard) {
+                wildcard = true;
+                continue;
+            }
+            std::string name = arm.pat.ctor;
+            if (subject->kind == Type::Kind::Enum) {
+                size_t dot = name.rfind('.');
+                if (dot != std::string::npos)
+                    name = name.substr(dot + 1);
+            }
+            seen.insert(name);
+        }
+        if (wildcard)
+            return;
+
+        std::vector<std::string> expected;
+        if (subject->kind == Type::Kind::Option) {
+            expected = {"Some", "None"};
+        } else if (subject->kind == Type::Kind::Result) {
+            expected = {"Success", "Error"};
+        } else {
+            for (auto& variant : subject->variants)
+                expected.push_back(variant.name);
+        }
+
+        std::string missing;
+        for (auto& name : expected) {
+            if (seen.count(name))
+                continue;
+            if (!missing.empty())
+                missing += ", ";
+            missing += name;
+        }
+        if (!missing.empty())
+            throw Error(e.pos, "match is not exhaustive for " + type_name(subject) +
+                                   "; missing pattern(s): " + missing);
+    }
+
     TypePtr check_expr(Expr& e) {
         TypePtr t;
         switch (e.kind) {
@@ -2996,6 +3209,9 @@ private:
                 throw Error(e.pos, "unknown type '" + e.ty->name + "'");
             if (e.ty->kind == Type::Kind::Void)
                 throw Error(e.pos, "cannot cast to void");
+            if (e.ty->refinement)
+                throw Error(e.pos, "cannot cast to refinement type '" + type_name(e.ty) +
+                                       "'; use checked construction '?'");
             TypePtr src = check_expr(*e.lhs);
             if (src->kind == Type::Kind::Str || e.ty->kind == Type::Kind::Str)
                 throw Error(e.pos, "cannot cast between str and " +
@@ -3097,6 +3313,7 @@ private:
                                                    type_name(result) + " and " + type_name(bt));
                 }
             }
+            check_match_exhaustive(s, e);
             t = result;
             break;
         }
@@ -3104,8 +3321,13 @@ private:
             t = check_block(*e.block);
             break;
         case Expr::Kind::List: {
-            if (e.args.empty())
+            if (e.args.empty()) {
+                if (e.ty && e.ty->kind == Type::Kind::List) {
+                    t = e.ty;
+                    break;
+                }
                 throw Error(e.pos, "cannot infer the element type of an empty list");
+            }
             TypePtr elem = check_expr(*e.args[0]);
             for (size_t i = 1; i < e.args.size(); i++) {
                 TypePtr bt = check_expr(*e.args[i]);

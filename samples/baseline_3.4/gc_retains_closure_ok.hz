@@ -1,0 +1,18 @@
+// A closure must keep its captured managed values alive across collections.
+
+fn make_closure() fn() i32 {
+    const values = [70, 80, 90]
+    return fn() => values[1]
+}
+
+fn main() {
+    const closure = make_closure()
+    var junk List[i32] = []
+    for i in 0..200000 {
+        junk += [i]
+        if i % 1000 == 0 {
+            junk = [i]
+        }
+    }
+    print(closure())
+}

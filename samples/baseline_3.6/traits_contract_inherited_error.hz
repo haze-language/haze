@@ -1,0 +1,11 @@
+trait Guarded {
+    fn check(x Self, n i32) i32 : pre n > 0
+}
+
+impl i32 of Guarded {
+    fn check(x Self, n i32) i32 => n
+}
+
+fn main() {
+    print((1).check(0))
+}

@@ -23,12 +23,17 @@ typedef struct HazeRootFrame {
 void haze_runtime_init(void);
 void* haze_alloc_slow(uint32_t payload_size, uint32_t type_id);
 void* haze_alloc_large(uint32_t payload_size, uint32_t type_id);
+void* haze_alloc_typed(uint32_t payload_size, uint32_t pointer_count,
+                       const uint32_t* pointer_offsets);
 uint32_t haze_type_for_size(uint32_t total_size);
 uint32_t haze_register_type(uint32_t total_size, uint32_t pointer_count,
                            const uint32_t* pointer_offsets);
 
 void* haze_list_extend(void* dest, void* src, uint32_t stride);
 void* haze_list_push(void* dest, uint64_t bits, uint32_t stride);
+void* haze_list_extend_scan(void* dest, void* src, uint32_t stride, int32_t scan);
+void* haze_list_push_scan(void* dest, uint64_t bits, uint32_t stride, int32_t scan);
+void haze_list_set_scan(void* list, int32_t scan);
 
 void haze_gc_poll(void);
 void haze_gc_request(void);

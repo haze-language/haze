@@ -1,5 +1,6 @@
 #include "haze.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cctype>
 #include <iomanip>
@@ -198,7 +199,9 @@ private:
     std::ostringstream funcs_;
     std::ostringstream type_defs_;
     std::unordered_map<std::string, std::string> string_syms_;
+    std::unordered_map<std::string, std::string> descriptor_syms_;
     int string_counter_ = 0;
+    int descriptor_counter_ = 0;
     int rootmap_counter_ = 0;
 
     Function* fn_ = nullptr;
@@ -599,7 +602,7 @@ private:
             return existing->second;
         std::string closure = "haze_closure_" + mangle(name);
         std::string thunk = "haze_thunk_" + mangle(name);
-        data_ << "data $" << closure << " = { l $" << thunk << " }\n\n";
+        data_ << "data $" << closure << " = { l 0, l $" << thunk << " }\n\n";
         gen_thunk(name, thunk);
         closure_syms_[name] = closure;
         return closure;
@@ -652,9 +655,59 @@ private:
         return Value{ty, t, true};
     }
 
-    Value alloc_object(size_t payload) {
+    static bool trace_slot(const TypePtr& type) {
+        return is_managed(type) && type->kind != Type::Kind::Ptr;
+    }
+
+    std::vector<size_t> field_pointer_offsets(const std::vector<Field>& fields, size_t start) {
+        FieldLayout lay = layout_fields(fields, start);
+        std::vector<size_t> offsets;
+        for (size_t i = 0; i < fields.size(); i++)
+            if (trace_slot(fields[i].type))
+                offsets.push_back(kObjectHeader + lay.offsets[i]);
+        return offsets;
+    }
+
+    std::vector<size_t> sum_pointer_offsets(const TypePtr& sum) {
+        std::vector<size_t> offsets;
+        for (auto& variant : sum->variants) {
+            for (auto offset : field_pointer_offsets(variant.fields, 8)) {
+                if (std::find(offsets.begin(), offsets.end(), offset) == offsets.end())
+                    offsets.push_back(offset);
+            }
+        }
+        std::sort(offsets.begin(), offsets.end());
+        return offsets;
+    }
+
+    std::string descriptor_symbol(const std::vector<size_t>& offsets) {
+        std::string key;
+        for (size_t offset : offsets)
+            key += std::to_string(offset) + ",";
+        auto existing = descriptor_syms_.find(key);
+        if (existing != descriptor_syms_.end())
+            return existing->second;
+        std::string sym = "haze_offsets_" + std::to_string(descriptor_counter_++);
+        data_ << "data $" << sym << " = { ";
+        for (size_t i = 0; i < offsets.size(); i++) {
+            if (i)
+                data_ << ", ";
+            data_ << "w " << offsets[i];
+        }
+        data_ << " }\n\n";
+        descriptor_syms_[key] = sym;
+        return sym;
+    }
+
+    Value alloc_object(size_t payload, const std::vector<size_t>& pointer_offsets = {}) {
         std::string t = new_temp();
-        emit(t + " =l call $haze_alloc_slow(w " + std::to_string(payload) + ", w 0)");
+        if (pointer_offsets.empty()) {
+            emit(t + " =l call $haze_alloc_slow(w " + std::to_string(payload) + ", w 0)");
+        } else {
+            std::string sym = descriptor_symbol(pointer_offsets);
+            emit(t + " =l call $haze_alloc_typed(w " + std::to_string(payload) + ", w " +
+                 std::to_string(pointer_offsets.size()) + ", l $" + sym + ")");
+        }
         return Value{t_ptr(), t, true};
     }
 
@@ -1038,7 +1091,7 @@ private:
             for (size_t i = 0; i < fn.captures.size(); i++) {
                 const Param& c = fn.captures[i];
                 std::string addr = new_temp();
-                emit(addr + " =l add %env, " + std::to_string(8 + i * 8));
+                emit(addr + " =l add %env, " + std::to_string(kObjectHeader + 8 + i * 8));
                 std::string v = new_temp();
                 emit(v + " =" + qbe_type(c.type) + " load" + load_suffix(c.type) + " " + addr);
                 declare_local(c.name, c.type, Value{c.type, v, true});
@@ -1391,8 +1444,12 @@ private:
             Function& lambda = *it->second;
             collect_captures(lambda);
             size_t payload = align_up(8 + lambda.captures.size() * 8, 8);
-            Value obj = alloc_object(payload);
-            store_at(obj, 0, Value{t_ptr(), "$" + func_sym(lambda.name), true}, t_ptr());
+            std::vector<size_t> offsets;
+            for (size_t i = 0; i < lambda.captures.size(); i++)
+                if (trace_slot(lambda.captures[i].type))
+                    offsets.push_back(kObjectHeader + 8 + i * 8);
+            Value obj = alloc_object(payload, offsets);
+            store_at(obj, kObjectHeader, Value{t_ptr(), "$" + func_sym(lambda.name), true}, t_ptr());
             for (size_t i = 0; i < lambda.captures.size(); i++) {
                 Local* captured = lookup_local(lambda.captures[i].name);
                 if (!captured)
@@ -1400,7 +1457,7 @@ private:
                                 "cannot capture '" + lambda.captures[i].name + "'");
                 Value v = load_slot(captured->slot, captured->ty);
                 Value wide = coerce(v, t_i64());
-                store_at(obj, 8 + i * 8, wide, t_i64());
+                store_at(obj, kObjectHeader + 8 + i * 8, wide, t_i64());
             }
             return Value{e.ty, obj.s, true};
         }
@@ -1561,7 +1618,10 @@ private:
 
     Value gen_wrapped(Expr& e, const std::string& name) {
         Value arg = gen_expr(*e.args[0]);
-        Value obj = alloc_object(16);
+        std::vector<size_t> offsets;
+        if (trace_slot(arg.ty))
+            offsets.push_back(kObjectHeader + 8);
+        Value obj = alloc_object(16, offsets);
         int tag = name == "Success" ? 0 : 1;
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(tag), true}, t_i32());
         store_at(obj, kObjectHeader + 8, arg, arg.ty);
@@ -1743,7 +1803,7 @@ private:
         TypePtr sum = e.ctor_type;
         const Variant& v = *e.ctor_variant;
         FieldLayout lay = layout_fields(v.fields, 8);
-        Value obj = alloc_object(sum_payload_size(sum));
+        Value obj = alloc_object(sum_payload_size(sum), sum_pointer_offsets(sum));
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(e.ctor_index), true}, t_i32());
         for (size_t i = 0; i < args.size(); i++)
             store_at(obj, kObjectHeader + lay.offsets[i], args[i], v.fields[i].type);
@@ -1761,7 +1821,7 @@ private:
             if (&sum->variants[i] == &v)
                 index = i;
         FieldLayout lay = layout_fields(v.fields, 8);
-        Value obj = alloc_object(sum_payload_size(sum));
+        Value obj = alloc_object(sum_payload_size(sum), sum_pointer_offsets(sum));
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(index), true}, t_i32());
         for (size_t i = 0; i < args.size(); i++)
             store_at(obj, kObjectHeader + lay.offsets[i], args[i], v.fields[i].type);
@@ -1798,7 +1858,7 @@ private:
             return Value{rt, obj.s, true};
         }
         FieldLayout lay = layout_fields(rt->fields, 0);
-        Value obj = alloc_object(align_up(lay.size, 8));
+        Value obj = alloc_object(align_up(lay.size, 8), field_pointer_offsets(rt->fields, 0));
         for (size_t i = 0; i < e.args.size(); i++) {
             for (size_t j = 0; j < rt->fields.size(); j++) {
                 if (rt->fields[j].name == e.names[i]) {
@@ -1826,6 +1886,8 @@ private:
             args.push_back(gen_expr(*a));
         size_t payload = align_up(8 + args.size() * stride, 8);
         Value obj = alloc_object(payload);
+        if (trace_slot(elem))
+            store_at(obj, 5, Value{t_u8(), std::to_string(1u << 3), true}, t_u8());
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(args.size()), true}, t_i32());
         store_at(obj, kObjectHeader + 4, Value{t_i32(), std::to_string(args.size()), true},
                  t_i32());
@@ -1881,7 +1943,7 @@ private:
     }
 
     void gen_index_bounds_check(const Value& base, const Value& index, const Pos& pos) {
-        if (program_.release || !base.ty)
+        if (!base.ty)
             return;
         Value len;
         if (base.ty->kind == Type::Kind::List) {
@@ -2494,7 +2556,7 @@ private:
         for (auto& a : e.args)
             args.push_back(gen_expr(*a));
 
-        Value fnptr = load_at(callee, 0, t_ptr());
+        Value fnptr = load_at(callee, kObjectHeader, t_ptr());
         std::ostringstream s;
         if (ft->ret && ft->ret->kind != Type::Kind::Void)
             s << new_temp() << " =" << signature_type(ft->ret) << " ";
@@ -2545,7 +2607,10 @@ private:
         emit(final_addr + " =l add " + addr + ", " + off);
         std::string value = new_temp();
         emit(value + " =" + qbe_type(elem) + " load" + load_suffix(elem) + " " + final_addr);
-        Value found = alloc_object(16);
+        std::vector<size_t> found_offsets;
+        if (trace_slot(elem))
+            found_offsets.push_back(kObjectHeader + 8);
+        Value found = alloc_object(16, found_offsets);
         store_at(found, kObjectHeader, Value{t_i32(), "1", true}, t_i32());
         store_at(found, kObjectHeader + 8, Value{elem, value, true}, elem);
         store_local(Local{opt, slot, -1}, found);
@@ -2837,14 +2902,16 @@ private:
                             bits = widened;
                         }
                         std::string t = new_temp();
-                        emit(t + " =l call $haze_list_push(l " + old.s + ", l " + bits + ", w " +
-                             std::to_string(stride) + ")");
+                        emit(t + " =l call $haze_list_push_scan(l " + old.s + ", l " + bits +
+                             ", w " + std::to_string(stride) + ", w " +
+                             std::to_string(trace_slot(l->ty->elem) ? 1 : 0) + ")");
                         store_local(*l, Value{l->ty, t, true});
                     } else {
                         Value rhs = coerce(gen_expr(*s.rhs), l->ty);
                         std::string t = new_temp();
-                        emit(t + " =l call $haze_list_extend(l " + old.s + ", l " + rhs.s + ", w " +
-                             std::to_string(stride) + ")");
+                        emit(t + " =l call $haze_list_extend_scan(l " + old.s + ", l " + rhs.s +
+                             ", w " + std::to_string(stride) + ", w " +
+                             std::to_string(trace_slot(l->ty->elem) ? 1 : 0) + ")");
                         store_local(*l, Value{l->ty, t, true});
                     }
                     break;
