@@ -1,0 +1,5 @@
+fn half(n i32) i32 : pre (n >> 1) == 3 => n
+
+fn main() {
+    print(half(-6))
+}

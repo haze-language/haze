@@ -1,0 +1,9 @@
+// The post result name must not be visible in the function body.
+
+pure fn leak(n i32) i32
+    : post r => r == n + 1
+    => r
+
+fn main() {
+    print(leak(5))
+}

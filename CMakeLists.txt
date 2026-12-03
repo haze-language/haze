@@ -204,6 +204,8 @@ file(GLOB baseline_32_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.2/*.hz")
 file(GLOB baseline_33_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.3/*.hz")
+file(GLOB baseline_34_samples CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.4/*.hz")
 list(SORT baseline_samples)
 list(SORT baseline_21_samples)
 list(SORT baseline_22_samples)
@@ -218,12 +220,13 @@ list(SORT baseline_3_language_samples)
 list(SORT baseline_31_samples)
 list(SORT baseline_32_samples)
 list(SORT baseline_33_samples)
+list(SORT baseline_34_samples)
 
 foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
         baseline_23_samples baseline_24_samples baseline_25_samples baseline_26_samples
         baseline_27_samples baseline_28_samples baseline_29_samples
         baseline_3_language_samples baseline_31_samples baseline_32_samples
-        baseline_33_samples)
+        baseline_33_samples baseline_34_samples)
     add_haze_sample_test("${source}")
 endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")

@@ -1,0 +1,10 @@
+contract Between(x i32, lo i32, hi i32) {
+    pre x >= lo
+    pre x <= hi
+}
+
+fn take(x i32) i32 : Between(x, 0, 10) => x
+
+fn main() {
+    print(take(11))
+}

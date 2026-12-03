@@ -1,0 +1,12 @@
+// Postconditions on impure functions are runtime checks; this call satisfies them.
+
+fn show(n i32) i32
+    : post r => r == n
+{
+    print(n)
+    return n
+}
+
+fn main() {
+    print(show(4))
+}

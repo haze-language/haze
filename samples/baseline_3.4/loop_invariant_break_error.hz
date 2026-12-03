@@ -1,0 +1,14 @@
+pure fn broken(n i32) i32 {
+    for i in 0..n
+        : invariant i < 1
+    {
+        if i == 2 {
+            break
+        }
+    }
+    return 0
+}
+
+fn main() {
+    print(broken(10))
+}

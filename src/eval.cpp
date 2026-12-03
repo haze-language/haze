@@ -1,5 +1,6 @@
 #include "haze.h"
 
+#include <climits>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -120,6 +121,70 @@ private:
     }
     static bool is_bool(const ConstValue& v) {
         return v.kind == ConstValue::Kind::Bool;
+    }
+    static int int_width(const TypePtr& t) {
+        if (!t)
+            return 64;
+        switch (t->kind) {
+        case Type::Kind::I8:
+        case Type::Kind::U8:
+            return 8;
+        case Type::Kind::I16:
+        case Type::Kind::U16:
+            return 16;
+        case Type::Kind::I32:
+        case Type::Kind::U32:
+            return 32;
+        default:
+            return 64;
+        }
+    }
+    static unsigned long long mask_bits(unsigned long long v, int bits) {
+        if (bits >= 64)
+            return v;
+        return v & ((1ULL << bits) - 1);
+    }
+    static long long sign_extend_bits(unsigned long long v, int bits) {
+        if (bits >= 64)
+            return static_cast<long long>(v);
+        unsigned long long mask = (1ULL << bits) - 1;
+        v &= mask;
+        if (v & (1ULL << (bits - 1)))
+            v |= ~mask;
+        return static_cast<long long>(v);
+    }
+    static unsigned long long value_bits(const ConstValue& v, const TypePtr& t) {
+        unsigned long long raw = v.kind == ConstValue::Kind::UInt
+                                     ? v.uinteger
+                                     : static_cast<unsigned long long>(v.integer);
+        return mask_bits(raw, int_width(t));
+    }
+    static ConstValue value_from_bits(unsigned long long raw, const TypePtr& t) {
+        int bits = int_width(t);
+        raw = mask_bits(raw, bits);
+        if (t && is_unsigned_int(t))
+            return ConstValue::from_uint(raw);
+        return ConstValue::from_int(sign_extend_bits(raw, bits));
+    }
+    static ConstValue normalize_value(const ConstValue& v, const TypePtr& t) {
+        if (t && haze::is_int(t) && is_int(v))
+            return value_from_bits(value_bits(v, t), t);
+        return v;
+    }
+    static std::optional<long long> iteration_value(const ConstValue& v) {
+        if (v.kind == ConstValue::Kind::Int)
+            return v.integer;
+        if (v.kind == ConstValue::Kind::UInt &&
+            v.uinteger <= static_cast<unsigned long long>(LLONG_MAX))
+            return static_cast<long long>(v.uinteger);
+        return std::nullopt;
+    }
+    static TypePtr result_int_type(const Expr& e) {
+        if (e.operand_type && haze::is_int(e.operand_type))
+            return e.operand_type;
+        if (e.ty && haze::is_int(e.ty))
+            return e.ty;
+        return nullptr;
     }
     static std::string value_text(const ConstValue& v) {
         switch (v.kind) {
@@ -264,11 +329,20 @@ private:
             if (!a)
                 return std::nullopt;
             if (e.op == "-") {
-                if (a->kind == ConstValue::Kind::Int)
-                    return ConstValue::from_int(-a->integer);
+                if (a->kind == ConstValue::Kind::Int) {
+                    if (e.ty && haze::is_int(e.ty))
+                        return value_from_bits(0 - value_bits(*a, e.ty), e.ty);
+                    return ConstValue::from_int(
+                        static_cast<long long>(0ULL - static_cast<unsigned long long>(a->integer)));
+                }
                 if (a->kind == ConstValue::Kind::Float)
                     return ConstValue::from_float(-a->floating);
                 return std::nullopt;
+            }
+            if (e.op == "~") {
+                if (!is_int(*a) || !e.ty || !haze::is_int(e.ty))
+                    return std::nullopt;
+                return value_from_bits(~value_bits(*a, e.ty), e.ty);
             }
             if (!is_bool(*a))
                 return std::nullopt;
@@ -291,8 +365,12 @@ private:
             if (a->kind == ConstValue::Kind::Float) {
                 if (!haze::is_int(e.ty))
                     return std::nullopt;
+                if (!std::isfinite(a->floating))
+                    return std::nullopt;
+                if (a->floating < -9223372036854775808.0 || a->floating >= 9223372036854775808.0)
+                    return std::nullopt;
                 long long v = static_cast<long long>(a->floating);
-                return ConstValue::from_int(truncate_int(v, e.ty));
+                return value_from_bits(static_cast<unsigned long long>(v), e.ty);
             }
             if (!is_int(*a) || !haze::is_int(e.ty))
                 return std::nullopt;
@@ -407,7 +485,11 @@ private:
         if (e.op == "==" || e.op == "!=") {
             bool eq = false;
             if (is_int(*a) && is_int(*b)) {
-                if (a->kind == ConstValue::Kind::UInt || b->kind == ConstValue::Kind::UInt) {
+                TypePtr it = result_int_type(e);
+                if (it) {
+                    eq = value_bits(*a, it) == value_bits(*b, it);
+                } else if (a->kind == ConstValue::Kind::UInt ||
+                           b->kind == ConstValue::Kind::UInt) {
                     unsigned long long x = a->kind == ConstValue::Kind::UInt
                                                ? a->uinteger
                                                : static_cast<unsigned long long>(a->integer);
@@ -473,66 +555,91 @@ private:
         if (!is_int(*a) || !is_int(*b))
             return std::nullopt;
 
-        if (a->kind == ConstValue::Kind::UInt || b->kind == ConstValue::Kind::UInt) {
-            unsigned long long x = a->kind == ConstValue::Kind::UInt
-                                       ? a->uinteger
-                                       : static_cast<unsigned long long>(a->integer);
-            unsigned long long y = b->kind == ConstValue::Kind::UInt
-                                       ? b->uinteger
-                                       : static_cast<unsigned long long>(b->integer);
-            if (e.op == "+")
-                return ConstValue::from_uint(x + y);
-            if (e.op == "-")
-                return ConstValue::from_uint(x - y);
-            if (e.op == "*")
-                return ConstValue::from_uint(x * y);
-            if (e.op == "/") {
-                if (y == 0)
-                    throw Error(e.pos, "division by zero").at(e.end);
-                return ConstValue::from_uint(x / y);
-            }
-            if (e.op == "%") {
-                if (y == 0)
-                    throw Error(e.pos, "remainder by zero").at(e.end);
-                return ConstValue::from_uint(x % y);
-            }
-            if (e.op == "<")
-                return ConstValue::from_bool(x < y);
-            if (e.op == "<=")
-                return ConstValue::from_bool(x <= y);
-            if (e.op == ">")
-                return ConstValue::from_bool(x > y);
-            if (e.op == ">=")
-                return ConstValue::from_bool(x >= y);
+        TypePtr ty = result_int_type(e);
+        if (!ty)
             return std::nullopt;
+        int bits = int_width(ty);
+        bool uns = is_unsigned_int(ty);
+        unsigned long long x = value_bits(*a, ty);
+        unsigned long long y = value_bits(*b, ty);
+
+        if (e.op == "<" || e.op == "<=" || e.op == ">" || e.op == ">=") {
+            bool result = false;
+            if (uns) {
+                if (e.op == "<")
+                    result = x < y;
+                else if (e.op == "<=")
+                    result = x <= y;
+                else if (e.op == ">")
+                    result = x > y;
+                else
+                    result = x >= y;
+            } else {
+                long long sx = sign_extend_bits(x, bits);
+                long long sy = sign_extend_bits(y, bits);
+                if (e.op == "<")
+                    result = sx < sy;
+                else if (e.op == "<=")
+                    result = sx <= sy;
+                else if (e.op == ">")
+                    result = sx > sy;
+                else
+                    result = sx >= sy;
+            }
+            return ConstValue::from_bool(result);
         }
 
-        long long x = a->integer;
-        long long y = b->integer;
+        if (e.op == "&" || e.op == "|" || e.op == "^") {
+            unsigned long long r = e.op == "&" ? (x & y) : (e.op == "|" ? (x | y) : (x ^ y));
+            return value_from_bits(r, ty);
+        }
+
+        if (e.op == "<<" || e.op == ">>") {
+            unsigned long long count = y & static_cast<unsigned long long>(bits - 1);
+            unsigned long long r = 0;
+            if (e.op == "<<") {
+                r = x << count;
+            } else if (uns || count == 0) {
+                r = x >> count;
+            } else {
+                r = x >> count;
+                if ((x >> (bits - 1)) & 1ULL)
+                    r |= ~0ULL << (bits - count);
+            }
+            return value_from_bits(r, ty);
+        }
+
         if (e.op == "+")
-            return ConstValue::from_int(x + y);
+            return value_from_bits(x + y, ty);
         if (e.op == "-")
-            return ConstValue::from_int(x - y);
+            return value_from_bits(x - y, ty);
         if (e.op == "*")
-            return ConstValue::from_int(x * y);
-        if (e.op == "/") {
-            if (y == 0)
-                throw Error(e.pos, "division by zero").at(e.end);
-            return ConstValue::from_int(x / y);
-        }
-        if (e.op == "%") {
-            if (y == 0)
+            return value_from_bits(x * y, ty);
+
+        if (e.op == "/" || e.op == "%") {
+            if (y == 0) {
+                if (e.op == "/")
+                    throw Error(e.pos, "division by zero").at(e.end);
                 throw Error(e.pos, "remainder by zero").at(e.end);
-            return ConstValue::from_int(x % y);
+            }
+            unsigned long long r = 0;
+            if (uns) {
+                r = e.op == "/" ? x / y : x % y;
+            } else {
+                long long sx = sign_extend_bits(x, bits);
+                long long sy = sign_extend_bits(y, bits);
+                long long min_value = bits >= 64 ? LLONG_MIN : -(1LL << (bits - 1));
+                if (sx == min_value && sy == -1) {
+                    if (e.op == "/")
+                        throw Error(e.pos, "integer division overflow").at(e.end);
+                    r = 0;
+                } else {
+                    r = static_cast<unsigned long long>(e.op == "/" ? sx / sy : sx % sy);
+                }
+            }
+            return value_from_bits(r, ty);
         }
-        if (e.op == "<")
-            return ConstValue::from_bool(x < y);
-        if (e.op == "<=")
-            return ConstValue::from_bool(x <= y);
-        if (e.op == ">")
-            return ConstValue::from_bool(x > y);
-        if (e.op == ">=")
-            return ConstValue::from_bool(x >= y);
+
         return std::nullopt;
     }
 
@@ -1153,7 +1260,7 @@ private:
                 check_refined_value(s.decl_type, *s.expr, env, s.pos, false);
             if (s.kind == Stmt::Kind::Let) {
                 if (auto v = eval_expr(*s.expr, env))
-                    env[s.name] = *v;
+                    env[s.name] = normalize_value(*v, s.expr->ty);
                 else
                     env.erase(s.name);
             } else {
@@ -1365,8 +1472,9 @@ private:
         case Stmt::Kind::Var: {
             auto v = eval_expr(*s.expr, env, depth + 1);
             if (v) {
-                env[s.name] = *v;
-                flow.value = v;
+                ConstValue normalized = normalize_value(*v, s.expr->ty);
+                env[s.name] = normalized;
+                flow.value = normalized;
             } else {
                 env.erase(s.name);
                 flow.value.reset();
@@ -1385,20 +1493,46 @@ private:
             }
             auto old = env.find(s.expr->text);
             if (s.op == "=") {
-                env[s.expr->text] = *v;
-            } else if (old != env.end() && is_int(old->second) && is_int(*v)) {
-                long long a = old->second.integer;
-                long long b = v->integer;
+                env[s.expr->text] = normalize_value(*v, s.expr->ty);
+            } else if (old != env.end() && is_int(old->second) && is_int(*v) &&
+                       s.expr->ty && haze::is_int(s.expr->ty)) {
+                TypePtr ty = s.expr->ty;
+                int bits = int_width(ty);
+                bool uns = is_unsigned_int(ty);
+                unsigned long long a = value_bits(old->second, ty);
+                unsigned long long b = value_bits(*v, ty);
+                bool ok = true;
+                unsigned long long r = 0;
                 if (s.op == "+=")
-                    old->second.integer = a + b;
+                    r = a + b;
                 else if (s.op == "-=")
-                    old->second.integer = a - b;
+                    r = a - b;
                 else if (s.op == "*=")
-                    old->second.integer = a * b;
-                else if (s.op == "/=" && b != 0)
-                    old->second.integer = a / b;
-                else if (s.op == "%=" && b != 0)
-                    old->second.integer = a % b;
+                    r = a * b;
+                else if (s.op == "/=" || s.op == "%=") {
+                    if (b == 0) {
+                        ok = false;
+                    } else if (uns) {
+                        r = s.op == "/=" ? a / b : a % b;
+                    } else {
+                        long long sa = sign_extend_bits(a, bits);
+                        long long sb = sign_extend_bits(b, bits);
+                        long long min_value =
+                            bits >= 64 ? LLONG_MIN : -(1LL << (bits - 1));
+                        if (sa == min_value && sb == -1) {
+                            if (s.op == "/=")
+                                ok = false;
+                            else
+                                r = 0;
+                        } else {
+                            r = static_cast<unsigned long long>(s.op == "/=" ? sa / sb : sa % sb);
+                        }
+                    }
+                } else {
+                    ok = false;
+                }
+                if (ok)
+                    env[s.expr->text] = value_from_bits(r, ty);
                 else
                     env.erase(s.expr->text);
                 if (env.count(s.expr->text))
@@ -1431,7 +1565,16 @@ private:
                 flow.known = false;
                 return flow;
             }
-            if (hi->integer - lo->integer > kMaxIterations) {
+            auto lo_value = iteration_value(*lo);
+            auto hi_value = iteration_value(*hi);
+            if (!lo_value || !hi_value) {
+                flow.known = false;
+                return flow;
+            }
+            unsigned long long span = static_cast<unsigned long long>(*hi_value) -
+                                      static_cast<unsigned long long>(*lo_value);
+            if (*hi_value <= *lo_value ||
+                span > static_cast<unsigned long long>(kMaxIterations)) {
                 flow.known = false;
                 return flow;
             }
@@ -1440,7 +1583,7 @@ private:
             if (previous_it != env.end())
                 previous = previous_it->second;
             bool exited = false;
-            for (long long i = lo->integer; i < hi->integer; i++) {
+            for (long long i = *lo_value; i < *hi_value; i++) {
                 env[s.name] = ConstValue::from_int(i);
                 for (auto& inv : s.invariants) {
                     auto v = eval_expr(*inv, env, depth + 1);
@@ -1474,7 +1617,7 @@ private:
             }
             if (!exited) {
                 for (auto& inv : s.invariants) {
-                    env[s.name] = ConstValue::from_int(hi->integer);
+                    env[s.name] = ConstValue::from_int(*hi_value);
                     auto v = eval_expr(*inv, env, depth + 1);
                     if (!v || !is_bool(*v)) {
                         flow.known = false;

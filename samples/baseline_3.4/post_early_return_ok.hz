@@ -1,0 +1,13 @@
+pure fn absolute(x i32) i32
+    : post r => r >= 0
+{
+    if x < 0 {
+        return -x
+    }
+    return x
+}
+
+fn main() {
+    print(absolute(-5))
+    print(absolute(5))
+}

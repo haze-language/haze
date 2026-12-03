@@ -1,0 +1,11 @@
+fn checked(x i32) i32
+    : pre if x == 0 {
+        false
+    } else {
+        10 / x > 0
+    }
+    => x
+
+fn main() {
+    print(checked(0))
+}

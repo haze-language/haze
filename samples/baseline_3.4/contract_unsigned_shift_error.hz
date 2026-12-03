@@ -1,0 +1,5 @@
+fn top_bit(n u32) u32 : pre (n >> 31) == 0 => n
+
+fn main() {
+    print(top_bit(4294967295))
+}

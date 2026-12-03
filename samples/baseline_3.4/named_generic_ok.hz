@@ -1,0 +1,12 @@
+// A generic function's named contracts are expanded for each instantiation.
+
+contract Positive(x i32) {
+    pre x > 0
+}
+
+fn take[T](x T) T : Positive(x) => x
+
+fn main() {
+    print(take(1))
+    print(take(7))
+}

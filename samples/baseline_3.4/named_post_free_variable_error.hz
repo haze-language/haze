@@ -1,0 +1,11 @@
+// Postconditions are name-checked in contract declarations too.
+
+contract Bad(x i32) {
+    post r => r == x + y
+}
+
+fn take(n i32) i32 : Bad(n) => n
+
+fn main() {
+    print(take(1))
+}

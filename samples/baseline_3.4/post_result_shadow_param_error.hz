@@ -1,0 +1,7 @@
+// A post result name cannot reuse a parameter name.
+
+pure fn leak(r i32) i32 : post r => r == 0 => r
+
+fn main() {
+    print(leak(5))
+}

@@ -1,0 +1,9 @@
+pure fn positive(n i32) bool => n > 0
+pure fn small(n i32) bool => n < 100
+pure fn valid(n i32) bool => positive(n) && small(n)
+
+fn use(n i32) i32 : pre valid(n) => n
+
+fn main() {
+    print(use(-1))
+}

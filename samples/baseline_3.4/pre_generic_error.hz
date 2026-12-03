@@ -1,0 +1,5 @@
+fn identity[T](x T) T : pre 3 > 5 => x
+
+fn main() {
+    print(identity(7))
+}

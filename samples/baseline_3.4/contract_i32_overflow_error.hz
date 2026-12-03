@@ -1,0 +1,7 @@
+// Compile-time integer arithmetic uses i32 wraparound, like the generated code.
+
+fn maybe(n i32) i32 : pre n + 2147483647 > n => n
+
+fn main() {
+    print(maybe(1))
+}

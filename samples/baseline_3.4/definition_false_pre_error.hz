@@ -1,0 +1,7 @@
+// An always-false precondition is rejected even if the function is never called.
+
+fn f() i32 : pre 1 == 2 => 1
+
+fn main() {
+    print(1)
+}

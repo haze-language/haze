@@ -1,0 +1,5 @@
+fn square(n u32) u32 : pre n * n > 1 => n
+
+fn main() {
+    print(square(4294967295))
+}

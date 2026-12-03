@@ -1,0 +1,5 @@
+fn doubled(n i32) i32 : pre (n << 1) == 12 => n
+
+fn main() {
+    print(doubled(1))
+}

@@ -1,0 +1,7 @@
+// A postcondition that is false without consulting parameters or result is rejected.
+
+pure fn impossible() i32 : post r => 1 == 2 => 1
+
+fn main() {
+    print(impossible())
+}

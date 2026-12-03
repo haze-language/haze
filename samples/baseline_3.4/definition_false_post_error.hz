@@ -1,0 +1,7 @@
+// An always-false postcondition without a result name is rejected at definition time.
+
+fn f() i32 : post 1 == 2 => 1
+
+fn main() {
+    print(1)
+}

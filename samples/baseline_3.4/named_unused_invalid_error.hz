@@ -1,0 +1,9 @@
+// Contract declarations are checked even when no function uses them.
+
+contract Ghost(x i32) {
+    pre nowhere > 0
+}
+
+fn main() {
+    print(1)
+}

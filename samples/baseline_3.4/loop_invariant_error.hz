@@ -1,0 +1,10 @@
+// A loop invariant that is constant and false is rejected while folding.
+
+fn main() {
+    const floor = 1
+    for i in 0..4
+        : invariant floor > 3
+    {
+        print(i)
+    }
+}

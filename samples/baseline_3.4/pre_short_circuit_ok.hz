@@ -1,0 +1,10 @@
+// Both guarded divisions are unreachable for the constants below.
+
+fn either(d i32) i32 : pre d == 0 || 10 / d > 0 => d
+fn both(d i32) i32 : pre d != 1 && 10 / d > 0 => d
+
+fn main() {
+    print(either(0))
+    print(either(2))
+    print(both(2))
+}

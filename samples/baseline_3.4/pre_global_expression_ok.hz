@@ -1,0 +1,8 @@
+const BASE i32 = 4
+const LIMIT i32 = BASE * 3
+
+fn below(n i32) i32 : pre n < LIMIT => n
+
+fn main() {
+    print(below(11))
+}

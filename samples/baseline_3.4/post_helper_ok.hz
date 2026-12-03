@@ -1,0 +1,9 @@
+pure fn even(n i32) bool => n % 2 == 0
+
+pure fn doubled_even(x i32) i32
+    : post r => even(r)
+    => x * 2
+
+fn main() {
+    print(doubled_even(3))
+}

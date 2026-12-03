@@ -1,0 +1,7 @@
+// Contract references are validated even on generic functions that are never instantiated.
+
+fn unused[T](x T) T : ThisContractDoesNotExist(x) => x
+
+fn main() {
+    print(1)
+}

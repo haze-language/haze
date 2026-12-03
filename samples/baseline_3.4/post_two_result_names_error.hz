@@ -1,0 +1,8 @@
+pure fn next(n i32) i32
+    : post r => r == n + 1
+    : post s => s == r + 1
+    => n + 1
+
+fn main() {
+    print(next(5))
+}

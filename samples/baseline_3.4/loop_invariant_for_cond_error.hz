@@ -1,0 +1,15 @@
+pure fn sum_to(n i32) i32 {
+    var total = 0
+    var i = 0
+    for i < n
+        : invariant i < 2
+    {
+        total += i
+        i += 1
+    }
+    return total
+}
+
+fn main() {
+    print(sum_to(5))
+}

@@ -1,0 +1,8 @@
+pure fn ordered(x i32) i32
+    : post r => r > x
+    : post r => r == x + 2
+    => x + 1
+
+fn main() {
+    print(ordered(4))
+}

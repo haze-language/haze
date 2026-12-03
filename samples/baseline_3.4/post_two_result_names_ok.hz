@@ -1,0 +1,10 @@
+// Every `post` result name is bound to the same returned value.
+
+pure fn next(n i32) i32
+    : post r => r == n + 1
+    : post s => s == r
+    => n + 1
+
+fn main() {
+    print(next(5))
+}

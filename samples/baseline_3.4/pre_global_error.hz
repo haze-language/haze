@@ -1,0 +1,7 @@
+const LIMIT i32 = 10
+
+fn below(n i32) i32 : pre n < LIMIT => n
+
+fn main() {
+    print(below(10))
+}

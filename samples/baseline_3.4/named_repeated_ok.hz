@@ -1,0 +1,10 @@
+contract Small(x i32) {
+    pre x < 10
+}
+
+fn relay(x i32) i32 : Small(x) => x
+
+fn main() {
+    print(relay(1))
+    print(relay(9))
+}

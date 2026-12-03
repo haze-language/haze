@@ -1,0 +1,13 @@
+// The third precondition is false for this constant argument.
+
+fn narrow(n i32) i32
+    : pre n >= 0
+    : pre n <= 10
+    : pre n != 5
+{
+    return n
+}
+
+fn main() {
+    print(narrow(5))
+}

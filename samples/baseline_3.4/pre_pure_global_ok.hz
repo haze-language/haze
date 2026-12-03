@@ -1,0 +1,9 @@
+pure fn double(n i32) i32 => n * 2
+
+const LIMIT i32 = double(5)
+
+fn below(n i32) i32 : pre n < LIMIT => n
+
+fn main() {
+    print(below(9))
+}

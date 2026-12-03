@@ -432,8 +432,7 @@ public:
         if (!sigs_.count("main"))
             throw Error(Pos{}, "program does not define main");
 
-        for (auto& fn : program_.functions)
-            expand_contracts(*fn);
+        check_contract_declarations();
 
         scope_ = new Scope();
         current_fn_ = "<global>";
@@ -588,6 +587,236 @@ private:
         scope_ = saved;
     }
 
+    void validate_contract_expr(const Expr& e, const std::unordered_set<std::string>& allowed,
+                                bool callee = false) {
+        switch (e.kind) {
+        case Expr::Kind::Var:
+            if (!callee && !allowed.count(e.text) && !globals_.count(e.text) &&
+                !sigs_.count(e.text) && !ctors_.count(e.text) && !generic_ctors_.count(e.text) &&
+                !types_.count(e.text) && e.text.find("::") == std::string::npos &&
+                e.text.find('.') == std::string::npos)
+                throw Error(e.pos, "undefined name '" + e.text + "' in contract");
+            break;
+        case Expr::Kind::Unary:
+        case Expr::Kind::Cast:
+        case Expr::Kind::Try:
+        case Expr::Kind::Is:
+        case Expr::Kind::Field:
+            if (e.lhs)
+                validate_contract_expr(*e.lhs, allowed);
+            break;
+        case Expr::Kind::Binary:
+        case Expr::Kind::Index:
+        case Expr::Kind::Assign:
+            if (e.lhs)
+                validate_contract_expr(*e.lhs, allowed);
+            if (e.rhs)
+                validate_contract_expr(*e.rhs, allowed);
+            break;
+        case Expr::Kind::Call:
+            if (e.lhs) {
+                if (e.lhs->kind == Expr::Kind::Var)
+                    validate_contract_expr(*e.lhs, allowed, true);
+                else
+                    validate_contract_expr(*e.lhs, allowed);
+            }
+            for (auto& arg : e.args)
+                if (arg)
+                    validate_contract_expr(*arg, allowed);
+            break;
+        case Expr::Kind::If:
+            if (e.cond)
+                validate_contract_expr(*e.cond, allowed);
+            if (e.then_e)
+                validate_contract_expr(*e.then_e, allowed);
+            if (e.else_e)
+                validate_contract_expr(*e.else_e, allowed);
+            break;
+        case Expr::Kind::Match: {
+            if (e.lhs)
+                validate_contract_expr(*e.lhs, allowed);
+            for (auto& arm : e.arms) {
+                std::unordered_set<std::string> arm_names = allowed;
+                for (auto& binder : arm.pat.binders)
+                    if (binder != "_")
+                        arm_names.insert(binder);
+                if (arm.body)
+                    validate_contract_expr(*arm.body, arm_names);
+            }
+            break;
+        }
+        case Expr::Kind::Block: {
+            std::unordered_set<std::string> block_names = allowed;
+            validate_contract_block(*e.block, block_names);
+            break;
+        }
+        case Expr::Kind::List:
+        case Expr::Kind::RecordLit:
+            for (auto& arg : e.args)
+                if (arg)
+                    validate_contract_expr(*arg, allowed);
+            break;
+        case Expr::Kind::Lambda: {
+            std::unordered_set<std::string> lambda_names = allowed;
+            for (auto& param : e.params)
+                lambda_names.insert(param.name);
+            if (e.arrow)
+                validate_contract_expr(*e.arrow, lambda_names);
+            break;
+        }
+        case Expr::Kind::Interp:
+            for (auto& part : e.interp)
+                if (part.expr)
+                    validate_contract_expr(*part.expr, allowed);
+            break;
+        default:
+            break;
+        }
+    }
+
+    void validate_contract_block(const Block& b, std::unordered_set<std::string>& names) {
+        for (auto& s : b.stmts) {
+            switch (s->kind) {
+            case Stmt::Kind::Let:
+            case Stmt::Kind::Var:
+                if (s->expr)
+                    validate_contract_expr(*s->expr, names);
+                names.insert(s->name);
+                break;
+            case Stmt::Kind::Assign:
+                if (s->expr)
+                    validate_contract_expr(*s->expr, names);
+                if (s->rhs)
+                    validate_contract_expr(*s->rhs, names);
+                break;
+            case Stmt::Kind::Return:
+            case Stmt::Kind::Assert:
+                if (s->expr)
+                    validate_contract_expr(*s->expr, names);
+                break;
+            case Stmt::Kind::ForRange: {
+                if (s->lo)
+                    validate_contract_expr(*s->lo, names);
+                if (s->hi)
+                    validate_contract_expr(*s->hi, names);
+                std::unordered_set<std::string> inner = names;
+                inner.insert(s->name);
+                for (auto& inv : s->invariants)
+                    validate_contract_expr(*inv, inner);
+                if (s->block)
+                    validate_contract_block(*s->block, inner);
+                break;
+            }
+            case Stmt::Kind::ForIn: {
+                if (s->expr)
+                    validate_contract_expr(*s->expr, names);
+                std::unordered_set<std::string> inner = names;
+                inner.insert(s->name);
+                for (auto& inv : s->invariants)
+                    validate_contract_expr(*inv, inner);
+                if (s->block)
+                    validate_contract_block(*s->block, inner);
+                break;
+            }
+            case Stmt::Kind::ForCond: {
+                if (s->cond)
+                    validate_contract_expr(*s->cond, names);
+                for (auto& inv : s->invariants)
+                    validate_contract_expr(*inv, names);
+                if (s->block)
+                    validate_contract_block(*s->block, names);
+                break;
+            }
+            case Stmt::Kind::Expr:
+                if (s->expr)
+                    validate_contract_expr(*s->expr, names);
+                break;
+            case Stmt::Kind::Block: {
+                std::unordered_set<std::string> inner = names;
+                if (s->block)
+                    validate_contract_block(*s->block, inner);
+                break;
+            }
+            case Stmt::Kind::Break:
+            case Stmt::Kind::Continue:
+                break;
+            }
+        }
+    }
+
+    void check_contract_declarations() {
+        for (auto& fn : program_.functions) {
+            for (auto& c : fn->contracts) {
+                if (c.name.empty())
+                    continue;
+                auto it = contracts_.find(c.name);
+                if (it == contracts_.end())
+                    throw Error(c.pos, "unknown contract '" + c.name + "'");
+                if (c.args.size() != it->second->params.size())
+                    throw Error(c.pos, "contract '" + c.name + "' expects " +
+                                           std::to_string(it->second->params.size()) +
+                                           " arguments");
+            }
+        }
+
+        Scope* saved_scope = scope_;
+        TypePtr saved_ret = current_ret_;
+        std::string saved_fn = current_fn_;
+        for (auto& decl : program_.contracts) {
+            std::unordered_set<std::string> allowed;
+            for (auto& p : decl->params)
+                allowed.insert(p.name);
+            std::unordered_set<std::string> result_names;
+            for (auto& clause : decl->clauses)
+                if (clause.kind == Contract::Kind::Post && !clause.result_name.empty())
+                    result_names.insert(clause.result_name);
+            for (auto& clause : decl->clauses) {
+                std::unordered_set<std::string> clause_names = allowed;
+                if (clause.kind == Contract::Kind::Post && !clause.result_name.empty())
+                    clause_names.insert(result_names.begin(), result_names.end());
+                validate_contract_expr(*clause.expr, clause_names);
+            }
+
+            scope_ = new Scope();
+            current_ret_ = t_void();
+            current_fn_ = "<contract " + decl->name + ">";
+            for (auto& p : decl->params)
+                scope_->declare(p.name, p.type, true, p.pos);
+
+            for (auto& base : decl->bases) {
+                auto it = contracts_.find(base.name);
+                if (it == contracts_.end())
+                    throw Error(base.pos, "unknown contract '" + base.name + "'");
+                ContractDecl& base_decl = *it->second;
+                if (base.args.size() != base_decl.params.size())
+                    throw Error(base.pos, "contract '" + base.name + "' expects " +
+                                              std::to_string(base_decl.params.size()) +
+                                              " arguments");
+                for (size_t i = 0; i < base.args.size(); i++) {
+                    TypePtr at = check_expr(*base.args[i]);
+                    if (!value_assignable(base_decl.params[i].type, at, *base.args[i]))
+                        throw Error(base.args[i]->pos,
+                                    "contract argument has type " + type_name(at) + ", expected " +
+                                        type_name(base_decl.params[i].type));
+                }
+            }
+
+            for (auto& clause : decl->clauses) {
+                if (clause.kind == Contract::Kind::Post && !clause.result_name.empty())
+                    continue;
+                TypePtr t = check_expr(*clause.expr);
+                if (t->kind != Type::Kind::Bool)
+                    throw Error(clause.pos, "contract expression must be bool");
+            }
+
+            delete scope_;
+            scope_ = nullptr;
+        }
+        scope_ = saved_scope;
+        current_ret_ = saved_ret;
+        current_fn_ = saved_fn;
+    }
+
     void validate_type(const TypePtr& t, Pos p) {
         if (!t)
             throw Error(p, "missing type");
@@ -678,6 +907,13 @@ private:
             if (c.args.size() != decl.params.size())
                 throw Error(c.pos, "contract '" + c.name + "' expects " +
                                        std::to_string(decl.params.size()) + " arguments");
+            for (size_t i = 0; i < c.args.size(); i++) {
+                TypePtr at = check_expr(*c.args[i]);
+                if (!value_assignable(decl.params[i].type, at, *c.args[i]))
+                    throw Error(c.args[i]->pos,
+                                "contract argument has type " + type_name(at) + ", expected " +
+                                    type_name(decl.params[i].type));
+            }
             Subst subst;
             for (size_t i = 0; i < decl.params.size(); i++)
                 subst[decl.params[i].name] = c.args[i].get();
@@ -1036,16 +1272,30 @@ private:
         }
         validate_type(fn.ret, fn.pos);
 
+        expand_contracts(fn);
+
         std::unordered_set<std::string> post_names;
         for (auto& c : fn.contracts) {
-            if (c.kind == Contract::Kind::Post && !c.result_name.empty() &&
-                !post_names.count(c.result_name)) {
-                scope_->declare(c.result_name, fn.ret, true, c.pos);
-                post_names.insert(c.result_name);
+            if (c.kind != Contract::Kind::Post || c.result_name.empty())
+                continue;
+            if (scope_->lookup(c.result_name))
+                throw Error(c.pos, "duplicate declaration of '" + c.result_name + "'");
+            post_names.insert(c.result_name);
+        }
+        for (auto& c : fn.contracts) {
+            if (c.kind == Contract::Kind::Post && !c.result_name.empty()) {
+                scope_->push();
+                for (auto& name : post_names)
+                    scope_->declare(name, fn.ret, true, c.pos);
+                TypePtr t = check_expr(*c.expr);
+                if (t->kind != Type::Kind::Bool)
+                    throw Error(c.pos, "contract expression must be bool");
+                scope_->pop();
+            } else {
+                TypePtr t = check_expr(*c.expr);
+                if (t->kind != Type::Kind::Bool)
+                    throw Error(c.pos, "contract expression must be bool");
             }
-            TypePtr t = check_expr(*c.expr);
-            if (t->kind != Type::Kind::Bool)
-                throw Error(c.pos, "contract expression must be bool");
         }
 
         if (fn.arrow) {

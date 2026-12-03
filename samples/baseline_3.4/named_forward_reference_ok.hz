@@ -1,0 +1,15 @@
+// Contract declarations may compose contracts declared later in the file.
+
+contract Outer(x i32) : Inner(x) {
+    pre x < 100
+}
+
+contract Inner(x i32) {
+    pre x > 0
+}
+
+fn take(x i32) i32 : Outer(x) => x
+
+fn main() {
+    print(take(50))
+}

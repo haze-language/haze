@@ -1,0 +1,13 @@
+contract NonZero(x i32) {
+    post r => r != 0
+}
+
+contract Doubled(x i32) : NonZero(x) {
+    post r => r == x * 2
+}
+
+pure fn double(x i32) i32 : Doubled(x) => x * 2
+
+fn main() {
+    print(double(0))
+}

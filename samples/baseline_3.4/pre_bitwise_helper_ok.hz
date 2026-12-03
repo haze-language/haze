@@ -1,0 +1,12 @@
+// Pure helpers called from contracts can themselves use bitwise operators.
+
+pure fn even(n i32) bool => (n & 1) == 0
+pure fn quadrupled(n i32) bool => (n >> 2) << 2 == n
+
+fn use_even(n i32) i32 : pre even(n) => n
+fn use_quad(n i32) i32 : pre quadrupled(n) => n
+
+fn main() {
+    print(use_even(4))
+    print(use_quad(8))
+}

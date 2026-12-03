@@ -1,0 +1,13 @@
+contract A(x i32) : B(x) {
+    pre x > 0
+}
+
+contract B(x i32) : A(x) {
+    pre x >= 0
+}
+
+fn take(x i32) i32 : A(x) => x
+
+fn main() {
+    print(take(1))
+}

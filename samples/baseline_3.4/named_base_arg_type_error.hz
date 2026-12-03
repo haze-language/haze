@@ -1,0 +1,11 @@
+contract NeedInt(x i32) {
+    pre x > 0
+}
+
+contract BadBase(x str) : NeedInt(x) {
+    pre true
+}
+
+fn main() {
+    print(1)
+}

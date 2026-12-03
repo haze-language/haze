@@ -1,0 +1,11 @@
+fn allow(n i32) i32
+    : pre {
+        n > 0
+        n < 100
+        n != 42
+    }
+    => n
+
+fn main() {
+    print(allow(42))
+}

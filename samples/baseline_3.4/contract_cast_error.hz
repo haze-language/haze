@@ -1,0 +1,5 @@
+fn low_byte(n i32) i32 : pre trunc[i8](n) == 1 => n
+
+fn main() {
+    print(low_byte(255))
+}

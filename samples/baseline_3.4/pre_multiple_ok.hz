@@ -1,0 +1,15 @@
+// Multiple constant preconditions are all verified at the call site.
+
+fn narrow(n i32) i32
+    : pre n >= 0
+    : pre n <= 10
+    : pre n != 5
+{
+    return n
+}
+
+fn main() {
+    print(narrow(0))
+    print(narrow(4))
+    print(narrow(10))
+}

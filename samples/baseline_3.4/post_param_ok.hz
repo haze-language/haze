@@ -1,0 +1,7 @@
+// A postcondition need not name the result.
+
+pure fn keep_positive(x i32) i32 : post x > 0 => x
+
+fn main() {
+    print(keep_positive(1))
+}

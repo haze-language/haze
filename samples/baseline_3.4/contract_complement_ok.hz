@@ -1,0 +1,7 @@
+fn all_bits(n i32) i32 : pre ~n == -1 => n
+fn zero_bits(n i32) i32 : pre ~n == 0 => n
+
+fn main() {
+    print(all_bits(0))
+    print(zero_bits(-1))
+}

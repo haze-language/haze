@@ -1,0 +1,8 @@
+// Unsigned right shift is logical.
+
+fn top_bit(n u32) u32 : pre (n >> 31) == 1 => n
+
+fn main() {
+    print(top_bit(4294967295))
+    print(top_bit(2147483648))
+}

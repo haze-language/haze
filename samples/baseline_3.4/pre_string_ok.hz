@@ -1,0 +1,7 @@
+pure fn nonempty(s str) bool => s != ""
+
+fn need(s str) i32 : pre nonempty(s) => 1
+
+fn main() {
+    print(need("haze"))
+}
