@@ -1,0 +1,21 @@
+// The same method cannot be implemented twice for one type.
+
+trait Value {
+    pub fn get(x Self) i64
+}
+
+type Item {
+    value i64
+}
+
+impl Item of Value {
+    pub fn get(x Self) i64 => 1
+}
+
+impl Item of Value {
+    pub fn get(x Self) i64 => 2
+}
+
+fn main() {
+    print("unreachable")
+}

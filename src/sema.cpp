@@ -210,8 +210,10 @@ void substitute_expr_types(Expr& e, const TypeSubst& subst) {
         bt = substitute_type(bt, subst);
     if (e.kind == Expr::Kind::RecordLit && e.text == "Self") {
         auto it = subst.find("Self");
-        if (it != subst.end() && it->second)
+        if (it != subst.end() && it->second) {
             e.text = it->second->name.empty() ? type_name(it->second) : it->second->name;
+            e.lit_type = it->second;
+        }
     }
     e.lit_type = substitute_type(e.lit_type, subst);
     e.ctor_type = substitute_type(e.ctor_type, subst);
@@ -609,6 +611,17 @@ private:
                                             "' in impl declaration");
             if (target->kind == Type::Kind::Void)
                 throw Error(impl->pos, "cannot implement a trait for void");
+            if (target->kind == Type::Kind::GenericRef) {
+                if (!target->base)
+                    throw Error(impl->pos, "unknown generic type '" + target->name + "'");
+                if (contains_type_param(target))
+                    throw Error(impl->pos, "impl target must be a concrete type, not '" +
+                                               type_name(target) + "'");
+                target = instantiate_generic_type(target->base, target->params);
+            } else if (!target->type_params.empty()) {
+                throw Error(impl->pos, "generic type '" + target->name +
+                                           "' requires type arguments in impl declaration");
+            }
 
             auto trait_it = traits_.find(impl->trait_name);
             if (trait_it == traits_.end())

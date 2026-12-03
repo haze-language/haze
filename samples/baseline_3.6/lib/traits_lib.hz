@@ -1,0 +1,12 @@
+pub trait Number[T] {
+    pub fn add(x, y T) T
+}
+
+pub type Vec {
+    x i64
+    y i64
+}
+
+impl Vec of Number {
+    pub fn add(a, b Self) Self => Self { x = a.x + b.x, y = a.y + b.y }
+}

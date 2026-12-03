@@ -1,0 +1,19 @@
+// Method arguments are checked against the trait signature.
+
+trait Scale {
+    pub fn scale(x Self, factor i64) i64
+}
+
+type Item {
+    value i64
+}
+
+impl Item of Scale {
+    pub fn scale(x Self, factor i64) i64 => x.value * factor
+}
+
+fn main() {
+    var item = Item { value = 2 }
+    var factor = "three"
+    print(item.scale(factor))
+}

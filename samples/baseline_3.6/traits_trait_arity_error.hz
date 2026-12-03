@@ -1,0 +1,17 @@
+// Explicit trait type arguments must match the trait's parameter count.
+
+trait Convert[A] {
+    pub fn convert(x Self) A
+}
+
+type Item {
+    value i64
+}
+
+impl Item of Convert[Item, Item] {
+    pub fn convert(x Self) Item => x
+}
+
+fn main() {
+    print("unreachable")
+}

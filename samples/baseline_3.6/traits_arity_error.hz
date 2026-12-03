@@ -1,0 +1,18 @@
+// Method calls must supply every declared argument.
+
+trait Combine[T] {
+    pub fn combine(x, y T) T
+}
+
+type Item {
+    value i64
+}
+
+impl Item of Combine {
+    pub fn combine(x, y Self) Self => Self { value = x.value + y.value }
+}
+
+fn main() {
+    var item = Item { value = 1 }
+    print(item.combine().value)
+}

@@ -1,0 +1,18 @@
+// The entry module may implement its own trait for a type imported from another
+// module.
+
+use lib/trait_types {Quantity}
+
+trait Sum[T] {
+    pub fn sum(x, y T) T
+}
+
+impl Quantity of Sum {
+    pub fn sum(a, b Self) Self => Self { value = a.value + b.value }
+}
+
+fn main() {
+    var a = Quantity { value = 4 }
+    var b = Quantity { value = 9 }
+    print(a.sum(b).value)
+}

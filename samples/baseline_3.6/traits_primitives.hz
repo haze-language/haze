@@ -1,0 +1,25 @@
+// Traits on primitive types, used through a generic function.
+
+trait Ord {
+    pub fn lt(x, y Self) bool
+}
+
+impl i32 of Ord {
+    pub fn lt(x, y Self) bool => x < y
+}
+
+fn max[T Ord](a T, b T) T {
+    if a.lt(b) {
+        return b
+    }
+    return a
+}
+
+fn main() {
+    var small = 3
+    var large = 7
+
+    print(small.lt(large))
+    print(large.lt(small))
+    print(max(small, large))
+}

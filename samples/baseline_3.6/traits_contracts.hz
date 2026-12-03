@@ -1,0 +1,22 @@
+// Method contracts and Self in nested type positions.
+
+trait Number[T] {
+    pub fn add(x, y T) T
+}
+
+type Pos {
+    value i64
+}
+
+impl Pos of Number {
+    pub fn add(x, y Self) Self
+        : pre x.value >= 0
+        : post r => r.value >= x.value
+        => Self { value = x.value + y.value }
+}
+
+fn main() {
+    var a = Pos { value = 2 }
+    var b = Pos { value = 3 }
+    print(a.add(b).value)
+}

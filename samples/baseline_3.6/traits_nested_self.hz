@@ -1,0 +1,21 @@
+// Self may appear inside compound type positions such as List[Self].
+
+trait Bag[T] {
+    pub fn pair(x, y T) List[T]
+}
+
+type Item {
+    value i64
+}
+
+impl Item of Bag {
+    pub fn pair(x, y Self) List[Self] => [x, y]
+}
+
+fn main() {
+    var a = Item { value = 1 }
+    var b = Item { value = 2 }
+    var items = a.pair(b)
+    print(items[0].value)
+    print(items[1].value)
+}

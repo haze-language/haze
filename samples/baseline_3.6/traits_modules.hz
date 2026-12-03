@@ -1,0 +1,12 @@
+// Traits and impls defined in another module.
+
+use lib/traits_lib {Vec}
+
+fn main() {
+    var a = Vec { x = 1, y = 2 }
+    var b = Vec { x = 10, y = 20 }
+
+    const c = a.add(b)
+    print(c.x)
+    print(c.y)
+}

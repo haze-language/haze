@@ -1,0 +1,18 @@
+// Every trait method must be implemented.
+
+trait Both {
+    pub fn first(x Self) i64
+    pub fn second(x Self) i64
+}
+
+type Item {
+    value i64
+}
+
+impl Item of Both {
+    pub fn first(x Self) i64 => x.value
+}
+
+fn main() {
+    print("unreachable")
+}

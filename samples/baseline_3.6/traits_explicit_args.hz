@@ -1,0 +1,18 @@
+// Explicit trait type arguments are checked and substituted.
+
+trait Convert[A, B] {
+    pub fn convert(x A) B
+}
+
+type Meter {
+    value i64
+}
+
+impl Meter of Convert[Meter, i64] {
+    pub fn convert(x Self) i64 => x.value
+}
+
+fn main() {
+    var distance = Meter { value = 42 }
+    print(distance.convert())
+}

@@ -1,0 +1,36 @@
+// Basic trait support: generic trait, record implementation declared before its type,
+// block and expression bodies, and Self construction.
+
+trait Number[T] {
+    pub fn add(x, y T) T
+    pub fn sub(x, y T) T
+    pub fn mul(x, y T) T
+    pub fn div(x, y T) T
+}
+
+impl Container of Number {
+    pub fn add(x, y Self) Self {
+        return Self { inside = x.inside + y.inside }
+    }
+
+    pub fn sub(x, y Self) Self => Self { inside = x.inside - y.inside }
+    pub fn mul(x, y Self) Self => Self { inside = x.inside * y.inside }
+    pub fn div(x, y Self) Self => Self { inside = x.inside / y.inside }
+}
+
+type Container {
+    inside i64
+}
+
+fn main() {
+    print("hello, world")
+
+    var c = Container { inside = 12 }
+    var b = Container { inside = 20 }
+
+    print(c.add(b).inside)
+    print(c.sub(b).inside)
+    print(c.mul(b).inside)
+    print(c.div(b).inside)
+    print(c.add(b).mul(c).inside)
+}

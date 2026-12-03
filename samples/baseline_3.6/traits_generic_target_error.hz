@@ -1,0 +1,17 @@
+// A generic target needs concrete type arguments in an impl.
+
+trait Value {
+    pub fn get(x Self) i64
+}
+
+type Box[T] {
+    value T
+}
+
+impl Box of Value {
+    pub fn get(x Self) i64 => 1
+}
+
+fn main() {
+    print("unreachable")
+}
