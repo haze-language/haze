@@ -2084,6 +2084,19 @@ private:
             return t_void();
         }
 
+        if (name == "get" && !sigs_.count(name)) {
+            if (e.args.size() != 2)
+                throw Error(e.pos, "get expects (list, index)");
+            TypePtr base = check_expr(*e.args[0]);
+            TypePtr index = check_expr(*e.args[1]);
+            if (base->kind != Type::Kind::List)
+                throw Error(e.pos, "get expects a list as its first argument");
+            if (!is_int(index))
+                throw Error(e.args[1]->pos, "get index must be an integer");
+            e.builtin_list_get = true;
+            return t_option(base->elem);
+        }
+
         auto it = sigs_.find(name);
         if (it == sigs_.end())
             throw Error(e.pos, "unknown function '" + name + "'");

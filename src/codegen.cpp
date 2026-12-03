@@ -2513,6 +2513,54 @@ private:
         return Value{};
     }
 
+    Value gen_list_get(Expr& e, const std::vector<Value>& args) {
+        Value list = args[0];
+        Value index = index_to_long(args[1]);
+        TypePtr elem = list.ty->elem;
+        TypePtr opt = e.ty;
+        std::string slot = alloc_slot(opt);
+
+        Value len32 = load_at(list, kObjectHeader, t_i32());
+        std::string len = new_temp();
+        emit(len + " =l extsw " + len32.s);
+        std::string below = new_temp();
+        emit(below + " =w csltl " + index.s + ", 0");
+        std::string above = new_temp();
+        emit(above + " =w csgel " + index.s + ", " + len);
+        std::string out_of_range = new_temp();
+        emit(out_of_range + " =w or " + below + ", " + above);
+
+        std::string in_range = new_label("get.in");
+        std::string out_range = new_label("get.out");
+        std::string end = new_label("get.end");
+        branch(Value{t_bool(), out_of_range, true}, out_range, in_range);
+
+        start_block(in_range);
+        size_t stride = slot_size(elem);
+        std::string off = new_temp();
+        emit(off + " =l mul " + index.s + ", " + std::to_string(stride));
+        std::string addr = new_temp();
+        emit(addr + " =l add " + list.s + ", " + std::to_string(kObjectHeader + 8));
+        std::string final_addr = new_temp();
+        emit(final_addr + " =l add " + addr + ", " + off);
+        std::string value = new_temp();
+        emit(value + " =" + qbe_type(elem) + " load" + load_suffix(elem) + " " + final_addr);
+        Value found = alloc_object(16);
+        store_at(found, kObjectHeader, Value{t_i32(), "1", true}, t_i32());
+        store_at(found, kObjectHeader + 8, Value{elem, value, true}, elem);
+        store_local(Local{opt, slot, -1}, found);
+        jump(end);
+
+        start_block(out_range);
+        Value missing = alloc_object(16);
+        store_at(missing, kObjectHeader, Value{t_i32(), "0", true}, t_i32());
+        store_local(Local{opt, slot, -1}, missing);
+        jump(end);
+
+        start_block(end);
+        return load_slot(slot, opt);
+    }
+
     Value gen_call(Expr& e) {
         if (e.lhs->kind != Expr::Kind::Var) {
             Value callee = gen_expr(*e.lhs);
@@ -2533,6 +2581,9 @@ private:
         std::vector<Value> args;
         for (auto& a : e.args)
             args.push_back(gen_expr(*a));
+
+        if (e.builtin_list_get)
+            return gen_list_get(e, args);
 
         if (e.ctor_type)
             return gen_construct_expr(e, std::move(args));

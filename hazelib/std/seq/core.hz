@@ -97,6 +97,12 @@ pub fn index_of[T](xs List[T], value T) Option[i32] {
     return None
 }
 
+pub fn get[T](xs List[T], index i32) Option[T] {
+    if index < 0 || index >= xs.len
+        return None
+    return Some(xs[index])
+}
+
 pub fn head[T](xs List[T]) Option[T] {
     if xs.len == 0
         return None
@@ -142,6 +148,18 @@ test "range and transforms" {
     assert match index_of(xs, 3) {
         Some(index) => index == 2
         None        => false
+    }
+    assert match xs.get(1) {
+        Some(value) => value == 2
+        None        => false
+    }
+    assert match xs.get(4) {
+        Some(_) => false
+        None    => true
+    }
+    assert match xs.get(-1) {
+        Some(_) => false
+        None    => true
     }
     assert match head(xs) {
         Some(value) => value == 1
