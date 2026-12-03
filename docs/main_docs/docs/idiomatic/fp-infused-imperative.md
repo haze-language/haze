@@ -242,15 +242,15 @@ fn main() {
 
 ## Choosing the Form
 
-| Intent | Preferred form |
-|---|---|
-| Transform every element | `map` |
-| Select a subset | `filter` |
-| Reduce to one value | `fold` |
-| Need the index or a neighbour | `for` over a range |
-| Need an early exit | `for` with `return` or `break` |
-| Accumulate changing state | `for` with a local `var` and an invariant |
-| Acquire and release a resource | `defer` |
-| Describe a domain rule | Pure named function |
-| Express a relationship between input and output | Postcondition |
-| Express a stable property of a value | Refinement or record invariant |
+| Intent                                          | Preferred form                            |
+| ----------------------------------------------- | ----------------------------------------- |
+| Transform every element                         | `map`                                     |
+| Select a subset                                 | `filter`                                  |
+| Reduce to one value                             | `fold`                                    |
+| Need the index or a neighbour                   | `for` over a range                        |
+| Need an early exit                              | `for` with `return` or `break`            |
+| Accumulate changing state                       | `for` with a local `var` and an invariant |
+| Acquire and release a resource                  | `defer`                                   |
+| Describe a domain rule                          | Pure named function                       |
+| Express a relationship between input and output | Postcondition                             |
+| Express a stable property of a value            | Refinement or record invariant            |

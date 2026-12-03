@@ -7,16 +7,16 @@ The compiler does not silently narrow a value.
 
 ## Integer Types
 
-| Type | Width | Range |
-|---|---|---|
-| `i8` | 8-bit signed | −128 to 127 |
-| `i16` | 16-bit signed | −32,768 to 32,767 |
-| `i32` | 32-bit signed | −2,147,483,648 to 2,147,483,647 |
-| `i64` | 64-bit signed | −9,223,372,036,854,775,808 to 9,223,372,036,854,775,807 |
-| `u8` | 8-bit unsigned | 0 to 255 |
-| `u16` | 16-bit unsigned | 0 to 65,535 |
-| `u32` | 32-bit unsigned | 0 to 4,294,967,295 |
-| `u64` | 64-bit unsigned | 0 to 18,446,744,073,709,551,615 |
+| Type  | Width           | Range                                                   |
+| ----- | --------------- | ------------------------------------------------------- |
+| `i8`  | 8-bit signed    | −128 to 127                                             |
+| `i16` | 16-bit signed   | −32,768 to 32,767                                       |
+| `i32` | 32-bit signed   | −2,147,483,648 to 2,147,483,647                         |
+| `i64` | 64-bit signed   | −9,223,372,036,854,775,808 to 9,223,372,036,854,775,807 |
+| `u8`  | 8-bit unsigned  | 0 to 255                                                |
+| `u16` | 16-bit unsigned | 0 to 65,535                                             |
+| `u32` | 32-bit unsigned | 0 to 4,294,967,295                                      |
+| `u64` | 64-bit unsigned | 0 to 18,446,744,073,709,551,615                         |
 
 `i32` is the default integer type for arithmetic and for literals that fit in 32 bits. A decimal literal above the `i32` range but within `i64` has type `i64`. A literal above the signed 64-bit range has type `u64`. Hexadecimal literals follow the same rule.
 
@@ -38,15 +38,15 @@ var c i8 = -128      // accepted
 
 Narrow values are promoted to at least `i32` or `u32`, and the result follows the wider operand. Mixing signed and unsigned operands follows rank rules; avoid it in application code.
 
-| Operation | Result |
-|---|---|
-| `i8 + i8` | `i32` |
-| `i16 * i16` | `i32` |
-| `i32 + i32` | `i32` |
-| `i32 + i64` | `i64` |
-| `u8 + u8` | `u32` |
-| `u32 + u32` | `u32` |
-| `u32 + u64` | `u64` |
+| Operation   | Result |
+| ----------- | ------ |
+| `i8 + i8`   | `i32`  |
+| `i16 * i16` | `i32`  |
+| `i32 + i32` | `i32`  |
+| `i32 + i64` | `i64`  |
+| `u8 + u8`   | `u32`  |
+| `u32 + u32` | `u32`  |
+| `u32 + u64` | `u64`  |
 
 Assigning a result to a narrower type requires an explicit conversion.
 
@@ -117,15 +117,15 @@ A void function may use `return` without an expression. A non-void function must
 
 `cast[T](value)` converts between numeric types and widens integers. `trunc[T](value)` narrows an integer and is valid only when the target is strictly narrower. `truncate` is a synonym for `trunc`.
 
-| Source | Target | Form | Result |
-|---|---|---|---|
-| `i32` | `i64` | `cast[i64](x)` | Sign-extended |
-| `u32` | `u64` | `cast[u64](x)` | Zero-extended |
-| `i64` | `i32` | `trunc[i32](x)` | Low 32 bits interpreted as `i32` |
-| `i32` | `u8` | `trunc[u8](x)` | Low 8 bits interpreted as `u8` |
-| `i32` | `f64` | `cast[f64](x)` | Numeric conversion |
-| `f64` | `i32` | `cast[i32](x)` | Fractional part discarded |
-| `u64` | `f64` | `cast[f64](x)` | May lose precision above 2^53 |
+| Source | Target | Form            | Result                           |
+| ------ | ------ | --------------- | -------------------------------- |
+| `i32`  | `i64`  | `cast[i64](x)`  | Sign-extended                    |
+| `u32`  | `u64`  | `cast[u64](x)`  | Zero-extended                    |
+| `i64`  | `i32`  | `trunc[i32](x)` | Low 32 bits interpreted as `i32` |
+| `i32`  | `u8`   | `trunc[u8](x)`  | Low 8 bits interpreted as `u8`   |
+| `i32`  | `f64`  | `cast[f64](x)`  | Numeric conversion               |
+| `f64`  | `i32`  | `cast[i32](x)`  | Fractional part discarded        |
+| `u64`  | `f64`  | `cast[f64](x)`  | May lose precision above 2^53    |
 
 A narrowing cast without `trunc` is rejected even when the source is a constant that fits.
 

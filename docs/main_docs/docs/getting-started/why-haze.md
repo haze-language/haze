@@ -7,12 +7,12 @@ Most programs state their important rules in comments, validation code, and test
 
 ## Principles
 
-| Principle | Consequence |
-| --- | --- |
-| Contracts are executable | `pre`, `post`, named contracts, type invariants, and loop invariants are checked by the compiler where possible and by runtime checks otherwise. A failed contract is either a compile-time error or a runtime abort; only checked construction returns a value. |
-| Invalid states are unrepresentable | Refinement types, sum types, `Option`, and `Result` make invalid values impossible to construct. |
-| Memory is automatic | Lists, records, sum values, closures, and byte buffers are reclaimed by a tracing collector. There is no manual `free`, reference counting, or borrow checker. |
-| Functional composition with imperative control flow | Haze has `for`, mutation, and early return, along with first-class functions, method-call syntax, pattern matching, and collection pipelines. |
+| Principle                                           | Consequence                                                                                                                                                                                                                                                      |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Contracts are executable                            | `pre`, `post`, named contracts, type invariants, and loop invariants are checked by the compiler where possible and by runtime checks otherwise. A failed contract is either a compile-time error or a runtime abort; only checked construction returns a value. |
+| Invalid states are unrepresentable                  | Refinement types, sum types, `Option`, and `Result` make invalid values impossible to construct.                                                                                                                                                                 |
+| Memory is automatic                                 | Lists, records, sum values, closures, and byte buffers are reclaimed by a tracing collector. There is no manual `free`, reference counting, or borrow checker.                                                                                                   |
+| Functional composition with imperative control flow | Haze has `for`, mutation, and early return, along with first-class functions, method-call syntax, pattern matching, and collection pipelines.                                                                                                                    |
 
 ## Contracts
 
@@ -30,12 +30,12 @@ Managed values are allocated on the Haze heap and reclaimed when unreachable. Th
 
 The following principles explain most language choices:
 
-| Principle | Consequence |
-| --- | --- |
-| Prefer total functions | Model missing and failing cases in the return type. |
-| Prefer narrow types | Use refinement and sum types to make invalid values impossible. |
-| Prefer explicit obligations | Write preconditions and postconditions for behaviour callers depend on. |
-| Prefer immutable data flow | Build new values; mutate only local accumulators. |
-| Prefer composition | Use small pure functions and pipelines before control-flow machinery. |
-| Prefer Haze over FFI | Cross into C only for capabilities the language does not provide. |
-| Prefer evidence over assertion | Use tests for behaviour and contracts for invariants. |
+| Principle                      | Consequence                                                             |
+| ------------------------------ | ----------------------------------------------------------------------- |
+| Prefer total functions         | Model missing and failing cases in the return type.                     |
+| Prefer narrow types            | Use refinement and sum types to make invalid values impossible.         |
+| Prefer explicit obligations    | Write preconditions and postconditions for behaviour callers depend on. |
+| Prefer immutable data flow     | Build new values; mutate only local accumulators.                       |
+| Prefer composition             | Use small pure functions and pipelines before control-flow machinery.   |
+| Prefer Haze over FFI           | Cross into C only for capabilities the language does not provide.       |
+| Prefer evidence over assertion | Use tests for behaviour and contracts for invariants.                   |

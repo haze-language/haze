@@ -44,16 +44,16 @@ fn sum(value DivResult) i32 => value.quot + value.rem
 
 ## C ABI Mapping
 
-| Haze type | C ABI representation |
-|---|---|
-| `i8` | Signed 8-bit |
-| `u8` | Unsigned 8-bit |
-| `i16` | Signed 16-bit |
-| `u16` | Unsigned 16-bit |
-| `i32`, `u32`, `bool` | 32-bit word |
-| `i64`, `u64`, `ptr`, `cstr` | 64-bit word |
-| `f64` | Double |
-| Extern record | C aggregate layout |
+| Haze type                   | C ABI representation |
+| --------------------------- | -------------------- |
+| `i8`                        | Signed 8-bit         |
+| `u8`                        | Unsigned 8-bit       |
+| `i16`                       | Signed 16-bit        |
+| `u16`                       | Unsigned 16-bit      |
+| `i32`, `u32`, `bool`        | 32-bit word          |
+| `i64`, `u64`, `ptr`, `cstr` | 64-bit word          |
+| `f64`                       | Double               |
+| Extern record               | C aggregate layout   |
 
 A normal Haze function uses the Haze internal ABI. An extern call uses the C ABI mapping.
 
@@ -61,25 +61,25 @@ A normal Haze function uses the Haze internal ABI. An extern call uses the C ABI
 
 `cstr` is a nullable pointer to a null-terminated byte sequence.
 
-| Operation | Result | Meaning |
-|---|---|---|
-| `cstr::from_str(text)` | `cstr` | View a Haze string as a C string |
-| `cstr::from_ptr(pointer)` | `cstr` | Reinterpret a raw pointer |
-| `cstr::to_str(value)` | `Result[str, CStrError]` | Validate and convert to a Haze string |
-| `cstr::to_bytes(value)` | `Result[bytes, CStrError]` | Convert to a byte buffer |
-| `cstr::is_null(value)` | `bool` | Test for a null pointer |
-| `cstr::null()` | `cstr` | The null C string |
+| Operation                 | Result                     | Meaning                               |
+| ------------------------- | -------------------------- | ------------------------------------- |
+| `cstr::from_str(text)`    | `cstr`                     | View a Haze string as a C string      |
+| `cstr::from_ptr(pointer)` | `cstr`                     | Reinterpret a raw pointer             |
+| `cstr::to_str(value)`     | `Result[str, CStrError]`   | Validate and convert to a Haze string |
+| `cstr::to_bytes(value)`   | `Result[bytes, CStrError]` | Convert to a byte buffer              |
+| `cstr::is_null(value)`    | `bool`                     | Test for a null pointer               |
+| `cstr::null()`            | `cstr`                     | The null C string                     |
 
 `CStrError` has `NullPointer` and `InvalidUtf8`. Comparing `cstr` values with `==` compares addresses; convert to `str` for content equality.
 
 ## Raw Pointers
 
-| Operation | Result | Meaning |
-|---|---|---|
-| `ptr::null()` | `ptr` | The null pointer |
-| `ptr::add(pointer, offset)` | `ptr` | Advance by a byte offset |
-| `ptr::from_cstr(value)` | `ptr` | Reinterpret a C string as a pointer |
-| `bytes::ptr(value)` | `ptr` | Pointer to the byte buffer's storage |
+| Operation                   | Result | Meaning                              |
+| --------------------------- | ------ | ------------------------------------ |
+| `ptr::null()`               | `ptr`  | The null pointer                     |
+| `ptr::add(pointer, offset)` | `ptr`  | Advance by a byte offset             |
+| `ptr::from_cstr(value)`     | `ptr`  | Reinterpret a C string as a pointer  |
+| `bytes::ptr(value)`         | `ptr`  | Pointer to the byte buffer's storage |
 
 There is no dereference syntax and no pointer arithmetic operator. A pointer carries no length or lifetime; the wrapper is responsible for both.
 
@@ -107,16 +107,16 @@ The unused declaration is removed at parse time and is not type-checked. See [Co
 
 ## Restrictions
 
-| Restriction | Consequence |
-|---|---|
-| Extern functions have no contracts | The wrapper must validate the domain |
-| Extern functions cannot be pure | The compiler cannot fold calls or use them in invariants |
-| Extern functions cannot be first-class values | Store a Haze wrapper instead |
-| Extern records cannot be generic | Use a concrete C layout |
-| Extern records cannot have invariants | Validate at the wrapper boundary |
-| Extern fields must be scalar, `ptr`, or `cstr` | Managed values cannot cross |
-| Extern values cannot enter lists, records, or sums | Copy to a Haze representation first |
-| No extern globals or extern blocks | Declare functions individually |
+| Restriction                                        | Consequence                                              |
+| -------------------------------------------------- | -------------------------------------------------------- |
+| Extern functions have no contracts                 | The wrapper must validate the domain                     |
+| Extern functions cannot be pure                    | The compiler cannot fold calls or use them in invariants |
+| Extern functions cannot be first-class values      | Store a Haze wrapper instead                             |
+| Extern records cannot be generic                   | Use a concrete C layout                                  |
+| Extern records cannot have invariants              | Validate at the wrapper boundary                         |
+| Extern fields must be scalar, `ptr`, or `cstr`     | Managed values cannot cross                              |
+| Extern values cannot enter lists, records, or sums | Copy to a Haze representation first                      |
+| No extern globals or extern blocks                 | Declare functions individually                           |
 
 ## Ownership and Lifetime
 
@@ -171,10 +171,10 @@ Test the wrapper, not the C library. Cover a successful call, a null or missing 
 
 ## Summary
 
-| Layer | Type | Responsibility |
-|---|---|---|
-| Extern declaration | `cstr`, `ptr`, scalars, extern records | Match the C ABI exactly |
-| Conversion | `cstr::to_str`, `ptr::from_cstr`, record copying | Move between C and Haze representations |
-| Public wrapper | Haze types, `Result`, contracts | State the domain and guarantee |
+| Layer              | Type                                             | Responsibility                          |
+| ------------------ | ------------------------------------------------ | --------------------------------------- |
+| Extern declaration | `cstr`, `ptr`, scalars, extern records           | Match the C ABI exactly                 |
+| Conversion         | `cstr::to_str`, `ptr::from_cstr`, record copying | Move between C and Haze representations |
+| Public wrapper     | Haze types, `Result`, contracts                  | State the domain and guarantee          |
 
 See [The FFI Boundary](../idiomatic/ffi-policy.md).

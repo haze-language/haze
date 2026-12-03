@@ -63,16 +63,16 @@ Do not use `assert` as a substitute for a contract in production code. It is not
 
 ## What to Test
 
-| Area | Example cases |
-|---|---|
-| Precondition boundary | The smallest accepted value, the largest accepted value, and the first rejected value |
-| Postcondition | A result that satisfies the guarantee and a case where the relationship is meaningful |
-| Refinement construction | A valid value, an invalid value, and a value that becomes valid after a cast |
-| Record invariant | A valid combination and a combination that violates a cross-field rule |
-| Checked construction | `Success` for a valid input and `Error` for an invalid one |
-| `Result` propagation | The success path, the error path, and an error from a nested call |
-| Loop invariant | An empty range, a single iteration, and the terminal boundary |
-| Defer | Cleanup on normal exit, early return, and error propagation |
+| Area                    | Example cases                                                                         |
+| ----------------------- | ------------------------------------------------------------------------------------- |
+| Precondition boundary   | The smallest accepted value, the largest accepted value, and the first rejected value |
+| Postcondition           | A result that satisfies the guarantee and a case where the relationship is meaningful |
+| Refinement construction | A valid value, an invalid value, and a value that becomes valid after a cast          |
+| Record invariant        | A valid combination and a combination that violates a cross-field rule                |
+| Checked construction    | `Success` for a valid input and `Error` for an invalid one                            |
+| `Result` propagation    | The success path, the error path, and an error from a nested call                     |
+| Loop invariant          | An empty range, a single iteration, and the terminal boundary                         |
+| Defer                   | Cleanup on normal exit, early return, and error propagation                           |
 
 ```haze
 test "range length includes the terminal check" {
@@ -122,11 +122,11 @@ test "withdraw rejects an overdraft" {
 
 ## Summary
 
-| Tool | Scope | Failure | Use for |
-|---|---|---|---|
-| Precondition | Every call | Compile error or abort | Caller obligations |
-| Postcondition | Every return | Compile error or abort | Callee guarantees |
-| Type invariant | Every construction | Compile error or `Error` from `?` | Valid values |
-| Loop invariant | Every header | Compile error or abort | Loop correctness |
-| `assert` | One test execution | Abort | Concrete examples |
-| `Result` | Every call | Returned value | Expected failure |
+| Tool           | Scope              | Failure                           | Use for            |
+| -------------- | ------------------ | --------------------------------- | ------------------ |
+| Precondition   | Every call         | Compile error or abort            | Caller obligations |
+| Postcondition  | Every return       | Compile error or abort            | Callee guarantees  |
+| Type invariant | Every construction | Compile error or `Error` from `?` | Valid values       |
+| Loop invariant | Every header       | Compile error or abort            | Loop correctness   |
+| `assert`       | One test execution | Abort                             | Concrete examples  |
+| `Result`       | Every call         | Returned value                    | Expected failure   |

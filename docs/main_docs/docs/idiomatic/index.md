@@ -11,14 +11,14 @@ A bug is a caller passing an input outside the function's domain, or an implemen
 
 An expected failure is an operation that may legitimately fail: a missing file, invalid input, a refused request. Expected failures are values, modelled with `Result[T, E]`, handled with `match` or `is`, and propagated with `?`.
 
-| Situation | Mechanism | Failure behaviour |
-|---|---|---|
-| Input violates a documented domain | Precondition | Abort, because the caller has a bug |
-| Implementation breaks a guarantee | Postcondition | Abort, because the implementation has a bug |
-| A value would violate a type invariant | Refinement plus checked construction | `Error` returned by `?` |
-| An operation may fail for environmental reasons | `Result[T, E]` | Returned to the caller |
-| A value may be absent | `Option[T]` | Returned to the caller |
-| A concrete example needs checking | Test with `assert` | Test failure |
+| Situation                                       | Mechanism                            | Failure behaviour                           |
+| ----------------------------------------------- | ------------------------------------ | ------------------------------------------- |
+| Input violates a documented domain              | Precondition                         | Abort, because the caller has a bug         |
+| Implementation breaks a guarantee               | Postcondition                        | Abort, because the implementation has a bug |
+| A value would violate a type invariant          | Refinement plus checked construction | `Error` returned by `?`                     |
+| An operation may fail for environmental reasons | `Result[T, E]`                       | Returned to the caller                      |
+| A value may be absent                           | `Option[T]`                          | Returned to the caller                      |
+| A concrete example needs checking               | Test with `assert`                   | Test failure                                |
 
 Do not return `Result` for a programming error. Do not panic on a missing file. Do not use a sentinel such as `-1` when `Option` is available. Do not restate a type invariant in every precondition.
 
@@ -26,15 +26,15 @@ Do not return `Result` for a programming error. Do not panic on a missing file. 
 
 When more than one mechanism can express a property, choose the one closest to the value.
 
-| Rank | Mechanism | Best for | Example |
-|---|---|---|---|
-| 1 | Type | The shape of the value and its valid states | A sum type with one variant per state |
-| 2 | Refinement or record invariant | A predicate checkable at construction | `Positive`, a range with `lo <= hi` |
-| 3 | Precondition | A caller obligation that depends on the call context | A non-empty list, a divisor, an index |
-| 4 | Postcondition | A relationship between inputs and outputs | A sorted result, a preserved length |
-| 5 | Loop invariant | A property maintained by each iteration | An accumulator's relationship to the index |
-| 6 | Test | A concrete behaviour that is not a general law | An error message, deferred cleanup order |
-| 7 | Comment | Context that is not a checkable claim | Why an algorithm was chosen |
+| Rank | Mechanism                      | Best for                                             | Example                                    |
+| ---- | ------------------------------ | ---------------------------------------------------- | ------------------------------------------ |
+| 1    | Type                           | The shape of the value and its valid states          | A sum type with one variant per state      |
+| 2    | Refinement or record invariant | A predicate checkable at construction                | `Positive`, a range with `lo <= hi`        |
+| 3    | Precondition                   | A caller obligation that depends on the call context | A non-empty list, a divisor, an index      |
+| 4    | Postcondition                  | A relationship between inputs and outputs            | A sorted result, a preserved length        |
+| 5    | Loop invariant                 | A property maintained by each iteration              | An accumulator's relationship to the index |
+| 6    | Test                           | A concrete behaviour that is not a general law       | An error message, deferred cleanup order   |
+| 7    | Comment                        | Context that is not a checkable claim                | Why an algorithm was chosen                |
 
 The hierarchy is a preference, not a prohibition. A test is the right tool for verifying an error message. A comment is the right tool for explaining a trade-off. The mistake is using a comment for a property that a type or contract could enforce.
 
@@ -122,14 +122,14 @@ Use FFI only for a capability the language and standard library do not provide. 
 
 ## Review Questions
 
-| Question | Why it matters |
-|---|---|
-| Does every public function state its domain and guarantee? | The contract is the interface |
-| Could a type or refinement carry a property that is currently a repeated check? | Types remove whole classes of error |
-| Are expected failures `Result` or `Option` rather than panics or sentinels? | The caller can handle them |
-| Does the function mutate a parameter or a shared value? | Mutation complicates contracts and aliasing |
-| Is the collection operation expressed at the right level? | A pipeline describes a transformation; a loop describes a process |
-| Is every non-obvious loop accompanied by an invariant? | The invariant is the loop's contract |
-| Is cleanup expressed with `defer`? | Scope-based cleanup is reliable on every exit path |
-| Is FFI isolated behind a checked wrapper? | The boundary is where guarantees are lost |
-| Are the boundary cases tested? | Contracts state laws; tests exercise examples |
+| Question                                                                        | Why it matters                                                    |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| Does every public function state its domain and guarantee?                      | The contract is the interface                                     |
+| Could a type or refinement carry a property that is currently a repeated check? | Types remove whole classes of error                               |
+| Are expected failures `Result` or `Option` rather than panics or sentinels?     | The caller can handle them                                        |
+| Does the function mutate a parameter or a shared value?                         | Mutation complicates contracts and aliasing                       |
+| Is the collection operation expressed at the right level?                       | A pipeline describes a transformation; a loop describes a process |
+| Is every non-obvious loop accompanied by an invariant?                          | The invariant is the loop's contract                              |
+| Is cleanup expressed with `defer`?                                              | Scope-based cleanup is reliable on every exit path                |
+| Is FFI isolated behind a checked wrapper?                                       | The boundary is where guarantees are lost                         |
+| Are the boundary cases tested?                                                  | Contracts state laws; tests exercise examples                     |

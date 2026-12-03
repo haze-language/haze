@@ -245,16 +245,16 @@ A heterogeneous collection is modelled with a sum type whose variants carry the 
 
 ## Summary
 
-| Feature | Rule |
-|---|---|
-| Declaration | `trait Name { fn method(...) ... }` |
-| Self | The implementing type; first parameter may omit its type |
-| Implementation | `impl Target of Trait[args] { ... }` |
-| Default method | A method with a body in the trait declaration |
-| Override | Provide the method again in the implementation |
-| Bound | `T Trait` or `T Trait[args]` on a function type parameter |
-| Composition | `trait Derived : Base, Other` |
-| Built-in target | Allowed, including parameterized targets |
-| Refinement target | Allowed; distinct from the base type |
-| Dynamic dispatch | Not supported |
-| Associated types | Not supported |
+| Feature           | Rule                                                      |
+| ----------------- | --------------------------------------------------------- |
+| Declaration       | `trait Name { fn method(...) ... }`                       |
+| Self              | The implementing type; first parameter may omit its type  |
+| Implementation    | `impl Target of Trait[args] { ... }`                      |
+| Default method    | A method with a body in the trait declaration             |
+| Override          | Provide the method again in the implementation            |
+| Bound             | `T Trait` or `T Trait[args]` on a function type parameter |
+| Composition       | `trait Derived : Base, Other`                             |
+| Built-in target   | Allowed, including parameterized targets                  |
+| Refinement target | Allowed; distinct from the base type                      |
+| Dynamic dispatch  | Not supported                                             |
+| Associated types  | Not supported                                             |

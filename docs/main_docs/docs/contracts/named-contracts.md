@@ -118,16 +118,16 @@ A post clause with a result name has that name in scope. The name is bound to th
 
 ## Composition Rules
 
-| Rule | Behaviour |
-|---|---|
-| Multiple bases | Comma-separated after the first colon |
-| Base arguments | Type-checked at declaration |
-| Base order | Bases come before derived clauses |
-| Recursive composition | Rejected |
-| Duplicate clauses | Allowed; each is checked independently |
-| Generic parameters | Not allowed |
-| Visibility | `pub` exports the contract |
-| Forward references | Allowed |
+| Rule                  | Behaviour                              |
+| --------------------- | -------------------------------------- |
+| Multiple bases        | Comma-separated after the first colon  |
+| Base arguments        | Type-checked at declaration            |
+| Base order            | Bases come before derived clauses      |
+| Recursive composition | Rejected                               |
+| Duplicate clauses     | Allowed; each is checked independently |
+| Generic parameters    | Not allowed                            |
+| Visibility            | `pub` exports the contract             |
+| Forward references    | Allowed                                |
 
 ## Trait Methods
 
@@ -158,12 +158,12 @@ Package clauses that travel together. A contract used once and encoding a local 
 
 ## Summary
 
-| Operation | Syntax | Effect |
-|---|---|---|
-| Declare | `contract Name(params) { ... }` | Defines a clause bundle |
-| Extend | `contract Name(...) : Base(...) { ... }` | Includes base clauses first |
-| Apply | `fn f(...) : Name(args)` | Expands clauses with substitution |
-| Export | `pub contract Name(...)` | Makes the contract visible to other modules |
-| Declare a result name | `post r => expr` | Binds the result inside the clause |
-| Group declaration clauses | `pre { expr expr }` | Each expression is a separate conjunct |
-| Group function clauses | `pre { expr expr }` | Each expression is a separate conjunct |
+| Operation                 | Syntax                                   | Effect                                      |
+| ------------------------- | ---------------------------------------- | ------------------------------------------- |
+| Declare                   | `contract Name(params) { ... }`          | Defines a clause bundle                     |
+| Extend                    | `contract Name(...) : Base(...) { ... }` | Includes base clauses first                 |
+| Apply                     | `fn f(...) : Name(args)`                 | Expands clauses with substitution           |
+| Export                    | `pub contract Name(...)`                 | Makes the contract visible to other modules |
+| Declare a result name     | `post r => expr`                         | Binds the result inside the clause          |
+| Group declaration clauses | `pre { expr expr }`                      | Each expression is a separate conjunct      |
+| Group function clauses    | `pre { expr expr }`                      | Each expression is a separate conjunct      |

@@ -24,13 +24,13 @@ Haze does not use semicolons. A statement ends at the end of its syntactic form.
 
 An identifier begins with an ASCII letter or an underscore and continues with ASCII letters, digits, or underscores. Upper-case identifiers are not a separate token class; capitalization only decides whether a name followed by `{` is a record literal.
 
-| Kind | Example | Convention |
-|---|---|---|
-| Value or function | `total`, `read_file`, `map` | `snake_case` |
-| Type | `Account`, `Positive`, `Result` | `PascalCase` |
-| Type parameter | `T`, `K`, `V`, `A` | Short and upper-case |
-| Module path segment | `std/seq`, `orders`, `a/b/c` | `snake_case` |
-| Enum or sum variant | `Color.Red`, `Some`, `Cons` | `PascalCase` |
+| Kind                | Example                         | Convention           |
+| ------------------- | ------------------------------- | -------------------- |
+| Value or function   | `total`, `read_file`, `map`     | `snake_case`         |
+| Type                | `Account`, `Positive`, `Result` | `PascalCase`         |
+| Type parameter      | `T`, `K`, `V`, `A`              | Short and upper-case |
+| Module path segment | `std/seq`, `orders`, `a/b/c`    | `snake_case`         |
+| Enum or sum variant | `Color.Red`, `Some`, `Cons`     | `PascalCase`         |
 
 Names beginning with two underscores are reserved for the compiler and runtime. The built-in namespaces `str`, `bytes`, `rune`, `cstr`, and `ptr` should not be shadowed.
 
@@ -38,14 +38,14 @@ Names beginning with two underscores are reserved for the compiler and runtime. 
 
 Haze has no separate keyword token. The parser recognizes the following words in declaration and statement positions. Some remain valid identifiers elsewhere.
 
-| Context | Words |
-|---|---|
-| Top level | `fn`, `type`, `const`, `contract`, `trait`, `impl`, `use`, `test`, `extern`, `pub`, `pure` |
-| Function contracts | `pre`, `post`, `invariant` |
-| Statements | `const`, `var`, `if`, `else`, `for`, `in`, `break`, `continue`, `return`, `defer`, `assert` |
-| Expressions | `if`, `else`, `match`, `fn`, `is`, `true`, `false`, `None`, `Some`, `Success`, `Error`, `cast`, `trunc`, `truncate` |
-| Type declarations | `type`, `enum`, `extern`, `of` |
-| Conditional compilation | `@cfg`, `all`, `any`, `not` |
+| Context                 | Words                                                                                                               |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| Top level               | `fn`, `type`, `const`, `contract`, `trait`, `impl`, `use`, `test`, `extern`, `pub`, `pure`                          |
+| Function contracts      | `pre`, `post`, `invariant`                                                                                          |
+| Statements              | `const`, `var`, `if`, `else`, `for`, `in`, `break`, `continue`, `return`, `defer`, `assert`                         |
+| Expressions             | `if`, `else`, `match`, `fn`, `is`, `true`, `false`, `None`, `Some`, `Success`, `Error`, `cast`, `trunc`, `truncate` |
+| Type declarations       | `type`, `enum`, `extern`, `of`                                                                                      |
+| Conditional compilation | `@cfg`, `all`, `any`, `not`                                                                                         |
 
 `interface` and `import` are rejected as unsupported declarations. `while` is not a keyword; use `for condition { ... }`.
 
@@ -83,14 +83,14 @@ const absent Option[i32] = None
 
 A string literal is enclosed in double quotes.
 
-| Escape | Meaning |
-|---|---|
-| `\n` | Line feed |
-| `\t` | Tab |
-| `\r` | Carriage return |
-| `\0` | Null byte |
-| `\\` | Backslash |
-| `\"` | Double quote |
+| Escape | Meaning                                    |
+| ------ | ------------------------------------------ |
+| `\n`   | Line feed                                  |
+| `\t`   | Tab                                        |
+| `\r`   | Carriage return                            |
+| `\0`   | Null byte                                  |
+| `\\`   | Backslash                                  |
+| `\"`   | Double quote                               |
 | `\xNN` | One byte written as two hexadecimal digits |
 
 A backslash before a newline removes the newline. Other escaped characters are preserved as the character after the backslash. Strings are immutable sequences of UTF-8 bytes; indexing a string yields a `u8`, not a `rune`.
@@ -127,16 +127,16 @@ print($"nested {"quoted text"} inside")
 
 An expression may carry a format specification after a colon, as in `{value:spec}`. The specification is a small formatting language, not a general expression.
 
-| Part | Meaning | Example |
-|---|---|---|
-| Fill and alignment | Optional fill character followed by `<`, `^`, or `>` | `*^8` |
-| Alignment only | `<`, `^`, or `>` | `>8` |
-| Zero padding | `0` before a width, right-aligned | `05` |
-| Width | Decimal digit count | `12` |
-| Precision | `.` followed by digits, for floats | `.3` |
-| Integer type | `x`, `X`, `b`, `o`, or `u` | `x` |
-| Float type | `f`, `e`, or `g` | `.2f` |
-| Text type | `s` | `s` |
+| Part               | Meaning                                              | Example |
+| ------------------ | ---------------------------------------------------- | ------- |
+| Fill and alignment | Optional fill character followed by `<`, `^`, or `>` | `*^8`   |
+| Alignment only     | `<`, `^`, or `>`                                     | `>8`    |
+| Zero padding       | `0` before a width, right-aligned                    | `05`    |
+| Width              | Decimal digit count                                  | `12`    |
+| Precision          | `.` followed by digits, for floats                   | `.3`    |
+| Integer type       | `x`, `X`, `b`, `o`, or `u`                           | `x`     |
+| Float type         | `f`, `e`, or `g`                                     | `.2f`   |
+| Text type          | `s`                                                  | `s`     |
 
 `x` and `X` produce lower- and upper-case hexadecimal, `b` binary, and `o` octal. `u` prints a rune as its decimal Unicode scalar value. Integer formatting does not accept precision. Text formatting accepts only `s`. Enums, `Option`, and `Result` may be interpolated without a specification; a specification is rejected for those types. Records and lists cannot be interpolated directly.
 

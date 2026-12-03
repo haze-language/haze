@@ -7,32 +7,32 @@ Haze is statically typed and nominal. Every declared type has an identity; two r
 
 ## Type Categories
 
-| Category | Examples | Managed | Nominal |
-|---|---|---|---|
-| Scalar | `i8` through `i64`, `u8` through `u64`, `f64`, `bool`, `rune`, `enum` | No | Built-in or declared |
-| Text | `str`, `cstr` | `str` is immutable and runtime-owned; `cstr` is raw | Built-in |
-| Buffer | `bytes` | Yes | Built-in |
-| Pointer | `ptr` | Root value; points to unmanaged memory | Built-in |
-| Collection | `List[T]` | Yes | Built-in generic |
-| Product | record | Yes | Yes |
-| Sum | sum type, `Option[T]`, `Result[T, E]` | Yes | Yes |
-| Function | `fn(T) U` | Yes when it is a closure | Structural |
-| Refinement | `type Positive = i32 : invariant ...` | Follows the base | Yes |
+| Category   | Examples                                                              | Managed                                             | Nominal              |
+| ---------- | --------------------------------------------------------------------- | --------------------------------------------------- | -------------------- |
+| Scalar     | `i8` through `i64`, `u8` through `u64`, `f64`, `bool`, `rune`, `enum` | No                                                  | Built-in or declared |
+| Text       | `str`, `cstr`                                                         | `str` is immutable and runtime-owned; `cstr` is raw | Built-in             |
+| Buffer     | `bytes`                                                               | Yes                                                 | Built-in             |
+| Pointer    | `ptr`                                                                 | Root value; points to unmanaged memory              | Built-in             |
+| Collection | `List[T]`                                                             | Yes                                                 | Built-in generic     |
+| Product    | record                                                                | Yes                                                 | Yes                  |
+| Sum        | sum type, `Option[T]`, `Result[T, E]`                                 | Yes                                                 | Yes                  |
+| Function   | `fn(T) U`                                                             | Yes when it is a closure                            | Structural           |
+| Refinement | `type Positive = i32 : invariant ...`                                 | Follows the base                                    | Yes                  |
 
 `void` is a type only in return position. It cannot be used for a parameter, variable, list element, option payload, or generic argument. There are no higher-kinded types or associated types.
 
 ## Type Syntax
 
-| Form | Meaning |
-|---|---|
-| `i32`, `bool`, `str` | A built-in scalar or text type |
-| `List[T]` | A list whose elements have type `T` |
-| `Option[T]` | A value that is `Some(T)` or `None` |
-| `Result[T, E]` | A value that is `Success(T)` or `Error(E)` |
-| `fn(T, U) R` | A function value taking `T` and `U` and returning `R` |
-| `Name` | A declared record, sum type, enum, or refinement |
-| `Name[A, B]` | An instantiation of a generic declared type |
-| `T` | A type parameter inside a generic declaration |
+| Form                 | Meaning                                               |
+| -------------------- | ----------------------------------------------------- |
+| `i32`, `bool`, `str` | A built-in scalar or text type                        |
+| `List[T]`            | A list whose elements have type `T`                   |
+| `Option[T]`          | A value that is `Some(T)` or `None`                   |
+| `Result[T, E]`       | A value that is `Success(T)` or `Error(E)`            |
+| `fn(T, U) R`         | A function value taking `T` and `U` and returning `R` |
+| `Name`               | A declared record, sum type, enum, or refinement      |
+| `Name[A, B]`         | An instantiation of a generic declared type           |
+| `T`                  | A type parameter inside a generic declaration         |
 
 There are no transparent type aliases. `type Foo = Bar` is a refinement declaration and requires an `: invariant` clause.
 
@@ -58,18 +58,18 @@ When inference cannot determine a type parameter, the compiler reports an error.
 
 ## Assignability
 
-| From | To | Allowed | Note |
-|---|---|---|---|
-| Same type | Same type | Yes | Identity |
-| Narrower integer of the same signedness | Wider integer | Implicitly | `i8` to `i32`, `u8` to `u64` |
-| Wider integer | Narrower integer | Only with `trunc` | Explicit narrowing |
-| Signed integer | Unsigned integer | Only with explicit conversion | Avoid mixed-sign code |
-| Integer | `f64` | With `cast` | Numeric conversion |
-| `f64` | Integer | With `cast` | Fractional part is discarded |
-| Refinement `R` | Its base type | Implicitly | The value satisfies the weaker type |
-| Base type | Refinement `R` | Only with a check | Constants may be verified; runtime values use checked construction |
-| Generic instantiation | Another instantiation with compatible arguments | Yes | Arguments must be assignable |
-| Any type | `Unknown` | During inference | Not user-facing |
+| From                                    | To                                              | Allowed                       | Note                                                               |
+| --------------------------------------- | ----------------------------------------------- | ----------------------------- | ------------------------------------------------------------------ |
+| Same type                               | Same type                                       | Yes                           | Identity                                                           |
+| Narrower integer of the same signedness | Wider integer                                   | Implicitly                    | `i8` to `i32`, `u8` to `u64`                                       |
+| Wider integer                           | Narrower integer                                | Only with `trunc`             | Explicit narrowing                                                 |
+| Signed integer                          | Unsigned integer                                | Only with explicit conversion | Avoid mixed-sign code                                              |
+| Integer                                 | `f64`                                           | With `cast`                   | Numeric conversion                                                 |
+| `f64`                                   | Integer                                         | With `cast`                   | Fractional part is discarded                                       |
+| Refinement `R`                          | Its base type                                   | Implicitly                    | The value satisfies the weaker type                                |
+| Base type                               | Refinement `R`                                  | Only with a check             | Constants may be verified; runtime values use checked construction |
+| Generic instantiation                   | Another instantiation with compatible arguments | Yes                           | Arguments must be assignable                                       |
+| Any type                                | `Unknown`                                       | During inference              | Not user-facing                                                    |
 
 No other implicit conversions exist. There is no implicit conversion from `bool` to integer, `str` to `bytes`, a record to a structurally identical record, or a sum type to a variant.
 

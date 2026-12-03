@@ -7,15 +7,15 @@ An extern function has no Haze contracts, cannot be pure, and operates on C type
 
 ## When FFI Is Justified
 
-| Situation | FFI appropriate | Reason |
-|---|---|---|
-| A platform API has no standard-library wrapper | Yes | The capability is outside the language |
-| An existing C library implements the required algorithm | Yes, if adopting it is cheaper than reimplementing | Interoperation is the point |
-| A binary ABI must be matched exactly | Yes | The layout and calling convention are the specification |
-| A Haze library already provides the operation | No | Use the library |
-| The C version is assumed to be faster | No | Measure first |
-| The author prefers C syntax | No | The program loses contracts, safety, and portability |
-| A temporary shortcut to avoid designing a Haze type | No | The shortcut becomes permanent |
+| Situation                                               | FFI appropriate                                    | Reason                                                  |
+| ------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------- |
+| A platform API has no standard-library wrapper          | Yes                                                | The capability is outside the language                  |
+| An existing C library implements the required algorithm | Yes, if adopting it is cheaper than reimplementing | Interoperation is the point                             |
+| A binary ABI must be matched exactly                    | Yes                                                | The layout and calling convention are the specification |
+| A Haze library already provides the operation           | No                                                 | Use the library                                         |
+| The C version is assumed to be faster                   | No                                                 | Measure first                                           |
+| The author prefers C syntax                             | No                                                 | The program loses contracts, safety, and portability    |
+| A temporary shortcut to avoid designing a Haze type     | No                                                 | The shortcut becomes permanent                          |
 
 A performance argument is credible only after measurement.
 
@@ -128,31 +128,31 @@ The condition is evaluated at compile time. See [Conditional Compilation](../ref
 
 ## Boundary Rules
 
-| Rule | Reason |
-|---|---|
-| Keep extern declarations private | Callers should depend on the Haze API, not the C ABI |
-| Convert to Haze types immediately | Managed values and contracts do not cross the boundary |
-| Return `Result` for foreign failures | C error codes and null pointers are expected failures |
-| Validate lengths and ranges before the call | The C function will not check Haze preconditions |
-| Document ownership of returned pointers | Haze does not track foreign lifetimes |
-| Do not expose `cstr` or `ptr` in a public signature | They leak an unmanaged representation |
-| Wrap platform variation in `@cfg` | A single declaration is rarely portable |
-| Do not pass managed values through an opaque pointer | The collector cannot see the foreign use |
-| Measure before claiming a performance benefit | Calls and marshalling have costs |
+| Rule                                                 | Reason                                                 |
+| ---------------------------------------------------- | ------------------------------------------------------ |
+| Keep extern declarations private                     | Callers should depend on the Haze API, not the C ABI   |
+| Convert to Haze types immediately                    | Managed values and contracts do not cross the boundary |
+| Return `Result` for foreign failures                 | C error codes and null pointers are expected failures  |
+| Validate lengths and ranges before the call          | The C function will not check Haze preconditions       |
+| Document ownership of returned pointers              | Haze does not track foreign lifetimes                  |
+| Do not expose `cstr` or `ptr` in a public signature  | They leak an unmanaged representation                  |
+| Wrap platform variation in `@cfg`                    | A single declaration is rarely portable                |
+| Do not pass managed values through an opaque pointer | The collector cannot see the foreign use               |
+| Measure before claiming a performance benefit        | Calls and marshalling have costs                       |
 
 ## Wrapper Checklist
 
-| Question | Required answer |
-|---|---|
-| Is the capability unavailable in Haze? | Yes, or use the Haze library |
-| Is the extern declaration private? | Yes |
-| Does the public function take and return Haze types? | Yes |
-| Are foreign errors translated to `Result`? | Yes |
-| Are null, length, and range checks performed? | Yes |
-| Is pointer ownership documented and enforced? | Yes |
-| Is platform variation handled with `@cfg`? | Yes, where needed |
-| Is the wrapper tested on every supported platform? | Yes |
-| Is the FFI isolated in a module with a small surface? | Yes |
+| Question                                              | Required answer              |
+| ----------------------------------------------------- | ---------------------------- |
+| Is the capability unavailable in Haze?                | Yes, or use the Haze library |
+| Is the extern declaration private?                    | Yes                          |
+| Does the public function take and return Haze types?  | Yes                          |
+| Are foreign errors translated to `Result`?            | Yes                          |
+| Are null, length, and range checks performed?         | Yes                          |
+| Is pointer ownership documented and enforced?         | Yes                          |
+| Is platform variation handled with `@cfg`?            | Yes, where needed            |
+| Is the wrapper tested on every supported platform?    | Yes                          |
+| Is the FFI isolated in a module with a small surface? | Yes                          |
 
 ## Cost
 
@@ -160,8 +160,8 @@ The boundary gives up contracts, purity, managed values, and the Haze memory mod
 
 ## Summary
 
-| Layer | Responsibility | Example |
-|---|---|---|
-| Extern declaration | Name the symbol and the C signature | `extern (C) getenv(name cstr) cstr = "getenv"` |
-| Conversion | Translate between C and Haze representations | `cstr::to_str` |
-| Checked API | State contracts, return `Result`, hide raw types | `require_env(name str) Result[str, EnvError]` |
+| Layer              | Responsibility                                   | Example                                        |
+| ------------------ | ------------------------------------------------ | ---------------------------------------------- |
+| Extern declaration | Name the symbol and the C signature              | `extern (C) getenv(name cstr) cstr = "getenv"` |
+| Conversion         | Translate between C and Haze representations     | `cstr::to_str`                                 |
+| Checked API        | State contracts, return `Result`, hide raw types | `require_env(name str) Result[str, EnvError]`  |

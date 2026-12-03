@@ -11,14 +11,14 @@ An expected failure is part of the operation's contract with the caller: a missi
 
 Expected failures are values. Bugs are handled by preconditions, postconditions, and invariants. A runtime contract violation aborts; a `Result` is returned.
 
-| Situation | Return type | Failure path |
-|---|---|---|
-| A file may not exist | `Result[File, FsError]` | `Error(NotFound(path))` |
-| A list may be empty | `Option[T]` or `Result[T, E]` | `None` or `Error` |
-| A parser may reject input | `Result[Value, ParseError]` | Structured error |
-| A caller passed a negative count | Precondition | Abort, because the caller has a bug |
-| An invariant would be violated | Checked construction | `Error` returned by `?` |
-| An internal invariant is broken | Postcondition or test assertion | Abort or test failure |
+| Situation                        | Return type                     | Failure path                        |
+| -------------------------------- | ------------------------------- | ----------------------------------- |
+| A file may not exist             | `Result[File, FsError]`         | `Error(NotFound(path))`             |
+| A list may be empty              | `Option[T]` or `Result[T, E]`   | `None` or `Error`                   |
+| A parser may reject input        | `Result[Value, ParseError]`     | Structured error                    |
+| A caller passed a negative count | Precondition                    | Abort, because the caller has a bug |
+| An invariant would be violated   | Checked construction            | `Error` returned by `?`             |
+| An internal invariant is broken  | Postcondition or test assertion | Abort or test failure               |
 
 ## Option or Result
 
@@ -228,16 +228,16 @@ test "withdraw succeeds within the balance" {
 
 ## Summary
 
-| Decision | Answer |
-|---|---|
-| Expected failure | `Result[T, E]` |
-| Absence with no reason | `Option[T]` |
-| Caller violated a domain | Precondition |
-| Implementation violated a guarantee | Postcondition |
-| Invalid refinement from runtime data | Checked construction |
-| Error reason the caller needs | Sum type or record |
-| Error reason that is only a message | `str` |
-| Propagating the same error domain | `?` |
-| Changing the error domain | `match` and map |
-| Recovering locally | `match` or `is` |
-| Unwrapping | Never; there is no unwrap |
+| Decision                             | Answer                    |
+| ------------------------------------ | ------------------------- |
+| Expected failure                     | `Result[T, E]`            |
+| Absence with no reason               | `Option[T]`               |
+| Caller violated a domain             | Precondition              |
+| Implementation violated a guarantee  | Postcondition             |
+| Invalid refinement from runtime data | Checked construction      |
+| Error reason the caller needs        | Sum type or record        |
+| Error reason that is only a message  | `str`                     |
+| Propagating the same error domain    | `?`                       |
+| Changing the error domain            | `match` and map           |
+| Recovering locally                   | `match` or `is`           |
+| Unwrapping                           | Never; there is no unwrap |

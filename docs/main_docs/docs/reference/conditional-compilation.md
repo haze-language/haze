@@ -44,26 +44,26 @@ Arms are tested in order, and the first matching condition supplies the expressi
 
 ## Condition Language
 
-| Key | Kind | Values |
-|---|---|---|
-| `os` | String | `linux`, `macos`, `windows`, `freebsd`, `dragonflybsd`, `openbsd`, `netbsd`, `unknown` |
-| `arch` | String | `x86_64`, `aarch64`, `riscv64`, `unknown` |
-| `family` | String | `unix`, `windows` |
-| `endian` | String | `little`, `big` |
-| `ptr_width` | Integer | Pointer width in bits |
+| Key         | Kind    | Values                                                                                 |
+| ----------- | ------- | -------------------------------------------------------------------------------------- |
+| `os`        | String  | `linux`, `macos`, `windows`, `freebsd`, `dragonflybsd`, `openbsd`, `netbsd`, `unknown` |
+| `arch`      | String  | `x86_64`, `aarch64`, `riscv64`, `unknown`                                              |
+| `family`    | String  | `unix`, `windows`                                                                      |
+| `endian`    | String  | `little`, `big`                                                                        |
+| `ptr_width` | Integer | Pointer width in bits                                                                  |
 
 A bare identifier other than a key is treated as a string, so `os == linux` works without declaring `linux`. Quoted strings, boolean literals, and integer literals are also allowed.
 
-| Operator or predicate | Meaning |
-|---|---|
-| `!` | Boolean negation |
-| unary `-` | Integer negation |
-| `&&`, `\|\|` | Boolean and, or |
-| `==`, `!=` | Equality |
-| `<`, `<=`, `>`, `>=` | Integer ordering |
-| `not(x)` | Boolean negation as a call |
-| `all(a, b, ...)` | Every argument is true |
-| `any(a, b, ...)` | At least one argument is true |
+| Operator or predicate | Meaning                       |
+| --------------------- | ----------------------------- |
+| `!`                   | Boolean negation              |
+| unary `-`             | Integer negation              |
+| `&&`, `\|\|`          | Boolean and, or               |
+| `==`, `!=`            | Equality                      |
+| `<`, `<=`, `>`, `>=`  | Integer ordering              |
+| `not(x)`              | Boolean negation as a call    |
+| `all(a, b, ...)`      | Every argument is true        |
+| `any(a, b, ...)`      | At least one argument is true |
 
 The condition must produce a boolean.
 
@@ -99,10 +99,10 @@ An unselected expression arm is parsed but not evaluated. A disabled statement b
 
 ## Summary
 
-| Form | Placement | Disabled behaviour |
-|---|---|---|
-| Attribute | Before a top-level declaration | Declaration removed |
-| Statement block | Statement position | Block emptied |
-| Expression | Expression position | First matching arm selected |
+| Form            | Placement                      | Disabled behaviour          |
+| --------------- | ------------------------------ | --------------------------- |
+| Attribute       | Before a top-level declaration | Declaration removed         |
+| Statement block | Statement position             | Block emptied               |
+| Expression      | Expression position            | First matching arm selected |
 
 `@cfg` does not introduce a runtime branch and cannot depend on a runtime value.

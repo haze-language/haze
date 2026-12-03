@@ -123,19 +123,19 @@ A defer inside a loop body runs at the end of each iteration. The next header ch
 
 ## Summary
 
-| Loop form | Invariant scope | Compile-time evaluation |
-|---|---|---|
+| Loop form         | Invariant scope  | Compile-time evaluation                    |
+| ----------------- | ---------------- | ------------------------------------------ |
 | `for i in lo..hi` | `i`, outer names | Pure loops with known bounds may be folded |
-| `for x in list` | `x`, outer names | Not executed by the evaluator |
-| `for condition` | Outer names | Pure loops with known bounds may be folded |
-| Bare `for` | Outer names | Not normally foldable |
+| `for x in list`   | `x`, outer names | Not executed by the evaluator              |
+| `for condition`   | Outer names      | Pure loops with known bounds may be folded |
+| Bare `for`        | Outer names      | Not normally foldable                      |
 
-| Property | Rule |
-|---|---|
-| Checked when | At the loop header, before the condition |
-| Initial check | Yes, before the first body execution |
-| Terminal check | Yes for range and for-in loops |
-| Multiple clauses | All conjunctive |
-| Failure | Abort at runtime; compile error when folded false |
-| `-release` | Runtime checks removed; compile-time checks remain |
-| Used to prove postconditions | No |
+| Property                     | Rule                                               |
+| ---------------------------- | -------------------------------------------------- |
+| Checked when                 | At the loop header, before the condition           |
+| Initial check                | Yes, before the first body execution               |
+| Terminal check               | Yes for range and for-in loops                     |
+| Multiple clauses             | All conjunctive                                    |
+| Failure                      | Abort at runtime; compile error when folded false  |
+| `-release`                   | Runtime checks removed; compile-time checks remain |
+| Used to prove postconditions | No                                                 |
