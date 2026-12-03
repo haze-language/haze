@@ -1,3 +1,5 @@
+use std/env {args}
+
 contract FactorialCond(n i32) {
     pre {
         n >= 0 &&
@@ -8,6 +10,28 @@ contract FactorialCond(n i32) {
     }
 }
 
+fn map[T, U](lst List[T], app fn(T) U) List[U] {
+    var result List[U] = []
+
+    for item in lst {
+        result += [app(item)]
+    }
+
+    return result
+}
+
+fn filter[T](lst List[T], pred fn(T) bool) List[T] {
+    var result List[T] = []
+
+    for item in lst {
+        if pred(item) {
+            result += [item]
+        }
+    }
+
+    return result
+}
+
 // The ':' means "conforms to" in this scenario
 fn factorial(n i32) i32 : FactorialCond(n) {
     if n <= 1 {
@@ -16,12 +40,14 @@ fn factorial(n i32) i32 : FactorialCond(n) {
     return n * factorial(n - 1)
 }
 
-fn main(args List[str]) {
-    for arg in args {
+fn main() {
+    for arg in args() {
         print(arg)
     }
     const doubled = [1, 2, 3, 4, 5]
-            .map(fn(x) => x * 2)
-            .filter(fn(x) => x > 4)
-    print(doubled)
+        .map(fn(x) => x * 2)
+        .filter(fn(x) => x > 4)
+    for d in doubled {
+        print(d)
+    }
 }

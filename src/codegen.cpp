@@ -1019,7 +1019,7 @@ private:
         word_return_ = (fn.name == "main") || (fn.ret && fn.ret->kind != Type::Kind::Void);
 
         if (fn.name == "main" && !fn.params.empty())
-            throw Error(fn.pos, "main cannot take arguments in this milestone");
+            throw Error(fn.pos, "main cannot take arguments");
         if (fn.body == nullptr && fn.arrow == nullptr)
             throw Error(fn.pos, "function has no body");
 
