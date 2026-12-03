@@ -60,6 +60,7 @@ enum HeaderFlags : uint8_t {
     PINNED = 1u << 0,
     REMEMBERED = 1u << 1,
     LARGE = 1u << 2,
+    LIST_PTR = 1u << 3,
 };
 
 enum MutatorFlags : uint32_t {
@@ -930,6 +931,17 @@ void Heap::scan_object(void* obj, MarkWorkerCtx& ctx) {
             }
         }
     }
+    if (header_flags & LIST_PTR) {
+        uint32_t total = td.size;
+        for (uint32_t off = 16; off + 8 <= total; off += 8) {
+            void* child = nullptr;
+            std::memcpy(&child, static_cast<uint8_t*>(obj) + off, sizeof(child));
+            if (child && !ctx.work->push(child)) {
+                report("mark work queue exhausted");
+                std::abort();
+            }
+        }
+    }
 }
 
 void Heap::mark_worker(MarkWorkerCtx& ctx) {
@@ -1449,6 +1461,14 @@ void* haze_alloc_large(uint32_t payload_size, uint32_t type_id) {
     return g_heap.allocate_large(total, type_id);
 }
 
+void* haze_alloc_typed(uint32_t payload_size, uint32_t pointer_count,
+                       const uint32_t* pointer_offsets) {
+    g_heap.init();
+    uint32_t total = align_up(HEADER_SIZE + payload_size, GRANULE);
+    uint32_t type_id = g_heap.register_type(total, pointer_count, pointer_offsets);
+    return g_heap.allocate(payload_size, type_id);
+}
+
 uint32_t haze_type_for_size(uint32_t total_size) {
     g_heap.init();
     return g_heap.type_for_size(total_size);
@@ -1716,7 +1736,7 @@ void* haze_bytes_append(void* object, uint32_t byte) {
     return grown;
 }
 
-static void* haze_list_alloc(uint32_t capacity, uint32_t stride) {
+static void* haze_list_alloc(uint32_t capacity, uint32_t stride, int32_t scan) {
     uint64_t payload = 8 + static_cast<uint64_t>(capacity) * stride;
     payload = (payload + 7) & ~static_cast<uint64_t>(7);
     if (payload > 0xffffffffu)
@@ -1724,7 +1744,18 @@ static void* haze_list_alloc(uint32_t capacity, uint32_t stride) {
     uint8_t* list = static_cast<uint8_t*>(haze_alloc_slow(static_cast<uint32_t>(payload), 0));
     *reinterpret_cast<uint32_t*>(list + 8) = 0;
     *reinterpret_cast<uint32_t*>(list + 12) = capacity;
+    if (scan)
+        reinterpret_cast<Header*>(list)->flags |= LIST_PTR;
     return list;
+}
+
+void haze_list_set_scan(void* list, int32_t scan) {
+    if (!list)
+        return;
+    if (scan)
+        reinterpret_cast<Header*>(list)->flags |= LIST_PTR;
+    else
+        reinterpret_cast<Header*>(list)->flags &= static_cast<uint8_t>(~LIST_PTR);
 }
 
 static uint32_t haze_list_growth(uint32_t capacity, uint32_t needed) {
@@ -1737,7 +1768,7 @@ static uint32_t haze_list_growth(uint32_t capacity, uint32_t needed) {
     return next;
 }
 
-void* haze_list_extend(void* dest, void* src, uint32_t stride) {
+void* haze_list_extend_scan(void* dest, void* src, uint32_t stride, int32_t scan) {
     uint8_t* d = static_cast<uint8_t*>(dest);
     uint8_t* s = static_cast<uint8_t*>(src);
     uint32_t dlen = *reinterpret_cast<uint32_t*>(d + 8);
@@ -1753,11 +1784,13 @@ void* haze_list_extend(void* dest, void* src, uint32_t stride) {
         std::memmove(d + 16 + static_cast<size_t>(dlen) * stride, s + 16,
                      static_cast<size_t>(slen) * stride);
         *reinterpret_cast<uint32_t*>(d + 8) = static_cast<uint32_t>(needed);
+        if (scan)
+            reinterpret_cast<Header*>(d)->flags |= LIST_PTR;
         return dest;
     }
 
     uint32_t next_capacity = haze_list_growth(capacity, static_cast<uint32_t>(needed));
-    uint8_t* grown = static_cast<uint8_t*>(haze_list_alloc(next_capacity, stride));
+    uint8_t* grown = static_cast<uint8_t*>(haze_list_alloc(next_capacity, stride, scan));
     if (dlen)
         std::memcpy(grown + 16, d + 16, static_cast<size_t>(dlen) * stride);
     std::memcpy(grown + 16 + static_cast<size_t>(dlen) * stride, s + 16,
@@ -1766,16 +1799,22 @@ void* haze_list_extend(void* dest, void* src, uint32_t stride) {
     return grown;
 }
 
-void* haze_list_push(void* dest, uint64_t bits, uint32_t stride) {
+void* haze_list_extend(void* dest, void* src, uint32_t stride) {
+    return haze_list_extend_scan(dest, src, stride, 0);
+}
+
+void* haze_list_push_scan(void* dest, uint64_t bits, uint32_t stride, int32_t scan) {
     uint8_t* d = static_cast<uint8_t*>(dest);
     uint32_t len = *reinterpret_cast<uint32_t*>(d + 8);
     uint32_t capacity = *reinterpret_cast<uint32_t*>(d + 12);
     uint8_t* slot = nullptr;
     if (len < capacity) {
         slot = d + 16 + static_cast<size_t>(len) * stride;
+        if (scan)
+            reinterpret_cast<Header*>(d)->flags |= LIST_PTR;
     } else {
         uint32_t next_capacity = haze_list_growth(capacity, len + 1);
-        uint8_t* grown = static_cast<uint8_t*>(haze_list_alloc(next_capacity, stride));
+        uint8_t* grown = static_cast<uint8_t*>(haze_list_alloc(next_capacity, stride, scan));
         if (len)
             std::memcpy(grown + 16, d + 16, static_cast<size_t>(len) * stride);
         d = grown;
@@ -1791,6 +1830,10 @@ void* haze_list_push(void* dest, uint64_t bits, uint32_t stride) {
     }
     *reinterpret_cast<uint32_t*>(d + 8) = len + 1;
     return d;
+}
+
+void* haze_list_push(void* dest, uint64_t bits, uint32_t stride) {
+    return haze_list_push_scan(dest, bits, stride, 0);
 }
 
 void* haze_bytes_slice(void* object, uint64_t start, uint64_t end) {
@@ -1824,6 +1867,14 @@ static void* haze_result_ok_l(uint64_t value) {
     uint8_t* object = static_cast<uint8_t*>(haze_alloc_slow(16, 0));
     *reinterpret_cast<uint32_t*>(object + 8) = 0;
     *reinterpret_cast<uint64_t*>(object + 16) = value;
+    return object;
+}
+
+static void* haze_result_ok_managed(void* value) {
+    static const uint32_t offsets[] = {16};
+    uint8_t* object = static_cast<uint8_t*>(haze_alloc_typed(16, 1, offsets));
+    *reinterpret_cast<uint32_t*>(object + 8) = 0;
+    *reinterpret_cast<uint64_t*>(object + 16) = reinterpret_cast<uint64_t>(value);
     return object;
 }
 
@@ -1994,7 +2045,7 @@ void* haze_str_runes(const char* text) {
     void* list = haze_rune_list(s, len, false);
     if (!list)
         return haze_result_error(0);
-    return haze_result_ok_l(reinterpret_cast<uint64_t>(list));
+    return haze_result_ok_managed(list);
 }
 
 void* haze_str_runes_lossy(const char* text) {
@@ -2091,7 +2142,7 @@ void* haze_cstr_to_str(const char* value) {
 void* haze_cstr_to_bytes(const char* value) {
     if (!value)
         return haze_result_error(0);
-    return haze_result_ok_l(reinterpret_cast<uint64_t>(haze_bytes_from_str(value)));
+    return haze_result_ok_managed(haze_bytes_from_str(value));
 }
 
 uint64_t haze_hash_u64(uint64_t value) {

@@ -1,0 +1,15 @@
+trait Guarded {
+    fn check(x Self, n i32) i32 : pre n > 0
+}
+
+type Box {
+    value i32
+}
+
+impl Box of Guarded {
+    fn check(x Self, n i32) i32 => n
+}
+
+fn main() {
+    print(Box { value = 1 }.check(2))
+}

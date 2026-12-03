@@ -1,0 +1,6 @@
+type Positive = i32 : invariant self > 0
+
+fn main() {
+    const value = cast[Positive](-1)
+    print(value)
+}

@@ -1,0 +1,6 @@
+fn main() {
+    const value Option[i32] = Some(1)
+    match value {
+        Some(v) => print(v)
+    }
+}

@@ -785,6 +785,54 @@ private:
         return clauses;
     }
 
+    void parse_inline_contract_value(std::vector<Contract>& clauses, Contract c) {
+        if (match(Tok::LBrace)) {
+            while (!at(Tok::RBrace)) {
+                if (at(Tok::End))
+                    throw Error(cur().pos, "unterminated contract block");
+                Contract item;
+                item.kind = c.kind;
+                item.pos = c.pos;
+                item.result_name = c.result_name;
+                item.expr = parse_expr();
+                clauses.push_back(std::move(item));
+            }
+            expect(Tok::RBrace, "'}' after contract block");
+        } else {
+            c.expr = parse_expr();
+            clauses.push_back(std::move(c));
+        }
+    }
+
+    void parse_function_contracts(std::vector<Contract>& clauses, Pos p) {
+        while (match(Tok::Colon)) {
+            if (match_ident("pre")) {
+                Contract c;
+                c.kind = Contract::Kind::Pre;
+                c.pos = p;
+                parse_inline_contract_value(clauses, std::move(c));
+            } else if (match_ident("post")) {
+                Contract c;
+                c.kind = Contract::Kind::Post;
+                c.pos = p;
+                if (cur().kind == Tok::Ident && at(1).kind == Tok::Arrow) {
+                    c.result_name = cur().text;
+                    advance();
+                    advance();
+                }
+                parse_inline_contract_value(clauses, std::move(c));
+            } else if (cur().kind == Tok::Ident) {
+                Contract c;
+                c.pos = p;
+                c.name = expect_ident("contract name");
+                c.args = parse_args();
+                clauses.push_back(std::move(c));
+            } else {
+                throw Error(cur().pos, "expected a contract name after ':'");
+            }
+        }
+    }
+
     std::unique_ptr<ContractDecl> parse_contract_decl(bool pub) {
         Pos p = cur().pos;
         expect_ident("contract");
@@ -887,34 +935,7 @@ private:
                               !at(Tok::RBrace) && !at(Tok::End) && !is_ident("pub") &&
                               !is_ident("pure") && !is_ident("fn");
             method.ret = has_return ? parse_type() : t_void();
-            while (match(Tok::Colon)) {
-                if (match_ident("pre")) {
-                    Contract c;
-                    c.kind = Contract::Kind::Pre;
-                    c.pos = method.pos;
-                    c.expr = parse_expr();
-                    method.contracts.push_back(std::move(c));
-                } else if (match_ident("post")) {
-                    Contract c;
-                    c.kind = Contract::Kind::Post;
-                    c.pos = method.pos;
-                    if (cur().kind == Tok::Ident && at(1).kind == Tok::Arrow) {
-                        c.result_name = cur().text;
-                        advance();
-                        advance();
-                    }
-                    c.expr = parse_expr();
-                    method.contracts.push_back(std::move(c));
-                } else if (cur().kind == Tok::Ident) {
-                    Contract c;
-                    c.pos = method.pos;
-                    c.name = expect_ident("contract name");
-                    c.args = parse_args();
-                    method.contracts.push_back(std::move(c));
-                } else {
-                    throw Error(cur().pos, "expected a contract name after ':'");
-                }
-            }
+            parse_function_contracts(method.contracts, method.pos);
             if (match(Tok::Arrow))
                 method.arrow = parse_expr();
             else if (at(Tok::LBrace))
@@ -1356,34 +1377,7 @@ private:
         else
             fn->ret = t_void();
 
-        while (match(Tok::Colon)) {
-            if (match_ident("pre")) {
-                Contract c;
-                c.kind = Contract::Kind::Pre;
-                c.pos = p;
-                c.expr = parse_expr();
-                fn->contracts.push_back(std::move(c));
-            } else if (match_ident("post")) {
-                Contract c;
-                c.kind = Contract::Kind::Post;
-                c.pos = p;
-                if (cur().kind == Tok::Ident && at(1).kind == Tok::Arrow) {
-                    c.result_name = cur().text;
-                    advance();
-                    advance();
-                }
-                c.expr = parse_expr();
-                fn->contracts.push_back(std::move(c));
-            } else if (cur().kind == Tok::Ident) {
-                Contract c;
-                c.pos = p;
-                c.name = expect_ident("contract name");
-                c.args = parse_args();
-                fn->contracts.push_back(std::move(c));
-            } else {
-                throw Error(cur().pos, "expected a contract name after ':'");
-            }
-        }
+        parse_function_contracts(fn->contracts, p);
 
         if (match(Tok::Arrow)) {
             fn->arrow = parse_expr();
@@ -1831,10 +1825,12 @@ private:
                 auto rt = named_types_.find(cur().text);
                 bool uppercase =
                     !cur().text.empty() && std::isupper(static_cast<unsigned char>(cur().text[0]));
-                if (at(1).kind == Tok::LBracket ||
-                    (rt != named_types_.end() && (rt->second->kind == Type::Kind::Record ||
-                                                  rt->second->kind == Type::Kind::ExternRecord)) ||
-                    uppercase || imported_names_.count(cur().text))
+                bool known = rt != named_types_.end();
+                bool record_like =
+                    known && (rt->second->kind == Type::Kind::Record ||
+                              rt->second->kind == Type::Kind::ExternRecord);
+                bool generic_like = known && !rt->second->type_params.empty();
+                if (record_like || generic_like || uppercase || imported_names_.count(cur().text))
                     return parse_record_lit();
             }
             auto e = std::make_unique<Expr>();

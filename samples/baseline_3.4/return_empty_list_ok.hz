@@ -1,0 +1,15 @@
+fn empty() List[i32] {
+    return []
+}
+
+fn empty_arrow() List[str] => []
+
+fn final_expression() List[bool] {
+    []
+}
+
+fn main() {
+    print(empty().len)
+    print(empty_arrow().len)
+    print(final_expression().len)
+}
