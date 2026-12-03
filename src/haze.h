@@ -2,6 +2,7 @@
 #define HAZE_H
 
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -16,9 +17,43 @@ struct Pos {
     int col = 1;
 };
 
+struct DiagnosticLabel {
+    Pos pos;
+    Pos end;
+    std::string message;
+};
+
 struct Error : std::runtime_error {
     Pos pos;
+    Pos end;
+    std::string primary_message;
+    std::vector<DiagnosticLabel> labels;
+    std::vector<std::string> notes;
+    std::vector<std::string> hints;
+
     Error(Pos p, const std::string& msg) : std::runtime_error(msg), pos(p) {}
+    Error(const std::string& msg, Pos p) : std::runtime_error(msg), pos(p) {}
+
+    Error& at(Pos p) {
+        end = p;
+        return *this;
+    }
+    Error& primary(const std::string& message) {
+        primary_message = message;
+        return *this;
+    }
+    Error& label(Pos p, Pos e, const std::string& message) {
+        labels.push_back(DiagnosticLabel{p, e, message});
+        return *this;
+    }
+    Error& note(const std::string& message) {
+        notes.push_back(message);
+        return *this;
+    }
+    Error& hint(const std::string& message) {
+        hints.push_back(message);
+        return *this;
+    }
 };
 
 struct Expr;
@@ -210,6 +245,7 @@ struct Token {
     unsigned long long uval = 0;
     double fval = 0.0;
     Pos pos;
+    Pos end;
 };
 
 std::vector<Token> lex(const std::string& src);
@@ -269,6 +305,7 @@ struct Expr {
     };
     Kind kind = Kind::Int;
     Pos pos;
+    Pos end;
     TypePtr ty;
     long long ival = 0;
     unsigned long long uval = 0;
@@ -321,6 +358,7 @@ struct Stmt {
     };
     Kind kind = Kind::Expr;
     Pos pos;
+    Pos end;
     std::string name;
     std::string op;
     TypePtr decl_type;
@@ -335,6 +373,7 @@ struct Stmt {
 
 struct Block {
     Pos pos;
+    Pos end;
     std::vector<StmtPtr> stmts;
 };
 
@@ -424,6 +463,9 @@ void check_program(Program& program);
 void fold_program(Program& program);
 std::string format_source(const std::string& source);
 std::string generate_qbe(Program& program, const std::string& source_name);
+std::string format_ast(const Program& program);
+std::string expr_to_string(const Expr& expr);
+bool color_enabled(FILE* stream);
 void run_lsp_server();
 
 struct FuncSig {

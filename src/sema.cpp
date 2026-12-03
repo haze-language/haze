@@ -21,6 +21,7 @@ ExprPtr clone_var(const std::string& name, const Expr& src, const Subst& subst) 
     auto e = std::make_unique<Expr>();
     e->kind = Expr::Kind::Var;
     e->pos = src.pos;
+    e->end = src.end;
     e->ty = src.ty;
     e->text = name;
     return e;
@@ -32,6 +33,7 @@ StmtPtr clone_stmt(const Stmt& src, const Subst& subst) {
     auto s = std::make_unique<Stmt>();
     s->kind = src.kind;
     s->pos = src.pos;
+    s->end = src.end;
     s->name = src.name;
     s->op = src.op;
     s->decl_type = src.decl_type;
@@ -55,6 +57,7 @@ StmtPtr clone_stmt(const Stmt& src, const Subst& subst) {
 BlockPtr clone_block(const Block& src, const Subst& subst) {
     auto b = std::make_unique<Block>();
     b->pos = src.pos;
+    b->end = src.end;
     for (auto& s : src.stmts)
         b->stmts.push_back(clone_stmt(*s, subst));
     return b;
@@ -67,6 +70,7 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
     auto e = std::make_unique<Expr>();
     e->kind = src.kind;
     e->pos = src.pos;
+    e->end = src.end;
     e->ty = src.ty;
     e->ival = src.ival;
     e->bval = src.bval;

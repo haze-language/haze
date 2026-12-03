@@ -89,6 +89,7 @@ public:
             throw Error(cur().pos,
                         "expected 'fn', 'type', 'const', 'contract', or 'use' at top level");
         }
+        assign_spans(p);
         return p;
     }
 
@@ -103,6 +104,7 @@ private:
     static constexpr size_t kNoLimit = static_cast<size_t>(-1);
 
     std::vector<Token> tokens_;
+    std::unordered_map<long long, Pos> token_ends_;
     size_t i_ = 0;
     size_t limit_ = kNoLimit;
     std::unordered_map<std::string, TypePtr> named_types_;
@@ -125,6 +127,126 @@ private:
     }
     bool at(Tok k) const {
         return cur().kind == k;
+    }
+
+    static bool before(Pos a, Pos b) {
+        return a.line < b.line || (a.line == b.line && a.col < b.col);
+    }
+    static void extend(Pos& a, Pos b) {
+        if (b.line > 0 && (a.line == 0 || before(a, b)))
+            a = b;
+    }
+    static long long pos_key(Pos p) {
+        return (static_cast<long long>(p.line) << 32) |
+               static_cast<unsigned int>(p.col);
+    }
+    Pos token_end(Pos p) const {
+        auto it = token_ends_.find(pos_key(p));
+        if (it != token_ends_.end())
+            return it->second;
+        return Pos{p.line, p.col + 1};
+    }
+    void span_expr(Expr* e) {
+        if (!e)
+            return;
+        span_expr(e->lhs.get());
+        span_expr(e->rhs.get());
+        span_expr(e->cond.get());
+        span_expr(e->then_e.get());
+        span_expr(e->else_e.get());
+        span_expr(e->arrow.get());
+        for (auto& arg : e->args)
+            span_expr(arg.get());
+        for (auto& arm : e->arms)
+            span_expr(arm.body.get());
+        for (auto& part : e->interp)
+            span_expr(part.expr.get());
+        span_block(e->block.get());
+        Pos end = token_end(e->pos);
+        extend(end, e->end);
+        extend(end, e->lhs ? e->lhs->end : Pos{});
+        extend(end, e->rhs ? e->rhs->end : Pos{});
+        extend(end, e->cond ? e->cond->end : Pos{});
+        extend(end, e->then_e ? e->then_e->end : Pos{});
+        extend(end, e->else_e ? e->else_e->end : Pos{});
+        extend(end, e->arrow ? e->arrow->end : Pos{});
+        for (auto& arg : e->args)
+            extend(end, arg->end);
+        for (auto& arm : e->arms)
+            extend(end, arm.body ? arm.body->end : Pos{});
+        for (auto& part : e->interp)
+            extend(end, part.expr ? part.expr->end : Pos{});
+        if (e->block)
+            extend(end, e->block->end);
+        e->end = end;
+    }
+    void span_stmt(Stmt* s) {
+        if (!s)
+            return;
+        span_expr(s->expr.get());
+        span_expr(s->rhs.get());
+        span_expr(s->cond.get());
+        span_expr(s->lo.get());
+        span_expr(s->hi.get());
+        for (auto& inv : s->invariants)
+            span_expr(inv.get());
+        span_block(s->block.get());
+        Pos end = token_end(s->pos);
+        extend(end, s->end);
+        extend(end, s->expr ? s->expr->end : Pos{});
+        extend(end, s->rhs ? s->rhs->end : Pos{});
+        extend(end, s->cond ? s->cond->end : Pos{});
+        extend(end, s->lo ? s->lo->end : Pos{});
+        extend(end, s->hi ? s->hi->end : Pos{});
+        for (auto& inv : s->invariants)
+            extend(end, inv->end);
+        if (s->block)
+            extend(end, s->block->end);
+        s->end = end;
+    }
+    void span_block(Block* b) {
+        if (!b)
+            return;
+        Pos end = b->end;
+        for (auto& s : b->stmts) {
+            span_stmt(s.get());
+            extend(end, s->end);
+        }
+        b->end = end;
+    }
+    void assign_spans(Program& p) {
+        token_ends_.clear();
+        for (auto& token : tokens_)
+            token_ends_[pos_key(token.pos)] = token.end;
+        for (auto& fn : p.functions) {
+            span_expr(fn->arrow.get());
+            span_block(fn->body.get());
+            for (auto& c : fn->contracts) {
+                for (auto& arg : c.args)
+                    span_expr(arg.get());
+                span_expr(c.expr.get());
+            }
+        }
+        for (auto& t : p.types) {
+            for (auto& inv : t->invariants)
+                span_expr(inv.get());
+        }
+        for (auto& c : p.contracts) {
+            for (auto& base : c->bases) {
+                for (auto& arg : base.args)
+                    span_expr(arg.get());
+                span_expr(base.expr.get());
+            }
+            for (auto& clause : c->clauses) {
+                for (auto& arg : clause.args)
+                    span_expr(arg.get());
+                span_expr(clause.expr.get());
+            }
+        }
+        for (auto& g : p.globals)
+            span_expr(g.expr.get());
+        for (auto& test : p.tests)
+            span_block(test->body.get());
     }
     bool is_ident(const std::string& s) const {
         return cur().kind == Tok::Ident && cur().text == s;
@@ -650,6 +772,8 @@ private:
             b->stmts.push_back(parse_stmt());
         }
         expect(Tok::RBrace, "'}'");
+        if (i_ > 0)
+            b->end = tokens_[i_ - 1].end;
         return b;
     }
 
@@ -723,6 +847,7 @@ private:
             auto b = std::make_unique<Block>();
             b->pos = cur().pos;
             b->stmts.push_back(parse_stmt());
+            b->end = b->stmts.back()->end;
             return b;
         }
         throw Error(cur().pos, "expected '{' or an indented body");
@@ -1557,7 +1682,7 @@ private:
     ExprPtr make_binary(std::string op, ExprPtr l, ExprPtr r, Pos p) {
         auto e = std::make_unique<Expr>();
         e->kind = Expr::Kind::Binary;
-        e->pos = p;
+        e->pos = l ? l->pos : p;
         e->op = std::move(op);
         e->lhs = std::move(l);
         e->rhs = std::move(r);
@@ -1697,7 +1822,10 @@ private:
     }
 
     ExprPtr parse_expr() {
-        return parse_or();
+        ExprPtr e = parse_or();
+        if (e && i_ > 0)
+            e->end = tokens_[i_ - 1].end;
+        return e;
     }
 };
 
