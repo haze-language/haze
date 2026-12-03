@@ -1,0 +1,35 @@
+// Impls for concrete instantiations of a generic record. Each instantiation has
+// its own method implementation.
+
+trait Sum[T] {
+    pub fn sum(x, y T) T
+}
+
+impl Box[i64] of Sum {
+    pub fn sum(x, y Self) Self => Self { value = x.value + y.value }
+}
+
+type Box[T] {
+    value T
+}
+
+impl Pair[i32] of Sum {
+    pub fn sum(x, y Self) Self => Self { first = x.first + y.first, second = x.second + y.second }
+}
+
+type Pair[T] {
+    first T
+    second T
+}
+
+fn main() {
+    var a = Box[i64] { value = 10 }
+    var b = Box[i64] { value = 32 }
+    print(a.sum(b).value)
+
+    var p = Pair[i32] { first = 1, second = 2 }
+    var q = Pair[i32] { first = 10, second = 20 }
+    const r = p.sum(q)
+    print(r.first)
+    print(r.second)
+}

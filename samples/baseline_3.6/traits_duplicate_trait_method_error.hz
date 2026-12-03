@@ -1,0 +1,10 @@
+// A trait cannot declare the same method name twice.
+
+trait Broken {
+    pub fn run(x Self)
+    pub fn run(x Self)
+}
+
+fn main() {
+    print("unreachable")
+}

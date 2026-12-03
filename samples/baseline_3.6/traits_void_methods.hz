@@ -1,0 +1,26 @@
+// Trait methods may return void.
+
+trait Notify {
+    pub fn ping(x Self)
+    pub fn pong(x Self)
+}
+
+type Channel {
+    id i64
+}
+
+impl Channel of Notify {
+    pub fn ping(x Self) {
+        print(x.id)
+    }
+
+    pub fn pong(x Self) {
+        print(x.id + 1)
+    }
+}
+
+fn main() {
+    var channel = Channel { id = 40 }
+    channel.ping()
+    channel.pong()
+}

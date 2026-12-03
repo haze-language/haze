@@ -1,0 +1,21 @@
+// Traits may target builtin types, including parameterized builtin types.
+
+trait Size {
+    pub fn size(x Self) i64
+}
+
+impl List[i32] of Size {
+    pub fn size(x Self) i64 => cast[i64](x.len)
+}
+
+impl str of Size {
+    pub fn size(x Self) i64 => cast[i64](x.len)
+}
+
+fn main() {
+    var xs = [1, 2, 3, 4]
+    print(xs.size())
+
+    var s = "hello"
+    print(s.size())
+}

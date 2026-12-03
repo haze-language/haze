@@ -1,0 +1,17 @@
+// The trait named in an impl must exist.
+
+trait Value {
+    pub fn get(x Self) i64
+}
+
+type Item {
+    value i64
+}
+
+impl Item of Missing {
+    pub fn get(x Self) i64 => 1
+}
+
+fn main() {
+    print("unreachable")
+}

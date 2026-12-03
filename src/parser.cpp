@@ -852,10 +852,10 @@ private:
             advance();
             method.name = expect_decl_ident("trait method name");
             method.params = parse_method_params();
-            if (!at(Tok::Arrow) && !at(Tok::LBrace) && !at(Tok::Colon))
-                method.ret = parse_type();
-            else
-                method.ret = t_void();
+            bool has_return = !at(Tok::Arrow) && !at(Tok::LBrace) && !at(Tok::Colon) &&
+                              !at(Tok::RBrace) && !at(Tok::End) && !is_ident("pub") &&
+                              !is_ident("pure") && !is_ident("fn");
+            method.ret = has_return ? parse_type() : t_void();
             trait->methods.push_back(std::move(method));
         }
         expect(Tok::RBrace, "'}' after trait declaration");

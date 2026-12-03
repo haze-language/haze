@@ -1,0 +1,19 @@
+// Impls may appear before the trait and target type declarations.
+
+impl Late of Number {
+    pub fn add(x, y Self) Self => Self { value = x.value + y.value }
+}
+
+type Late {
+    value i64
+}
+
+trait Number[T] {
+    pub fn add(x, y T) T
+}
+
+fn main() {
+    var a = Late { value = 5 }
+    var b = Late { value = 6 }
+    print(a.add(b).value)
+}

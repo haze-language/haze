@@ -1,0 +1,18 @@
+// A single impl cannot define the same method twice.
+
+trait Value {
+    pub fn get(x Self) i64
+}
+
+type Item {
+    value i64
+}
+
+impl Item of Value {
+    pub fn get(x Self) i64 => 1
+    pub fn get(x Self) i64 => 2
+}
+
+fn main() {
+    print("unreachable")
+}

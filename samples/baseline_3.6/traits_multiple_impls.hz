@@ -1,0 +1,36 @@
+// The same method name may be implemented for several types. Method syntax picks
+// the implementation, while a normal call still reaches a free function with the
+// same name.
+
+trait Number[T] {
+    pub fn add(x, y T) T
+}
+
+type Celsius {
+    degrees i64
+}
+
+type Meters {
+    amount i64
+}
+
+impl Celsius of Number {
+    pub fn add(x, y Self) Self => Self { degrees = x.degrees + y.degrees }
+}
+
+impl Meters of Number {
+    pub fn add(x, y Self) Self => Self { amount = x.amount + y.amount + 100 }
+}
+
+fn add(a Celsius, b Celsius) Celsius => Celsius { degrees = -1 }
+
+fn main() {
+    var a = Celsius { degrees = 12 }
+    var b = Celsius { degrees = 20 }
+    var m = Meters { amount = 1 }
+    var n = Meters { amount = 2 }
+
+    print(a.add(b).degrees)
+    print(add(a, b).degrees)
+    print(m.add(n).amount)
+}

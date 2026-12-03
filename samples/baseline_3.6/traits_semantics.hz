@@ -1,0 +1,170 @@
+// Assertion-based coverage for trait semantics.
+
+trait Number[T] {
+    pub fn add(x, y T) T
+    pub fn sub(x, y T) T
+    pub fn mul(x, y T) T
+    pub fn div(x, y T) T
+}
+
+trait Ord {
+    pub fn lt(x, y Self) bool
+}
+
+trait Measure {
+    pub fn amount(x Self) i64
+}
+
+trait Size {
+    pub fn size(x Self) i64
+}
+
+trait Recurse {
+    pub fn run(x Self, n i64) i64
+}
+
+type Point {
+    x i64
+    y i64
+}
+
+impl Point of Number {
+    pub fn add(x, y Self) Self {
+        return Self { x = x.x + y.x, y = x.y + y.y }
+    }
+    pub fn sub(x, y Self) Self => Self { x = x.x - y.x, y = x.y - y.y }
+    pub fn mul(x, y Self) Self => Self { x = x.x * y.x, y = x.y * y.y }
+    pub fn div(x, y Self) Self => Self { x = x.x / y.x, y = x.y / y.y }
+}
+
+impl Point of Ord {
+    pub fn lt(x, y Self) bool => x.x + x.y < y.x + y.y
+}
+
+impl Point of Measure {
+    pub fn amount(x Self) i64 {
+        var copy Self = x
+        return copy.x + copy.y
+    }
+}
+
+impl Point of Size {
+    pub fn size(x Self) i64 => 2
+}
+
+impl List[i32] of Size {
+    pub fn size(x Self) i64 => cast[i64](x.len)
+}
+
+impl str of Size {
+    pub fn size(x Self) i64 => cast[i64](x.len)
+}
+
+type Counter {
+    value i64
+}
+
+impl Counter of Ord {
+    pub fn lt(x, y Self) bool => x.value < y.value
+}
+
+impl i32 of Ord {
+    pub fn lt(x, y Self) bool => x < y
+}
+
+type Chain {
+    value i64
+}
+
+impl Chain of Recurse {
+    pub fn run(x Self, extra i64) i64 {
+        if extra <= 0 {
+            return x.value
+        }
+        return x.run(extra - 1) + 1
+    }
+}
+
+fn add(a Point, b Point) Point => Point { x = -1, y = -1 }
+
+fn shifted(p Point) Point => Point { x = p.x + 100, y = p.y + 100 }
+
+fn max[T Ord](a T, b T) T {
+    if a.lt(b) {
+        return b
+    }
+    return a
+}
+
+test "record methods use Self construction" {
+    var a = Point { x = 1, y = 2 }
+    var b = Point { x = 10, y = 20 }
+    const sum = a.add(b)
+    assert sum.x == 11
+    assert sum.y == 22
+}
+
+test "method chains resolve at every step" {
+    var a = Point { x = 4, y = 6 }
+    var b = Point { x = 2, y = 3 }
+    const result = a.add(b).mul(b).sub(b)
+    assert result.x == 10
+    assert result.y == 24
+}
+
+test "method syntax prefers methods and leaves free functions callable" {
+    var a = Point { x = 1, y = 2 }
+    var b = Point { x = 3, y = 4 }
+    assert a.add(b).x == 4
+    assert add(a, b).x == -1
+}
+
+test "method syntax still reaches ordinary free functions" {
+    var p = Point { x = 1, y = 2 }
+    const moved = p.shifted()
+    assert moved.x == 101
+    assert moved.y == 102
+}
+
+test "dispatch is based on the receiver type" {
+    var p = Point { x = 1, y = 1 }
+    var q = Point { x = 5, y = 5 }
+    var c = Counter { value = 3 }
+    var d = Counter { value = 9 }
+
+    assert p.lt(q)
+    assert !q.lt(p)
+    assert c.lt(d)
+    assert !d.lt(c)
+}
+
+test "generic functions can call trait methods" {
+    var a = Point { x = 1, y = 1 }
+    var b = Point { x = 4, y = 4 }
+    const bigger = max(a, b)
+    assert bigger.x == 4
+    assert max(3, 8) == 8
+}
+
+test "Self is usable in local type positions" {
+    var p = Point { x = 7, y = 8 }
+    assert p.amount() == 15
+}
+
+test "builtin targets dispatch independently" {
+    var xs = [1, 2, 3, 4, 5]
+    var text = "haze"
+    assert xs.size() == 5
+    assert text.size() == 4
+    assert Point { x = 0, y = 0 }.size() == 2
+}
+
+test "methods may recurse through method syntax" {
+    var c = Chain { value = 10 }
+    assert c.run(3) == 13
+    assert c.run(0) == 10
+}
+
+fn main() {
+    print("traits semantics")
+}

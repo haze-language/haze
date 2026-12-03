@@ -1,0 +1,18 @@
+// Traits can target refinement types.
+
+trait Ord {
+    pub fn lt(x, y Self) bool
+}
+
+type Positive = i64 : invariant self > 0
+
+impl Positive of Ord {
+    pub fn lt(x, y Self) bool => x < y
+}
+
+fn main() {
+    var small = Positive { 3 }
+    var large = Positive { 5 }
+    print(small.lt(large))
+    print(large.lt(small))
+}

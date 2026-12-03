@@ -1,0 +1,13 @@
+// An impl target type must exist.
+
+trait Value {
+    pub fn get(x Self) i64
+}
+
+impl Missing of Value {
+    pub fn get(x Self) i64 => 1
+}
+
+fn main() {
+    print("unreachable")
+}

@@ -1,0 +1,18 @@
+// Calling a method that the receiver type does not implement must fail.
+
+trait Value {
+    pub fn get(x Self) i64
+}
+
+type Item {
+    value i64
+}
+
+impl Item of Value {
+    pub fn get(x Self) i64 => x.value
+}
+
+fn main() {
+    var item = Item { value = 2 }
+    print(item.missing())
+}
