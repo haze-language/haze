@@ -82,7 +82,6 @@ void usage(FILE* f) {
                     "  -llib            link an external C library\n"
                     "  -v               print version\n"
                     "  -h               print this help\n"
-                    "\n");
 }
 
 std::string lower(std::string s) {
@@ -392,8 +391,7 @@ int display_col(const std::string& line, int col) {
     return display;
 }
 
-std::string format_error(const std::string& file, const std::string& source,
-                         const haze::Error& e) {
+std::string format_error(const std::string& file, const std::string& source, const haze::Error& e) {
     bool color = haze::color_enabled(stderr);
     const char* kRed = "\x1b[1;31m";
     const char* kRedDim = "\x1b[31m";
@@ -439,8 +437,7 @@ std::string format_error(const std::string& file, const std::string& source,
     for (auto& label : e.labels)
         add_label(label.pos, label.end, label.message, false);
 
-    std::stable_sort(labels.begin(), labels.end(), [](const RenderLabel& a,
-                                                      const RenderLabel& b) {
+    std::stable_sort(labels.begin(), labels.end(), [](const RenderLabel& a, const RenderLabel& b) {
         if (a.line != b.line)
             return a.line < b.line;
         if (a.primary != b.primary)
@@ -490,14 +487,12 @@ std::string format_error(const std::string& file, const std::string& source,
                 start = last;
             if (end > last + 1)
                 end = last + 1;
-            std::string marker(static_cast<size_t>(end - start),
-                               label.primary ? '^' : '-');
+            std::string marker(static_cast<size_t>(end - start), label.primary ? '^' : '-');
             out << gutter << paint(" | ", kDim, color)
                 << std::string(static_cast<size_t>(start), ' ')
                 << paint(marker, label.primary ? kRed : kRedDim, color);
             if (!label.message.empty()) {
-                out << ' '
-                    << paint(label.message, label.primary ? kRed : kRedDim, color);
+                out << ' ' << paint(label.message, label.primary ? kRed : kRedDim, color);
             }
             out << '\n';
         }
@@ -1020,8 +1015,7 @@ int main(int argc, char** argv) {
                 std::fwrite(tree.data(), 1, tree.size(), stdout);
                 return 0;
             } catch (const haze::Error& e) {
-                std::fprintf(stderr, "%s\n",
-                             format_error(positional[1], ast_source, e).c_str());
+                std::fprintf(stderr, "%s\n", format_error(positional[1], ast_source, e).c_str());
                 return 1;
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "hz: %s\n", e.what());
