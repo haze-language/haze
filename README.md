@@ -8,7 +8,7 @@ Haze has sum types with exhaustive pattern matching, `Option` and `Result` for m
 
 Example:
 
-```hz
+```haze
 fn main() {
     for x in ["hello", "world"] {
         print(x)
@@ -18,7 +18,7 @@ fn main() {
 
 Contracts:
 
-```hz
+```haze
 type Positive = i32 : invariant self > 0
 
 fn half(n Positive) i32 => n / 2
