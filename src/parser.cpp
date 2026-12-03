@@ -70,6 +70,20 @@ public:
                     p.contracts.push_back(std::move(contract));
                 continue;
             }
+            if (is_ident("trait")) {
+                auto trait = parse_trait_decl(pub);
+                if (enabled)
+                    p.traits.push_back(std::move(trait));
+                continue;
+            }
+            if (is_ident("impl")) {
+                if (pure)
+                    throw Error(cur().pos, "'pure' is not valid on impl blocks");
+                auto impl = parse_impl_decl();
+                if (enabled)
+                    p.impls.push_back(std::move(impl));
+                continue;
+            }
             if (is_ident("use")) {
                 auto use = parse_use();
                 if (enabled)
@@ -82,12 +96,12 @@ public:
                     p.tests.push_back(std::move(test));
                 continue;
             }
-            if (is_ident("interface") || is_ident("trait") || is_ident("impl") ||
-                is_ident("import"))
+            if (is_ident("interface") || is_ident("import"))
                 throw Error(cur().pos, "'" + cur().text +
                                            "' declarations are not supported by this milestone");
             throw Error(cur().pos,
-                        "expected 'fn', 'type', 'const', 'contract', or 'use' at top level");
+                        "expected 'fn', 'type', 'const', 'contract', 'trait', 'impl', or 'use' "
+                        "at top level");
         }
         assign_spans(p);
         return p;
@@ -245,6 +259,17 @@ private:
         }
         for (auto& g : p.globals)
             span_expr(g.expr.get());
+        for (auto& impl : p.impls) {
+            for (auto& fn : impl->methods) {
+                span_expr(fn->arrow.get());
+                span_block(fn->body.get());
+                for (auto& c : fn->contracts) {
+                    for (auto& arg : c.args)
+                        span_expr(arg.get());
+                    span_expr(c.expr.get());
+                }
+            }
+        }
         for (auto& test : p.tests)
             span_block(test->body.get());
     }
@@ -687,6 +712,27 @@ private:
         return params;
     }
 
+    std::vector<Param> parse_method_params() {
+        std::vector<Param> params;
+        expect(Tok::LParen, "'('");
+        bool first = true;
+        while (!at(Tok::RParen)) {
+            Param param;
+            param.pos = cur().pos;
+            param.name = expect_decl_ident("parameter name");
+            if (first && (at(Tok::Comma) || at(Tok::RParen)))
+                param.type = t_param("Self");
+            else
+                param.type = parse_type();
+            params.push_back(std::move(param));
+            first = false;
+            if (!match(Tok::Comma))
+                break;
+        }
+        expect(Tok::RParen, "')' after parameters");
+        return params;
+    }
+
     std::vector<Contract> parse_contract_body(bool decl) {
         std::vector<Contract> clauses;
         while (!at(Tok::RBrace)) {
@@ -751,6 +797,122 @@ private:
         c->clauses = parse_contract_body(true);
         expect(Tok::RBrace, "'}' after contract declaration");
         return c;
+    }
+
+    std::unique_ptr<TraitDecl> parse_trait_decl(bool pub) {
+        Pos p = cur().pos;
+        expect_ident("trait");
+        auto trait = std::make_unique<TraitDecl>();
+        trait->pos = p;
+        trait->pub = pub;
+        trait->name = expect_decl_ident("trait name");
+
+        if (match(Tok::LBracket)) {
+            while (!at(Tok::RBracket)) {
+                if (at(Tok::End))
+                    throw Error(cur().pos, "unterminated trait type parameter list");
+                std::string param = expect_decl_ident("type parameter name");
+                for (auto& existing : trait->type_params)
+                    if (existing == param)
+                        throw Error(cur().pos, "duplicate type parameter '" + param + "'");
+                trait->type_params.push_back(param);
+                while (!at(Tok::Comma) && !at(Tok::RBracket) && !at(Tok::End))
+                    advance();
+                match(Tok::Comma);
+            }
+            expect(Tok::RBracket, "']' after trait type parameters");
+        }
+
+        auto saved_type_params = type_params_;
+        type_params_.clear();
+        type_params_.insert("Self");
+        for (auto& param : trait->type_params)
+            type_params_.insert(param);
+
+        expect(Tok::LBrace, "'{' in trait declaration");
+        while (!at(Tok::RBrace)) {
+            if (at(Tok::End))
+                throw Error(cur().pos, "unterminated trait declaration");
+            bool method_pub = false;
+            for (;;) {
+                if (is_ident("pub")) {
+                    method_pub = true;
+                    advance();
+                } else if (is_ident("pure")) {
+                    advance();
+                } else {
+                    break;
+                }
+            }
+            (void)method_pub;
+            if (!is_ident("fn"))
+                throw Error(cur().pos, "expected 'fn' in trait declaration");
+            TraitMethod method;
+            method.pos = cur().pos;
+            advance();
+            method.name = expect_decl_ident("trait method name");
+            method.params = parse_method_params();
+            if (!at(Tok::Arrow) && !at(Tok::LBrace) && !at(Tok::Colon))
+                method.ret = parse_type();
+            else
+                method.ret = t_void();
+            trait->methods.push_back(std::move(method));
+        }
+        expect(Tok::RBrace, "'}' after trait declaration");
+        type_params_ = std::move(saved_type_params);
+        return trait;
+    }
+
+    std::unique_ptr<ImplDecl> parse_impl_decl() {
+        Pos p = cur().pos;
+        expect_ident("impl");
+        auto impl = std::make_unique<ImplDecl>();
+        impl->pos = p;
+        impl->target = parse_type();
+        if (!is_ident("of"))
+            throw Error(cur().pos, "expected 'of' in impl declaration");
+        advance();
+        impl->trait_name = expect_ident("trait name");
+        if (match(Tok::LBracket)) {
+            while (!at(Tok::RBracket)) {
+                impl->trait_args.push_back(parse_type());
+                if (!match(Tok::Comma))
+                    break;
+            }
+            expect(Tok::RBracket, "']' after trait type arguments");
+        }
+
+        auto saved_type_params = type_params_;
+        type_params_.clear();
+        type_params_.insert("Self");
+
+        expect(Tok::LBrace, "'{' in impl declaration");
+        while (!at(Tok::RBrace)) {
+            if (at(Tok::End))
+                throw Error(cur().pos, "unterminated impl declaration");
+            bool method_pub = false;
+            bool method_pure = false;
+            for (;;) {
+                if (is_ident("pub")) {
+                    method_pub = true;
+                    advance();
+                } else if (is_ident("pure")) {
+                    method_pure = true;
+                    advance();
+                } else {
+                    break;
+                }
+            }
+            if (!is_ident("fn"))
+                throw Error(cur().pos, "expected 'fn' in impl declaration");
+            auto fn = parse_fn(method_pure, method_pub, true);
+            if (!fn->type_params.empty())
+                throw Error(fn->pos, "impl methods cannot declare type parameters");
+            impl->methods.push_back(std::move(fn));
+        }
+        expect(Tok::RBrace, "'}' after impl declaration");
+        type_params_ = std::move(saved_type_params);
+        return impl;
     }
 
     ExprPtr make_block_expr(BlockPtr b, Pos p) {
@@ -1062,7 +1224,7 @@ private:
         return fn;
     }
 
-    std::unique_ptr<Function> parse_fn(bool pure, bool pub) {
+    std::unique_ptr<Function> parse_fn(bool pure, bool pub, bool method = false) {
         Pos p = cur().pos;
         expect_ident("fn");
         auto fn = std::make_unique<Function>();
@@ -1085,7 +1247,10 @@ private:
         }
         fn->type_params = type_params;
         auto saved_type_params = type_params_;
+        bool has_self = type_params_.count("Self") != 0;
         type_params_.clear();
+        if (has_self)
+            type_params_.insert("Self");
         for (auto& name : type_params)
             type_params_.insert(name);
 
@@ -1094,7 +1259,11 @@ private:
             Param param;
             param.pos = cur().pos;
             param.name = expect_decl_ident("parameter name");
-            param.type = parse_type();
+            if (method && fn->params.empty() &&
+                (at(Tok::Comma) || at(Tok::RParen)))
+                param.type = t_param("Self");
+            else
+                param.type = parse_type();
             fn->params.push_back(std::move(param));
             if (!match(Tok::Comma))
                 break;
@@ -1637,6 +1806,7 @@ private:
                     callee->pos = e->pos;
                     callee->text = e->text;
                     call->lhs = std::move(callee);
+                    call->method_call = true;
                     call->args = parse_args();
                     call->args.insert(call->args.begin(), std::move(recv));
                 } else {

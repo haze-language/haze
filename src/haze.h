@@ -337,6 +337,7 @@ struct Expr {
     bool needs_runtime_check = false;
     bool const_verified = false;
     bool builtin_list_get = false;
+    bool method_call = false;
 };
 
 struct Stmt;
@@ -441,6 +442,30 @@ struct Test {
     Pos pos;
 };
 
+struct TraitMethod {
+    std::string name;
+    std::vector<Param> params;
+    TypePtr ret;
+    Pos pos;
+};
+
+struct TraitDecl {
+    std::string name;
+    std::vector<std::string> type_params;
+    std::vector<TraitMethod> methods;
+    bool pub = false;
+    std::string module;
+    Pos pos;
+};
+
+struct ImplDecl {
+    TypePtr target;
+    std::string trait_name;
+    std::vector<TypePtr> trait_args;
+    std::vector<std::unique_ptr<Function>> methods;
+    Pos pos;
+};
+
 struct Warning {
     Pos pos;
     std::string message;
@@ -450,6 +475,8 @@ struct Program {
     std::vector<std::unique_ptr<Function>> functions;
     std::vector<TypePtr> types;
     std::vector<std::unique_ptr<ContractDecl>> contracts;
+    std::vector<std::unique_ptr<TraitDecl>> traits;
+    std::vector<std::unique_ptr<ImplDecl>> impls;
     std::vector<Global> globals;
     std::vector<Use> uses;
     std::vector<std::unique_ptr<Test>> tests;
