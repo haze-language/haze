@@ -396,10 +396,9 @@ std::string format_error(const std::string& file, const std::string& source,
                          const haze::Error& e) {
     bool color = haze::color_enabled(stderr);
     const char* kRed = "\x1b[1;31m";
-    const char* kRedDim = "\x1b[2;31m";
-    const char* kCyan = "\x1b[36m";
-    const char* kCyanBold = "\x1b[1;36m";
-    const char* kLightRed = "\x1b[91m";
+    const char* kRedDim = "\x1b[31m";
+    const char* kCyanLight = "\x1b[96m";
+    const char* kCyanDark = "\x1b[36m";
     const char* kDim = "\x1b[2m";
 
     std::ostringstream out;
@@ -409,11 +408,9 @@ std::string format_error(const std::string& file, const std::string& source,
     if (lines.empty() || e.pos.line < 1 || e.pos.line > static_cast<int>(lines.size())) {
         out << "  --> " << file << ':' << e.pos.line << ':' << e.pos.col << '\n';
         for (auto& note : e.notes)
-            out << "  " << paint("* note: ", kCyanBold, color) << paint(note, kCyan, color)
-                << '\n';
+            out << "  " << paint("* note: ", kCyanLight, color) << note << '\n';
         for (auto& hint : e.hints)
-            out << "  " << paint("* hint: ", kLightRed, color) << paint(hint, kLightRed, color)
-                << '\n';
+            out << "  " << paint("* hint: ", kCyanDark, color) << hint << '\n';
         return out.str();
     }
 
@@ -509,11 +506,9 @@ std::string format_error(const std::string& file, const std::string& source,
 
     out << gutter << paint(" |", kDim, color) << '\n';
     for (auto& note : e.notes)
-        out << gutter << ' ' << paint("* note: ", kCyanBold, color) << paint(note, kCyan, color)
-            << '\n';
+        out << gutter << ' ' << paint("* note: ", kCyanLight, color) << note << '\n';
     for (auto& hint : e.hints)
-        out << gutter << ' ' << paint("* hint: ", kLightRed, color) << paint(hint, kLightRed, color)
-            << '\n';
+        out << gutter << ' ' << paint("* hint: ", kCyanDark, color) << hint << '\n';
     return out.str();
 }
 
