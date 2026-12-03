@@ -504,7 +504,8 @@ std::string format_error(const std::string& file, const std::string& source,
         previous_line = line_no;
     }
 
-    out << gutter << paint(" |", kDim, color) << '\n';
+    if (!e.notes.empty() || !e.hints.empty())
+        out << gutter << paint(" |", kDim, color) << '\n';
     for (auto& note : e.notes)
         out << gutter << ' ' << paint("* note: ", kCyanLight, color) << note << '\n';
     for (auto& hint : e.hints)
