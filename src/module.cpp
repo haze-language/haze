@@ -34,12 +34,14 @@ struct ModuleCtx {
     std::unordered_map<std::string, std::string> function_names;
     std::unordered_map<std::string, std::string> global_names;
     std::unordered_map<std::string, std::string> contract_names;
+    std::unordered_map<std::string, std::string> trait_names;
     std::unordered_map<std::string, std::string> type_names;
     std::unordered_map<std::string, TypePtr> type_objects;
 
     std::unordered_map<std::string, bool> function_pub;
     std::unordered_map<std::string, bool> global_pub;
     std::unordered_map<std::string, bool> contract_pub;
+    std::unordered_map<std::string, bool> trait_pub;
     std::unordered_map<std::string, bool> type_pub;
 };
 
@@ -68,6 +70,45 @@ public:
             for (auto& v : t->variants)
                 for (auto& f : v.fields)
                     f.type = resolve_type(f.type, f.pos);
+        }
+
+        for (auto& trait : current_.program.traits) {
+            for (auto& method : trait->methods) {
+                for (auto& p : method.params)
+                    p.type = resolve_type(p.type, p.pos);
+                method.ret = resolve_type(method.ret, method.pos);
+            }
+        }
+
+        for (auto& impl : current_.program.impls) {
+            impl->target = resolve_type(impl->target, impl->pos);
+            impl->trait_name = resolve_trait_name(impl->trait_name, impl->pos);
+            for (auto& arg : impl->trait_args)
+                arg = resolve_type(arg, impl->pos);
+            for (auto& fn : impl->methods) {
+                push();
+                for (auto& p : fn->params) {
+                    p.type = resolve_type(p.type, p.pos);
+                    declare(p.name);
+                }
+                fn->ret = resolve_type(fn->ret, fn->pos);
+                for (auto& c : fn->contracts) {
+                    if (!c.name.empty())
+                        c.name = resolve_contract_name(c.name, c.pos);
+                    for (auto& a : c.args)
+                        resolve_expr(*a);
+                    if (!c.expr)
+                        continue;
+                    if (c.kind == Contract::Kind::Post && !c.result_name.empty())
+                        declare(c.result_name);
+                    resolve_expr(*c.expr);
+                }
+                if (fn->arrow)
+                    resolve_expr(*fn->arrow);
+                if (fn->body)
+                    resolve_block(*fn->body);
+                pop();
+            }
         }
 
         for (auto& g : current_.program.globals) {
@@ -205,6 +246,16 @@ private:
         return true;
     }
 
+    static bool trait_in(ModuleCtx& module, const std::string& name, std::string& canonical,
+                         bool& pub) {
+        auto t = module.trait_names.find(name);
+        if (t == module.trait_names.end())
+            return false;
+        canonical = t->second;
+        pub = module.trait_pub[name];
+        return true;
+    }
+
     std::string resolve_value_in(ModuleCtx& module, const std::string& name, bool own, Pos p) {
         std::string canonical;
         bool pub = false;
@@ -286,6 +337,43 @@ private:
         for (auto& mod_name : wildcards_) {
             ModuleCtx* mod = find_module(mod_name, p);
             if (contract_in(*mod, name, canonical, pub) && pub)
+                return canonical;
+        }
+        return name;
+    }
+
+    std::string resolve_trait_name(const std::string& name, Pos p) {
+        std::string module;
+        std::string symbol;
+        if (split_qualified(name, module, symbol)) {
+            ModuleCtx* mod = find_module(module, p);
+            std::string canonical;
+            bool pub = false;
+            if (!trait_in(*mod, symbol, canonical, pub))
+                return name;
+            if (!pub)
+                throw Error(p, "'" + symbol + "' is private to module '" + mod->name + "'");
+            return canonical;
+        }
+
+        std::string canonical;
+        bool pub = false;
+        if (trait_in(current_, name, canonical, pub))
+            return canonical;
+
+        auto e = explicit_.find(name);
+        if (e != explicit_.end()) {
+            ModuleCtx* mod = find_module(e->second, p);
+            if (trait_in(*mod, name, canonical, pub)) {
+                if (!pub)
+                    throw Error(p, "'" + name + "' is private to module '" + mod->name + "'");
+                return canonical;
+            }
+        }
+
+        for (auto& mod_name : wildcards_) {
+            ModuleCtx* mod = find_module(mod_name, p);
+            if (trait_in(*mod, name, canonical, pub) && pub)
                 return canonical;
         }
         return name;
@@ -688,6 +776,12 @@ Program load_program(const std::string& entry_path) {
             c->module = ctx.name;
             c->name = prefix + c->name;
         }
+        for (auto& trait : ctx.program.traits) {
+            ctx.trait_names[trait->name] = prefix + trait->name;
+            ctx.trait_pub[trait->name] = trait->pub;
+            trait->module = ctx.name;
+            trait->name = prefix + trait->name;
+        }
         for (auto& t : ctx.program.tests)
             t->module = ctx.name;
     }
@@ -707,6 +801,10 @@ Program load_program(const std::string& entry_path) {
             result.types.push_back(std::move(type));
         for (auto& contract : ctx.program.contracts)
             result.contracts.push_back(std::move(contract));
+        for (auto& trait : ctx.program.traits)
+            result.traits.push_back(std::move(trait));
+        for (auto& impl : ctx.program.impls)
+            result.impls.push_back(std::move(impl));
         for (auto& global : ctx.program.globals)
             result.globals.push_back(std::move(global));
         if (ctx.entry)

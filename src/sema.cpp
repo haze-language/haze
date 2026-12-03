@@ -107,6 +107,7 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
     e->operand_type = src.operand_type;
     e->ctor_variant = src.ctor_variant;
     e->ctor_index = src.ctor_index;
+    e->method_call = src.method_call;
     for (auto& part : src.interp) {
         InterpPart copy;
         copy.text = part.text;
@@ -207,6 +208,11 @@ void substitute_expr_types(Expr& e, const TypeSubst& subst) {
     }
     for (auto& bt : e.pattern.binder_types)
         bt = substitute_type(bt, subst);
+    if (e.kind == Expr::Kind::RecordLit && e.text == "Self") {
+        auto it = subst.find("Self");
+        if (it != subst.end() && it->second)
+            e.text = it->second->name.empty() ? type_name(it->second) : it->second->name;
+    }
     e.lit_type = substitute_type(e.lit_type, subst);
     e.ctor_type = substitute_type(e.ctor_type, subst);
     e.operand_type = substitute_type(e.operand_type, subst);
@@ -388,6 +394,22 @@ public:
             }
         }
 
+        for (auto& tr : program_.traits) {
+            if (traits_.count(tr->name))
+                throw Error(tr->pos, "duplicate trait '" + tr->name + "'");
+            traits_[tr->name] = tr.get();
+            std::unordered_set<std::string> names;
+            for (auto& method : tr->methods) {
+                if (!names.insert(method.name).second)
+                    throw Error(method.pos, "duplicate trait method '" + method.name + "'");
+                for (auto& p : method.params)
+                    validate_type(p.type, p.pos);
+                validate_type(method.ret, method.pos);
+            }
+        }
+
+        register_impls();
+
         for (auto& c : program_.contracts) {
             if (contracts_.count(c->name))
                 throw Error(c->pos, "duplicate contract '" + c->name + "'");
@@ -478,6 +500,8 @@ private:
     std::unordered_map<std::string, CtorInfo> ctors_;
     std::unordered_map<std::string, std::vector<GenericCtorInfo>> generic_ctors_;
     std::unordered_map<std::string, ContractDecl*> contracts_;
+    std::unordered_map<std::string, TraitDecl*> traits_;
+    std::unordered_map<std::string, std::string> methods_;
     std::unordered_map<std::string, TypePtr> globals_;
     std::unordered_map<std::string, Function*> functions_by_name_;
     std::unordered_map<std::string, std::string> instances_;
@@ -560,6 +584,105 @@ private:
             break;
         default:
             break;
+        }
+    }
+
+    TypePtr resolve_impl_target(const ImplDecl& impl) {
+        TypePtr target = impl.target;
+        if (!target)
+            throw Error(impl.pos, "impl declaration has no target type");
+        if (target->kind == Type::Kind::Unknown) {
+            auto it = types_.find(target->name);
+            if (it != types_.end())
+                return it->second;
+            return target;
+        }
+        return target;
+    }
+
+    void register_impls() {
+        for (auto& impl : program_.impls) {
+            TypePtr target = resolve_impl_target(*impl);
+            if (!target || target->kind == Type::Kind::Unknown)
+                throw Error(impl->pos, "unknown type '" +
+                                            (impl->target ? impl->target->name : std::string("?")) +
+                                            "' in impl declaration");
+            if (target->kind == Type::Kind::Void)
+                throw Error(impl->pos, "cannot implement a trait for void");
+
+            auto trait_it = traits_.find(impl->trait_name);
+            if (trait_it == traits_.end())
+                throw Error(impl->pos, "unknown trait '" + impl->trait_name + "'");
+            TraitDecl& trait = *trait_it->second;
+
+            TypeSubst self_subst;
+            self_subst["Self"] = target;
+
+            std::unordered_map<std::string, Function*> implemented;
+            for (auto& method : impl->methods) {
+                std::string key = type_name(target) + "." + method->name;
+                if (methods_.count(key))
+                    throw Error(method->pos, "type '" + type_name(target) +
+                                                 "' already implements method '" + method->name +
+                                                 "'");
+                if (!implemented.insert({method->name, nullptr}).second)
+                    throw Error(method->pos, "duplicate method '" + method->name +
+                                                 "' in impl declaration");
+                auto fn = instantiate_function_ast(*method, self_subst, key);
+                program_.functions.push_back(std::move(fn));
+                Function* generated = program_.functions.back().get();
+                implemented[method->name] = generated;
+                methods_[key] = generated->name;
+            }
+
+            validate_impl(*impl, trait, target, implemented);
+        }
+        program_.impls.clear();
+    }
+
+    void validate_impl(ImplDecl& impl, TraitDecl& trait, const TypePtr& target,
+                       std::unordered_map<std::string, Function*>& implemented) {
+        TypeSubst subst;
+        subst["Self"] = target;
+        if (!impl.trait_args.empty()) {
+            if (impl.trait_args.size() != trait.type_params.size())
+                throw Error(impl.pos, "trait '" + trait.name + "' expects " +
+                                          std::to_string(trait.type_params.size()) +
+                                          " type arguments");
+            for (size_t i = 0; i < trait.type_params.size(); i++)
+                subst[trait.type_params[i]] = impl.trait_args[i];
+        } else if (trait.type_params.size() == 1) {
+            subst[trait.type_params[0]] = target;
+        } else if (!trait.type_params.empty()) {
+            throw Error(impl.pos, "trait '" + trait.name + "' requires type arguments");
+        }
+
+        for (auto& expected : trait.methods) {
+            auto it = implemented.find(expected.name);
+            if (it == implemented.end())
+                throw Error(impl.pos, "type '" + type_name(target) +
+                                          "' does not implement method '" + expected.name +
+                                          "' required by trait '" + trait.name + "'");
+            Function& actual = *it->second;
+            if (actual.params.size() != expected.params.size())
+                throw Error(actual.pos, "method '" + expected.name + "' has " +
+                                            std::to_string(actual.params.size()) +
+                                            " parameters, but the trait declares " +
+                                            std::to_string(expected.params.size()));
+            for (size_t i = 0; i < expected.params.size(); i++) {
+                TypePtr want = substitute_type(expected.params[i].type, subst);
+                if (!same_type(want, actual.params[i].type))
+                    throw Error(actual.params[i].pos,
+                                "method '" + expected.name + "' parameter " +
+                                    std::to_string(i + 1) + " has type " +
+                                    type_name(actual.params[i].type) + ", expected " +
+                                    type_name(want) + " from trait '" + trait.name + "'");
+            }
+            TypePtr want = substitute_type(expected.ret, subst);
+            if (!same_type(want, actual.ret))
+                throw Error(actual.pos, "method '" + expected.name + "' returns " +
+                                            type_name(actual.ret) + ", expected " +
+                                            type_name(want) + " from trait '" + trait.name + "'");
         }
     }
 
@@ -1755,6 +1878,43 @@ private:
     }
 
     TypePtr check_call(Expr& e) {
+        if (e.method_call && e.lhs->kind == Expr::Kind::Var && !e.args.empty()) {
+            const std::string& method_name = e.lhs->text;
+            TypePtr recv = check_expr(*e.args[0]);
+            std::string key = type_name(recv) + "." + method_name;
+            auto method = methods_.find(key);
+            if (method == methods_.end() && recv && recv->base)
+                method = methods_.find(type_name(recv->base) + "." + method_name);
+            if (method != methods_.end()) {
+                auto sig_it = sigs_.find(method->second);
+                if (sig_it == sigs_.end())
+                    throw Error(e.pos, "unknown method '" + method_name + "'");
+                FuncSig& sig = sig_it->second;
+                if (e.args.size() != sig.params.size()) {
+                    size_t expected = sig.params.empty() ? 0 : sig.params.size() - 1;
+                    throw Error(e.pos, "method '" + method_name + "' expects " +
+                                           std::to_string(expected) + " arguments");
+                }
+                for (size_t i = 0; i < e.args.size(); i++) {
+                    TypePtr at;
+                    if (i == 0)
+                        at = recv;
+                    else if (e.args[i]->kind == Expr::Kind::Lambda)
+                        at = check_lambda(*e.args[i], sig.params[i]);
+                    else
+                        at = check_expr(*e.args[i]);
+                    if (!value_assignable(sig.params[i], at, *e.args[i]))
+                        throw Error(e.args[i]->pos,
+                                    "argument " + std::to_string(i + 1) + " has type " +
+                                        type_name(at) + ", expected " +
+                                        type_name(sig.params[i]));
+                }
+                e.lhs->text = method->second;
+                e.lhs->ty = function_type(sig);
+                return sig.ret;
+            }
+        }
+
         if (e.lhs->kind != Expr::Kind::Var) {
             TypePtr ft = check_expr(*e.lhs);
             if (ft->kind != Type::Kind::Function)
