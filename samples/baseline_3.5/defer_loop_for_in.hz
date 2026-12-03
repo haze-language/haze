@@ -1,0 +1,13 @@
+// for-in bodies are scopes too.
+// Output: a, cleanup, b, cleanup.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    for item in ["a", "b"] {
+        defer note("cleanup")
+        print(item)
+    }
+}

@@ -355,6 +355,7 @@ struct Stmt {
         Continue,
         Expr,
         Block,
+        Defer,
     };
     Kind kind = Kind::Expr;
     Pos pos;

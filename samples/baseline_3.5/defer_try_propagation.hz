@@ -1,0 +1,26 @@
+// Error propagation with ? runs the defers of every scope it exits.
+// Output: guarded cleanup, boom.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn fail() Result[i32, str] => Error("boom")
+
+fn guarded() Result[i32, str] {
+    defer note("guarded cleanup")
+    const value = fail()?
+    note("unreachable")
+    return Success(value)
+}
+
+fn report(r Result[i32, str]) {
+    match r {
+        Success(value) => print(value)
+        Error(message) => print(message)
+    }
+}
+
+fn main() {
+    report(guarded())
+}

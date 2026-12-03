@@ -1,0 +1,26 @@
+// A failed checked construction unwinds scopes and runs their defers.
+// Output: build cleanup, 5, build cleanup, invariant failed for 'Positive'.
+
+type Positive = i32 : invariant self > 0
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn build(n i32) Result[Positive, str] {
+    defer note("build cleanup")
+    const value = Positive { n }?
+    return Success(value)
+}
+
+fn report(r Result[Positive, str]) {
+    match r {
+        Success(value) => print(value)
+        Error(message) => print(message)
+    }
+}
+
+fn main() {
+    report(build(5))
+    report(build(0))
+}

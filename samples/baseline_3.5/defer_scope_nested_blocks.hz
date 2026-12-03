@@ -1,0 +1,17 @@
+// Nested scopes unwind from the inside out.
+// Output: body, level two, level one, level zero.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    defer note("level zero")
+    {
+        defer note("level one")
+        {
+            defer note("level two")
+            note("body")
+        }
+    }
+}

@@ -1,0 +1,15 @@
+// Defer bodies participate in managed-value cleanup and root tracking.
+// Output: cleanup 9, done.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    const n = 9
+    defer {
+        const message = $"cleanup {n}"
+        print(message)
+    }
+    print("done")
+}

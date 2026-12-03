@@ -1,0 +1,15 @@
+// A defer body may contain another defer; the inner one runs at the end of the block.
+// Output: body, outer start, outer end, inner.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    defer {
+        note("outer start")
+        defer note("inner")
+        note("outer end")
+    }
+    note("body")
+}

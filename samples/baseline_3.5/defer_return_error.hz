@@ -1,0 +1,13 @@
+fn cleanup() {
+}
+
+fn done() {
+    defer {
+        return
+    }
+    cleanup()
+}
+
+fn main() {
+    done()
+}

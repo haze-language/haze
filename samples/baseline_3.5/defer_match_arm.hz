@@ -1,0 +1,20 @@
+// Match-arm blocks are scopes.
+// Output: arm body, 7, arm cleanup, after.
+
+type Maybe = | Empty | Full(v i32)
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    match Full(7) {
+        Full(v) => {
+            defer note("arm cleanup")
+            note("arm body")
+            print(v)
+        }
+        Empty => note("empty")
+    }
+    note("after")
+}

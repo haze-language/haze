@@ -423,6 +423,12 @@ private:
         case Stmt::Kind::Block:
             resolve_block(*s.block);
             break;
+        case Stmt::Kind::Defer:
+            if (s.expr)
+                resolve_expr(*s.expr);
+            if (s.block)
+                resolve_block(*s.block);
+            break;
         case Stmt::Kind::Break:
         case Stmt::Kind::Continue:
         case Stmt::Kind::Expr:

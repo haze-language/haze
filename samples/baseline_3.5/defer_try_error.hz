@@ -1,0 +1,13 @@
+fn fail() Result[i32, str] => Error("boom")
+
+fn guarded() Result[i32, str] {
+    defer {
+        const value = fail()?
+        print(value)
+    }
+    return Success(1)
+}
+
+fn main() {
+    print(1)
+}

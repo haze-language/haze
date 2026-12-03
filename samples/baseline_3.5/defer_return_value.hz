@@ -1,0 +1,15 @@
+// The return value is computed before defers run, and defers still run.
+// Output: cleanup, 42.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn answer() i32 {
+    defer note("cleanup")
+    42
+}
+
+fn main() {
+    print(answer())
+}

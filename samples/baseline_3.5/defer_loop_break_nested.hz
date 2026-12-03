@@ -1,0 +1,21 @@
+// break unwinds nested blocks and the loop body in the right order.
+// Output: inner body, inner cleanup, after inner, body cleanup, inner cleanup, body cleanup, done.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn main() {
+    for i in 0..3 {
+        defer note("body cleanup")
+        {
+            defer note("inner cleanup")
+            if i == 1 {
+                break
+            }
+            note("inner body")
+        }
+        note("after inner")
+    }
+    note("done")
+}

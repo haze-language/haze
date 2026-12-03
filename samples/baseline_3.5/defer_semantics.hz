@@ -1,0 +1,228 @@
+// Assertion-based coverage for defer semantics.
+
+fn note(tag str) {
+    print(tag)
+}
+
+fn deferred_value() i32 {
+    var x = 1
+    defer {
+        x = 2
+    }
+    return x
+}
+
+test "defers are LIFO" {
+    var x = 0
+    defer {
+        assert x == 3
+    }
+    defer {
+        assert x == 2
+        x = 3
+    }
+    defer {
+        assert x == 1
+        x = 2
+    }
+    x = 1
+}
+
+test "defers run at the end of their scope" {
+    var x = 0
+    {
+        defer {
+            assert x == 1
+            x = 2
+        }
+        x = 1
+    }
+    assert x == 2
+    defer {
+        assert x == 2
+    }
+}
+
+test "nested scopes unwind inside out" {
+    var order = 0
+    defer {
+        assert order == 3
+    }
+    {
+        defer {
+            assert order == 2
+            order = 3
+        }
+        {
+            defer {
+                assert order == 1
+                order = 2
+            }
+            order = 1
+        }
+    }
+}
+
+test "return runs defers from every open scope" {
+    var x = 0
+    defer {
+        assert x == 3
+    }
+    {
+        defer {
+            assert x == 2
+            x = 3
+        }
+        defer {
+            x = 2
+        }
+        x = 1
+        return
+    }
+}
+
+test "loop body defers run each iteration" {
+    var total = 0
+    for i in 0..3 {
+        defer {
+            total += i
+        }
+    }
+    assert total == 3
+}
+
+test "continue and break run loop body defers" {
+    var total = 0
+    for i in 0..5 {
+        defer {
+            total += 1
+        }
+        if i == 1 {
+            continue
+        }
+        if i == 3 {
+            break
+        }
+    }
+    assert total == 4
+}
+
+test "for-in bodies are scopes" {
+    var count = 0
+    for item in ["a", "b", "c"] {
+        defer {
+            count += 1
+        }
+        assert item != ""
+    }
+    assert count == 3
+}
+
+test "for-condition bodies are scopes" {
+    var count = 0
+    var i = 0
+    for i < 3 {
+        defer {
+            count += 1
+        }
+        i += 1
+    }
+    assert count == 3
+}
+
+test "defer sees the latest value" {
+    var x = 1
+    defer {
+        assert x == 2
+    }
+    x = 2
+}
+
+test "defer keeps its lexical binding through shadowing" {
+    var x = 1
+    defer {
+        assert x == 2
+    }
+    {
+        var x = 99
+        assert x == 99
+    }
+    x = 2
+}
+
+test "only executed branches register defers" {
+    var x = 0
+    defer {
+        assert x == 2
+    }
+    if false {
+        defer {
+            x = 100
+        }
+    }
+    if true {
+        defer {
+            x = 2
+        }
+    }
+}
+
+test "nested defer runs at the end of the defer block" {
+    var x = 0
+    defer {
+        assert x == 3
+    }
+    defer {
+        defer {
+            x = 3
+        }
+        x = 2
+    }
+    x = 1
+}
+
+test "defer block can mutate an enclosing variable" {
+    var x = 1
+    {
+        defer {
+            x = 2
+        }
+    }
+    assert x == 2
+    defer {
+        assert x == 2
+    }
+}
+
+test "break inside a defer may target a loop inside the defer" {
+    var count = 0
+    defer {
+        for i in 0..3 {
+            count += 1
+            break
+        }
+        assert count == 1
+    }
+}
+
+test "deferred cleanup does not change computed return values" {
+    assert deferred_value() == 1
+}
+
+test "early return still allows each scope to clean up" {
+    var total = 0
+    defer {
+        assert total == 3
+    }
+    {
+        defer {
+            total += 2
+        }
+        total += 1
+        return
+    }
+}
+
+fn main() {
+    print("defer semantics")
+}
