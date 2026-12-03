@@ -1,0 +1,68 @@
+site_name: Haze
+site_description: >-
+  The language guide for Haze: design by contract, memory safety, and
+  functional ergonomics in an imperative language.
+
+theme:
+  name: windmill
+
+extra_javascript:
+  - js/haze.js
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: 3
+
+nav:
+  - Haze: index.md
+  - Starting:
+      - Why Haze: getting-started/why-haze.md
+      - Installation: getting-started/installation.md
+      - First Program: getting-started/first-program.md
+      - Language Tour: getting-started/language-tour.md
+  - Foundations:
+      - Lexical Structure: language/lexical-structure.md
+      - Values and Mutability: language/values-and-mutability.md
+      - Expressions and Operators: language/expressions-and-operators.md
+      - Control Flow: language/control-flow.md
+      - Functions and Lambdas: language/functions-and-lambdas.md
+      - Pattern Matching: language/pattern-matching.md
+      - Defer: language/defer.md
+      - Modules: language/modules.md
+  - Types:
+      - Type System Overview: types/overview.md
+      - Primitive Types: types/primitives.md
+      - Strings, Bytes, and Runes: types/strings-bytes-runes.md
+      - Lists: types/lists.md
+      - Records: types/records.md
+      - Sum Types and Enums: types/sum-types-and-enums.md
+      - Option and Result: types/option-and-result.md
+      - Generics: types/generics.md
+      - Traits: types/traits.md
+      - Refinement Types: types/refinements.md
+  - Design by Contract:
+      - Contracts: contracts/overview.md
+      - Writing Preconditions and Postconditions: contracts/writing-contracts.md
+      - Named Contracts: contracts/named-contracts.md
+      - Loop Invariants: contracts/loop-invariants.md
+      - Checked Construction: contracts/checked-construction.md
+      - Compile Time and Runtime: contracts/compile-time-and-runtime.md
+      - Testing Contracts: contracts/testing-contracts.md
+  - Writing Idiomatic Haze Code:
+      - Idiomatic Haze Code: idiomatic/index.md
+      - Contracts First: idiomatic/contracts-first.md
+      - Modelling with Types: idiomatic/modeling-with-types.md
+      - Functional Imperative Style: idiomatic/fp-infused-imperative.md
+      - Errors as Values: idiomatic/errors-as-values.md
+      - The FFI Boundary: idiomatic/ffi-policy.md
+      - Review Checklist: idiomatic/review-checklist.md
+  - Reference:
+      - Syntax and Operators: reference/syntax-and-operators.md
+      - Command-Line Tool: reference/cli.md
+      - Memory and Garbage Collection: reference/memory-and-gc.md
+      - Extern and C FFI: reference/extern-and-ffi.md
+      - Conditional Compilation: reference/conditional-compilation.md
+      - Tests: reference/tests.md
