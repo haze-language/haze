@@ -1,0 +1,11 @@
+fn main() {
+    for {
+        break
+    }
+    for : invariant true {
+        break
+    }
+    for true && false {
+        break
+    }
+}

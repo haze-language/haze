@@ -286,6 +286,15 @@ add_test(
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
 
 add_test(
+    NAME format_bare_for
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:hz>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/bare_for.hz"
+        "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/bare_for_expected.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-bare-for-test.hz"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
+
+add_test(
     NAME format_alignment
     COMMAND "${CMAKE_COMMAND}"
         "-DHZ=$<TARGET_FILE:hz>"

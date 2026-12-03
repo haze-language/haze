@@ -1,0 +1,17 @@
+// ===== Success: bare for is an infinite loop =====
+// EXPECT: prints 3 and done.
+
+fn main() {
+    var n = 0
+    for {
+        n += 1
+        if n == 3 {
+            break
+        }
+    }
+    print(n)
+
+    for
+        break
+    print("done")
+}
