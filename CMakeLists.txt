@@ -147,6 +147,13 @@ add_custom_target(clean-samples
     COMMENT "Removing generated sample binaries"
     VERBATIM)
 
+add_custom_target(check-benchmarks
+    COMMAND "${CMAKE_COMMAND}"
+        "-DBENCHMARKS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/benchmarks.cmake"
+    COMMENT "Checking Haze vs Go benchmark results"
+    VERBATIM)
+
 enable_testing()
 
 function(add_haze_sample_test source)
