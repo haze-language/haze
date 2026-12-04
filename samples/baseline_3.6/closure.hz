@@ -1,0 +1,20 @@
+fn make_adder(n i32) fn(i32) i32 => fn(x i32) i32 => x + n
+
+fn main() {
+    const add_10 = make_adder(10)
+    const add_20 = make_adder(20)
+
+    print(add_10(5))
+    print(add_20(5))
+    print(add_10(100))
+
+    const funcs = [
+        make_adder(1),
+        make_adder(2),
+        make_adder(3)
+    ]
+
+    print(funcs[0](100))
+    print(funcs[1](100))
+    print(funcs[2](100))
+}
