@@ -3564,12 +3564,26 @@ private:
         case Stmt::Kind::Assign: {
             if (s.expr->kind != Expr::Kind::Var) {
                 Value addr = gen_lvalue(*s.expr);
-                Value v = gen_expr(*s.rhs);
-                v = coerce(v, s.expr->ty);
                 bool byte_store = s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
                                   s.expr->lhs->ty->kind == Type::Kind::Bytes;
-                emit(std::string("store") + (byte_store ? "b" : store_suffix(s.expr->ty)) + " " +
-                     v.s + ", " + addr.s);
+                std::string store =
+                    std::string("store") + (byte_store ? "b" : store_suffix(s.expr->ty));
+                if (s.op == "=") {
+                    Value v = gen_expr(*s.rhs);
+                    v = coerce(v, s.expr->ty);
+                    emit(store + " " + v.s + ", " + addr.s);
+                } else {
+                    Value old = load_at(addr, 0, s.expr->ty);
+                    Value rhs = coerce(gen_expr(*s.rhs), s.expr->ty);
+                    std::string ins = s.op == "+="   ? "add"
+                                      : s.op == "-=" ? "sub"
+                                      : s.op == "*=" ? "mul"
+                                      : s.op == "/=" ? "div"
+                                                     : "rem";
+                    std::string t = new_temp();
+                    emit(t + " =" + qbe_type(s.expr->ty) + " " + ins + " " + old.s + ", " + rhs.s);
+                    emit(store + " " + t + ", " + addr.s);
+                }
                 index_cache_.clear();
                 break;
             }

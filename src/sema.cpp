@@ -2015,8 +2015,6 @@ private:
                 s.expr->kind != Expr::Kind::Field)
                 throw Error(s.pos, "assignment target must be a variable, field, or index");
             if (s.expr->kind != Expr::Kind::Var) {
-                if (s.op != "=")
-                    throw Error(s.pos, "compound assignment target must be a variable");
                 Expr* root = s.expr.get();
                 while (root->kind == Expr::Kind::Index || root->kind == Expr::Kind::Field)
                     root = root->lhs.get();
@@ -2036,9 +2034,26 @@ private:
                     s.expr->lhs->ty->kind == Type::Kind::Str)
                     throw Error(s.pos, "str values are immutable");
                 TypePtr rhs = check_expr(*s.rhs);
-                if (!value_assignable(target, rhs, *s.rhs))
-                    throw Error(s.pos,
-                                "cannot assign " + type_name(rhs) + " to " + type_name(target));
+                if (s.op == "=") {
+                    if (!value_assignable(target, rhs, *s.rhs))
+                        throw Error(s.pos,
+                                    "cannot assign " + type_name(rhs) + " to " + type_name(target));
+                } else if (target->refinement) {
+                    throw Error(s.pos, "compound assignment on refinement type '" +
+                                           type_name(target) + "' requires explicit construction");
+                } else if (target->kind == Type::Kind::List && s.op == "+=" &&
+                           rhs->kind == Type::Kind::List && same_type(target->elem, rhs->elem)) {
+                    throw Error(s.pos, "list append with += requires a variable target");
+                } else {
+                    if (!is_int(target) || !is_int(rhs))
+                        throw Error(s.pos, "compound assignment requires integers");
+                    if (is_narrow_int(target))
+                        throw Error(s.pos, "compound assignment on " + type_name(target) +
+                                               " requires an explicit trunc");
+                    if (int_rank(rhs) > int_rank(target))
+                        throw Error(s.pos, "cannot narrow " + type_name(rhs) + " to " +
+                                               type_name(target));
+                }
                 return t_void();
             }
             const VarInfo* v = scope_->lookup(s.expr->text);
