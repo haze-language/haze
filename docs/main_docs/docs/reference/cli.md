@@ -22,6 +22,7 @@ The compiler is a single executable named `hz`. It compiles one entry file, foll
 | `hz fmt -stdin`         | Read source from standard input and write formatted source |
 | `hz ast file.hz`        | Parse and print the syntax tree                            |
 | `hz test path`          | Run test blocks in a file or directory                     |
+| `hz test -parallel path`| Run test files concurrently                                |
 | `hz lsp`                | Run the language server on standard input and output       |
 
 ## Flags
@@ -33,7 +34,7 @@ The compiler is a single executable named `hz`. It compiles one entry file, foll
 | `-S`            | Stop after assembly                        |
 | `-c`            | Stop after object file                     |
 | `-qbe`          | Stop after UQBE IL emission                |
-| `-run`          | Run the produced executable                |
+| `-parallel`     | Run test files concurrently (test only)    |
 | `-release`      | Omit runtime contract and invariant checks |
 | `-d`            | Link dynamically; the default is static    |
 | `-keep`         | Keep temporary files                       |

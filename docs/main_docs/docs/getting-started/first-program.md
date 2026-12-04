@@ -14,7 +14,7 @@ fn main() {
 Compile and run it:
 
 ```sh
-hz -run hello.hz
+hz run hello.hz
 ```
 
 The compiler produces an executable next to the source. `hz hello.hz -o hello` names the output explicitly; running `./hello` produces the same line.

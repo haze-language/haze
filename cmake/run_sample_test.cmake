@@ -5,7 +5,12 @@ endif()
 get_filename_component(output_dir "${OUTPUT}" DIRECTORY)
 file(MAKE_DIRECTORY "${output_dir}")
 
-set(command "${HZ}" -o "${OUTPUT}")
+set(command "${HZ}")
+if(EXPECT_FAIL)
+    list(APPEND command -o "${OUTPUT}")
+else()
+    list(APPEND command run -o "${OUTPUT}")
+endif()
 if(RELEASE)
     list(APPEND command -release)
 endif()
@@ -24,9 +29,8 @@ if(EXPECT_FAIL)
         message(FATAL_ERROR "expected ${SOURCE} to fail without producing an executable")
     endif()
 else()
-    list(APPEND command -run "${SOURCE}")
     execute_process(
-        COMMAND ${command}
+        COMMAND ${command} "${SOURCE}"
         RESULT_VARIABLE result
         OUTPUT_VARIABLE output
         ERROR_VARIABLE error)

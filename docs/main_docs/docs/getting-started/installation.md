@@ -37,7 +37,7 @@ This installs `hz` and `hazelib` under the prefix. `fw/install.sh` wraps the sam
 ```sh
 hz -v
 printf 'fn main() {\n    print("ok")\n}\n' > /tmp/hello.hz
-hz -run /tmp/hello.hz
+hz run /tmp/hello.hz
 ```
 
 The program prints `ok`. If the runtime cannot be found, the diagnostic lists the searched locations. `HAZE_RUNTIME` names `libhazert.a` directly; `-runtime` overrides both.
