@@ -1,0 +1,23 @@
+pub const (
+// first value
+hellew List[i32] = [1, 2, 3, 4]
+x i32 = 5 // short name
+)
+
+fn main() {
+var (
+a i32 = 1
+// longer name
+long_name i32 = 2
+nested List[i32] = [
+1,
+// inner
+2,
+]
+)
+const (
+t=3
+u i64=4
+)
+print(a)
+}

@@ -1,0 +1,6 @@
+fn main() {
+    var (
+        pub x = 1
+    )
+    print(x)
+}

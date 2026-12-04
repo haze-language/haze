@@ -1,0 +1,12 @@
+type Pair {
+    left  i32
+    right i32
+}
+
+const (
+    origin Pair = Pair { left = 1, right = 2 }
+)
+
+fn main() {
+    print(origin.left + origin.right)
+}

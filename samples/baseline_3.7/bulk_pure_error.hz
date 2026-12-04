@@ -1,0 +1,6 @@
+fn main() {
+    var (
+        pure x = 1
+    )
+    print(x)
+}

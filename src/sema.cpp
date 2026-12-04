@@ -463,7 +463,14 @@ public:
         current_fn_ = "<global>";
         current_ret_ = t_void();
         for (auto& g : program_.globals) {
-            TypePtr t = check_expr(*g.expr);
+            TypePtr t;
+            if (g.type && g.type->kind == Type::Kind::List && g.expr->kind == Expr::Kind::List &&
+                g.expr->args.empty()) {
+                g.expr->ty = g.type;
+                t = g.type;
+            } else {
+                t = check_expr(*g.expr);
+            }
             if (g.type) {
                 if (!value_assignable(g.type, t, *g.expr))
                     throw Error(g.pos,

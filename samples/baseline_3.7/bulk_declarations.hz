@@ -1,0 +1,21 @@
+const (
+    x      i32 = 1
+    y      i32 = 2
+    answer     = x + y
+)
+
+fn main() {
+    var (
+        a     i32 = 5
+        b         = a - 1
+        nums      = [1, 2, 3]
+        total i64 = 29345
+    )
+    const (
+        sum = a + b
+    )
+    print(answer)
+    print(sum)
+    print(nums.len)
+    print(total)
+}

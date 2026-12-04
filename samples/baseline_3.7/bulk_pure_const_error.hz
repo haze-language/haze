@@ -1,0 +1,7 @@
+const (
+    pure x = 1
+)
+
+fn main() {
+    print(x)
+}

@@ -1,0 +1,31 @@
+const (
+    values List[i32] = [1, 2, 3, 4]
+    answer i32       = 42
+)
+
+fn sum_locals() i32 {
+    var (
+        a i32 = 1
+        b i32 = 2
+        c i32 = 3
+    )
+    a += 10
+    const (
+        total i32 = a + b + c
+    )
+    return total
+}
+
+test "bulk declarations" {
+    var (
+        a = 1
+        b = 2
+    )
+    const (
+        total = a + b
+    )
+    assert answer == 42
+    assert values[2] == 3
+    assert sum_locals() == 16
+    assert total == 3
+}

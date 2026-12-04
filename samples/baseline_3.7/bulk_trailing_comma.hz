@@ -1,0 +1,15 @@
+const (
+    one = 1,
+    two = 2,
+)
+
+fn main() {
+    var (
+        a = 10,
+        b = 20,
+    )
+    const (
+        c = a + b,
+    )
+    print(one + two + c)
+}

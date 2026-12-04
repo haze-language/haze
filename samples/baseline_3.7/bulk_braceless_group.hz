@@ -1,0 +1,7 @@
+fn main() {
+    if true
+        var (
+            x = 1
+        )
+    print(0)
+}

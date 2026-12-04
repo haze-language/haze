@@ -1,0 +1,8 @@
+const (
+    first  i32 = second + 1
+    second i32 = 41
+)
+
+fn main() {
+    print(first)
+}

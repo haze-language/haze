@@ -1,0 +1,7 @@
+const (one = 1, two = 2)
+
+fn main() {
+    var (a = 3, b = 4)
+    const (sum = a + b)
+    print(one + two + sum)
+}

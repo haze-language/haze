@@ -1,0 +1,21 @@
+fn main() {
+    const (
+        limit = 3
+    )
+    var (
+        total = 0
+    )
+    for i in 0..limit {
+        const (
+            doubled = i * 2
+        )
+        total += doubled
+    } {
+        var (
+            limit = 100
+            total = 200
+        )
+        print(limit + total)
+    }
+    print(total)
+}
