@@ -56,7 +56,7 @@ Run `haze lsp` and connect over standard input and output.
 | Diagnostics publication          | Not implemented                     |
 | Formatting, rename, code actions | Not implemented                     |
 
-Use `haze fmt` for formatting. `haze fmt -w file.hz` rewrites in place; `haze fmt -check file.hz` verifies formatting.
+Use `haze fmt` for formatting. `haze fmt -w file.hz` rewrites in place; `haze fmt -fcheck file.hz` verifies formatting.
 
 ## Troubleshooting
 

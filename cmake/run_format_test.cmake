@@ -35,19 +35,19 @@ if(NOT stdin_formatted STREQUAL expected)
 endif()
 
 execute_process(
-    COMMAND "${HZ}" fmt -check -stdin
+    COMMAND "${HZ}" fmt -fcheck -stdin
     INPUT_FILE "${SOURCE}"
     RESULT_VARIABLE stdin_check_unformatted)
 if(stdin_check_unformatted EQUAL 0)
-    message(FATAL_ERROR "haze fmt -check -stdin accepted unformatted input")
+    message(FATAL_ERROR "haze fmt -fcheck -stdin accepted unformatted input")
 endif()
 
 execute_process(
-    COMMAND "${HZ}" fmt -check -stdin
+    COMMAND "${HZ}" fmt -fcheck -stdin
     INPUT_FILE "${EXPECTED}"
     RESULT_VARIABLE stdin_check_formatted)
 if(NOT stdin_check_formatted EQUAL 0)
-    message(FATAL_ERROR "haze fmt -check -stdin rejected formatted input")
+    message(FATAL_ERROR "haze fmt -fcheck -stdin rejected formatted input")
 endif()
 
 execute_process(
@@ -59,17 +59,17 @@ if(stdin_write_result EQUAL 0)
 endif()
 
 execute_process(
-    COMMAND "${HZ}" fmt -check "${SOURCE}"
+    COMMAND "${HZ}" fmt -fcheck "${SOURCE}"
     RESULT_VARIABLE check_unformatted)
 if(check_unformatted EQUAL 0)
-    message(FATAL_ERROR "haze fmt -check accepted an unformatted file")
+    message(FATAL_ERROR "haze fmt -fcheck accepted an unformatted file")
 endif()
 
 execute_process(
-    COMMAND "${HZ}" fmt -check "${EXPECTED}"
+    COMMAND "${HZ}" fmt -fcheck "${EXPECTED}"
     RESULT_VARIABLE check_formatted)
 if(NOT check_formatted EQUAL 0)
-    message(FATAL_ERROR "haze fmt -check rejected an already formatted file")
+    message(FATAL_ERROR "haze fmt -fcheck rejected an already formatted file")
 endif()
 
 set(copy_path "${OUTPUT}.write.hz")
