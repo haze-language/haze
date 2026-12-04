@@ -678,9 +678,11 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
 #endif
     }
 
+    bool apple_target = target == "amd64_apple" || target == "arm64_apple";
+
     std::vector<std::string> cmd = {cc};
 #if !defined(_WIN32)
-    if (!opt.dynamic)
+    if (!opt.dynamic && !apple_target)
         cmd.push_back("-static");
     cmd.push_back("-pthread");
 #endif
