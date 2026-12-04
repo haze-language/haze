@@ -211,6 +211,7 @@ private:
     int next_slot_ = 0;
     int next_block_ = 0;
     std::vector<std::string> allocs_;
+    std::vector<std::string> pre_entry_;
     std::vector<std::string> entry_;
     std::vector<std::unordered_map<std::string, Local>> scopes_;
     std::vector<std::vector<DeferEntry>> defer_scopes_;
@@ -222,6 +223,14 @@ private:
     std::string rootmap_sym_;
     std::string rootoffs_sym_;
     int root_count_ = 0;
+    // Root slots above root_count_ are used to keep heap values produced by
+    // allocation sites alive until the enclosing function returns.  Without
+    // this, a temporary (for example the record wrapped by a `Result`) could
+    // be collected by an allocation performed by a sibling subexpression.
+    static constexpr int kLocalRootSlots = 64;
+    static constexpr int kTempRootSlots = 256;
+    static constexpr int kRootSlots = kLocalRootSlots + kTempRootSlots;
+    int temp_root_high_ = 0;
     bool word_return_ = false;
     bool has_post_ = false;
     bool checking_post_ = false;
@@ -708,7 +717,7 @@ private:
             emit(t + " =l call $haze_alloc_typed(w " + std::to_string(payload) + ", w " +
                  std::to_string(pointer_offsets.size()) + ", l $" + sym + ")");
         }
-        return Value{t_ptr(), t, true};
+        return root_temp(Value{t_ptr(), t, true});
     }
 
     void store_at(const Value& base, size_t offset, Value v, const TypePtr& ty) {
@@ -767,6 +776,24 @@ private:
         emit("storel " + v.s + ", " + addr);
     }
 
+    int root_slot_count() const {
+        return temp_root_high_ > 0 ? kLocalRootSlots + temp_root_high_ : root_count_;
+    }
+
+    // Keep a freshly produced heap value reachable from the shadow stack.  The
+    // collector can run inside any allocation, so a managed temporary that is
+    // not stored into a rooted local yet must have a root of its own.
+    Value root_temp(Value v) {
+        if (!has_root_frame_ || !v.valid || !v.ty || !is_managed(v.ty) ||
+            qbe_type(v.ty) != "l")
+            return v;
+        if (temp_root_high_ >= kTempRootSlots)
+            throw Error(fn_->pos, "function has too many managed temporaries");
+        int index = kLocalRootSlots + temp_root_high_++;
+        store_root(index, v);
+        return v;
+    }
+
     Local* lookup_local(const std::string& name) {
         for (size_t i = scopes_.size(); i-- > 0;) {
             if (!lookup_floors_.empty() && i < lookup_floors_.back())
@@ -792,7 +819,7 @@ private:
         l.ty = ty;
         l.slot = alloc_slot(ty);
         if (is_managed(ty)) {
-            if (root_count_ >= 64)
+            if (root_count_ >= kLocalRootSlots)
                 throw Error(fn_->pos, "too many managed locals in function '" + fn_->name + "'");
             l.root_index = root_count_++;
         }
@@ -1016,13 +1043,7 @@ private:
         rootoffs_sym_ = "haze_rootoffs_" + std::to_string(rootmap_counter_ - 1);
 
         allocs_.push_back(root_frame_ + " =l alloc16 24");
-        allocs_.push_back(root_slots_ + " =l alloc16 512");
-
-        for (int i = 0; i < 64; i++) {
-            std::string a = new_temp();
-            emit_entry(a + " =l add " + root_slots_ + ", " + std::to_string(i * 8));
-            emit_entry("storel 0, " + a);
-        }
+        allocs_.push_back(root_slots_ + " =l alloc16 " + std::to_string(kRootSlots * 8));
 
         std::string a = new_temp();
         emit_entry(a + " =l add " + root_frame_ + ", 0");
@@ -1039,14 +1060,26 @@ private:
         emit_entry("call $haze_root_enter(l " + root_frame_ + ")");
     }
 
+    // Zero the root slots that the root map actually exposes.  This runs after
+    // code generation, once the number of used slots is known.
+    void emit_root_frame_zero() {
+        int count = root_slot_count();
+        for (int i = 0; i < count; i++) {
+            std::string a = new_temp();
+            pre_entry_.push_back(a + " =l add " + root_slots_ + ", " + std::to_string(i * 8));
+            pre_entry_.push_back("storel 0, " + a);
+        }
+    }
+
     void emit_root_map() {
-        data_ << "data $" << rootmap_sym_ << " = { w " << root_count_ << ", w 24, l $"
+        int count = root_slot_count();
+        data_ << "data $" << rootmap_sym_ << " = { w " << count << ", w 24, l $"
               << rootoffs_sym_ << " }\n";
         data_ << "data $" << rootoffs_sym_ << " = { w";
-        if (root_count_ == 0)
+        if (count == 0)
             data_ << " 0";
         else
-            for (int i = 0; i < root_count_; i++)
+            for (int i = 0; i < count; i++)
                 data_ << " " << (i * 8);
         data_ << " }\n\n";
     }
@@ -1059,12 +1092,14 @@ private:
         next_slot_ = 0;
         next_block_ = 1;
         allocs_.clear();
+        pre_entry_.clear();
         entry_.clear();
         scopes_.clear();
         defer_scopes_.clear();
         lookup_floors_.clear();
         loops_.clear();
         root_count_ = 0;
+        temp_root_high_ = 0;
         has_post_ = false;
         checking_post_ = false;
         post_slots_.clear();
@@ -1104,7 +1139,7 @@ private:
             l.ty = p.type;
             l.slot = alloc_slot(p.type);
             if (is_managed(p.type)) {
-                if (root_count_ >= 64)
+                if (root_count_ >= kLocalRootSlots)
                     throw Error(fn.pos, "too many managed parameters");
                 l.root_index = root_count_++;
             }
@@ -1142,7 +1177,7 @@ private:
                 if (is_managed(fn.ret)) {
                     if (!has_root_frame_)
                         throw Error(fn.pos, "managed contract result needs a root frame");
-                    if (root_count_ >= 64)
+                    if (root_count_ >= kLocalRootSlots)
                         throw Error(fn.pos, "too many managed locals");
                     l.root_index = root_count_++;
                 }
@@ -1177,8 +1212,10 @@ private:
 
         pop_scope();
 
-        if (has_root_frame_)
+        if (has_root_frame_) {
+            emit_root_frame_zero();
             emit_root_map();
+        }
 
         std::ostringstream f;
         bool first_param = true;
@@ -1210,6 +1247,8 @@ private:
             f << b.label << "\n";
             if (first) {
                 for (auto& a : allocs_)
+                    f << "\t" << a << "\n";
+                for (auto& a : pre_entry_)
                     f << "\t" << a << "\n";
                 for (auto& a : entry_)
                     f << "\t" << a << "\n";
@@ -2199,6 +2238,7 @@ private:
         emit(payload + " =w add " + bytes + ", 16");
         Value obj{t_list(elem), new_temp(), true};
         emit(obj.s + " =l call $haze_alloc_slow(w " + payload + ", w 0)");
+        obj = root_temp(obj);
         store_at(obj, kObjectHeader, Value{t_i32(), total, true}, t_i32());
         store_at(obj, kObjectHeader + 4, Value{t_i32(), total, true}, t_i32());
 
@@ -2853,7 +2893,7 @@ private:
         if (sig.ret->kind != Type::Kind::Void) {
             std::string full = s.str();
             auto pos = full.find(" =");
-            return Value{sig.ret, full.substr(0, pos), true};
+            return root_temp(Value{sig.ret, full.substr(0, pos), true});
         }
         return Value{};
     }

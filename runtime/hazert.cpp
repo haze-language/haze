@@ -1454,13 +1454,18 @@ void Heap::verify(bool after) {
                 void* p = f->slots[i];
                 if (!p)
                     continue;
+                // `ptr` locals are rooted so that heap pointers returned by
+                // allocation intrinsics stay alive, but the same locals may
+                // also hold raw C pointers (FILE*, interior data pointers,
+                // ...).  Mirror scan_object and ignore values that cannot be
+                // object starts instead of rejecting them.
                 if (!in_heap(p) && !is_large_object(p))
-                    fail("root slot points outside the heap");
+                    continue;
                 if (reinterpret_cast<uintptr_t>(p) & (GRANULE - 1))
-                    fail("root slot is not granule aligned");
+                    continue;
                 Header* h = static_cast<Header*>(p);
                 if (h->type_id == 0)
-                    fail("root slot has no type descriptor");
+                    continue;
                 if (after && h->mark != epoch)
                     fail("live root was not marked");
             }
