@@ -1,0 +1,55 @@
+// Regression coverage for one-level inlining of self-recursive scalar
+// functions.  Each helper below is recursive, has no contracts, no managed
+// values and no defers, so codegen is expected to inline its self-calls.
+
+fn fib(n i32) i32 {
+    if n <= 1 {
+        return n
+    }
+    return fib(n - 1) + fib(n - 2)
+}
+
+fn sum_to(n i32) i32 {
+    if n <= 0 {
+        return 0
+    }
+    return n + sum_to(n - 1)
+}
+
+fn gcd(a i32, b i32) i32 {
+    if b == 0 {
+        return a
+    }
+    return gcd(b, a % b)
+}
+
+fn sum_loop(n i32) i32 {
+    var total = 0
+    for i in 0..n {
+        total += i
+    }
+    if n <= 0 {
+        return 0
+    }
+    return total + sum_loop(n - 1)
+}
+
+fn shadowed(n i32) i32 {
+    if n <= 0 {
+        return 0
+    }
+    const next = n - 1
+    return n + shadowed(next)
+}
+
+test "self-recursive code keeps its results" {
+    assert fib(0) == 0
+    assert fib(1) == 1
+    assert fib(10) == 55
+    assert fib(20) == 6765
+    assert sum_to(10) == 55
+    assert gcd(48, 18) == 6
+    assert gcd(17, 5) == 1
+    assert sum_loop(5) == 20
+    assert shadowed(4) == 10
+}

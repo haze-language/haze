@@ -5,9 +5,7 @@ cmake --build build --target haze
 
 mkdir -p benchmarks
 
-for name in allocs fact; do
-	# Build both programs once.  Hyperfine must time the programs themselves,
-	# not the compiler (and `go run` would mostly time the go tool).
+for name in fib allocs fact; do
 	./build/haze "benchmarks/${name}.hz" -release -o "benchmarks/${name}"
 	go build -o "benchmarks/${name}_go" "benchmarks/${name}_go.go"
 
