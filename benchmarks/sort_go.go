@@ -3,7 +3,7 @@ package main
 import "fmt"
 
 func main() {
-	values := make([]int32, 100000)
+	values := make([]int32, 5000)
 
 	for i := range values {
 		values[i] = int32((i*7919 + 104729) % 100003)

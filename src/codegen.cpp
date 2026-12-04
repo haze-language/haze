@@ -239,10 +239,7 @@ private:
     std::string rootoffs_sym_;
     std::string gc_pending_addr_;
     int root_count_ = 0;
-    // Root slots above root_count_ are used to keep heap values produced by
-    // allocation sites alive until the enclosing function returns.  Without
-    // this, a temporary (for example the record wrapped by a `Result`) could
-    // be collected by an allocation performed by a sibling subexpression.
+
     static constexpr int kLocalRootSlots = 64;
     static constexpr int kTempRootSlots = 256;
     static constexpr int kRootSlots = kLocalRootSlots + kTempRootSlots;
@@ -251,6 +248,17 @@ private:
     bool has_post_ = false;
     bool checking_post_ = false;
     std::unordered_map<std::string, std::string> post_slots_;
+
+    struct RangeInfo {
+        bool lower_known = false;
+        long long lower = 0;
+        bool upper_known = false;
+        long long upper_coeff = 0;
+        std::string upper_len_key;
+        long long upper_offset = 0;
+    };
+    std::unordered_map<std::string, RangeInfo> var_ranges_;
+    std::unordered_map<std::string, Value> index_cache_;
 
     std::string new_temp() {
         return "%t" + std::to_string(next_temp_++);
@@ -651,6 +659,7 @@ private:
             emit("jmp " + label);
             blocks_[cur_].terminated = true;
         }
+        index_cache_.clear();
         BlockOut b;
         b.label = label;
         blocks_.push_back(std::move(b));
@@ -800,8 +809,7 @@ private:
     // collector can run inside any allocation, so a managed temporary that is
     // not stored into a rooted local yet must have a root of its own.
     Value root_temp(Value v) {
-        if (!has_root_frame_ || !v.valid || !v.ty || !is_managed(v.ty) ||
-            qbe_type(v.ty) != "l")
+        if (!has_root_frame_ || !v.valid || !v.ty || !is_managed(v.ty) || qbe_type(v.ty) != "l")
             return v;
         if (temp_root_high_ >= kTempRootSlots)
             throw Error(fn_->pos, "function has too many managed temporaries");
@@ -957,8 +965,7 @@ private:
         if (!inline_frames_.empty()) {
             InlineFrame& frame = inline_frames_.back();
             if (has_value && !frame.ret_slot.empty())
-                emit("store" + store_suffix(frame.ret_type) + " " + v.s + ", " +
-                     frame.ret_slot);
+                emit("store" + store_suffix(frame.ret_type) + " " + v.s + ", " + frame.ret_slot);
             jump(frame.ret_label);
             return;
         }
@@ -1029,8 +1036,7 @@ private:
                 return true;
             if (e.lhs->text != self) {
                 auto callee = functions_by_name_.find(e.lhs->text);
-                if (callee == functions_by_name_.end() ||
-                    function_may_allocate(*callee->second))
+                if (callee == functions_by_name_.end() || function_may_allocate(*callee->second))
                     return true;
             }
             break;
@@ -1092,6 +1098,60 @@ private:
             if (s->kind == Stmt::Kind::Defer)
                 return true;
             if (s->block && block_has_defer(*s->block))
+                return true;
+        }
+        return false;
+    }
+
+    bool expr_has_var_assignment(const Expr& e) {
+        if (e.kind == Expr::Kind::If) {
+            if (e.then_e && e.then_e->kind == Expr::Kind::Block && e.then_e->block &&
+                block_has_var_assignment(*e.then_e->block))
+                return true;
+            if (e.else_e && expr_has_var_assignment(*e.else_e))
+                return true;
+        }
+        if (e.kind == Expr::Kind::Match) {
+            for (auto& arm : e.arms)
+                if (arm.body && expr_has_var_assignment(*arm.body))
+                    return true;
+        }
+        if (e.kind == Expr::Kind::Block && e.block && block_has_var_assignment(*e.block))
+            return true;
+        if (e.lhs && expr_has_var_assignment(*e.lhs))
+            return true;
+        if (e.rhs && expr_has_var_assignment(*e.rhs))
+            return true;
+        if (e.cond && expr_has_var_assignment(*e.cond))
+            return true;
+        if (e.then_e && expr_has_var_assignment(*e.then_e))
+            return true;
+        if (e.else_e && expr_has_var_assignment(*e.else_e))
+            return true;
+        for (auto& a : e.args)
+            if (a && expr_has_var_assignment(*a))
+                return true;
+        for (auto& arm : e.arms)
+            if (arm.body && expr_has_var_assignment(*arm.body))
+                return true;
+        return false;
+    }
+
+    bool block_has_var_assignment(const Block& b) {
+        for (auto& s : b.stmts) {
+            if (s->kind == Stmt::Kind::Assign && s->expr && s->expr->kind == Expr::Kind::Var)
+                return true;
+            if (s->expr && expr_has_var_assignment(*s->expr))
+                return true;
+            if (s->rhs && expr_has_var_assignment(*s->rhs))
+                return true;
+            if (s->cond && expr_has_var_assignment(*s->cond))
+                return true;
+            if (s->lo && expr_has_var_assignment(*s->lo))
+                return true;
+            if (s->hi && expr_has_var_assignment(*s->hi))
+                return true;
+            if (s->block && block_has_var_assignment(*s->block))
                 return true;
         }
         return false;
@@ -1188,10 +1248,9 @@ private:
         static const bool disabled = std::getenv("HAZE_NO_RECURSIVE_INLINE") != nullptr;
         if (disabled)
             return false;
-        if (f.is_lambda || f.name == "main" || !f.ret ||
-            f.ret->kind == Type::Kind::Void || !f.contracts.empty() ||
-            function_has_managed(f) || !f.body || block_has_defer(*f.body) ||
-            block_may_alloc(*f.body, f.name))
+        if (f.is_lambda || f.name == "main" || !f.ret || f.ret->kind == Type::Kind::Void ||
+            !f.contracts.empty() || function_has_managed(f) || !f.body ||
+            block_has_defer(*f.body) || block_may_alloc(*f.body, f.name))
             return false;
         int budget = 128;
         return block_fits(*f.body, budget);
@@ -1219,8 +1278,8 @@ private:
                 block_may_alloc(*f.body, f.name) || !block_fits(*f.body, budget))
                 return false;
         } else if (f.arrow) {
-            if (expr_calls_name(*f.arrow, f.name) ||
-                expr_may_alloc(*f.arrow, f.name) || !expr_fits(*f.arrow, budget))
+            if (expr_calls_name(*f.arrow, f.name) || expr_may_alloc(*f.arrow, f.name) ||
+                !expr_fits(*f.arrow, budget))
                 return false;
         } else {
             return false;
@@ -1385,8 +1444,8 @@ private:
 
     void emit_root_map() {
         int count = root_slot_count();
-        data_ << "data $" << rootmap_sym_ << " = { w " << count << ", w 24, l $"
-              << rootoffs_sym_ << " }\n";
+        data_ << "data $" << rootmap_sym_ << " = { w " << count << ", w 24, l $" << rootoffs_sym_
+              << " }\n";
         data_ << "data $" << rootoffs_sym_ << " = { w";
         if (count == 0)
             data_ << " 0";
@@ -1418,6 +1477,8 @@ private:
         has_post_ = false;
         checking_post_ = false;
         post_slots_.clear();
+        var_ranges_.clear();
+        index_cache_.clear();
         has_root_frame_ = function_has_managed(fn);
         // A function only needs safepoint polling if it can hold managed
         // roots or can put new objects on the heap.  Pure scalar code (the
@@ -1811,7 +1872,8 @@ private:
                 if (trace_slot(lambda.captures[i].type))
                     offsets.push_back(kObjectHeader + 8 + i * 8);
             Value obj = alloc_object(payload, offsets);
-            store_at(obj, kObjectHeader, Value{t_ptr(), "$" + func_sym(lambda.name), true}, t_ptr());
+            store_at(obj, kObjectHeader, Value{t_ptr(), "$" + func_sym(lambda.name), true},
+                     t_ptr());
             for (size_t i = 0; i < lambda.captures.size(); i++) {
                 Local* captured = lookup_local(lambda.captures[i].name);
                 if (!captured)
@@ -2072,7 +2134,8 @@ private:
             Value base = gen_expr(*e.lhs);
             Value idx = gen_expr(*e.rhs);
             Value wide = index_to_long(idx);
-            gen_index_bounds_check(base, wide, e.pos);
+            if (!index_provably_in_bounds(*e.lhs, *e.rhs, base.ty))
+                gen_index_bounds_check(base, wide, e.pos);
             if (base.ty && base.ty->kind == Type::Kind::Bytes) {
                 std::string addr = new_temp();
                 emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 16));
@@ -2296,6 +2359,198 @@ private:
         throw Error(e.pos, "record '" + type_name(rt) + "' has no field '" + e.text + "'");
     }
 
+    bool expr_local_key(const Expr& e, std::string& key) {
+        if (e.kind != Expr::Kind::Var)
+            return false;
+        Local* l = lookup_local(e.text);
+        if (!l)
+            return false;
+        key = l->slot;
+        return true;
+    }
+
+    RangeInfo analyze_range(const Expr& e, int depth = 0) {
+        RangeInfo r;
+        if (depth > 64)
+            return r;
+        if (e.kind == Expr::Kind::Int) {
+            long long v = e.unsigned_literal ? static_cast<long long>(e.uval) : e.ival;
+            r.lower_known = true;
+            r.lower = v;
+            r.upper_known = true;
+            r.upper_coeff = 0;
+            r.upper_offset = v;
+            return r;
+        }
+        if (e.kind == Expr::Kind::Var) {
+            std::string key;
+            if (expr_local_key(e, key)) {
+                auto it = var_ranges_.find(key);
+                if (it != var_ranges_.end())
+                    return it->second;
+            }
+            return r;
+        }
+        if (e.kind == Expr::Kind::Cast && e.lhs)
+            return analyze_range(*e.lhs, depth + 1);
+        if (e.kind == Expr::Kind::Field && e.text == "len" && e.lhs) {
+            std::string key;
+            if (expr_local_key(*e.lhs, key)) {
+                r.lower_known = true;
+                r.lower = 0;
+                r.upper_known = true;
+                r.upper_coeff = 1;
+                r.upper_len_key = key;
+                r.upper_offset = 0;
+            }
+            return r;
+        }
+        if (e.kind == Expr::Kind::Unary && e.lhs && e.op == "-") {
+            RangeInfo a = analyze_range(*e.lhs, depth + 1);
+            if (a.lower_known && a.upper_known && a.upper_coeff == 0) {
+                r.lower_known = true;
+                r.lower = -a.upper_offset;
+                r.upper_known = true;
+                r.upper_coeff = 0;
+                r.upper_offset = -a.lower;
+            }
+            return r;
+        }
+        if (e.kind != Expr::Kind::Binary || !e.lhs || !e.rhs)
+            return r;
+        RangeInfo a = analyze_range(*e.lhs, depth + 1);
+        RangeInfo b = analyze_range(*e.rhs, depth + 1);
+        auto add_upper = [](const RangeInfo& x, const RangeInfo& y, RangeInfo& out) {
+            if (!x.upper_known || !y.upper_known)
+                return;
+            if (x.upper_coeff && y.upper_coeff && x.upper_len_key != y.upper_len_key)
+                return;
+            out.upper_known = true;
+            out.upper_coeff = x.upper_coeff + y.upper_coeff;
+            out.upper_len_key = x.upper_coeff ? x.upper_len_key : y.upper_len_key;
+            out.upper_offset = x.upper_offset + y.upper_offset;
+        };
+        if (e.op == "+") {
+            if (a.lower_known && b.lower_known) {
+                r.lower_known = true;
+                r.lower = a.lower + b.lower;
+            }
+            add_upper(a, b, r);
+            return r;
+        }
+        if (e.op == "-") {
+            if (a.lower_known && b.upper_known && b.upper_coeff == 0) {
+                r.lower_known = true;
+                r.lower = a.lower - b.upper_offset;
+            }
+            if (a.upper_known && b.lower_known) {
+                r.upper_known = true;
+                r.upper_coeff = a.upper_coeff;
+                r.upper_len_key = a.upper_len_key;
+                r.upper_offset = a.upper_offset - b.lower;
+            }
+            return r;
+        }
+        if (e.op == "*") {
+            auto exact_const = [](const RangeInfo& x, long long& v) {
+                if (x.lower_known && x.upper_known && x.upper_coeff == 0 &&
+                    x.lower == x.upper_offset) {
+                    v = x.lower;
+                    return true;
+                }
+                return false;
+            };
+            long long ca = 0, cb = 0;
+            bool a_const = exact_const(a, ca);
+            bool b_const = exact_const(b, cb);
+            if (a_const && b_const) {
+                r.lower_known = true;
+                r.lower = ca * cb;
+                r.upper_known = true;
+                r.upper_coeff = 0;
+                r.upper_offset = ca * cb;
+                return r;
+            }
+            const RangeInfo* varying = nullptr;
+            long long factor = 0;
+            if (a_const && cb >= 0) {
+                varying = &b;
+                factor = ca;
+            } else if (b_const && ca >= 0) {
+                varying = &a;
+                factor = cb;
+            }
+            if (!varying)
+                return r;
+            if (varying->lower_known) {
+                r.lower_known = true;
+                r.lower = varying->lower * factor;
+            }
+            if (varying->upper_known) {
+                r.upper_known = true;
+                r.upper_coeff = varying->upper_coeff * factor;
+                r.upper_len_key = varying->upper_len_key;
+                r.upper_offset = varying->upper_offset * factor;
+            }
+            return r;
+        }
+        return r;
+    }
+
+    std::string expr_key(const Expr& e, int depth = 0) {
+        if (depth > 64)
+            return {};
+        if (e.kind == Expr::Kind::Int)
+            return "i" +
+                   std::to_string(e.unsigned_literal ? static_cast<long long>(e.uval) : e.ival);
+        if (e.kind == Expr::Kind::Var) {
+            std::string key;
+            if (expr_local_key(e, key))
+                return "v" + key;
+            return {};
+        }
+        if (e.kind == Expr::Kind::Cast && e.lhs)
+            return "c(" + expr_key(*e.lhs, depth + 1) + ")";
+        if (e.kind == Expr::Kind::Unary && e.lhs) {
+            std::string a = expr_key(*e.lhs, depth + 1);
+            return a.empty() ? a : "u" + e.op + "(" + a + ")";
+        }
+        if (e.kind == Expr::Kind::Field && e.lhs) {
+            std::string a = expr_key(*e.lhs, depth + 1);
+            return a.empty() ? a : "f" + e.text + "(" + a + ")";
+        }
+        if (e.kind == Expr::Kind::Binary && e.lhs && e.rhs) {
+            std::string a = expr_key(*e.lhs, depth + 1);
+            std::string b = expr_key(*e.rhs, depth + 1);
+            if (a.empty() || b.empty())
+                return {};
+            return "b" + e.op + "(" + a + "," + b + ")";
+        }
+        return {};
+    }
+
+    std::string index_cache_key(const Expr& base, const Expr& index) {
+        std::string bkey, ikey;
+        if (!expr_local_key(base, bkey))
+            return {};
+        ikey = expr_key(index);
+        if (ikey.empty())
+            return {};
+        return bkey + "|" + ikey;
+    }
+
+    bool index_provably_in_bounds(const Expr& base_expr, const Expr& index_expr,
+                                  const TypePtr& base_ty) {
+        if (!base_ty || base_ty->kind != Type::Kind::List)
+            return false;
+        std::string key;
+        if (!expr_local_key(base_expr, key))
+            return false;
+        RangeInfo r = analyze_range(index_expr);
+        return r.lower_known && r.lower >= 0 && r.upper_known && r.upper_coeff == 1 &&
+               r.upper_len_key == key && r.upper_offset <= -1;
+    }
+
     Value index_to_long(Value v) {
         if (qbe_type(v.ty) == "l")
             return Value{t_i64(), v.s, true};
@@ -2323,12 +2578,11 @@ private:
             return;
         }
 
-        std::string below = new_temp();
-        emit(below + " =w csltl " + index.s + ", 0");
-        std::string above = new_temp();
-        emit(above + " =w csgel " + index.s + ", " + len.s);
+        // A single unsigned compare rejects negative indices (which appear as
+        // very large unsigned values) and indices past the end, halving the
+        // work of the hot path compared to separate signed checks.
         std::string bad = new_temp();
-        emit(bad + " =w or " + below + ", " + above);
+        emit(bad + " =w cugel " + index.s + ", " + len.s);
         std::string ok = new_label("index.ok");
         std::string fail = new_label("index.fail");
         branch(Value{t_bool(), bad, true}, fail, ok);
@@ -2340,8 +2594,15 @@ private:
     Value gen_index(Expr& e) {
         Value base = gen_expr(*e.lhs);
         Value idx = gen_expr(*e.rhs);
+        std::string cache_key = index_cache_key(*e.lhs, *e.rhs);
+        if (!cache_key.empty()) {
+            auto it = index_cache_.find(cache_key);
+            if (it != index_cache_.end())
+                return it->second;
+        }
         Value wide = index_to_long(idx);
-        gen_index_bounds_check(base, wide, e.pos);
+        if (!index_provably_in_bounds(*e.lhs, *e.rhs, base.ty))
+            gen_index_bounds_check(base, wide, e.pos);
         if (base.ty->kind == Type::Kind::Str || base.ty->kind == Type::Kind::Bytes) {
             std::string addr = new_temp();
             size_t data_offset = base.ty->kind == Type::Kind::Bytes ? kObjectHeader + 16 : 0;
@@ -2350,7 +2611,10 @@ private:
             emit(final_addr + " =l add " + addr + ", " + wide.s);
             std::string t = new_temp();
             emit(t + " =w loadub " + final_addr);
-            return Value{t_u8(), t, true};
+            Value result{t_u8(), t, true};
+            if (!cache_key.empty())
+                index_cache_[cache_key] = result;
+            return result;
         }
         TypePtr elem = base.ty->elem;
         size_t stride = slot_size(elem);
@@ -2362,7 +2626,10 @@ private:
         emit(final_addr + " =l add " + addr + ", " + off);
         std::string t = new_temp();
         emit(t + " =" + qbe_type(elem) + " load" + load_suffix(elem) + " " + final_addr);
-        return Value{elem, t, true};
+        Value result{elem, t, true};
+        if (!cache_key.empty())
+            index_cache_[cache_key] = result;
+        return result;
     }
 
     Value gen_match(Expr& e) {
@@ -2873,9 +3140,11 @@ private:
         std::string else_l = new_label("else");
         std::string end_l = new_label("endif");
 
+        auto cond_cache = index_cache_;
         branch(cond, then_l, else_l);
 
         start_block(then_l);
+        index_cache_ = cond_cache;
         Value a = gen_branch_value(*e.then_e);
         if (!terminated()) {
             if (want) {
@@ -2886,6 +3155,7 @@ private:
         }
 
         start_block(else_l);
+        index_cache_ = cond_cache;
         if (e.else_e) {
             Value b = gen_branch_value(*e.else_e);
             if (!terminated()) {
@@ -2990,6 +3260,12 @@ private:
     }
 
     Value gen_call(Expr& e) {
+        struct IndexCacheClear {
+            std::unordered_map<std::string, Value>* cache;
+            ~IndexCacheClear() {
+                cache->clear();
+            }
+        } clear_index_cache{&index_cache_};
         if (e.lhs->kind != Expr::Kind::Var) {
             Value callee = gen_expr(*e.lhs);
             return gen_indirect_call(e, callee);
@@ -3199,8 +3475,7 @@ private:
             return gen_inline_call(*fn_, args);
 
         auto callee_fn = functions_by_name_.find(name);
-        if (callee_fn != functions_by_name_.end() &&
-            can_inline_function(*callee_fn->second))
+        if (callee_fn != functions_by_name_.end() && can_inline_function(*callee_fn->second))
             return gen_inline_call(*callee_fn->second, args);
 
         auto it = sigs_.find(name);
@@ -3295,6 +3570,7 @@ private:
                                   s.expr->lhs->ty->kind == Type::Kind::Bytes;
                 emit(std::string("store") + (byte_store ? "b" : store_suffix(s.expr->ty)) + " " +
                      v.s + ", " + addr.s);
+                index_cache_.clear();
                 break;
             }
             Local* l = lookup_local(s.expr->text);
@@ -3319,8 +3595,7 @@ private:
                             emit(widened + " =l extuw " + elem.s);
                             bits = widened;
                         }
-                        gen_list_push_fast(*l, old, bits, stride,
-                                           trace_slot(l->ty->elem));
+                        gen_list_push_fast(*l, old, bits, stride, trace_slot(l->ty->elem));
                     } else {
                         Value rhs = coerce(gen_expr(*s.rhs), l->ty);
                         std::string t = new_temp();
@@ -3329,6 +3604,7 @@ private:
                              std::to_string(trace_slot(l->ty->elem) ? 1 : 0) + ")");
                         store_local(*l, Value{l->ty, t, true});
                     }
+                    index_cache_.clear();
                     break;
                 }
                 Value rhs = gen_expr(*s.rhs);
@@ -3342,6 +3618,7 @@ private:
                 emit(t + " =" + qbe_type(l->ty) + " " + ins + " " + old.s + ", " + rhs.s);
                 store_local(*l, Value{l->ty, t, true});
             }
+            index_cache_.clear();
             break;
         }
         case Stmt::Kind::Return: {
@@ -3444,8 +3721,11 @@ private:
     bool loop_needs_gc_poll(const Stmt& s) {
         if (!gc_poll_)
             return false;
-        if (has_root_frame_)
-            return true;
+        // Safepoints only need to run where this thread can trigger or join a
+        // collection.  A loop whose condition and body cannot allocate cannot
+        // start a collection, so polling there merely taxes every iteration;
+        // the enclosing root frame still keeps any live managed values visible
+        // if another thread requests a collection.
         if (s.cond && expr_may_alloc(*s.cond, fn_->name))
             return true;
         return s.block && block_may_alloc(*s.block, fn_->name);
@@ -3492,7 +3772,27 @@ private:
         Local loopvar;
         loopvar.ty = it;
         loopvar.slot = i_slot;
+
+        RangeInfo loop_range;
+        bool track_range = s.block && !block_has_var_assignment(*s.block);
+        if (track_range) {
+            RangeInfo lo_r = analyze_range(*s.lo);
+            RangeInfo hi_r = analyze_range(*s.hi);
+            if (lo_r.lower_known) {
+                loop_range.lower_known = true;
+                loop_range.lower = lo_r.lower;
+            }
+            if (hi_r.upper_known) {
+                loop_range.upper_known = true;
+                loop_range.upper_coeff = hi_r.upper_coeff;
+                loop_range.upper_len_key = hi_r.upper_len_key;
+                loop_range.upper_offset = hi_r.upper_offset - 1;
+            }
+        }
+
         scopes_.back()[s.name] = loopvar;
+        if (track_range && loop_range.lower_known && loop_range.upper_known)
+            var_ranges_[i_slot] = loop_range;
 
         bool poll = loop_needs_gc_poll(s);
 
@@ -3524,6 +3824,7 @@ private:
             jump(cond);
 
             start_block(end);
+            var_ranges_.erase(i_slot);
             pop_scope();
             return;
         }
@@ -3543,14 +3844,12 @@ private:
 
         std::string enough = new_temp();
         emit(enough + " =w " + (is_unsigned_int(it) ? "cuge" : "csge") +
-             (qbe_type(it) == "l" ? "l " : "w ") + hi.s + ", " +
-             std::to_string(kUnroll));
+             (qbe_type(it) == "l" ? "l " : "w ") + hi.s + ", " + std::to_string(kUnroll));
         branch(Value{t_bool(), enough, true}, fast_entry, slow_cond);
 
         start_block(fast_entry);
         std::string limit = new_temp();
-        emit(limit + " =" + qbe_type(it) + " sub " + hi.s + ", " +
-             std::to_string(kUnroll));
+        emit(limit + " =" + qbe_type(it) + " sub " + hi.s + ", " + std::to_string(kUnroll));
         emit("store" + store_suffix(it) + " " + limit + ", " + fast_limit_slot);
         jump(fast_cond);
 
@@ -3611,6 +3910,7 @@ private:
         jump(slow_cond);
 
         start_block(end);
+        var_ranges_.erase(i_slot);
         pop_scope();
     }
 

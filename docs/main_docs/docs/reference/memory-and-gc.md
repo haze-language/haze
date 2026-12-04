@@ -60,7 +60,7 @@ A closure keeps captured managed values reachable through the closure object. A 
 
 ## Collection
 
-The runtime is a precise tracing collector. Collection is triggered by allocation pressure and by polls at function entry and loop back edges. A collection marks reachable objects from the roots, then sweeps unreachable storage. The repository's design specification describes the intended Immix mark-region collector; the current runtime implements a parallel mark-and-sweep subset. A managed value remains valid while reachable; the program does not control when reclamation happens.
+The runtime is a precise tracing collector. Collection is triggered by allocation pressure and by safepoint polls at function entry and at loop back edges in loops that can allocate. A collection marks reachable objects from the roots, then sweeps unreachable storage. The repository's design specification describes the intended Immix mark-region collector; the current runtime implements a parallel mark-and-sweep subset. A managed value remains valid while reachable; the program does not control when reclamation happens.
 
 There are no finalizers, weak references, or prompt reclamation. Do not use memory pressure or destructor timing as part of a program's semantics.
 
