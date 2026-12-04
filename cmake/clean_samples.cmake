@@ -16,3 +16,17 @@ foreach(source IN LISTS sample_sources)
         endif()
     endforeach()
 endforeach()
+
+set(BENCHMARKS_DIR "${SAMPLES_DIR}/../benchmarks")
+
+file(GLOB_RECURSE benchmark_binaries LIST_DIRECTORIES false
+    "${BENCHMARKS_DIR}/*")
+
+foreach(candidate IN LISTS benchmark_binaries)
+    get_filename_component(extension "${candidate}" EXT)
+
+    if(extension STREQUAL "" OR extension STREQUAL ".exe")
+        file(REMOVE "${candidate}")
+        message(STATUS "Removed ${candidate}")
+    endif()
+endforeach()
