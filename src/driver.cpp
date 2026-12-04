@@ -70,6 +70,8 @@ void usage(FILE* f) {
                     "             <path>\n"
                     "                         run tests in a file or directory\n"
                     "  haze lsp               run the language server on stdio\n"
+                    "  haze version           print version\n"
+                    "  haze about             print more information about haze\n"
                     "\n"
                     "flags:\n"
                     "  -o file                output path\n"
@@ -89,7 +91,6 @@ void usage(FILE* f) {
                     "  -runtime path          path to libhazert.a\n"
                     "  -Ldir                  add a linker library search directory\n"
                     "  -llib                  link an external C library\n"
-                    "  -v                     print version\n"
                     "  -h                     print this help\n");
 }
 
@@ -1201,6 +1202,19 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "haze: %s\n", e.what());
                 return 1;
             }
+        }
+        if (first == "about") {
+            std::puts("Haze");
+            std::puts("Specification and Compiler by Navid Momtahen (C) 2026");
+            std::puts("License is GPL-3.0-only");
+            std::puts("Docs: https://www.haze-lang.cc/guide/site/index.html");
+            std::puts("Source: https://veinsforge.top/navid/haze");
+        }
+        if (first == "version") {
+            std::printf("haze v%s", HAZE_VERSION);
+            if (HAZE_VEINS_HASH[0])
+                std::printf(" %s", HAZE_VEINS_HASH);
+            std::printf(" (uqbe target %s)\n", qbe_default_target());
         }
         if (first == "build" || first == "check" || first == "run" || first == "qbe" ||
             first == "asm" || first == "compile") {
