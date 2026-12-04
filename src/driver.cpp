@@ -1206,15 +1206,17 @@ int main(int argc, char** argv) {
         if (first == "about") {
             std::puts("Haze");
             std::puts("Specification and Compiler by Navid Momtahen (C) 2026");
-            std::puts("License is GPL-3.0-only");
+            std::puts("License: GPL-3.0-only");
             std::puts("Docs: https://www.haze-lang.cc/guide/site/index.html");
             std::puts("Source: https://veinsforge.top/navid/haze");
+            return 0;
         }
         if (first == "version") {
             std::printf("haze v%s", HAZE_VERSION);
             if (HAZE_VEINS_HASH[0])
                 std::printf(" %s", HAZE_VEINS_HASH);
             std::printf(" (uqbe target %s)\n", qbe_default_target());
+            return 0;
         }
         if (first == "build" || first == "check" || first == "run" || first == "qbe" ||
             first == "asm" || first == "compile") {
