@@ -137,7 +137,14 @@ workflows:
           matrix:
             parameters:
               arch: ["x86_64", "arm64"]
+          filters:
+            tags:
+              only: /.*/
+
       - build-windows:
           matrix:
             parameters:
               arch: ["x86_64", "arm64"]
+          filters:
+            tags:
+              only: /.*/
