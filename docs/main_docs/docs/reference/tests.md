@@ -3,7 +3,7 @@ title: Tests
 description: Test blocks, assertions, the runner, module behaviour, and the relationship to contracts.
 ---
 
-Test blocks are top-level blocks that the compiler can compile into a runnable program. A normal compile ignores them; `hz test` collects and runs them.
+Test blocks are top-level blocks that the compiler can compile into a runnable program. A normal compile ignores them; `haze test` collects and runs them.
 
 ## Test Blocks
 
@@ -32,11 +32,11 @@ An assertion is a concrete check, not a contract. It runs once per test executio
 
 ## Running Tests
 
-`hz test path` accepts a file or a directory. A directory is searched recursively for `.hz` files. Each file is loaded as an entry module, its tests are compiled into a generated `main`, and the program is run.
+`haze test path` accepts a file or a directory. A directory is searched recursively for `.hz` files. Each file is loaded as an entry module, its tests are compiled into a generated `main`, and the program is run.
 
 ```sh
-hz test tests/account_test.hz
-hz test tests
+haze test tests/account_test.hz
+haze test tests
 ```
 
 A file with no test blocks is skipped. A file whose tests abort is reported as failed, and the runner continues with the next file. On success the output includes a count such as `ok: 3 test(s) in 1 file(s)`.
@@ -45,7 +45,7 @@ The generated program renames a user `main` to an internal function and does not
 
 ## Tests and Modules
 
-Only the entry module's tests are retained by the normal module loader. Tests in an imported module are not run when the importer is tested. To run a module's own tests, pass that module's file to `hz test` or pass a directory containing it.
+Only the entry module's tests are retained by the normal module loader. Tests in an imported module are not run when the importer is tested. To run a module's own tests, pass that module's file to `haze test` or pass a directory containing it.
 
 ```haze
 use account {Account, deposit}
@@ -136,7 +136,7 @@ The assertion runs before the test function returns, so it observes the pre-clea
 | Tests in the same file as the code              | The test is close to the contract and the implementation           |
 | A `tests/` directory with one file per module   | Runner output is easy to read and each file compiles independently |
 | A dedicated test module imported by a test file | Shared fixtures are explicit and reusable                          |
-| Tests in an imported module                     | Not run by the importer; pass the module file to `hz test`         |
+| Tests in an imported module                     | Not run by the importer; pass the module file to `haze test`         |
 
 The runner treats every file as an entry, so a test file must be a valid module. It does not need a `main` unless it also compiles as a normal program.
 
@@ -146,7 +146,7 @@ The runner treats every file as an entry, so a test file must be a valid module.
 | ------------------ | ---------------------------------------------------------------------- |
 | Test syntax        | `test "name" { ... }`, top level only                                  |
 | Assertion          | `assert expr`, test blocks only                                        |
-| Runner             | `hz test file-or-directory`                                            |
+| Runner             | `haze test file-or-directory`                                            |
 | Order              | Source order within a file                                             |
 | Isolation          | An abort stops the file's run; the runner continues with the next file |
 | Imported tests     | Not run implicitly                                                     |

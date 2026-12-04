@@ -22,7 +22,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
 
-The build produces `build/hz` and copies `hazelib/` next to it. The compiler finds the standard library relative to its executable, so the binary and library directory must stay together.
+The build produces `build/haze` and copies `hazelib/` next to it. The compiler finds the standard library relative to its executable, so the binary and library directory must stay together.
 
 ## Installing
 
@@ -30,21 +30,21 @@ The build produces `build/hz` and copies `hazelib/` next to it. The compiler fin
 cmake --install build --prefix "$HOME"
 ```
 
-This installs `hz` and `hazelib` under the prefix. `fw/install.sh` wraps the same command.
+This installs `haze` and `hazelib` under the prefix. `fw/install.sh` wraps the same command.
 
 ## Verifying
 
 ```sh
-hz -v
+haze -v
 printf 'fn main() {\n    print("ok")\n}\n' > /tmp/hello.hz
-hz run /tmp/hello.hz
+haze run /tmp/hello.hz
 ```
 
 The program prints `ok`. If the runtime cannot be found, the diagnostic lists the searched locations. `HAZE_RUNTIME` names `libhazert.a` directly; `-runtime` overrides both.
 
 ## Editor Support
 
-Run `hz lsp` and connect over standard input and output.
+Run `haze lsp` and connect over standard input and output.
 
 | Capability                       | Status                              |
 | -------------------------------- | ----------------------------------- |
@@ -56,14 +56,14 @@ Run `hz lsp` and connect over standard input and output.
 | Diagnostics publication          | Not implemented                     |
 | Formatting, rename, code actions | Not implemented                     |
 
-Use `hz fmt` for formatting. `hz fmt -w file.hz` rewrites in place; `hz fmt -check file.hz` verifies formatting.
+Use `haze fmt` for formatting. `haze fmt -w file.hz` rewrites in place; `haze fmt -check file.hz` verifies formatting.
 
 ## Troubleshooting
 
 | Symptom                             | Cause                                                         | Remedy                                                     |
 | ----------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------- |
-| `cannot find module 'std/...'`      | `hazelib` is not next to the compiler                         | Reinstall, or keep `build/hz` and `build/hazelib` together |
+| `cannot find module 'std/...'`      | `hazelib` is not next to the compiler                         | Reinstall, or keep `build/haze` and `build/hazelib` together |
 | Linker cannot find `libhazert.a`    | Runtime archive missing from the search path                  | Use `-runtime path/to/libhazert.a` or set `HAZE_RUNTIME`   |
 | Linker cannot find a C library      | Library not passed to the compiler                            | Add `-l name` and, if needed, `-L directory`               |
 | Binary fails on another machine     | The default link is static but the runtime may depend on libc | Rebuild for the target platform with `-target`             |
-| `hz: ... rejected; use single-dash` | GNU-style long flags are not accepted                         | Use Plan 9 style flags such as `-target`                   |
+| `haze: ... rejected; use single-dash` | GNU-style long flags are not accepted                         | Use Plan 9 style flags such as `-target`                   |

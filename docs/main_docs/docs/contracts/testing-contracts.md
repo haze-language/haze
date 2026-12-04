@@ -44,11 +44,11 @@ A failing assertion aborts with the test name and source location. The runner re
 
 ## Running Tests
 
-`hz test path` accepts a file or a directory. A directory is searched recursively for `.hz` files. Each file is loaded as an entry module, its tests are compiled into a generated `main`, and the program is run. A file with no tests is skipped.
+`haze test path` accepts a file or a directory. A directory is searched recursively for `.hz` files. Each file is loaded as an entry module, its tests are compiled into a generated `main`, and the program is run. A file with no tests is skipped.
 
 ```sh
-hz test tests/account_test.hz
-hz test tests
+haze test tests/account_test.hz
+haze test tests
 ```
 
 On success the runner prints a count such as `ok: 3 test(s) in 1 file(s)`. On failure it prints the failing file and exits non-zero.

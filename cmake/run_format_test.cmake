@@ -8,7 +8,7 @@ execute_process(
     RESULT_VARIABLE result
     ERROR_VARIABLE error)
 if(NOT result EQUAL 0)
-    message(FATAL_ERROR "hz fmt failed: ${error}")
+    message(FATAL_ERROR "haze fmt failed: ${error}")
 endif()
 
 file(READ "${OUTPUT}" formatted)
@@ -26,12 +26,12 @@ execute_process(
     RESULT_VARIABLE stdin_result
     ERROR_VARIABLE stdin_error)
 if(NOT stdin_result EQUAL 0)
-    message(FATAL_ERROR "hz fmt -stdin failed: ${stdin_error}")
+    message(FATAL_ERROR "haze fmt -stdin failed: ${stdin_error}")
 endif()
 
 file(READ "${stdin_output}" stdin_formatted)
 if(NOT stdin_formatted STREQUAL expected)
-    message(FATAL_ERROR "hz fmt -stdin output does not match expected output")
+    message(FATAL_ERROR "haze fmt -stdin output does not match expected output")
 endif()
 
 execute_process(
@@ -39,7 +39,7 @@ execute_process(
     INPUT_FILE "${SOURCE}"
     RESULT_VARIABLE stdin_check_unformatted)
 if(stdin_check_unformatted EQUAL 0)
-    message(FATAL_ERROR "hz fmt -check -stdin accepted unformatted input")
+    message(FATAL_ERROR "haze fmt -check -stdin accepted unformatted input")
 endif()
 
 execute_process(
@@ -47,7 +47,7 @@ execute_process(
     INPUT_FILE "${EXPECTED}"
     RESULT_VARIABLE stdin_check_formatted)
 if(NOT stdin_check_formatted EQUAL 0)
-    message(FATAL_ERROR "hz fmt -check -stdin rejected formatted input")
+    message(FATAL_ERROR "haze fmt -check -stdin rejected formatted input")
 endif()
 
 execute_process(
@@ -55,21 +55,21 @@ execute_process(
     INPUT_FILE "${SOURCE}"
     RESULT_VARIABLE stdin_write_result)
 if(stdin_write_result EQUAL 0)
-    message(FATAL_ERROR "hz fmt -w -stdin should fail")
+    message(FATAL_ERROR "haze fmt -w -stdin should fail")
 endif()
 
 execute_process(
     COMMAND "${HZ}" fmt -check "${SOURCE}"
     RESULT_VARIABLE check_unformatted)
 if(check_unformatted EQUAL 0)
-    message(FATAL_ERROR "hz fmt -check accepted an unformatted file")
+    message(FATAL_ERROR "haze fmt -check accepted an unformatted file")
 endif()
 
 execute_process(
     COMMAND "${HZ}" fmt -check "${EXPECTED}"
     RESULT_VARIABLE check_formatted)
 if(NOT check_formatted EQUAL 0)
-    message(FATAL_ERROR "hz fmt -check rejected an already formatted file")
+    message(FATAL_ERROR "haze fmt -check rejected an already formatted file")
 endif()
 
 set(copy_path "${OUTPUT}.write.hz")
@@ -79,10 +79,10 @@ execute_process(
     RESULT_VARIABLE write_result
     ERROR_VARIABLE write_error)
 if(NOT write_result EQUAL 0)
-    message(FATAL_ERROR "hz fmt -w failed: ${write_error}")
+    message(FATAL_ERROR "haze fmt -w failed: ${write_error}")
 endif()
 
 file(READ "${copy_path}" rewritten)
 if(NOT rewritten STREQUAL expected)
-    message(FATAL_ERROR "hz fmt -w did not write the expected output")
+    message(FATAL_ERROR "haze fmt -w did not write the expected output")
 endif()

@@ -101,7 +101,7 @@ A "no" answer is a prompt to justify the choice.
 | Is the smallest form used for the computation?                 | Expression, pipeline, loop, or recursion should match intent            |
 | Are long functions split at domain boundaries?                 | Small functions are easier to contract and test                         |
 | Are comments reserved for context that is not checkable?       | A checkable claim belongs in a contract                                 |
-| Is the formatting produced by `hz fmt`?                        | Consistency removes noise from review                                   |
+| Is the formatting produced by `haze fmt`?                        | Consistency removes noise from review                                   |
 | Does the code avoid unnecessary abstraction?                   | A generic helper used once is usually worse than the concrete operation |
 
 ## Review Sequence
