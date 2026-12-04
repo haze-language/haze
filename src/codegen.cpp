@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <iomanip>
 #include <sstream>
@@ -226,7 +227,12 @@ private:
         TypePtr ret_type;
     };
     std::vector<InlineFrame> inline_frames_;
+    std::vector<std::string> inline_stack_;
     int inline_depth_ = 0;
+    // 0 = being analyzed, 1 = may allocate, 2 = cannot allocate.  Keeping
+    // callee summaries lets loops that only call pure scalar helpers skip the
+    // safepoint check and lets the inliner see through small call chains.
+    std::unordered_map<std::string, uint8_t> alloc_summary_;
     std::string root_frame_;
     std::string root_slots_;
     std::string rootmap_sym_;
@@ -982,12 +988,36 @@ private:
             emit_ret(Value{}, false);
     }
 
+    bool function_may_allocate(const Function& f) {
+        auto it = alloc_summary_.find(f.name);
+        if (it != alloc_summary_.end())
+            return it->second != 2;
+        alloc_summary_[f.name] = 0;
+        bool alloc = f.is_extern || !f.type_params.empty();
+        if (!alloc && !f.contracts.empty())
+            alloc = true;
+        if (!alloc && f.arrow)
+            alloc = expr_may_alloc(*f.arrow, f.name);
+        if (!alloc && f.body)
+            alloc = block_may_alloc(*f.body, f.name);
+        alloc_summary_[f.name] = alloc ? 1 : 2;
+        return alloc;
+    }
+
     bool expr_may_alloc(const Expr& e, const std::string& self) {
         switch (e.kind) {
         case Expr::Kind::List:
         case Expr::Kind::RecordLit:
         case Expr::Kind::Lambda:
+        case Expr::Kind::Interp:
             return true;
+        case Expr::Kind::Binary:
+            // String/byte concatenation calls into the runtime allocator even
+            // though the result type itself is not a GC-managed type.
+            if (e.op == "+" && e.ty &&
+                (e.ty->kind == Type::Kind::Str || e.ty->kind == Type::Kind::Bytes))
+                return true;
+            break;
         case Expr::Kind::Var:
             if (e.ctor_type)
                 return true;
@@ -995,8 +1025,14 @@ private:
                 return true;
             break;
         case Expr::Kind::Call:
-            if (!e.lhs || e.lhs->kind != Expr::Kind::Var || e.lhs->text != self)
+            if (!e.lhs || e.lhs->kind != Expr::Kind::Var)
                 return true;
+            if (e.lhs->text != self) {
+                auto callee = functions_by_name_.find(e.lhs->text);
+                if (callee == functions_by_name_.end() ||
+                    function_may_allocate(*callee->second))
+                    return true;
+            }
             break;
         default:
             break;
@@ -1061,6 +1097,49 @@ private:
         return false;
     }
 
+    bool expr_calls_name(const Expr& e, const std::string& name) {
+        if (e.kind == Expr::Kind::Call && e.lhs && e.lhs->kind == Expr::Kind::Var &&
+            e.lhs->text == name)
+            return true;
+        if (e.lhs && expr_calls_name(*e.lhs, name))
+            return true;
+        if (e.rhs && expr_calls_name(*e.rhs, name))
+            return true;
+        if (e.cond && expr_calls_name(*e.cond, name))
+            return true;
+        if (e.then_e && expr_calls_name(*e.then_e, name))
+            return true;
+        if (e.else_e && expr_calls_name(*e.else_e, name))
+            return true;
+        for (auto& a : e.args)
+            if (a && expr_calls_name(*a, name))
+                return true;
+        for (auto& arm : e.arms)
+            if (arm.body && expr_calls_name(*arm.body, name))
+                return true;
+        if (e.block && block_calls_name(*e.block, name))
+            return true;
+        return false;
+    }
+
+    bool block_calls_name(const Block& b, const std::string& name) {
+        for (auto& s : b.stmts) {
+            if (s->expr && expr_calls_name(*s->expr, name))
+                return true;
+            if (s->rhs && expr_calls_name(*s->rhs, name))
+                return true;
+            if (s->cond && expr_calls_name(*s->cond, name))
+                return true;
+            if (s->lo && expr_calls_name(*s->lo, name))
+                return true;
+            if (s->hi && expr_calls_name(*s->hi, name))
+                return true;
+            if (s->block && block_calls_name(*s->block, name))
+                return true;
+        }
+        return false;
+    }
+
     bool expr_fits(const Expr& e, int& budget) {
         if (--budget < 0)
             return false;
@@ -1118,7 +1197,41 @@ private:
         return block_fits(*f.body, budget);
     }
 
+    bool can_inline_function(const Function& f) {
+        static const bool disabled = std::getenv("HAZE_NO_FUNCTION_INLINE") != nullptr;
+        if (disabled || &f == fn_)
+            return false;
+        if (f.is_lambda || f.is_extern || f.name == "main" || !f.type_params.empty())
+            return false;
+        if (!f.ret || f.ret->kind == Type::Kind::Void || !f.contracts.empty() ||
+            function_has_managed(f))
+            return false;
+        if (inline_depth_ >= 6)
+            return false;
+        for (auto& name : inline_stack_)
+            if (name == f.name)
+                return false;
+        int budget = 64;
+        if (f.body) {
+            // Do not turn a recursive function into one expanded copy followed
+            // by non-inlined calls: the existing self-inline path is better.
+            if (block_has_defer(*f.body) || block_calls_name(*f.body, f.name) ||
+                block_may_alloc(*f.body, f.name) || !block_fits(*f.body, budget))
+                return false;
+        } else if (f.arrow) {
+            if (expr_calls_name(*f.arrow, f.name) ||
+                expr_may_alloc(*f.arrow, f.name) || !expr_fits(*f.arrow, budget))
+                return false;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
     Value gen_inline_call(Function& f, std::vector<Value>& args) {
+        Function* saved_fn = fn_;
+        fn_ = &f;
+        inline_stack_.push_back(f.name);
         bool want = f.ret && f.ret->kind != Type::Kind::Void;
         InlineFrame frame;
         frame.ret_type = f.ret;
@@ -1155,6 +1268,8 @@ private:
         pop_scope();
         inline_depth_--;
         inline_frames_.pop_back();
+        inline_stack_.pop_back();
+        fn_ = saved_fn;
         start_block(frame.ret_label);
         if (want)
             return load_slot(frame.ret_slot, f.ret);
@@ -1309,7 +1424,7 @@ private:
         // hot path in recursive benchmarks) skips the check entirely.
         gc_poll_ = has_root_frame_ || (!program_.release && !fn.contracts.empty());
         if (!gc_poll_ && fn.body)
-            gc_poll_ = block_has_loop(*fn.body) || block_may_alloc(*fn.body, fn.name);
+            gc_poll_ = block_may_alloc(*fn.body, fn.name);
         if (!gc_poll_ && fn.arrow)
             gc_poll_ = expr_may_alloc(*fn.arrow, fn.name);
         word_return_ = (fn.name == "main") || (fn.ret && fn.ret->kind != Type::Kind::Void);
@@ -3083,6 +3198,11 @@ private:
         if (inline_depth_ == 0 && name == fn_->name && can_inline_self(*fn_))
             return gen_inline_call(*fn_, args);
 
+        auto callee_fn = functions_by_name_.find(name);
+        if (callee_fn != functions_by_name_.end() &&
+            can_inline_function(*callee_fn->second))
+            return gen_inline_call(*callee_fn->second, args);
+
         auto it = sigs_.find(name);
         if (it == sigs_.end())
             throw Error(e.pos, "unknown function '" + name + "'");
@@ -3109,8 +3229,8 @@ private:
         return Value{};
     }
 
-    // Inline the capacity-hit path of a single-element list push.  The slow
-    // path handles growth and is the only part that needs a runtime call.
+    /// Inline the capacity-hit path of a single-element list push.  The slow
+    /// path handles growth and is the only part that needs a runtime call.
     void gen_list_push_fast(Local& l, Value old, const std::string& bits, size_t stride,
                             bool scan) {
         Value len = load_at(old, kObjectHeader, t_i32());
@@ -3291,9 +3411,6 @@ private:
     void gen_gc_poll() {
         if (!gc_poll_)
             return;
-        // Fast path: a single load of the runtime's pending flag.  The full
-        // poll (safepoint rendezvous + requested collections) only runs when
-        // the collector has something to say, which is essentially never.
         if (gc_pending_addr_.empty()) {
             gc_pending_addr_ = new_temp();
             emit(gc_pending_addr_ + " =l copy $haze_gc_pending");
@@ -3322,6 +3439,26 @@ private:
             panic_block("loop invariant failed");
             start_block(ok);
         }
+    }
+
+    bool loop_needs_gc_poll(const Stmt& s) {
+        if (!gc_poll_)
+            return false;
+        if (has_root_frame_)
+            return true;
+        if (s.cond && expr_may_alloc(*s.cond, fn_->name))
+            return true;
+        return s.block && block_may_alloc(*s.block, fn_->name);
+    }
+
+    bool should_unroll_range(const Stmt& s) {
+        static const bool disabled = std::getenv("HAZE_NO_LOOP_UNROLL") != nullptr;
+        if (disabled || !s.block || !s.invariants.empty())
+            return false;
+        if (block_has_loop(*s.block) || block_has_managed(*s.block))
+            return false;
+        int budget = 32;
+        return block_fits(*s.block, budget);
     }
 
     void gen_for_range(Stmt& s) {
@@ -3357,30 +3494,121 @@ private:
         loopvar.slot = i_slot;
         scopes_.back()[s.name] = loopvar;
 
-        start_block(cond);
-        gen_gc_poll();
-        gen_invariants(s);
-        Value iv = load_slot(i_slot, it);
-        Value hv = load_slot(hi_slot, it);
-        std::string c = new_temp();
-        emit(c + " =w " + (is_unsigned_int(it) ? "cult" : "cslt") +
-             (qbe_type(it) == "l" ? "l " : "w ") + iv.s + ", " + hv.s);
-        branch(Value{t_bool(), c, true}, body, end);
+        bool poll = loop_needs_gc_poll(s);
 
-        start_block(body);
-        loops_.push_back(LoopCtx{end, incr, defer_scopes_.size()});
+        if (!should_unroll_range(s)) {
+            start_block(cond);
+            if (poll)
+                gen_gc_poll();
+            gen_invariants(s);
+            Value iv = load_slot(i_slot, it);
+            Value hv = load_slot(hi_slot, it);
+            std::string c = new_temp();
+            emit(c + " =w " + (is_unsigned_int(it) ? "cult" : "cslt") +
+                 (qbe_type(it) == "l" ? "l " : "w ") + iv.s + ", " + hv.s);
+            branch(Value{t_bool(), c, true}, body, end);
+
+            start_block(body);
+            loops_.push_back(LoopCtx{end, incr, defer_scopes_.size()});
+            gen_block_stmt(*s.block);
+            loops_.pop_back();
+            if (!terminated())
+                jump(incr);
+
+            start_block(incr);
+            iv = load_slot(i_slot, it);
+            std::string one = "1";
+            std::string n = new_temp();
+            emit(n + " =" + qbe_type(it) + " add " + iv.s + ", " + one);
+            emit("store" + store_suffix(it) + " " + n + ", " + i_slot);
+            jump(cond);
+
+            start_block(end);
+            pop_scope();
+            return;
+        }
+
+        /// Unroll a small scalar loop by eight.  The fast loop only runs while
+        /// at least eight full iterations remain; the tail loop handles the last
+        /// 0..7 iterations with the original one-at-a-time shape.  This removes
+        /// most of the branch and induction overhead without changing semantics.
+        constexpr int kUnroll = 8;
+        std::string fast_limit_slot = alloc_slot(it);
+        std::string fast_entry = new_label("for.fast.entry");
+        std::string fast_cond = new_label("for.fast.cond");
+        std::string fast_body = new_label("for.fast.body");
+        std::string slow_cond = new_label("for.slow.cond");
+        std::string slow_body = new_label("for.slow.body");
+        std::string slow_incr = new_label("for.slow.incr");
+
+        std::string enough = new_temp();
+        emit(enough + " =w " + (is_unsigned_int(it) ? "cuge" : "csge") +
+             (qbe_type(it) == "l" ? "l " : "w ") + hi.s + ", " +
+             std::to_string(kUnroll));
+        branch(Value{t_bool(), enough, true}, fast_entry, slow_cond);
+
+        start_block(fast_entry);
+        std::string limit = new_temp();
+        emit(limit + " =" + qbe_type(it) + " sub " + hi.s + ", " +
+             std::to_string(kUnroll));
+        emit("store" + store_suffix(it) + " " + limit + ", " + fast_limit_slot);
+        jump(fast_cond);
+
+        start_block(fast_cond);
+        if (poll)
+            gen_gc_poll();
+        Value iv = load_slot(i_slot, it);
+        Value fv = load_slot(fast_limit_slot, it);
+        std::string fc = new_temp();
+        emit(fc + " =w " + (is_unsigned_int(it) ? "cule" : "csle") +
+             (qbe_type(it) == "l" ? "l " : "w ") + iv.s + ", " + fv.s);
+        branch(Value{t_bool(), fc, true}, fast_body, slow_cond);
+
+        std::string block_label = fast_body;
+        for (int k = 0; k < kUnroll; k++) {
+            start_block(block_label);
+            gen_invariants(s);
+            std::string copy_incr = new_label("for.fast.incr");
+            loops_.push_back(LoopCtx{end, copy_incr, defer_scopes_.size()});
+            gen_block_stmt(*s.block);
+            loops_.pop_back();
+            if (!terminated())
+                jump(copy_incr);
+
+            start_block(copy_incr);
+            iv = load_slot(i_slot, it);
+            std::string n = new_temp();
+            emit(n + " =" + qbe_type(it) + " add " + iv.s + ", 1");
+            emit("store" + store_suffix(it) + " " + n + ", " + i_slot);
+            if (k + 1 < kUnroll)
+                block_label = new_label("for.fast.body");
+        }
+        jump(fast_cond);
+
+        start_block(slow_cond);
+        if (poll)
+            gen_gc_poll();
+        gen_invariants(s);
+        iv = load_slot(i_slot, it);
+        Value hv = load_slot(hi_slot, it);
+        std::string sc = new_temp();
+        emit(sc + " =w " + (is_unsigned_int(it) ? "cult" : "cslt") +
+             (qbe_type(it) == "l" ? "l " : "w ") + iv.s + ", " + hv.s);
+        branch(Value{t_bool(), sc, true}, slow_body, end);
+
+        start_block(slow_body);
+        loops_.push_back(LoopCtx{end, slow_incr, defer_scopes_.size()});
         gen_block_stmt(*s.block);
         loops_.pop_back();
         if (!terminated())
-            jump(incr);
+            jump(slow_incr);
 
-        start_block(incr);
+        start_block(slow_incr);
         iv = load_slot(i_slot, it);
-        std::string one = "1";
-        std::string n = new_temp();
-        emit(n + " =" + qbe_type(it) + " add " + iv.s + ", " + one);
-        emit("store" + store_suffix(it) + " " + n + ", " + i_slot);
-        jump(cond);
+        std::string sn = new_temp();
+        emit(sn + " =" + qbe_type(it) + " add " + iv.s + ", 1");
+        emit("store" + store_suffix(it) + " " + sn + ", " + i_slot);
+        jump(slow_cond);
 
         start_block(end);
         pop_scope();
@@ -3411,7 +3639,8 @@ private:
         std::string end = new_label("forin.end");
 
         start_block(cond);
-        gen_gc_poll();
+        if (loop_needs_gc_poll(s))
+            gen_gc_poll();
         gen_invariants(s);
         Value iv = load_slot(i_slot, t_i32());
         Value lv = load_slot(len_slot, t_i32());
@@ -3455,7 +3684,8 @@ private:
         std::string end = new_label("while.end");
 
         start_block(cond);
-        gen_gc_poll();
+        if (loop_needs_gc_poll(s))
+            gen_gc_poll();
         gen_invariants(s);
         Value c = gen_expr(*s.cond);
         branch(c, body, end);
