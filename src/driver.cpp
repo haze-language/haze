@@ -72,6 +72,7 @@ void usage(FILE* f) {
                     "  haze lsp               run the language server on stdio\n"
                     "  haze version           print version\n"
                     "  haze about             print more information about haze\n"
+                    "  haze uqbe              emit UQBE IL\n"
                     "\n"
                     "flags:\n"
                     "  -o file                output path\n"
@@ -79,7 +80,6 @@ void usage(FILE* f) {
                     "                         arm64, arm64_apple, arm64_win, rv64)\n"
                     "  -S                     stop after assembly\n"
                     "  -c                     stop after object file\n"
-                    "  -qbe                   stop after UQBE IL emission\n"
                     "  -parallel              run test files concurrently (test only)\n"
                     "  -d                     link dynamically (default is static)\n"
                     "  -release               omit runtime contract and invariant checks\n"
@@ -1011,10 +1011,6 @@ int main(int argc, char** argv) {
             opt.emit_obj = true;
             continue;
         }
-        if (a == "-qbe") {
-            opt.emit_il = true;
-            continue;
-        }
         if (a == "-parallel") {
             opt.parallel = true;
             continue;
@@ -1220,13 +1216,13 @@ int main(int argc, char** argv) {
             std::printf(" (uqbe target %s)\n", qbe_default_target());
             return 0;
         }
-        if (first == "build" || first == "check" || first == "run" || first == "qbe" ||
+        if (first == "build" || first == "check" || first == "run" || first == "uqbe" ||
             first == "asm" || first == "compile") {
             if (first == "run")
                 opt.run = true;
             if (first == "check")
                 opt.syntax_check = true;
-            if (first == "qbe")
+            if (first == "uqbe")
                 opt.emit_il = true;
             if (first == "asm")
                 opt.emit_asm = true;
