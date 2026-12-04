@@ -1,0 +1,143 @@
+version: 2.1
+
+# macOS is intentionally not built here: macOS binaries have to be built from
+# source on the host.
+
+executors:
+  ubuntu:
+    docker:
+      - image: ubuntu:24.04
+    environment:
+      DEBIAN_FRONTEND: noninteractive
+
+commands:
+  install-common:
+    steps:
+      - run:
+          name: Install build tools
+          command: |
+            apt-get update
+            apt-get install -y --no-install-recommends \
+              build-essential \
+              ca-certificates \
+              cmake \
+              curl \
+              git \
+              ninja-build \
+              openssh-client \
+              tar \
+              xz-utils \
+              zip
+
+  install-llvm-mingw:
+    steps:
+      - run:
+          name: Install LLVM-MinGW
+          command: |
+            set -eu
+            version=20261202
+            archive="llvm-mingw-${version}-ucrt-ubuntu-22.04-x86_64.tar.xz"
+            url="https://github.com/mstorsjo/llvm-mingw/releases/download/${version}/${archive}"
+            curl -fL --retry 3 -o "/tmp/${archive}" "$url"
+            echo "a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b  /tmp/${archive}" | sha256sum -c -
+            rm -rf "$HOME/llvm-mingw"
+            mkdir -p "$HOME/llvm-mingw"
+            tar -xJf "/tmp/${archive}" -C "$HOME/llvm-mingw" --strip-components=1
+            echo 'export PATH="$HOME/llvm-mingw/bin:$PATH"' >> "$BASH_ENV"
+
+jobs:
+  build-linux:
+    executor: ubuntu
+    parameters:
+      arch:
+        type: enum
+        enum: ["x86_64", "arm64"]
+    steps:
+      - install-common
+      - when:
+          condition:
+            equal: ["arm64", "<< parameters.arch >>"]
+          steps:
+            - run:
+                name: Install aarch64 cross compiler
+                command: apt-get install -y --no-install-recommends g++-aarch64-linux-gnu
+      - checkout
+      - run:
+          name: Configure
+          command: |
+            set -eu
+            args=(-G Ninja -DCMAKE_BUILD_TYPE=Release)
+            if [ "<< parameters.arch >>" = "arm64" ]; then
+              args+=(-DCMAKE_TOOLCHAIN_FILE="$PWD/.circleci/toolchains/linux-arm64.cmake")
+            fi
+            cmake -S . -B build "${args[@]}"
+      - run:
+          name: Build
+          command: cmake --build build --target haze -j"$(nproc)"
+      - run:
+          name: Smoke test
+          command: |
+            if [ "<< parameters.arch >>" = "x86_64" ]; then
+              ./build/haze -v
+            else
+              test -x build/haze
+            fi
+      - run:
+          name: Package
+          command: |
+            set -eu
+            name="haze-linux-<< parameters.arch >>"
+            mkdir -p "dist/$name" artifacts
+            cp build/haze "dist/$name/"
+            cp -R build/hazelib "dist/$name/"
+            cp README.md "dist/$name/"
+            tar -C dist -czf "artifacts/$name.tar.gz" "$name"
+      - store_artifacts:
+          path: artifacts
+          destination: haze
+
+  build-windows:
+    executor: ubuntu
+    parameters:
+      arch:
+        type: enum
+        enum: ["x86_64", "arm64"]
+    steps:
+      - install-common
+      - install-llvm-mingw
+      - checkout
+      - run:
+          name: Configure
+          command: |
+            set -eu
+            cmake -S . -B build -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_TOOLCHAIN_FILE="$PWD/.circleci/toolchains/windows-<< parameters.arch >>.cmake"
+      - run:
+          name: Build
+          command: cmake --build build --target haze -j"$(nproc)"
+      - run:
+          name: Package
+          command: |
+            set -eu
+            name="haze-windows-<< parameters.arch >>"
+            mkdir -p "dist/$name" artifacts
+            cp build/haze.exe "dist/$name/"
+            cp -R build/hazelib "dist/$name/"
+            cp README.md "dist/$name/"
+            (cd dist && zip -qr "../artifacts/$name.zip" "$name")
+      - store_artifacts:
+          path: artifacts
+          destination: haze
+
+workflows:
+  build:
+    jobs:
+      - build-linux:
+          matrix:
+            parameters:
+              arch: ["x86_64", "arm64"]
+      - build-windows:
+          matrix:
+            parameters:
+              arch: ["x86_64", "arm64"]
