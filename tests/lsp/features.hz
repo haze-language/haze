@@ -1,0 +1,51 @@
+contract NonNegative(n i32) {
+    pre {
+        n >= 0
+    }
+    post r => {
+        r >= 0
+    }
+}
+
+trait Sized {
+    pub fn size(x Self) i32
+}
+
+type Positive = i32 : invariant self >= 0
+
+type Pair {
+    left i32
+    right i32
+}
+
+impl Pair of Sized {
+    pub fn size(x Self) i32 => x.left + x.right
+}
+
+fn main() {
+    var p Pair = Pair{ left = 1, right = 2 }
+    var xs = [1, 2, 3]
+    if p.left > 0 {
+        print(p.size())
+    } else {
+        print(0)
+    }
+    match xs.get(0) {
+        None => print(0)
+        Some(v) => print(v)
+    }
+    for i in 0..3 {
+        print(i)
+    }
+    for x in xs {
+        print(x)
+    }
+}
+
+fn extras(xs List[i32]) i32 {
+    defer print(0)
+    if xs.get(0) is Some(w) {
+        return w
+    }
+    return 0
+}

@@ -3,6 +3,7 @@
 #include "libqbe.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +13,7 @@
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <unordered_set>
 #include <vector>
 
@@ -39,6 +41,7 @@ struct Options {
     bool emit_asm = false;
     bool emit_obj = false;
     bool run = false;
+    bool parallel = false;
     bool keep = false;
     bool verbose = false;
     bool dynamic = false;
@@ -56,10 +59,12 @@ void usage(FILE* f) {
                     "usage: hz [options] file.hz\n"
                     "\n"
                     "commands:\n"
+                    "  hz run <file.hz> compile and run an executable\n"
                     "  hz fmt [-stdin]  <file.hz>\n"
                     "                   format a source file and print to stdout\n"
                     "  hz ast <file.hz> print the parsed syntax tree as a colored tree\n"
-                    "  hz test <path>   run tests in a file or directory\n"
+                    "  hz test [-parallel] <path>\n"
+                    "                   run tests in a file or directory\n"
                     "  hz lsp           run the language server on stdio\n"
                     "\n"
                     "flags:\n"
@@ -69,7 +74,7 @@ void usage(FILE* f) {
                     "  -S               stop after assembly\n"
                     "  -c               stop after object file\n"
                     "  -qbe             stop after UQBE IL emission\n"
-                    "  -run             run the produced executable\n"
+                    "  -parallel        run test files concurrently (test only)\n"
                     "  -d               link dynamically (default is static)\n"
                     "  -release         omit runtime contract and invariant checks\n"
                     "  -w               write formatted output back to the file\n"
@@ -712,6 +717,158 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
     return 0;
 }
 
+int run_tool_capture(const std::vector<std::string>& argv, const fs::path& out_path,
+                     const fs::path& err_path, bool verbose) {
+    std::ostringstream cmd;
+    for (size_t i = 0; i < argv.size(); i++) {
+        if (i)
+            cmd << ' ';
+        cmd << shell_quote(argv[i]);
+    }
+    cmd << " > " << shell_quote(out_path.string()) << " 2> "
+        << shell_quote(err_path.string());
+    if (verbose)
+        std::fprintf(stderr, "+ %s\n", cmd.str().c_str());
+    int rc = std::system(cmd.str().c_str());
+#if defined(_WIN32)
+    return rc;
+#else
+    if (rc == -1)
+        return 1;
+    if (WIFEXITED(rc))
+        return WEXITSTATUS(rc);
+    return 1;
+#endif
+}
+
+std::string filter_test_output(const std::string& text, size_t& tests, size_t& tested_files) {
+    std::istringstream in(text);
+    std::string line;
+    std::string filtered;
+    while (std::getline(in, line)) {
+        unsigned long long count = 0;
+        unsigned long long files = 0;
+        if (std::sscanf(line.c_str(), "ok: %llu test(s) in %llu file(s)", &count, &files) == 2 ||
+            std::sscanf(line.c_str(),
+                        "failed: %*u file(s) with errors, %llu test(s) in %llu file(s)", &count,
+                        &files) == 2) {
+            tests += static_cast<size_t>(count);
+            tested_files += static_cast<size_t>(files);
+            continue;
+        }
+        if (line.find("no tests found in") != std::string::npos)
+            continue;
+        filtered += line;
+        filtered += '\n';
+    }
+    return filtered;
+}
+
+int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
+                       const std::string& path, const char* argv0) {
+    std::string self = argv0;
+    std::error_code ec;
+    fs::path self_path(argv0);
+    if (self_path.has_parent_path() || fs::exists(self_path, ec)) {
+        fs::path absolute = fs::absolute(self_path, ec);
+        if (!ec)
+            self = absolute.string();
+    }
+
+    fs::path tmp = make_temp_dir();
+    struct ChildResult {
+        fs::path out;
+        fs::path err;
+        int rc = 1;
+    };
+    std::vector<ChildResult> results(files.size());
+    std::atomic<size_t> next{0};
+
+    unsigned hardware = std::thread::hardware_concurrency();
+    if (hardware == 0)
+        hardware = 4;
+    size_t workers = std::min<size_t>(files.size(), hardware);
+    workers = std::max<size_t>(1, workers);
+
+    auto worker = [&]() {
+        for (;;) {
+            size_t index = next.fetch_add(1);
+            if (index >= files.size())
+                break;
+            ChildResult& result = results[index];
+            result.out = tmp / ("out-" + std::to_string(index) + ".log");
+            result.err = tmp / ("err-" + std::to_string(index) + ".log");
+            std::vector<std::string> args = {self, "test", files[index].string()};
+            if (!opt.target.empty()) {
+                args.push_back("-target");
+                args.push_back(opt.target);
+            }
+            if (!opt.cc.empty()) {
+                args.push_back("-cc");
+                args.push_back(opt.cc);
+            }
+            if (!opt.runtime.empty()) {
+                args.push_back("-runtime");
+                args.push_back(opt.runtime);
+            }
+            if (opt.release)
+                args.push_back("-release");
+            if (opt.dynamic)
+                args.push_back("-d");
+            if (opt.keep)
+                args.push_back("-keep");
+            for (auto& dir : opt.link_dirs)
+                args.push_back("-L" + dir);
+            for (auto& lib : opt.link_libs)
+                args.push_back("-l" + lib);
+            result.rc = run_tool_capture(args, result.out, result.err, opt.verbose);
+        }
+    };
+
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < workers; i++)
+        threads.emplace_back(worker);
+    for (auto& thread : threads)
+        thread.join();
+
+    size_t tests = 0;
+    size_t tested_files = 0;
+    int failures = 0;
+    for (size_t i = 0; i < files.size(); i++) {
+        std::string out = read_file(results[i].out);
+        std::string err = read_file(results[i].err);
+        std::string filtered_out = filter_test_output(out, tests, tested_files);
+        std::string filtered_err = filter_test_output(err, tests, tested_files);
+        if (!filtered_out.empty())
+            std::fwrite(filtered_out.data(), 1, filtered_out.size(), stdout);
+        if (!filtered_err.empty())
+            std::fwrite(filtered_err.data(), 1, filtered_err.size(), stderr);
+        if (results[i].rc != 0) {
+            bool no_tests = err.find("no tests found") != std::string::npos;
+            bool hard_error = err.find("error:") != std::string::npos ||
+                              err.find("tests failed") != std::string::npos;
+            if (!(no_tests && !hard_error)) {
+                if (out.empty() && err.empty())
+                    std::fprintf(stderr, "hz: %s: failed to run\n", files[i].string().c_str());
+                failures++;
+            }
+        }
+    }
+    fs::remove_all(tmp, ec);
+
+    if (tested_files == 0) {
+        std::fprintf(stderr, "hz: no tests found in %s\n", path.c_str());
+        return 1;
+    }
+    if (failures) {
+        std::fprintf(stderr, "failed: %d file(s) with errors, %zu test(s) in %zu file(s)\n",
+                     failures, tests, tested_files);
+        return 1;
+    }
+    std::printf("ok: %zu test(s) in %zu file(s)\n", tests, tested_files);
+    return 0;
+}
+
 int run_test_path(const std::string& path, Options opt, const char* argv0) {
     fs::path root(path);
     if (!fs::exists(root))
@@ -763,6 +920,9 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
         }
     }
     haze::set_stdlib_root(stdlib_root.string());
+
+    if (opt.parallel && files.size() > 1)
+        return run_tests_parallel(files, opt, path, argv0);
 
     size_t tests = 0;
     size_t tested_files = 0;
@@ -849,8 +1009,8 @@ int main(int argc, char** argv) {
             opt.emit_il = true;
             continue;
         }
-        if (a == "-run") {
-            opt.run = true;
+        if (a == "-parallel") {
+            opt.parallel = true;
             continue;
         }
         if (a == "-d") {
@@ -938,6 +1098,10 @@ int main(int argc, char** argv) {
 
     if (!positional.empty()) {
         const std::string& first = positional.front();
+        if (opt.parallel && first != "test") {
+            std::fprintf(stderr, "hz: -parallel is only valid with the test command\n");
+            return 2;
+        }
         if (first == "lsp") {
             if (positional.size() != 1) {
                 std::fprintf(stderr, "hz: lsp takes no arguments\n");

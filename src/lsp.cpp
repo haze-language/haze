@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -1766,6 +1767,61 @@ private:
         return nullptr;
     }
 
+    static TypePtr resolve_named_type(Index& index, ModuleInfo* current, const TypePtr& type) {
+        TypePtr resolved = type;
+        if (!resolved)
+            return nullptr;
+        if (resolved->refinement && resolved->base)
+            return resolve_named_type(index, current, resolved->base);
+        if (resolved->kind == Type::Kind::Unknown) {
+            Type* found = find_type(index, current, resolved->name);
+            if (found)
+                resolved = borrow_type(found);
+        }
+        if (resolved->kind == Type::Kind::GenericRef && resolved->base)
+            resolved = instantiate_generic_type(resolved->base, resolved->params);
+        return resolved;
+    }
+
+    static void add_pattern_bindings(Index& index, ModuleInfo* current, const Expr* subject,
+                                     const Pattern& pattern,
+                                     const std::map<std::string, TypePtr>& vars,
+                                     std::map<std::string, TypePtr>& env) {
+        if (!subject || pattern.wildcard || pattern.binders.empty())
+            return;
+        TypePtr type =
+            resolve_named_type(index, current, infer_expr(index, current, *subject, vars));
+        if (!type)
+            return;
+        std::string constructor = pattern.ctor;
+        size_t dot = constructor.rfind('.');
+        if (dot != std::string::npos)
+            constructor = constructor.substr(dot + 1);
+        if (type->kind == Type::Kind::Option) {
+            if (constructor == "Some" && !pattern.binders.empty())
+                env[pattern.binders.front()] = type->elem;
+            return;
+        }
+        if (type->kind == Type::Kind::Result) {
+            if (constructor == "Success" && !pattern.binders.empty())
+                env[pattern.binders.front()] = type->elem;
+            else if (constructor == "Error" && !pattern.binders.empty())
+                env[pattern.binders.front()] = type->err;
+            return;
+        }
+        if (type->kind != Type::Kind::Sum && type->kind != Type::Kind::Enum &&
+            type->kind != Type::Kind::Record)
+            return;
+        const std::vector<Field>* fields = nullptr;
+        for (auto& variant : type->variants)
+            if (variant.name == constructor)
+                fields = &variant.fields;
+        if (!fields)
+            return;
+        for (size_t i = 0; i < pattern.binders.size() && i < fields->size(); i++)
+            env[pattern.binders[i]] = (*fields)[i].type;
+    }
+
     static bool block_contains(const Block& block, int line) {
         int cursor_line = line + 1;
         if (block.pos.line > cursor_line)
@@ -1783,6 +1839,11 @@ private:
     static bool scan_block_for_local(Index& index, ModuleInfo* current, const Block& block,
                                      int line, int character, const std::string& target,
                                      std::map<std::string, TypePtr> vars, TypePtr& out) {
+        auto inherited = vars.find(target);
+        if (inherited != vars.end()) {
+            out = inherited->second;
+            return true;
+        }
         for (auto& stmt : block.stmts) {
             if (stmt->block && block_contains(*stmt->block, line)) {
                 auto inner = vars;
@@ -1830,18 +1891,42 @@ private:
                 for (const Expr* arm : {branch.then_e.get(), branch.else_e.get()}) {
                     if (!arm || !arm->block || !block_contains(*arm->block, line))
                         continue;
+                    auto inner = vars;
+                    if (arm == branch.then_e.get() && branch.cond &&
+                        branch.cond->kind == Expr::Kind::Is)
+                        add_pattern_bindings(index, current, branch.cond->lhs.get(),
+                                             branch.cond->pattern, vars, inner);
                     if (scan_block_for_local(index, current, *arm->block, line, character, target,
-                                             vars, out))
+                                             inner, out))
                         return true;
                 }
             }
             if (stmt->expr && stmt->expr->kind == Expr::Kind::Match) {
+                int cursor_line = line + 1;
                 for (auto& arm : stmt->expr->arms) {
-                    if (!arm.body || !arm.body->block || !block_contains(*arm.body->block, line))
+                    if (!arm.body)
                         continue;
-                    if (scan_block_for_local(index, current, *arm.body->block, line, character,
-                                             target, vars, out))
-                        return true;
+                    bool in_body =
+                        arm.body->block
+                            ? block_contains(*arm.body->block, line)
+                            : (arm.body->pos.line <= cursor_line &&
+                               (arm.body->end.line == 0 || arm.body->end.line >= cursor_line));
+                    if (!in_body)
+                        continue;
+                    auto inner = vars;
+                    add_pattern_bindings(index, current, stmt->expr->lhs.get(), arm.pat, vars,
+                                         inner);
+                    if (arm.body->block) {
+                        if (scan_block_for_local(index, current, *arm.body->block, line, character,
+                                                 target, inner, out))
+                            return true;
+                    } else {
+                        auto found = inner.find(target);
+                        if (found != inner.end()) {
+                            out = found->second;
+                            return true;
+                        }
+                    }
                 }
             }
         }
@@ -2229,6 +2314,955 @@ private:
         respond(id, result);
     }
 
+    using ExprVisitor = std::function<void(Expr&)>;
+    using StmtVisitor = std::function<void(Stmt&)>;
+
+    static void walk_expr(Expr& expr, const ExprVisitor& visit) {
+        visit(expr);
+        if (expr.lhs)
+            walk_expr(*expr.lhs, visit);
+        if (expr.rhs)
+            walk_expr(*expr.rhs, visit);
+        if (expr.cond)
+            walk_expr(*expr.cond, visit);
+        if (expr.then_e)
+            walk_expr(*expr.then_e, visit);
+        if (expr.else_e)
+            walk_expr(*expr.else_e, visit);
+        if (expr.arrow)
+            walk_expr(*expr.arrow, visit);
+        for (auto& arg : expr.args)
+            if (arg)
+                walk_expr(*arg, visit);
+        for (auto& arm : expr.arms)
+            if (arm.body)
+                walk_expr(*arm.body, visit);
+        for (auto& part : expr.interp)
+            if (part.expr)
+                walk_expr(*part.expr, visit);
+        if (expr.block)
+            walk_block_exprs(*expr.block, visit);
+    }
+
+    static void walk_block_exprs(Block& block, const ExprVisitor& visit) {
+        for (auto& stmt : block.stmts) {
+            if (stmt->expr)
+                walk_expr(*stmt->expr, visit);
+            if (stmt->rhs)
+                walk_expr(*stmt->rhs, visit);
+            if (stmt->cond)
+                walk_expr(*stmt->cond, visit);
+            if (stmt->lo)
+                walk_expr(*stmt->lo, visit);
+            if (stmt->hi)
+                walk_expr(*stmt->hi, visit);
+            for (auto& invariant : stmt->invariants)
+                if (invariant)
+                    walk_expr(*invariant, visit);
+            if (stmt->block)
+                walk_block_exprs(*stmt->block, visit);
+        }
+    }
+
+    static void walk_expr_stmts(Expr& expr, const StmtVisitor& visit) {
+        if (expr.block)
+            walk_block_stmts(*expr.block, visit);
+        if (expr.lhs)
+            walk_expr_stmts(*expr.lhs, visit);
+        if (expr.rhs)
+            walk_expr_stmts(*expr.rhs, visit);
+        if (expr.cond)
+            walk_expr_stmts(*expr.cond, visit);
+        if (expr.then_e)
+            walk_expr_stmts(*expr.then_e, visit);
+        if (expr.else_e)
+            walk_expr_stmts(*expr.else_e, visit);
+        if (expr.arrow)
+            walk_expr_stmts(*expr.arrow, visit);
+        for (auto& arg : expr.args)
+            if (arg)
+                walk_expr_stmts(*arg, visit);
+        for (auto& arm : expr.arms)
+            if (arm.body)
+                walk_expr_stmts(*arm.body, visit);
+        for (auto& part : expr.interp)
+            if (part.expr)
+                walk_expr_stmts(*part.expr, visit);
+    }
+
+    static void walk_stmt(Stmt& stmt, const StmtVisitor& visit) {
+        visit(stmt);
+        if (stmt.block)
+            walk_block_stmts(*stmt.block, visit);
+        if (stmt.expr)
+            walk_expr_stmts(*stmt.expr, visit);
+        if (stmt.rhs)
+            walk_expr_stmts(*stmt.rhs, visit);
+        if (stmt.cond)
+            walk_expr_stmts(*stmt.cond, visit);
+        if (stmt.lo)
+            walk_expr_stmts(*stmt.lo, visit);
+        if (stmt.hi)
+            walk_expr_stmts(*stmt.hi, visit);
+        for (auto& invariant : stmt.invariants)
+            if (invariant)
+                walk_expr_stmts(*invariant, visit);
+    }
+
+    static void walk_block_stmts(Block& block, const StmtVisitor& visit) {
+        for (auto& stmt : block.stmts)
+            walk_stmt(*stmt, visit);
+    }
+
+    static void walk_module_exprs(ModuleInfo* current, const ExprVisitor& visit) {
+        if (!current)
+            return;
+        auto walk_function = [&](Function& fn) {
+            if (fn.body)
+                walk_block_exprs(*fn.body, visit);
+            if (fn.arrow)
+                walk_expr(*fn.arrow, visit);
+            for (auto& contract : fn.contracts) {
+                for (auto& arg : contract.args)
+                    if (arg)
+                        walk_expr(*arg, visit);
+                if (contract.expr)
+                    walk_expr(*contract.expr, visit);
+            }
+        };
+        for (auto& fn : current->program.functions)
+            walk_function(*fn);
+        for (auto& impl : current->program.impls)
+            for (auto& method : impl->methods)
+                walk_function(*method);
+        for (auto& trait : current->program.traits) {
+            for (auto& method : trait->methods) {
+                if (method.body)
+                    walk_block_exprs(*method.body, visit);
+                if (method.arrow)
+                    walk_expr(*method.arrow, visit);
+            }
+        }
+        for (auto& test : current->program.tests)
+            if (test->body)
+                walk_block_exprs(*test->body, visit);
+        for (auto& global : current->program.globals)
+            if (global.expr)
+                walk_expr(*global.expr, visit);
+        for (auto& contract : current->program.contracts) {
+            for (auto& base : contract->bases)
+                for (auto& arg : base.args)
+                    if (arg)
+                        walk_expr(*arg, visit);
+            for (auto& clause : contract->clauses)
+                if (clause.expr)
+                    walk_expr(*clause.expr, visit);
+        }
+        for (auto& type : current->program.types)
+            for (auto& invariant : type->invariants)
+                if (invariant)
+                    walk_expr(*invariant, visit);
+    }
+
+    static void walk_module_stmts(ModuleInfo* current, const StmtVisitor& visit) {
+        if (!current)
+            return;
+        auto walk_function = [&](Function& fn) {
+            if (fn.body)
+                walk_block_stmts(*fn.body, visit);
+        };
+        for (auto& fn : current->program.functions)
+            walk_function(*fn);
+        for (auto& impl : current->program.impls)
+            for (auto& method : impl->methods)
+                walk_function(*method);
+        for (auto& trait : current->program.traits)
+            for (auto& method : trait->methods)
+                if (method.body)
+                    walk_block_stmts(*method.body, visit);
+        for (auto& test : current->program.tests)
+            if (test->body)
+                walk_block_stmts(*test->body, visit);
+    }
+
+    static bool same_pos(Pos pos, Pos target) {
+        return pos.line == target.line && pos.col == target.col;
+    }
+
+    static Expr* find_expr_at(ModuleInfo* current, Pos target) {
+        Expr* found = nullptr;
+        walk_module_exprs(current, [&](Expr& expr) {
+            if (!found && same_pos(expr.pos, target))
+                found = &expr;
+        });
+        return found;
+    }
+
+    static Stmt* find_stmt_at(ModuleInfo* current, Pos target) {
+        Stmt* found = nullptr;
+        walk_module_stmts(current, [&](Stmt& stmt) {
+            if (!found && same_pos(stmt.pos, target))
+                found = &stmt;
+        });
+        return found;
+    }
+
+    static Expr* find_expr_kind_on_line(ModuleInfo* current, Expr::Kind kind, int line) {
+        Expr* found = nullptr;
+        walk_module_exprs(current, [&](Expr& expr) {
+            if (!found && expr.kind == kind && expr.pos.line == line)
+                found = &expr;
+        });
+        return found;
+    }
+
+    struct PatternHit {
+        MatchArm* arm = nullptr;
+        Expr* subject = nullptr;
+    };
+
+    static PatternHit find_pattern_at(ModuleInfo* current, Pos target) {
+        PatternHit hit;
+        walk_module_exprs(current, [&](Expr& expr) {
+            if (hit.arm || expr.kind != Expr::Kind::Match)
+                return;
+            for (auto& arm : expr.arms) {
+                if (same_pos(arm.pat.pos, target)) {
+                    hit.arm = &arm;
+                    hit.subject = expr.lhs.get();
+                    return;
+                }
+            }
+        });
+        return hit;
+    }
+
+    static Function* find_function_at(ModuleInfo* current, Pos target) {
+        if (!current)
+            return nullptr;
+        for (auto& fn : current->program.functions)
+            if (same_pos(fn->pos, target))
+                return fn.get();
+        for (auto& impl : current->program.impls)
+            for (auto& method : impl->methods)
+                if (same_pos(method->pos, target))
+                    return method.get();
+        return nullptr;
+    }
+
+    static const TraitMethod* find_trait_method_at(ModuleInfo* current, Pos target) {
+        if (!current)
+            return nullptr;
+        for (auto& trait : current->program.traits)
+            for (auto& method : trait->methods)
+                if (same_pos(method.pos, target))
+                    return &method;
+        return nullptr;
+    }
+
+    static Type* find_type_decl_at(ModuleInfo* current, Pos target) {
+        if (!current)
+            return nullptr;
+        for (auto& type : current->program.types)
+            if (same_pos(type->pos, target))
+                return type.get();
+        return nullptr;
+    }
+
+    static TraitDecl* find_trait_at(ModuleInfo* current, Pos target) {
+        if (!current)
+            return nullptr;
+        for (auto& trait : current->program.traits)
+            if (same_pos(trait->pos, target))
+                return trait.get();
+        return nullptr;
+    }
+
+    static ImplDecl* find_impl_at(ModuleInfo* current, Pos target) {
+        if (!current)
+            return nullptr;
+        for (auto& impl : current->program.impls)
+            if (same_pos(impl->pos, target))
+                return impl.get();
+        return nullptr;
+    }
+
+    static ContractDecl* find_contract_decl_at(ModuleInfo* current, Pos target) {
+        if (!current)
+            return nullptr;
+        for (auto& contract : current->program.contracts)
+            if (same_pos(contract->pos, target))
+                return contract.get();
+        return nullptr;
+    }
+
+    static const Use* find_use_at(ModuleInfo* current, Pos target) {
+        if (!current)
+            return nullptr;
+        for (auto& use : current->program.uses)
+            if (same_pos(use.pos, target))
+                return &use;
+        return nullptr;
+    }
+
+    static const Test* find_test_at(ModuleInfo* current, Pos target) {
+        if (!current)
+            return nullptr;
+        for (auto& test : current->program.tests)
+            if (same_pos(test->pos, target))
+                return test.get();
+        return nullptr;
+    }
+
+    static Function* find_function_containing(ModuleInfo* current, int line0, int line1) {
+        if (!current)
+            return nullptr;
+        auto contains = [&](Function& fn) -> bool {
+            if (fn.pos.line == line1)
+                return true;
+            if (fn.body && block_contains(*fn.body, line0))
+                return true;
+            if (fn.arrow && fn.arrow->pos.line <= line1 &&
+                (fn.arrow->end.line == 0 || fn.arrow->end.line >= line1))
+                return true;
+            for (auto& clause : fn.contracts)
+                if (clause.pos.line == line1 || (clause.expr && clause.expr->pos.line == line1))
+                    return true;
+            return false;
+        };
+        for (auto& fn : current->program.functions)
+            if (contains(*fn))
+                return fn.get();
+        for (auto& impl : current->program.impls)
+            for (auto& method : impl->methods)
+                if (contains(*method))
+                    return method.get();
+        return nullptr;
+    }
+
+    static void collect_env_in_block(Index& index, ModuleInfo* current, const Block& block,
+                                     int line, int character, std::map<std::string, TypePtr> vars,
+                                     std::map<std::string, TypePtr>& out) {
+        for (auto& stmt : block.stmts) {
+            if (!before_cursor(stmt->pos, line, character))
+                break;
+            if (stmt->block && block_contains(*stmt->block, line)) {
+                auto inner = vars;
+                if (!stmt->name.empty()) {
+                    TypePtr type;
+                    if (stmt->kind == Stmt::Kind::ForRange)
+                        type = t_i32();
+                    else if (stmt->kind == Stmt::Kind::ForIn && stmt->expr) {
+                        TypePtr iterable = infer_expr(index, current, *stmt->expr, inner);
+                        if (iterable && iterable->kind == Type::Kind::List)
+                            type = iterable->elem;
+                    }
+                    inner[stmt->name] = type;
+                }
+                collect_env_in_block(index, current, *stmt->block, line, character, inner, out);
+                return;
+            }
+            if (stmt->kind == Stmt::Kind::Let || stmt->kind == Stmt::Kind::Var) {
+                TypePtr type = stmt->decl_type;
+                if (!type && stmt->expr)
+                    type = infer_expr(index, current, *stmt->expr, vars);
+                vars[stmt->name] = type;
+            } else if (stmt->kind == Stmt::Kind::ForRange) {
+                vars[stmt->name] = t_i32();
+            } else if (stmt->kind == Stmt::Kind::ForIn && stmt->expr) {
+                TypePtr iterable = infer_expr(index, current, *stmt->expr, vars);
+                vars[stmt->name] =
+                    (iterable && iterable->kind == Type::Kind::List) ? iterable->elem : nullptr;
+            }
+            if (stmt->expr && stmt->expr->kind == Expr::Kind::If) {
+                const Expr& branch = *stmt->expr;
+                for (const Expr* arm : {branch.then_e.get(), branch.else_e.get()}) {
+                    if (arm && arm->block && block_contains(*arm->block, line)) {
+                        auto inner = vars;
+                        if (arm == branch.then_e.get() && branch.cond &&
+                            branch.cond->kind == Expr::Kind::Is)
+                            add_pattern_bindings(index, current, branch.cond->lhs.get(),
+                                                 branch.cond->pattern, vars, inner);
+                        collect_env_in_block(index, current, *arm->block, line, character, inner,
+                                             out);
+                        return;
+                    }
+                }
+            }
+            if (stmt->expr && stmt->expr->kind == Expr::Kind::Match) {
+                int cursor_line = line + 1;
+                for (auto& arm : stmt->expr->arms) {
+                    if (!arm.body)
+                        continue;
+                    bool in_body =
+                        arm.body->block
+                            ? block_contains(*arm.body->block, line)
+                            : (arm.body->pos.line <= cursor_line &&
+                               (arm.body->end.line == 0 || arm.body->end.line >= cursor_line));
+                    if (!in_body)
+                        continue;
+                    auto inner = vars;
+                    add_pattern_bindings(index, current, stmt->expr->lhs.get(), arm.pat, vars,
+                                         inner);
+                    if (arm.body->block) {
+                        collect_env_in_block(index, current, *arm.body->block, line, character,
+                                             inner, out);
+                    } else {
+                        out = inner;
+                    }
+                    return;
+                }
+            }
+        }
+        out = vars;
+    }
+
+    static std::map<std::string, TypePtr> local_env_at(Index& index, ModuleInfo* current, int line,
+                                                       int character) {
+        std::map<std::string, TypePtr> env;
+        if (!current)
+            return env;
+        for (auto& fn : current->program.functions) {
+            bool in_body = fn->body && block_contains(*fn->body, line);
+            bool in_arrow = fn->arrow && fn->arrow->pos.line <= line + 1 &&
+                            (fn->arrow->end.line == 0 || fn->arrow->end.line >= line + 1);
+            if (!in_body && !in_arrow)
+                continue;
+            for (auto& param : fn->params)
+                env[param.name] = param.type;
+            if (in_body)
+                collect_env_in_block(index, current, *fn->body, line, character, env, env);
+            return env;
+        }
+        for (auto& impl : current->program.impls) {
+            for (auto& method : impl->methods) {
+                bool in_body = method->body && block_contains(*method->body, line);
+                bool in_arrow =
+                    method->arrow && method->arrow->pos.line <= line + 1 &&
+                    (method->arrow->end.line == 0 || method->arrow->end.line >= line + 1);
+                if (!in_body && !in_arrow)
+                    continue;
+                for (auto& param : method->params)
+                    env[param.name] = param.type;
+                if (in_body)
+                    collect_env_in_block(index, current, *method->body, line, character, env, env);
+                return env;
+            }
+        }
+        for (auto& trait : current->program.traits) {
+            for (auto& method : trait->methods) {
+                bool in_body = method.body && block_contains(*method.body, line);
+                bool in_arrow = method.arrow && method.arrow->pos.line <= line + 1 &&
+                                (method.arrow->end.line == 0 || method.arrow->end.line >= line + 1);
+                if (!in_body && !in_arrow)
+                    continue;
+                for (auto& param : method.params)
+                    env[param.name] = param.type;
+                if (in_body)
+                    collect_env_in_block(index, current, *method.body, line, character, env, env);
+                return env;
+            }
+        }
+        return env;
+    }
+
+    static std::string function_markdown(const Function& fn) {
+        DeclInfo decl = make_function_decl(fn, fs::path());
+        std::string markdown = "**function**\n\n```haze\n" + decl.signature + "\n```";
+        if (fn.is_extern)
+            markdown += "\n\nExtern symbol: `" + fn.extern_symbol + "`";
+        if (fn.pure)
+            markdown += "\n\nMarked `pure`.";
+        return markdown;
+    }
+
+    static std::string trait_method_markdown(const TraitMethod& method) {
+        std::string markdown = "**trait method**\n\n```haze\nfn " + method.name + "(" +
+                               params_text(method.params) + ") " + type_text(method.ret) + "\n```";
+        if (method.pure)
+            markdown += "\n\nMarked `pure`.";
+        return markdown;
+    }
+
+    static std::string type_markdown(Index& index, ModuleInfo* current, const Type& type) {
+        DeclInfo decl = make_type_decl(type, current ? current->path : fs::path());
+        std::string signature = decl.signature;
+        for (auto& invariant : type.invariants)
+            if (invariant)
+                signature += "\n    : invariant " + expr_to_string(*invariant);
+        std::string markdown = "**type**\n\n```haze\n" + signature + "\n```";
+        markdown += type_size_note(index, current, borrow_type(&type));
+        return markdown;
+    }
+
+    static std::string trait_markdown(const TraitDecl& trait) {
+        std::string signature = "trait " + trait.name;
+        if (!trait.bases.empty()) {
+            signature += " : ";
+            for (size_t i = 0; i < trait.bases.size(); i++) {
+                if (i)
+                    signature += ", ";
+                signature += trait.bases[i].name;
+            }
+        }
+        for (auto& method : trait.methods) {
+            signature += "\n    ";
+            if (method.pure)
+                signature += "pure ";
+            signature += "fn " + method.name + "(" + params_text(method.params) + ") " +
+                         type_text(method.ret);
+        }
+        return "**trait**\n\n```haze\n" + signature + "\n```";
+    }
+
+    static std::string impl_markdown(const ImplDecl& impl) {
+        std::string signature = "impl " + type_text(impl.target) + " of " + impl.trait_name;
+        if (!impl.trait_args.empty()) {
+            signature += "[";
+            for (size_t i = 0; i < impl.trait_args.size(); i++) {
+                if (i)
+                    signature += ", ";
+                signature += type_text(impl.trait_args[i]);
+            }
+            signature += "]";
+        }
+        for (auto& method : impl.methods)
+            signature += "\n    fn " + method->name + "(" + params_text(method->params) + ") " +
+                         type_text(method->ret);
+        return "**impl block**\n\n```haze\n" + signature + "\n```";
+    }
+
+    static std::string contract_markdown(const ContractDecl& contract) {
+        std::string signature =
+            "contract " + contract.name + "(" + params_text(contract.params) + ")";
+        for (auto& base : contract.bases) {
+            signature += "\n    : " + base.name + "(";
+            for (size_t i = 0; i < base.args.size(); i++) {
+                if (i)
+                    signature += ", ";
+                signature += expr_to_string(*base.args[i]);
+            }
+            signature += ")";
+        }
+        for (auto& clause : contract.clauses) {
+            signature += "\n    ";
+            signature += clause.kind == Contract::Kind::Pre ? "pre " : "post ";
+            if (clause.kind == Contract::Kind::Post && !clause.result_name.empty())
+                signature += clause.result_name + " => ";
+            if (clause.expr)
+                signature += expr_to_string(*clause.expr);
+        }
+        return "**contract**\n\n```haze\n" + signature + "\n```";
+    }
+
+    static std::string function_contract_markdown(const Function& fn, int line1) {
+        std::string signature =
+            "fn " + fn.name + "(" + params_text(fn.params) + ") " + type_text(fn.ret);
+        bool any = false;
+        for (auto& clause : fn.contracts) {
+            if (clause.pos.line != line1 && clause.expr && clause.expr->pos.line != line1)
+                continue;
+            any = true;
+            signature += "\n    ";
+            signature += clause.kind == Contract::Kind::Pre ? "pre " : "post ";
+            if (clause.kind == Contract::Kind::Post && !clause.result_name.empty())
+                signature += clause.result_name + " => ";
+            if (clause.expr)
+                signature += expr_to_string(*clause.expr);
+        }
+        if (!any)
+            return "";
+        return "**contract clause**\n\n```haze\n" + signature + "\n```";
+    }
+
+    static std::string display_expr(const Expr& expr) {
+        if (expr.kind == Expr::Kind::Call && expr.method_call && expr.lhs && !expr.args.empty()) {
+            std::string text = display_expr(*expr.args[0]) + "." + expr.lhs->text + "(";
+            for (size_t i = 1; i < expr.args.size(); i++) {
+                if (i > 1)
+                    text += ", ";
+                text += display_expr(*expr.args[i]);
+            }
+            text += ")";
+            return text;
+        }
+        return expr_to_string(expr);
+    }
+
+    static std::string pattern_markdown(const Pattern& pattern, const Expr* subject) {
+        std::string text;
+        if (pattern.wildcard) {
+            text = "_";
+        } else {
+            text = pattern.ctor;
+            if (!pattern.binders.empty()) {
+                text += "(";
+                for (size_t i = 0; i < pattern.binders.size(); i++) {
+                    if (i)
+                        text += ", ";
+                    text += pattern.binders[i];
+                }
+                text += ")";
+            }
+        }
+        std::string markdown = "**match pattern**\n\n```haze\n" + text + "\n```";
+        if (subject)
+            markdown += "\n\nMatches: `" + display_expr(*subject) + "`";
+        if (pattern.wildcard)
+            markdown += "\n\nMatches any value without binding it.";
+        return markdown;
+    }
+
+    static const std::map<std::string, std::string>& keyword_docs() {
+        static const std::map<std::string, std::string> docs = {
+            {"fn", "Declares a function. Contracts follow the signature with `: pre`, `: post`, "
+                   "or a named contract call."},
+            {"type", "Declares a record, sum type, enum, refinement type, or generic type."},
+            {"var", "Declares a mutable local binding. The type is inferred from the initializer "
+                    "unless an annotation is present."},
+            {"const", "Declares an immutable binding."},
+            {"pub", "Exports the following declaration from its module."},
+            {"pure", "Marks a function or method as pure: it may not call impure builtins or "
+                     "mutate state."},
+            {"extern", "Declares a C function and the external symbol it binds to."},
+            {"contract", "Declares a named, reusable contract with preconditions and "
+                         "postconditions."},
+            {"trait", "Declares a trait: a named set of methods that types can implement."},
+            {"impl", "Implements a trait for a type. Impl methods are available with method-call "
+                     "syntax."},
+            {"use", "Imports public names from another module, optionally restricted with `{}`."},
+            {"test", "Declares a named test block, run by `hz test`."},
+            {"if", "An if expression. The condition must be `bool` and both branches must produce "
+                   "compatible values."},
+            {"else", "The fallback branch of an if expression."},
+            {"match", "Evaluates a value against patterns. Every variant must be handled, or a "
+                      "wildcard arm must be present."},
+            {"for", "Runs a loop over an integer range, a collection, or a condition."},
+            {"in", "Introduces the loop binding in a `for x in ...` loop."},
+            {"return", "Returns a value from the enclosing function."},
+            {"break", "Exits the innermost loop."},
+            {"continue", "Skips to the next iteration of the innermost loop."},
+            {"defer", "Defers a call or block until the enclosing function exits."},
+            {"assert", "Checks a condition at runtime. Only valid inside test blocks."},
+            {"pre", "A precondition clause, checked at call sites and/or at runtime."},
+            {"post", "A postcondition clause describing the result of a function."},
+            {"invariant", "A type invariant, checked when a value is constructed."},
+            {"is", "Tests whether a value matches a pattern, for example `x is Some(v)`."},
+            {"of", "In an impl block, names the trait being implemented."},
+            {"self", "Refers to the receiver of a contract, invariant, or trait method."},
+            {"_", "Wildcard pattern: matches any value without binding it."},
+            {"true", "A boolean literal."},
+            {"false", "A boolean literal."},
+        };
+        return docs;
+    }
+
+    static std::string keyword_doc(const std::string& word) {
+        auto& docs = keyword_docs();
+        auto it = docs.find(word);
+        return it == docs.end() ? "" : "**`" + word + "`**\n\n" + it->second;
+    }
+
+    static std::string construct_hover(Index& index, ModuleInfo* current, int line0, int col0,
+                                       const std::string& word) {
+        if (!current)
+            return keyword_doc(word);
+        Pos target{line0 + 1, col0 + 1};
+        int line1 = line0 + 1;
+        std::map<std::string, TypePtr> env = local_env_at(index, current, line0, col0);
+
+        if (word == "fn" || word == "extern") {
+            if (Function* fn = find_function_at(current, target)) {
+                if (word != "extern" || fn->is_extern)
+                    return function_markdown(*fn);
+            }
+            if (word == "fn") {
+                if (const TraitMethod* method = find_trait_method_at(current, target))
+                    return trait_method_markdown(*method);
+            }
+            return keyword_doc(word);
+        }
+        if (word == "type") {
+            if (Type* type = find_type_decl_at(current, target))
+                return type_markdown(index, current, *type);
+            return keyword_doc(word);
+        }
+        if (word == "trait") {
+            if (TraitDecl* trait = find_trait_at(current, target))
+                return trait_markdown(*trait);
+            return keyword_doc(word);
+        }
+        if (word == "impl") {
+            if (ImplDecl* impl = find_impl_at(current, target))
+                return impl_markdown(*impl);
+            return keyword_doc(word);
+        }
+        if (word == "contract") {
+            if (ContractDecl* contract = find_contract_decl_at(current, target))
+                return contract_markdown(*contract);
+            return keyword_doc(word);
+        }
+        if (word == "use") {
+            if (const Use* use = find_use_at(current, target)) {
+                std::string text = "use " + use->module;
+                if (!use->names.empty()) {
+                    text += " {";
+                    for (size_t i = 0; i < use->names.size(); i++) {
+                        if (i)
+                            text += ", ";
+                        text += use->names[i];
+                    }
+                    text += "}";
+                }
+                return "**use declaration**\n\n```haze\n" + text + "\n```";
+            }
+            return keyword_doc(word);
+        }
+        if (word == "test") {
+            if (const Test* test = find_test_at(current, target))
+                return "**test** `" + test->name + "`\n\n```haze\ntest \"" + test->name +
+                       "\" {\n    ...\n}\n```";
+            return keyword_doc(word);
+        }
+        if (word == "var" || word == "const") {
+            if (Stmt* stmt = find_stmt_at(current, target)) {
+                if (stmt->kind == Stmt::Kind::Var || stmt->kind == Stmt::Kind::Let) {
+                    TypePtr type = stmt->decl_type;
+                    if (!type)
+                        type = find_local_type(index, current, line0, col0, stmt->name);
+                    if (!type && stmt->expr)
+                        type = infer_expr(index, current, *stmt->expr, env);
+                    std::string text =
+                        std::string(stmt->kind == Stmt::Kind::Let ? "const " : "var ") + stmt->name;
+                    if (type)
+                        text += " " + type_text(type);
+                    std::string markdown = "**local binding**\n\n```haze\n" + text + "\n```";
+                    if (type)
+                        markdown += type_size_note(index, current, type);
+                    return markdown;
+                }
+            }
+            if (word == "const") {
+                for (auto& global : current->program.globals) {
+                    if (!same_pos(global.pos, target))
+                        continue;
+                    std::string text = "const " + global.name;
+                    if (global.type)
+                        text += " " + type_text(global.type);
+                    std::string markdown = "**global constant**\n\n```haze\n" + text + "\n```";
+                    if (global.type)
+                        markdown += type_size_note(index, current, global.type);
+                    return markdown;
+                }
+            }
+            return keyword_doc(word);
+        }
+        if (word == "pub" || word == "pure") {
+            std::string markdown = keyword_doc(word);
+            Function* fn = find_function_containing(current, line0, line1);
+            if (fn) {
+                if (line1 == fn->pos.line)
+                    markdown += "\n\n" + function_markdown(*fn);
+            }
+            return markdown;
+        }
+        if (word == "if") {
+            Expr* expr = find_expr_at(current, target);
+            if (expr && expr->kind == Expr::Kind::If) {
+                std::string condition = expr->cond ? display_expr(*expr->cond) : "?";
+                std::string markdown = "**if expression**\n\n```haze\nif " + condition +
+                                       " { ... }" + (expr->else_e ? " else { ... }" : "") + "\n```";
+                TypePtr condition_type =
+                    expr->cond ? infer_expr(index, current, *expr->cond, env) : nullptr;
+                if (condition_type)
+                    markdown += "\n\nCondition type: `" + type_text(condition_type) + "`";
+                markdown += std::string("\n\nElse branch: ") + (expr->else_e ? "yes" : "no");
+                return markdown;
+            }
+            return keyword_doc(word);
+        }
+        if (word == "else") {
+            Expr* found = nullptr;
+            walk_module_exprs(current, [&](Expr& expr) {
+                if (found || expr.kind != Expr::Kind::If || !expr.else_e)
+                    return;
+                if (expr.else_e->pos.line == line1 ||
+                    (expr.else_e->block && block_contains(*expr.else_e->block, line0)))
+                    found = &expr;
+            });
+            if (found) {
+                std::string condition = found->cond ? display_expr(*found->cond) : "?";
+                return "**else branch**\n\n```haze\nif " + condition + " { ... } else { ... }\n```";
+            }
+            return keyword_doc(word);
+        }
+        if (word == "match") {
+            Expr* expr = find_expr_at(current, target);
+            if (expr && expr->kind == Expr::Kind::Match) {
+                std::string subject = expr->lhs ? display_expr(*expr->lhs) : "?";
+                std::string markdown =
+                    "**match expression**\n\n```haze\nmatch " + subject + " { ... }\n```";
+                TypePtr subject_type =
+                    expr->lhs ? infer_expr(index, current, *expr->lhs, env) : nullptr;
+                if (subject_type)
+                    markdown += "\n\nMatched type: `" + type_text(subject_type) + "`";
+                markdown += "\n\nArms: " + std::to_string(expr->arms.size());
+                if (!expr->arms.empty()) {
+                    markdown += "\n\nPatterns: ";
+                    for (size_t i = 0; i < expr->arms.size(); i++) {
+                        if (i)
+                            markdown += ", ";
+                        const Pattern& pattern = expr->arms[i].pat;
+                        if (pattern.wildcard) {
+                            markdown += "`_`";
+                            continue;
+                        }
+                        std::string text = "`" + pattern.ctor;
+                        if (!pattern.binders.empty()) {
+                            text += "(";
+                            for (size_t j = 0; j < pattern.binders.size(); j++) {
+                                if (j)
+                                    text += ", ";
+                                text += pattern.binders[j];
+                            }
+                            text += ")";
+                        }
+                        text += "`";
+                        markdown += text;
+                    }
+                }
+                return markdown;
+            }
+            return keyword_doc(word);
+        }
+        if (PatternHit hit = find_pattern_at(current, target); hit.arm) {
+            return pattern_markdown(hit.arm->pat, hit.subject);
+        }
+        if (word == "for") {
+            Stmt* stmt = find_stmt_at(current, target);
+            if (stmt) {
+                if (stmt->kind == Stmt::Kind::ForRange) {
+                    std::string lo = stmt->lo ? display_expr(*stmt->lo) : "?";
+                    std::string hi = stmt->hi ? display_expr(*stmt->hi) : "?";
+                    std::string markdown = "**for range loop**\n\n```haze\nfor " + stmt->name +
+                                           " in " + lo + ".." + hi +
+                                           " { ... }\n```\n\nLoop "
+                                           "variable: `" +
+                                           stmt->name + " i32`";
+                    return markdown;
+                }
+                if (stmt->kind == Stmt::Kind::ForIn) {
+                    std::string subject = stmt->expr ? display_expr(*stmt->expr) : "?";
+                    TypePtr iterable =
+                        stmt->expr ? infer_expr(index, current, *stmt->expr, env) : nullptr;
+                    std::string markdown = "**for-in loop**\n\n```haze\nfor " + stmt->name +
+                                           " in " + subject + " { ... }\n```";
+                    if (iterable) {
+                        markdown += "\n\nIterable: `" + type_text(iterable) + "`";
+                        if (iterable->kind == Type::Kind::List && iterable->elem)
+                            markdown += "\n\nLoop variable: `" + stmt->name + " " +
+                                        type_text(iterable->elem) + "`";
+                    }
+                    return markdown;
+                }
+                if (stmt->kind == Stmt::Kind::ForCond) {
+                    std::string condition = stmt->cond ? display_expr(*stmt->cond) : "?";
+                    return "**for condition loop**\n\n```haze\nfor " + condition + " { ... }\n```";
+                }
+            }
+            return keyword_doc(word);
+        }
+        if (word == "return") {
+            Stmt* stmt = find_stmt_at(current, target);
+            if (stmt && stmt->kind == Stmt::Kind::Return) {
+                Function* fn = find_function_containing(current, line0, line1);
+                std::string markdown = "**return statement**";
+                if (stmt->expr)
+                    markdown += "\n\n```haze\nreturn " + display_expr(*stmt->expr) + "\n```";
+                else
+                    markdown += "\n\nReturns from the enclosing function.";
+                if (fn)
+                    markdown +=
+                        "\n\nFunction: `" + fn->name + "` returns `" + type_text(fn->ret) + "`";
+                return markdown;
+            }
+            return keyword_doc(word);
+        }
+        if (word == "break" || word == "continue" || word == "defer" || word == "assert") {
+            Stmt* stmt = find_stmt_at(current, target);
+            if (stmt) {
+                if (word == "break" && stmt->kind == Stmt::Kind::Break)
+                    return "**break statement**\n\nExits the innermost loop.";
+                if (word == "continue" && stmt->kind == Stmt::Kind::Continue)
+                    return "**continue statement**\n\nSkips to the next loop iteration.";
+                if (word == "defer" && stmt->kind == Stmt::Kind::Defer) {
+                    std::string text = stmt->expr ? display_expr(*stmt->expr) : "{ ... }";
+                    return "**defer statement**\n\n```haze\ndefer " + text + "\n```";
+                }
+                if (word == "assert" && stmt->kind == Stmt::Kind::Assert) {
+                    std::string text = stmt->expr ? display_expr(*stmt->expr) : "?";
+                    return "**assert statement**\n\n```haze\nassert " + text + "\n```";
+                }
+            }
+            return keyword_doc(word);
+        }
+        if (word == "pre" || word == "post") {
+            Function* fn = find_function_containing(current, line0, line1);
+            if (fn) {
+                std::string markdown = function_contract_markdown(*fn, line1);
+                if (!markdown.empty())
+                    return markdown;
+            }
+            for (auto& contract : current->program.contracts) {
+                if (contract->pos.line == line1) {
+                    return contract_markdown(*contract);
+                }
+                for (auto& clause : contract->clauses) {
+                    if (clause.pos.line == line1 || (clause.expr && clause.expr->pos.line == line1))
+                        return contract_markdown(*contract);
+                }
+            }
+            return keyword_doc(word);
+        }
+        if (word == "invariant") {
+            for (auto& type : current->program.types) {
+                bool matches = type->pos.line == line1;
+                for (auto& invariant : type->invariants)
+                    if (invariant && invariant->pos.line == line1)
+                        matches = true;
+                if (!matches)
+                    continue;
+                std::string signature = "type " + type->name;
+                for (auto& invariant : type->invariants)
+                    if (invariant)
+                        signature += "\n    : invariant " + expr_to_string(*invariant);
+                return "**type invariant**\n\n```haze\n" + signature + "\n```";
+            }
+            return keyword_doc(word);
+        }
+        if (word == "is") {
+            if (Expr* expr = find_expr_kind_on_line(current, Expr::Kind::Is, line1)) {
+                std::string text = display_expr(*expr);
+                std::string markdown = "**pattern test**\n\n```haze\n" + text + "\n```";
+                TypePtr subject = expr->lhs ? infer_expr(index, current, *expr->lhs, env) : nullptr;
+                if (subject)
+                    markdown += "\n\nTested type: `" + type_text(subject) + "`";
+                return markdown;
+            }
+            return keyword_doc(word);
+        }
+        if (word == "of") {
+            for (auto& impl : current->program.impls) {
+                if (impl->pos.line != line1)
+                    continue;
+                return "**impl block**\n\n```haze\nimpl " + type_text(impl->target) + " of " +
+                       impl->trait_name + " { ... }\n```";
+            }
+            return keyword_doc(word);
+        }
+        return keyword_doc(word);
+    }
+
     void handle_hover(const Json& id, const Json* params) {
         auto index = build_index_from_params(params);
         DocContext ctx = context(params, *index);
@@ -2240,10 +3274,13 @@ private:
             return;
         }
 
-        auto respond_value = [&](const std::string& value) {
-            std::string result = "{\"contents\":{\"kind\":\"markdown\",\"value\":" +
-                                 json_string("```haze\n" + value + "\n```") + "}}";
+        auto respond_markdown = [&](const std::string& value) {
+            std::string result =
+                "{\"contents\":{\"kind\":\"markdown\",\"value\":" + json_string(value) + "}}";
             respond(id, result);
+        };
+        auto respond_value = [&](const std::string& value) {
+            respond_markdown("```haze\n" + value + "\n```");
         };
 
         int cursor = std::clamp(pos.character, 0, static_cast<int>(line.size()));
@@ -2322,6 +3359,12 @@ private:
             else if (d->kind == DeclInfo::Kind::Global || d->kind == DeclInfo::Kind::Field)
                 value += type_size_note(*index, ctx.module, d->value_type);
             respond_value(value);
+            return;
+        }
+
+        std::string construct = construct_hover(*index, ctx.module, pos.line, word_start, name);
+        if (!construct.empty()) {
+            respond_markdown(construct);
             return;
         }
 
