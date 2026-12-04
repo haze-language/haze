@@ -46,6 +46,7 @@ struct Options {
     bool verbose = false;
     bool dynamic = false;
     bool release = false;
+    bool syntax_check = false;
     bool format_write = false;
     bool format_check = false;
     bool format_stdin = false;
@@ -59,34 +60,37 @@ void usage(FILE* f) {
                     "usage: haze [options] file.hz\n"
                     "\n"
                     "commands:\n"
-                    "  haze run <file.hz>    compile and run an executable\n"
-                    "  haze fmt [-stdin]     <file.hz>\n"
-                    "                        format a source file and print to stdout\n"
-                    "  haze ast <file.hz>    print the parsed syntax tree as a colored tree\n"
-                    "  haze test [-parallel] <path>\n"
-                    "                        run tests in a file or directory\n"
-                    "  haze lsp              run the language server on stdio\n"
+                    "  haze run   <file.hz>   compile and run an executable\n"
+                    "  haze check <file.hz>   parse and type-check without generating output\n"
+                    "  haze fmt   [-stdin]\n"
+                    "             <file.hz>\n"
+                    "                         format a source file and print to stdout\n"
+                    "  haze ast   <file.hz>   print the parsed syntax tree as a colored tree\n"
+                    "  haze test  [-parallel]\n"
+                    "             <path>\n"
+                    "                         run tests in a file or directory\n"
+                    "  haze lsp               run the language server on stdio\n"
                     "\n"
                     "flags:\n"
-                    "  -o file               output path\n"
-                    "  -target name          UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
-                    "                        arm64, arm64_apple, arm64_win, rv64)\n"
-                    "  -S                    stop after assembly\n"
-                    "  -c                    stop after object file\n"
-                    "  -qbe                  stop after UQBE IL emission\n"
-                    "  -parallel             run test files concurrently (test only)\n"
-                    "  -d                    link dynamically (default is static)\n"
-                    "  -release              omit runtime contract and invariant checks\n"
-                    "  -w                    write formatted output back to the file\n"
-                    "  -check                fail if the file is not formatted\n"
-                    "  -stdin                read source from standard input (fmt)\n"
-                    "  -keep                 keep temporary files\n"
-                    "  -cc path              compiler used for assembly/linking\n"
-                    "  -runtime path         path to libhazert.a\n"
-                    "  -Ldir                 add a linker library search directory\n"
-                    "  -llib                 link an external C library\n"
-                    "  -v                    print version\n"
-                    "  -h                    print this help\n");
+                    "  -o file                output path\n"
+                    "  -target name           UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
+                    "                         arm64, arm64_apple, arm64_win, rv64)\n"
+                    "  -S                     stop after assembly\n"
+                    "  -c                     stop after object file\n"
+                    "  -qbe                   stop after UQBE IL emission\n"
+                    "  -parallel              run test files concurrently (test only)\n"
+                    "  -d                     link dynamically (default is static)\n"
+                    "  -release               omit runtime contract and invariant checks\n"
+                    "  -w                     write formatted output back to the file\n"
+                    "  -fcheck                fail if the file is not formatted\n"
+                    "  -stdin                 read source from standard input (fmt)\n"
+                    "  -keep                  keep temporary files\n"
+                    "  -cc path               compiler used for assembly/linking\n"
+                    "  -runtime path          path to libhazert.a\n"
+                    "  -Ldir                  add a linker library search directory\n"
+                    "  -llib                  link an external C library\n"
+                    "  -v                     print version\n"
+                    "  -h                     print this help\n");
 }
 
 std::string lower(std::string s) {
@@ -1028,7 +1032,7 @@ int main(int argc, char** argv) {
             opt.format_write = true;
             continue;
         }
-        if (a == "-check") {
+        if (a == "-fcheck") {
             opt.format_check = true;
             continue;
         }
@@ -1084,7 +1088,7 @@ int main(int argc, char** argv) {
             if (a.size() > 1 && a[1] == '-') {
                 std::fprintf(stderr,
                              "haze: GNU-style flag '%s' rejected; use single-dash "
-                             "Plan 9 flags such as -target\n",
+                             "flags such as -target\n",
                              a.c_str());
                 return 1;
             }
@@ -1202,6 +1206,8 @@ int main(int argc, char** argv) {
             first == "asm" || first == "compile") {
             if (first == "run")
                 opt.run = true;
+            if (first == "check")
+                opt.syntax_check = true;
             if (first == "qbe")
                 opt.emit_il = true;
             if (first == "asm")
@@ -1245,6 +1251,8 @@ int main(int argc, char** argv) {
         program.release = opt.release;
         haze::check_program(program);
         print_warnings(opt.input, program);
+        if (opt.syntax_check)
+            return 0;
         return compile_program(program, opt, input, target, exe_dir);
     } catch (const haze::Error& e) {
         std::fprintf(stderr, "%s\n", format_error(opt.input, source, e).c_str());

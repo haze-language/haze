@@ -7,23 +7,23 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 
 ## Commands
 
-| Command                 | Behaviour                                                  |
-| ----------------------- | ---------------------------------------------------------- |
-| `haze file.hz`            | Compile and link an executable                             |
-| `haze run file.hz`        | Compile and run the executable                             |
-| `haze build file.hz`      | Alias for ordinary compilation                             |
-| `haze check file.hz`      | Alias for ordinary compilation                             |
-| `haze compile file.hz`    | Alias for ordinary compilation                             |
-| `haze asm file.hz`        | Stop after assembly                                        |
-| `haze qbe file.hz`        | Stop after UQBE IL                                         |
-| `haze fmt file.hz`        | Format to standard output                                  |
-| `haze fmt -w file.hz`     | Format in place                                            |
-| `haze fmt -check file.hz` | Fail if the file is not formatted                          |
-| `haze fmt -stdin`         | Read source from standard input and write formatted source |
-| `haze ast file.hz`        | Parse and print the syntax tree                            |
-| `haze test path`          | Run test blocks in a file or directory                     |
-| `haze test -parallel path`| Run test files concurrently                                |
-| `haze lsp`                | Run the language server on standard input and output       |
+| Command                    | Behaviour                                                  |
+| -------------------------- | ---------------------------------------------------------- |
+| `haze file.hz`             | Compile and link an executable                             |
+| `haze run file.hz`         | Compile and run the executable                             |
+| `haze build file.hz`       | Alias for ordinary compilation                             |
+| `haze check file.hz`       | Parse and type-check without generating output             |
+| `haze compile file.hz`     | Alias for ordinary compilation                             |
+| `haze asm file.hz`         | Stop after assembly                                        |
+| `haze qbe file.hz`         | Stop after UQBE IL                                         |
+| `haze fmt file.hz`         | Format to standard output                                  |
+| `haze fmt -w file.hz`      | Format in place                                            |
+| `haze fmt -fcheck file.hz` | Fail if the file is not formatted                          |
+| `haze fmt -stdin`          | Read source from standard input and write formatted source |
+| `haze ast file.hz`         | Parse and print the syntax tree                            |
+| `haze test path`           | Run test blocks in a file or directory                     |
+| `haze test -parallel path` | Run test files concurrently                                |
+| `haze lsp`                 | Run the language server on standard input and output       |
 
 ## Flags
 
@@ -45,7 +45,7 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 | `-v`            | Print the version                          |
 | `-verbose`      | Print the tool commands                    |
 | `-w`            | Format in place                            |
-| `-check`        | Fail if formatting differs                 |
+| `-fcheck`       | Fail if formatting differs                 |
 | `-stdin`        | Read formatting input from standard input  |
 | `-h`            | Print help                                 |
 
@@ -94,7 +94,7 @@ Platform aliases such as `linux/amd64`, `darwin/arm64`, and `windows/amd64` are 
 
 ## Formatting
 
-`haze fmt` uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into `=>` bodies. `-w` writes the result back; `-check` exits non-zero when the file is not formatted.
+`haze fmt` uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into `=>` bodies. `-w` writes the result back; `-fcheck` exits non-zero when the file is not formatted.
 
 The formatter does not type-check and does not evaluate `@cfg`. A malformed token stream fails to format.
 
@@ -123,4 +123,4 @@ The exit status is zero on success and non-zero on a compile, link, or runtime f
 
 `haze lsp` runs a JSON-RPC server on standard input and output. It supports full-document synchronization, completion (triggered by `:` and `.`), signature help (triggered by `(` and `,`), hover, and go-to-definition. Diagnostics publication, formatting, rename, and code actions are not implemented.
 
-For formatting in an editor, run `haze fmt -w` on save. For a syntax check, run `haze -S file.hz` or `haze ast file.hz`.
+For formatting in an editor, run `haze fmt -w` on save. For a syntax check, run `haze check file.hz`.
