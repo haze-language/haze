@@ -4,3 +4,4 @@ docs/guide/node_modules
 docs/guide/dist
 docs/guide/.astro
 Testing
+benchmarks/*.json
