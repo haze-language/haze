@@ -98,7 +98,7 @@ execute_process(
     ERROR_VARIABLE error
     TIMEOUT 20)
 if(NOT result EQUAL 0)
-    message(FATAL_ERROR "hz lsp failed: ${error}")
+    message(FATAL_ERROR "haze lsp failed: ${error}")
 endif()
 
 file(READ "${OUTPUT}" response)

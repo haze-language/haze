@@ -54,39 +54,39 @@ struct Options {
 };
 
 void usage(FILE* f) {
-    std::fprintf(f, "hz is a tool for managing haze source code.\n"
+    std::fprintf(f, "haze is a tool for managing haze source code.\n"
                     "\n"
-                    "usage: hz [options] file.hz\n"
+                    "usage: haze [options] file.hz\n"
                     "\n"
                     "commands:\n"
-                    "  hz run <file.hz> compile and run an executable\n"
-                    "  hz fmt [-stdin]  <file.hz>\n"
-                    "                   format a source file and print to stdout\n"
-                    "  hz ast <file.hz> print the parsed syntax tree as a colored tree\n"
-                    "  hz test [-parallel] <path>\n"
-                    "                   run tests in a file or directory\n"
-                    "  hz lsp           run the language server on stdio\n"
+                    "  haze run <file.hz>    compile and run an executable\n"
+                    "  haze fmt [-stdin]     <file.hz>\n"
+                    "                        format a source file and print to stdout\n"
+                    "  haze ast <file.hz>    print the parsed syntax tree as a colored tree\n"
+                    "  haze test [-parallel] <path>\n"
+                    "                        run tests in a file or directory\n"
+                    "  haze lsp              run the language server on stdio\n"
                     "\n"
                     "flags:\n"
-                    "  -o file          output path\n"
-                    "  -target name     UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
-                    "                   arm64, arm64_apple, arm64_win, rv64)\n"
-                    "  -S               stop after assembly\n"
-                    "  -c               stop after object file\n"
-                    "  -qbe             stop after UQBE IL emission\n"
-                    "  -parallel        run test files concurrently (test only)\n"
-                    "  -d               link dynamically (default is static)\n"
-                    "  -release         omit runtime contract and invariant checks\n"
-                    "  -w               write formatted output back to the file\n"
-                    "  -check           fail if the file is not formatted\n"
-                    "  -stdin           read source from standard input (fmt)\n"
-                    "  -keep            keep temporary files\n"
-                    "  -cc path         compiler used for assembly/linking\n"
-                    "  -runtime path    path to libhazert.a\n"
-                    "  -Ldir            add a linker library search directory\n"
-                    "  -llib            link an external C library\n"
-                    "  -v               print version\n"
-                    "  -h               print this help\n");
+                    "  -o file               output path\n"
+                    "  -target name          UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
+                    "                        arm64, arm64_apple, arm64_win, rv64)\n"
+                    "  -S                    stop after assembly\n"
+                    "  -c                    stop after object file\n"
+                    "  -qbe                  stop after UQBE IL emission\n"
+                    "  -parallel             run test files concurrently (test only)\n"
+                    "  -d                    link dynamically (default is static)\n"
+                    "  -release              omit runtime contract and invariant checks\n"
+                    "  -w                    write formatted output back to the file\n"
+                    "  -check                fail if the file is not formatted\n"
+                    "  -stdin                read source from standard input (fmt)\n"
+                    "  -keep                 keep temporary files\n"
+                    "  -cc path              compiler used for assembly/linking\n"
+                    "  -runtime path         path to libhazert.a\n"
+                    "  -Ldir                 add a linker library search directory\n"
+                    "  -llib                 link an external C library\n"
+                    "  -v                    print version\n"
+                    "  -h                    print this help\n");
 }
 
 std::string lower(std::string s) {
@@ -237,7 +237,7 @@ std::string find_in_path(const std::string& name) {
 
 fs::path executable_dir(const char* argv0) {
     std::error_code ec;
-    fs::path p = argv0 && *argv0 ? fs::path(argv0) : fs::path("hz");
+    fs::path p = argv0 && *argv0 ? fs::path(argv0) : fs::path("haze");
     if (!p.has_parent_path()) {
         std::string found = find_in_path(p.string());
         if (!found.empty())
@@ -245,7 +245,7 @@ fs::path executable_dir(const char* argv0) {
     }
     p = fs::absolute(p, ec);
     if (ec)
-        p = fs::path(argv0 ? argv0 : "hz");
+        p = fs::path(argv0 ? argv0 : "haze");
     p = fs::weakly_canonical(p, ec);
     return p.parent_path();
 }
@@ -622,7 +622,7 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
         else {
             write_file(out, il);
             if (opt.verbose)
-                std::fprintf(stderr, "hz: wrote %s\n", out.c_str());
+                std::fprintf(stderr, "haze: wrote %s\n", out.c_str());
         }
         return 0;
     }
@@ -642,7 +642,7 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
         else
             fs::copy_file(asmpath, out, fs::copy_options::overwrite_existing);
         if (opt.keep)
-            std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
+            std::fprintf(stderr, "haze: kept %s\n", tmp.string().c_str());
         else
             fs::remove_all(tmp);
         return 0;
@@ -658,7 +658,7 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
         if (rc != 0)
             throw std::runtime_error("assembler failed");
         if (opt.keep)
-            std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
+            std::fprintf(stderr, "haze: kept %s\n", tmp.string().c_str());
         else
             fs::remove_all(tmp);
         return 0;
@@ -702,7 +702,7 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
         throw std::runtime_error("linker failed");
 
     if (opt.keep)
-        std::fprintf(stderr, "hz: kept %s\n", tmp.string().c_str());
+        std::fprintf(stderr, "haze: kept %s\n", tmp.string().c_str());
     else
         fs::remove_all(tmp);
 
@@ -725,8 +725,7 @@ int run_tool_capture(const std::vector<std::string>& argv, const fs::path& out_p
             cmd << ' ';
         cmd << shell_quote(argv[i]);
     }
-    cmd << " > " << shell_quote(out_path.string()) << " 2> "
-        << shell_quote(err_path.string());
+    cmd << " > " << shell_quote(out_path.string()) << " 2> " << shell_quote(err_path.string());
     if (verbose)
         std::fprintf(stderr, "+ %s\n", cmd.str().c_str());
     int rc = std::system(cmd.str().c_str());
@@ -849,7 +848,7 @@ int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
                               err.find("tests failed") != std::string::npos;
             if (!(no_tests && !hard_error)) {
                 if (out.empty() && err.empty())
-                    std::fprintf(stderr, "hz: %s: failed to run\n", files[i].string().c_str());
+                    std::fprintf(stderr, "haze: %s: failed to run\n", files[i].string().c_str());
                 failures++;
             }
         }
@@ -857,7 +856,7 @@ int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
     fs::remove_all(tmp, ec);
 
     if (tested_files == 0) {
-        std::fprintf(stderr, "hz: no tests found in %s\n", path.c_str());
+        std::fprintf(stderr, "haze: no tests found in %s\n", path.c_str());
         return 1;
     }
     if (failures) {
@@ -877,7 +876,7 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
     std::vector<fs::path> files;
     if (fs::is_regular_file(root)) {
         if (lower(root.extension().string()) != ".hz")
-            throw std::runtime_error("hz test expects a .hz file or directory");
+            throw std::runtime_error("haze test expects a .hz file or directory");
         files.push_back(root);
     } else if (fs::is_directory(root)) {
         std::error_code ec;
@@ -893,7 +892,7 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
                 files.push_back(it->path());
         }
     } else {
-        throw std::runtime_error("hz test expects a .hz file or directory");
+        throw std::runtime_error("haze test expects a .hz file or directory");
     }
     std::sort(files.begin(), files.end());
 
@@ -951,7 +950,7 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
             if (!run_opt.keep)
                 fs::remove_all(tmp);
             if (rc != 0) {
-                std::fprintf(stderr, "hz: %s: tests failed\n", file.string().c_str());
+                std::fprintf(stderr, "haze: %s: tests failed\n", file.string().c_str());
                 failures++;
             }
             tests += count;
@@ -960,13 +959,13 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
             std::fprintf(stderr, "%s\n", format_error(file.string(), source, e).c_str());
             failures++;
         } catch (const std::exception& e) {
-            std::fprintf(stderr, "hz: %s: %s\n", file.string().c_str(), e.what());
+            std::fprintf(stderr, "haze: %s: %s\n", file.string().c_str(), e.what());
             failures++;
         }
     }
 
     if (tested_files == 0) {
-        std::fprintf(stderr, "hz: no tests found in %s\n", path.c_str());
+        std::fprintf(stderr, "haze: no tests found in %s\n", path.c_str());
         return 1;
     }
     if (failures) {
@@ -1043,7 +1042,7 @@ int main(int argc, char** argv) {
         }
         if (a == "-o" || a == "-target" || a == "-cc" || a == "-runtime") {
             if (i + 1 >= argc) {
-                std::fprintf(stderr, "hz: missing value after %s\n", a.c_str());
+                std::fprintf(stderr, "haze: missing value after %s\n", a.c_str());
                 return 1;
             }
             std::string v = argv[++i];
@@ -1059,7 +1058,7 @@ int main(int argc, char** argv) {
         }
         if (a == "-l" || a == "-L") {
             if (i + 1 >= argc) {
-                std::fprintf(stderr, "hz: missing value after %s\n", a.c_str());
+                std::fprintf(stderr, "haze: missing value after %s\n", a.c_str());
                 return 1;
             }
             std::string v = argv[++i];
@@ -1084,12 +1083,12 @@ int main(int argc, char** argv) {
         else if (!a.empty() && a[0] == '-') {
             if (a.size() > 1 && a[1] == '-') {
                 std::fprintf(stderr,
-                             "hz: GNU-style flag '%s' rejected; use single-dash "
+                             "haze: GNU-style flag '%s' rejected; use single-dash "
                              "Plan 9 flags such as -target\n",
                              a.c_str());
                 return 1;
             }
-            std::fprintf(stderr, "hz: unknown flag '%s' (try -h)\n", a.c_str());
+            std::fprintf(stderr, "haze: unknown flag '%s' (try -h)\n", a.c_str());
             return 1;
         } else {
             positional.push_back(a);
@@ -1099,12 +1098,12 @@ int main(int argc, char** argv) {
     if (!positional.empty()) {
         const std::string& first = positional.front();
         if (opt.parallel && first != "test") {
-            std::fprintf(stderr, "hz: -parallel is only valid with the test command\n");
+            std::fprintf(stderr, "haze: -parallel is only valid with the test command\n");
             return 2;
         }
         if (first == "lsp") {
             if (positional.size() != 1) {
-                std::fprintf(stderr, "hz: lsp takes no arguments\n");
+                std::fprintf(stderr, "haze: lsp takes no arguments\n");
                 return 2;
             }
             haze::set_stdlib_root((executable_dir(argv[0]) / "hazelib").string());
@@ -1114,11 +1113,11 @@ int main(int argc, char** argv) {
         if (first == "fmt") {
             if (opt.format_stdin) {
                 if (positional.size() != 1) {
-                    std::fprintf(stderr, "hz: fmt -stdin takes no file argument\n");
+                    std::fprintf(stderr, "haze: fmt -stdin takes no file argument\n");
                     return 2;
                 }
                 if (opt.format_write) {
-                    std::fprintf(stderr, "hz: -w cannot be used with -stdin\n");
+                    std::fprintf(stderr, "haze: -w cannot be used with -stdin\n");
                     return 2;
                 }
                 std::string source;
@@ -1129,7 +1128,7 @@ int main(int argc, char** argv) {
                 std::string formatted = haze::format_source(source);
                 if (opt.format_check) {
                     if (formatted != source) {
-                        std::fprintf(stderr, "hz: stdin is not formatted\n");
+                        std::fprintf(stderr, "haze: stdin is not formatted\n");
                         return 1;
                     }
                     return 0;
@@ -1138,7 +1137,7 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (positional.size() != 2) {
-                std::fprintf(stderr, "hz: fmt expects one .hz file\n");
+                std::fprintf(stderr, "haze: fmt expects one .hz file\n");
                 return 2;
             }
             try {
@@ -1149,7 +1148,7 @@ int main(int argc, char** argv) {
                 std::string formatted = haze::format_source(source);
                 if (opt.format_check) {
                     if (formatted != source) {
-                        std::fprintf(stderr, "hz: %s is not formatted\n", path.string().c_str());
+                        std::fprintf(stderr, "haze: %s is not formatted\n", path.string().c_str());
                         return 1;
                     }
                     return 0;
@@ -1160,13 +1159,13 @@ int main(int argc, char** argv) {
                     std::fwrite(formatted.data(), 1, formatted.size(), stdout);
                 return 0;
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "hz: %s\n", e.what());
+                std::fprintf(stderr, "haze: %s\n", e.what());
                 return 1;
             }
         }
         if (first == "ast") {
             if (positional.size() != 2) {
-                std::fprintf(stderr, "hz: ast expects one .hz file\n");
+                std::fprintf(stderr, "haze: ast expects one .hz file\n");
                 return 2;
             }
             std::string ast_source;
@@ -1183,19 +1182,19 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "%s\n", format_error(positional[1], ast_source, e).c_str());
                 return 1;
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "hz: %s\n", e.what());
+                std::fprintf(stderr, "haze: %s\n", e.what());
                 return 1;
             }
         }
         if (first == "test") {
             if (positional.size() != 2) {
-                std::fprintf(stderr, "hz: test expects one .hz file or directory\n");
+                std::fprintf(stderr, "haze: test expects one .hz file or directory\n");
                 return 2;
             }
             try {
                 return run_test_path(positional[1], opt, argv[0]);
             } catch (const std::exception& e) {
-                std::fprintf(stderr, "hz: %s\n", e.what());
+                std::fprintf(stderr, "haze: %s\n", e.what());
                 return 1;
             }
         }
@@ -1212,7 +1211,7 @@ int main(int argc, char** argv) {
     }
 
     if (opt.format_stdin) {
-        std::fprintf(stderr, "hz: -stdin is only valid with fmt\n");
+        std::fprintf(stderr, "haze: -stdin is only valid with fmt\n");
         return 2;
     }
 
@@ -1228,7 +1227,7 @@ int main(int argc, char** argv) {
         if (!fs::is_regular_file(input))
             throw std::runtime_error("input file not found: " + opt.input);
         if (lower(input.extension().string()) != ".hz")
-            throw std::runtime_error("hz expects a .hz source file");
+            throw std::runtime_error("haze expects a .hz source file");
 
         std::string target =
             opt.target.empty() ? qbe_default_target() : canonical_target(opt.target);
@@ -1251,7 +1250,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "%s\n", format_error(opt.input, source, e).c_str());
         return 1;
     } catch (const std::exception& e) {
-        std::fprintf(stderr, "hz: %s\n", e.what());
+        std::fprintf(stderr, "haze: %s\n", e.what());
         return 1;
     }
 }

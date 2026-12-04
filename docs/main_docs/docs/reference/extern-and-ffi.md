@@ -86,7 +86,7 @@ There is no dereference syntax and no pointer arithmetic operator. A pointer car
 ## Calling and Linking
 
 ```sh
-hz app.hz -L/usr/local/lib -lexample
+haze app.hz -L/usr/local/lib -lexample
 ```
 
 The default is static linking; `-d` requests dynamic linking. On Unix, `-lm` is added automatically. The runtime archive is found next to the compiler, through `-runtime`, or through `HAZE_RUNTIME`.

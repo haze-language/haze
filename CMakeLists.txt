@@ -82,7 +82,7 @@ add_custom_command(
         "-DOUTPUT=${EMBEDDED_RUNTIME}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_runtime.cmake"
     DEPENDS hazert "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_runtime.cmake"
-    COMMENT "Embedding libhazert.a into hz"
+    COMMENT "Embedding libhazert.a into haze"
     VERBATIM)
 
 set(HAZE_VERSION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/haze_version.h")
@@ -97,7 +97,7 @@ add_custom_target(haze-version
     COMMENT "Generating version header"
     VERBATIM)
 
-add_executable(hz
+add_executable(haze
     src/ast.cpp
     src/cfg.cpp
     src/codegen.cpp
@@ -112,23 +112,23 @@ add_executable(hz
     src/types.cpp
     ${EMBEDDED_RUNTIME}
     ${UQBE_SOURCES})
-add_dependencies(hz haze-version)
+add_dependencies(haze haze-version)
 add_custom_target(haze-hazelib ALL
     COMMAND "${CMAKE_COMMAND}" -E remove_directory
         "${CMAKE_CURRENT_BINARY_DIR}/hazelib"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/hazelib"
         "${CMAKE_CURRENT_BINARY_DIR}/hazelib"
-    COMMENT "Copying hazelib next to hz")
-add_dependencies(hz haze-hazelib)
-target_include_directories(hz PRIVATE
+    COMMENT "Copying hazelib next to haze")
+add_dependencies(haze haze-hazelib)
+target_include_directories(haze PRIVATE
     src
     "${CMAKE_CURRENT_BINARY_DIR}"
     "${UQBE_DIR}"
     "${UQBE_DIR}/amd64"
     "${UQBE_DIR}/arm64"
     "${UQBE_DIR}/rv64")
-target_link_libraries(hz PRIVATE hazert)
+target_link_libraries(haze PRIVATE hazert)
 
 find_package(Threads REQUIRED)
 add_executable(hazert_test tests/runtime_test.cpp)
@@ -165,7 +165,7 @@ function(add_haze_sample_test source)
         add_test(
             NAME "${test_name}_${mode}"
             COMMAND "${CMAKE_COMMAND}"
-                "-DHZ=$<TARGET_FILE:hz>"
+                "-DHZ=$<TARGET_FILE:haze>"
                 "-DSOURCE=${source}"
                 "-DOUTPUT=${output}"
                 "-DEXPECT_FAIL=${expect_fail}"
@@ -239,17 +239,17 @@ add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
 
 add_test(
     NAME defer_semantics
-    COMMAND $<TARGET_FILE:hz> test
+    COMMAND $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.5/defer_semantics.hz")
 
 add_test(
     NAME traits_semantics
-    COMMAND $<TARGET_FILE:hz> test
+    COMMAND $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.6/traits_semantics.hz")
 
 add_test(
     NAME traits_advanced_semantics
-    COMMAND $<TARGET_FILE:hz> test
+    COMMAND $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.6/traits_advanced_semantics.hz")
 
 add_test(NAME runtime COMMAND hazert_test)
@@ -259,7 +259,7 @@ set_tests_properties(runtime PROPERTIES
 add_test(
     NAME format
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/unformatted.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-test.hz"
@@ -268,7 +268,7 @@ add_test(
 add_test(
     NAME format_braceless
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/braceless.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/braceless_expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-braceless-test.hz"
@@ -277,7 +277,7 @@ add_test(
 add_test(
     NAME format_flatten_return
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/flatten_return.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/flatten_return_expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-flatten-return-test.hz"
@@ -286,7 +286,7 @@ add_test(
 add_test(
     NAME format_long_lines
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/long_lines.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/long_lines_expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-long-lines-test.hz"
@@ -295,7 +295,7 @@ add_test(
 add_test(
     NAME format_spacing
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/spacing.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/spacing_expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-spacing-test.hz"
@@ -304,7 +304,7 @@ add_test(
 add_test(
     NAME format_contract_colon
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/contract_colon.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/contract_colon_expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-contract-colon-test.hz"
@@ -313,7 +313,7 @@ add_test(
 add_test(
     NAME format_bare_for
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/bare_for.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/bare_for_expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-bare-for-test.hz"
@@ -322,7 +322,7 @@ add_test(
 add_test(
     NAME format_alignment
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/alignment.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/alignment_expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-alignment-test.hz"
@@ -331,7 +331,7 @@ add_test(
 add_test(
     NAME format_inline_blocks
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/inline_blocks.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/inline_blocks_expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-inline-blocks-test.hz"
@@ -339,12 +339,12 @@ add_test(
 
 add_test(
     NAME stdlib_tests
-    COMMAND $<TARGET_FILE:hz> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib")
+    COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib")
 
 add_test(
     NAME lsp
     COMMAND "${CMAKE_COMMAND}"
-        "-DHZ=$<TARGET_FILE:hz>"
+        "-DHZ=$<TARGET_FILE:haze>"
         "-DFIXTURE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/tests/lsp"
         "-DREQUEST_FILE=${CMAKE_CURRENT_BINARY_DIR}/lsp-test.input"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/lsp-test.output"
@@ -352,11 +352,11 @@ add_test(
 
 add_custom_target(check-samples
     COMMAND "${CMAKE_CTEST_COMMAND}" --output-on-failure
-    DEPENDS hz
+    DEPENDS haze
     COMMENT "Compiling and running Haze sample tests"
     VERBATIM)
 
 include(GNUInstallDirs)
-install(TARGETS hz RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(TARGETS haze RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(CODE "execute_process(COMMAND \"${CMAKE_COMMAND}\" -E remove_directory \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/hazelib\")")
 install(DIRECTORY hazelib DESTINATION "${CMAKE_INSTALL_BINDIR}")

@@ -641,7 +641,7 @@ private:
                "\"completionProvider\":{\"triggerCharacters\":[\":\",\".\"]},"
                "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
                "\"hoverProvider\":true,\"definitionProvider\":true},"
-               "\"serverInfo\":{\"name\":\"hz-lsp\",\"version\":\"0.1\"}}";
+               "\"serverInfo\":{\"name\":\"haze-lsp\",\"version\":\"0.1\"}}";
     }
 
     void did_open(const Json* params) {
@@ -2931,7 +2931,7 @@ private:
             {"impl", "Implements a trait for a type. Impl methods are available with method-call "
                      "syntax."},
             {"use", "Imports public names from another module, optionally restricted with `{}`."},
-            {"test", "Declares a named test block, run by `hz test`."},
+            {"test", "Declares a named test block, run by `haze test`."},
             {"if", "An if expression. The condition must be `bool` and both branches must produce "
                    "compatible values."},
             {"else", "The fallback branch of an if expression."},

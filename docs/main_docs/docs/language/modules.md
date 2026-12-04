@@ -102,7 +102,7 @@ The first element is the program path. Invalid UTF-8 arguments are omitted.
 
 ## Tests
 
-A `test "name" { ... }` block is attached to its module. A normal compile ignores test blocks. `hz test` treats each file it is given as an entry module. Tests in imported modules are not run when the importer is compiled.
+A `test "name" { ... }` block is attached to its module. A normal compile ignores test blocks. `haze test` treats each file it is given as an entry module. Tests in imported modules are not run when the importer is compiled.
 
 ```haze
 test "total multiplies quantity by price" {
