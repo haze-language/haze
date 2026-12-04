@@ -259,6 +259,12 @@ private:
     };
     std::unordered_map<std::string, RangeInfo> var_ranges_;
     std::unordered_map<std::string, Value> index_cache_;
+    struct AffineInfo {
+        TypePtr ty;
+        std::string slot;
+        long long step = 0;
+    };
+    std::unordered_map<const Expr*, AffineInfo> affine_cache_;
     std::unordered_set<const Expr*> bounds_prechecked_;
 
     std::string new_temp() {
@@ -1158,6 +1164,107 @@ private:
         return false;
     }
 
+    bool expr_assigns_name(const Expr& e, const std::string& name) {
+        if (e.kind == Expr::Kind::Assign && e.lhs && e.lhs->kind == Expr::Kind::Var &&
+            e.lhs->text == name)
+            return true;
+        if (e.kind == Expr::Kind::Lambda)
+            return false;
+        if (e.lhs && expr_assigns_name(*e.lhs, name))
+            return true;
+        if (e.rhs && expr_assigns_name(*e.rhs, name))
+            return true;
+        if (e.cond && expr_assigns_name(*e.cond, name))
+            return true;
+        if (e.then_e && expr_assigns_name(*e.then_e, name))
+            return true;
+        if (e.else_e && expr_assigns_name(*e.else_e, name))
+            return true;
+        if (e.arrow && expr_assigns_name(*e.arrow, name))
+            return true;
+        for (auto& a : e.args)
+            if (a && expr_assigns_name(*a, name))
+                return true;
+        for (auto& arm : e.arms)
+            if (arm.body && expr_assigns_name(*arm.body, name))
+                return true;
+        if (e.block && block_assigns_name(*e.block, name))
+            return true;
+        return false;
+    }
+
+    bool block_assigns_name(const Block& b, const std::string& name) {
+        for (auto& s : b.stmts) {
+            if (s->kind == Stmt::Kind::Assign && s->expr && s->expr->kind == Expr::Kind::Var &&
+                s->expr->text == name)
+                return true;
+            if (s->expr && expr_assigns_name(*s->expr, name))
+                return true;
+            if (s->rhs && expr_assigns_name(*s->rhs, name))
+                return true;
+            if (s->cond && expr_assigns_name(*s->cond, name))
+                return true;
+            if (s->lo && expr_assigns_name(*s->lo, name))
+                return true;
+            if (s->hi && expr_assigns_name(*s->hi, name))
+                return true;
+            if (s->block && block_assigns_name(*s->block, name))
+                return true;
+        }
+        return false;
+    }
+
+    long long max_signed_value(const TypePtr& t) {
+        switch (t->kind) {
+        case Type::Kind::I8:
+            return 127;
+        case Type::Kind::I16:
+            return 32767;
+        case Type::Kind::I32:
+            return 2147483647LL;
+        case Type::Kind::I64:
+            return 9223372036854775807LL;
+        default:
+            return -1;
+        }
+    }
+
+    bool expr_provably_nonnegative(const Expr& e, const TypePtr& t) {
+        if (!t || !is_signed_int(t))
+            return false;
+        long long max = max_signed_value(t);
+        RangeInfo r = analyze_range(e);
+        if (max < 0 || !r.lower_known || r.lower < 0 || !r.upper_known ||
+            r.upper_coeff != 0 || r.upper_offset > max)
+            return false;
+        if (e.kind == Expr::Kind::Int || e.kind == Expr::Kind::Var)
+            return true;
+        if (e.kind == Expr::Kind::Cast)
+            return e.lhs && e.lhs->ty && expr_provably_nonnegative(*e.lhs, e.lhs->ty);
+        if (e.kind != Expr::Kind::Binary || !e.lhs || !e.rhs ||
+            (e.op != "+" && e.op != "-" && e.op != "*"))
+            return false;
+        TypePtr op_t = e.operand_type ? e.operand_type : t;
+        if (!is_signed_int(op_t))
+            return false;
+        RangeInfo a = analyze_range(*e.lhs);
+        RangeInfo b = analyze_range(*e.rhs);
+        if (!a.lower_known || !a.upper_known || a.upper_coeff != 0 || !b.lower_known ||
+            !b.upper_known || b.upper_coeff != 0)
+            return false;
+        if (!expr_provably_nonnegative(*e.lhs, op_t) ||
+            !expr_provably_nonnegative(*e.rhs, op_t))
+            return false;
+        long long max_op = max_signed_value(op_t);
+        if (e.op == "+")
+            return a.upper_offset <= max_op - b.upper_offset;
+        if (e.op == "-")
+            return a.lower >= b.upper_offset && a.upper_offset - b.lower <= max_op;
+        long long product = 0;
+        return !__builtin_mul_overflow(a.upper_offset, b.upper_offset, &product) &&
+               product <= max_op;
+    }
+
     bool expr_calls_name(const Expr& e, const std::string& name) {
         if (e.kind == Expr::Kind::Call && e.lhs && e.lhs->kind == Expr::Kind::Var &&
             e.lhs->text == name)
@@ -1480,6 +1587,7 @@ private:
         post_slots_.clear();
         var_ranges_.clear();
         index_cache_.clear();
+        affine_cache_.clear();
         has_root_frame_ = function_has_managed(fn);
         // A function only needs safepoint polling if it can hold managed
         // roots or can put new objects on the heap.  Pure scalar code (the
@@ -2577,6 +2685,117 @@ private:
         }
     }
 
+    bool loop_affine_step(const Expr& e, const std::string& slot, long long& coeff) {
+        coeff = 0;
+        switch (e.kind) {
+        case Expr::Kind::Int:
+            return !e.unsigned_literal;
+        case Expr::Kind::Var: {
+            Local* l = lookup_local(e.text);
+            if (!l || l->slot != slot)
+                return false;
+            coeff = 1;
+            return true;
+        }
+        case Expr::Kind::Unary: {
+            if (e.op != "-" || !e.lhs)
+                return false;
+            long long inner = 0;
+            if (!loop_affine_step(*e.lhs, slot, inner))
+                return false;
+            return !__builtin_sub_overflow(0LL, inner, &coeff);
+        }
+        case Expr::Kind::Binary: {
+            if (!e.lhs || !e.rhs)
+                return false;
+            long long a = 0, b = 0;
+            if (e.op == "+" || e.op == "-") {
+                if (!loop_affine_step(*e.lhs, slot, a) ||
+                    !loop_affine_step(*e.rhs, slot, b))
+                    return false;
+                if (e.op == "+")
+                    return !__builtin_add_overflow(a, b, &coeff);
+                return !__builtin_sub_overflow(a, b, &coeff);
+            }
+            if (e.op != "*")
+                return false;
+            long long constant = 0;
+            if (const_int_expr(*e.lhs, constant) &&
+                loop_affine_step(*e.rhs, slot, b))
+                return !__builtin_mul_overflow(constant, b, &coeff);
+            if (const_int_expr(*e.rhs, constant) &&
+                loop_affine_step(*e.lhs, slot, a))
+                return !__builtin_mul_overflow(constant, a, &coeff);
+            return false;
+        }
+        default:
+            return false;
+        }
+    }
+
+    void collect_affine_expr(Expr& e, const std::string& slot,
+                             std::vector<std::pair<Expr*, long long>>& out) {
+        long long coeff = 0;
+        if (e.kind == Expr::Kind::Binary &&
+            (e.op == "+" || e.op == "-" || e.op == "*") &&
+            loop_affine_step(e, slot, coeff) && (coeff > 1 || coeff < -1)) {
+            out.push_back({&e, coeff});
+            return;
+        }
+        if (e.kind == Expr::Kind::Lambda)
+            return;
+        if (e.lhs)
+            collect_affine_expr(*e.lhs, slot, out);
+        if (e.rhs)
+            collect_affine_expr(*e.rhs, slot, out);
+        if (e.cond)
+            collect_affine_expr(*e.cond, slot, out);
+        if (e.then_e)
+            collect_affine_expr(*e.then_e, slot, out);
+        if (e.else_e)
+            collect_affine_expr(*e.else_e, slot, out);
+        if (e.arrow)
+            collect_affine_expr(*e.arrow, slot, out);
+        for (auto& a : e.args)
+            if (a)
+                collect_affine_expr(*a, slot, out);
+        for (auto& arm : e.arms)
+            if (arm.body)
+                collect_affine_expr(*arm.body, slot, out);
+    }
+
+    void collect_affine_block(Block& b, const std::string& slot,
+                              std::vector<std::pair<Expr*, long long>>& out) {
+        for (auto& s : b.stmts) {
+            if (s->kind == Stmt::Kind::ForRange || s->kind == Stmt::Kind::ForIn ||
+                s->kind == Stmt::Kind::ForCond)
+                continue;
+            if (s->expr)
+                collect_affine_expr(*s->expr, slot, out);
+            if (s->rhs)
+                collect_affine_expr(*s->rhs, slot, out);
+            if (s->cond)
+                collect_affine_expr(*s->cond, slot, out);
+            if (s->lo)
+                collect_affine_expr(*s->lo, slot, out);
+            if (s->hi)
+                collect_affine_expr(*s->hi, slot, out);
+            if (s->block)
+                collect_affine_block(*s->block, slot, out);
+        }
+    }
+
+    void advance_affine_cache() {
+        for (auto& entry : affine_cache_) {
+            const AffineInfo& info = entry.second;
+            Value v = load_slot(info.slot, info.ty);
+            std::string next = new_temp();
+            emit(next + " =" + qbe_type(info.ty) + " add " + v.s + ", " +
+                 std::to_string(info.step));
+            emit("store" + store_suffix(info.ty) + " " + next + ", " + info.slot);
+        }
+    }
+
     bool bound_expr_supported(const Expr& e) {
         switch (e.kind) {
         case Expr::Kind::Int:
@@ -3132,6 +3351,9 @@ private:
     }
 
     Value gen_binary(Expr& e) {
+        auto cached = affine_cache_.find(&e);
+        if (cached != affine_cache_.end())
+            return load_slot(cached->second.slot, cached->second.ty);
         if (e.op == "&&" || e.op == "||")
             return gen_logic(e);
 
@@ -3153,11 +3375,18 @@ private:
             TypePtr ty = e.operand_type ? e.operand_type : e.ty;
             a = coerce(a, ty);
             b = coerce(b, ty);
+            bool unsigned_div = is_unsigned_int(ty);
+            if (!unsigned_div && (e.op == "/" || e.op == "%")) {
+                long long divisor = 0;
+                if (expr_provably_nonnegative(*e.lhs, ty) && const_int_expr(*e.rhs, divisor) &&
+                    divisor > 0)
+                    unsigned_div = true;
+            }
             std::string ins = e.op == "+"   ? "add"
                               : e.op == "-" ? "sub"
                               : e.op == "*" ? "mul"
-                              : e.op == "/" ? (is_unsigned_int(ty) ? "udiv" : "div")
-                                            : (is_unsigned_int(ty) ? "urem" : "rem");
+                              : e.op == "/" ? (unsigned_div ? "udiv" : "div")
+                                            : (unsigned_div ? "urem" : "rem");
             std::string t = new_temp();
             emit(t + " =" + qbe_type(ty) + " " + ins + " " + a.s + ", " + b.s);
             return Value{ty, t, true};
@@ -4036,8 +4265,8 @@ private:
         loopvar.slot = i_slot;
 
         RangeInfo loop_range;
-        bool track_range = s.block && !block_has_var_assignment(*s.block);
-        if (track_range) {
+        bool stable_var = s.block && !block_assigns_name(*s.block, s.name);
+        if (stable_var) {
             RangeInfo lo_r = analyze_range(*s.lo);
             RangeInfo hi_r = analyze_range(*s.hi);
             if (lo_r.lower_known) {
@@ -4051,10 +4280,36 @@ private:
                 loop_range.upper_offset = hi_r.upper_offset - 1;
             }
         }
+        bool track_range = stable_var &&
+                           (!block_has_var_assignment(*s.block) ||
+                            loop_range.upper_len_key.empty());
 
         scopes_.back()[s.name] = loopvar;
         if (track_range && loop_range.lower_known && loop_range.upper_known)
             var_ranges_[i_slot] = loop_range;
+
+        auto saved_affine_cache = affine_cache_;
+        std::vector<std::pair<Expr*, long long>> affine_exprs;
+        if (stable_var && s.block)
+            collect_affine_block(*s.block, i_slot, affine_exprs);
+        std::vector<std::pair<const Expr*, AffineInfo>> pending_affine;
+        for (auto& item : affine_exprs) {
+            Expr* expr = item.first;
+            if (!expr->ty || !is_int(expr->ty))
+                continue;
+            AffineInfo info;
+            info.ty = expr->ty;
+            info.step = item.second;
+            info.slot = alloc_slot(info.ty);
+            Value init = gen_bound_expr(*expr, i_slot, lo);
+            if (!init.valid)
+                continue;
+            init = coerce(init, info.ty);
+            emit("store" + store_suffix(info.ty) + " " + init.s + ", " + info.slot);
+            pending_affine.push_back({expr, info});
+        }
+        for (auto& item : pending_affine)
+            affine_cache_[item.first] = item.second;
 
         bool poll = loop_needs_gc_poll(s);
 
@@ -4083,10 +4338,12 @@ private:
             std::string n = new_temp();
             emit(n + " =" + qbe_type(it) + " add " + iv.s + ", " + one);
             emit("store" + store_suffix(it) + " " + n + ", " + i_slot);
+            advance_affine_cache();
             jump(cond);
 
             start_block(end);
             var_ranges_.erase(i_slot);
+            affine_cache_ = std::move(saved_affine_cache);
             pop_scope();
             return;
         }
@@ -4209,6 +4466,7 @@ private:
                 std::string n = new_temp();
                 emit(n + " =" + qbe_type(it) + " add " + iv.s + ", 1");
                 emit("store" + store_suffix(it) + " " + n + ", " + i_slot);
+                advance_affine_cache();
                 if (k + 1 < kUnroll)
                     block_label = new_label("for.fast.body");
             }
@@ -4237,6 +4495,7 @@ private:
             std::string sn = new_temp();
             emit(sn + " =" + qbe_type(it) + " add " + iv.s + ", 1");
             emit("store" + store_suffix(it) + " " + sn + ", " + i_slot);
+            advance_affine_cache();
             jump(slow_cond);
 
             start_block(loop_end);
@@ -4260,6 +4519,7 @@ private:
         }
 
         var_ranges_.erase(i_slot);
+        affine_cache_ = std::move(saved_affine_cache);
         pop_scope();
     }
 

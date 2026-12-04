@@ -186,6 +186,153 @@ std::string invert_cc(const std::string& cc) {
     return {};
 }
 
+// QBE emits the wide magic constants used by constant division next to every
+// multiply.  They are loop invariant, so keep the two that fit in otherwise
+// unused scratch registers at the top of the loop instead.
+bool hoist_loop_constants(std::vector<std::string>& lines) {
+    std::vector<std::string> regs;
+    for (const char* reg : {"%r10", "%r11"}) {
+        bool used = false;
+        for (auto& line : lines)
+            if (line.find(reg) != std::string::npos) {
+                used = true;
+                break;
+            }
+        if (!used)
+            regs.push_back(reg);
+    }
+    if (regs.empty())
+        return false;
+
+    std::unordered_map<std::string, size_t> labels;
+    std::vector<size_t> label_lines;
+    for (size_t i = 0; i < lines.size(); i++) {
+        std::string s = trim_copy(lines[i]);
+        if (!s.empty() && s.back() == ':') {
+            labels[s.substr(0, s.size() - 1)] = i;
+            label_lines.push_back(i);
+        }
+    }
+    std::sort(label_lines.begin(), label_lines.end());
+
+    struct Region {
+        size_t start;
+        size_t end;
+    };
+    std::vector<Region> regions;
+    for (size_t k = 0; k < label_lines.size(); k++) {
+        size_t start = label_lines[k];
+        size_t limit = k + 1 < label_lines.size() ? label_lines[k + 1] : lines.size();
+        size_t last = start;
+        for (size_t i = start + 1; i < limit; i++) {
+            std::string s = trim_copy(lines[i]);
+            if (!s.empty() && s[0] != '.' && s[0] != '#' && s.rfind("/*", 0) != 0)
+                last = i;
+        }
+        if (last == start)
+            continue;
+        std::string s = trim_copy(lines[last]);
+        if (s.empty() || s[0] != 'j')
+            continue;
+        size_t sp = s.find_first_of(" \t");
+        if (sp == std::string::npos)
+            continue;
+        std::string target = trim_copy(s.substr(sp));
+        auto it = labels.find(target);
+        if (it != labels.end() && it->second <= start)
+            regions.push_back({start, last});
+    }
+    std::sort(regions.begin(), regions.end(), [](const Region& a, const Region& b) {
+        return a.start < b.start;
+    });
+
+    bool changed = false;
+    std::vector<std::pair<size_t, std::vector<std::string>>> inserts;
+    for (auto& region : regions) {
+        bool has_call = false;
+        for (size_t i = region.start; i <= region.end; i++)
+            if (trim_copy(lines[i]).find("call") != std::string::npos) {
+                has_call = true;
+                break;
+            }
+        if (has_call)
+            continue;
+
+        std::vector<std::pair<std::string, std::string>> hoisted;
+        std::vector<std::string> moves;
+        for (size_t i = region.start; i <= region.end && hoisted.size() < regs.size(); i++) {
+            std::string s = trim_copy(lines[i]);
+            bool mov = s.rfind("movq $", 0) == 0 || s.rfind("movabsq $", 0) == 0;
+            if (!mov || s.size() < 8 || s.compare(s.size() - 6, 6, ", %rdx") != 0)
+                continue;
+            size_t dollar = s.find('$');
+            size_t comma = s.find(',', dollar);
+            if (dollar == std::string::npos || comma == std::string::npos)
+                continue;
+            std::string imm = trim_copy(s.substr(dollar, comma - dollar));
+
+            bool feeds_mul = false;
+            for (size_t j = i + 1; j <= region.end && j < i + 12; j++) {
+                std::string t = trim_copy(lines[j]);
+                if (t == "mulq %rdx" || t == "imulq %rdx") {
+                    feeds_mul = true;
+                    break;
+                }
+                if (t.find("%rdx") != std::string::npos || t.find("%edx") != std::string::npos)
+                    break;
+            }
+            if (!feeds_mul)
+                continue;
+
+            bool seen = false;
+            for (auto& h : hoisted)
+                if (h.first == imm)
+                    seen = true;
+            if (seen)
+                continue;
+            std::string reg = regs[hoisted.size()];
+            hoisted.push_back({imm, reg});
+            moves.push_back("\tmovq " + imm + ", " + reg);
+        }
+        if (hoisted.empty())
+            continue;
+
+        std::string pending;
+        for (size_t i = region.start; i <= region.end; i++) {
+            std::string s = trim_copy(lines[i]);
+            if (s.rfind("movq $", 0) == 0 || s.rfind("movabsq $", 0) == 0) {
+                size_t dollar = s.find('$');
+                size_t comma = s.find(',', dollar);
+                if (dollar != std::string::npos && comma != std::string::npos &&
+                    s.compare(s.size() - 6, 6, ", %rdx") == 0) {
+                    std::string imm = trim_copy(s.substr(dollar, comma - dollar));
+                    for (auto& h : hoisted)
+                        if (h.first == imm) {
+                            lines[i].clear();
+                            pending = h.second;
+                            changed = true;
+                            break;
+                        }
+                }
+            }
+            if (pending.empty())
+                continue;
+            if (s == "mulq %rdx" || s == "imulq %rdx") {
+                lines[i] = "\t" + s.substr(0, s.size() - 4) + pending;
+                pending.clear();
+            }
+        }
+        inserts.push_back({region.start, moves});
+    }
+
+    std::sort(inserts.begin(), inserts.end(),
+              [](const auto& a, const auto& b) { return a.first > b.first; });
+    for (auto& insert : inserts)
+        lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(insert.first + 1),
+                     insert.second.begin(), insert.second.end());
+    return changed;
+}
+
 // QBE sometimes materialises a comparison into an 8-bit flag result before
 // branching because its scheduler moved an address computation between the
 // compare and the jump.  That turns one conditional branch into
@@ -262,6 +409,7 @@ void peephole_amd64(const fs::path& p) {
         i += 3;
         changed = true;
     }
+    changed = hoist_loop_constants(lines) || changed;
     if (!changed)
         return;
     std::ostringstream out;
