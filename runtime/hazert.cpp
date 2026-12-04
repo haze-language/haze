@@ -474,6 +474,7 @@ struct SweepCtx {
     Heap* heap = nullptr;
     std::atomic<uint32_t>* next = nullptr;
     std::atomic<uint64_t>* live_total = nullptr;
+    uint32_t limit = 0;
 };
 
 void* g_mark_items[MARK_STACK] = {};
@@ -486,6 +487,11 @@ struct Heap {
     uint8_t* line_marks = nullptr;
     uint32_t free_head = NO_BLOCK;
     uint32_t recyclable_head = NO_BLOCK;
+    // High-water mark of blocks that have ever been handed out.  The block
+    // metadata is allocated zeroed, so fresh blocks are FREE without needing
+    // an O(nblocks) initialization pass (and a short-lived program never pays
+    // for a huge reservation).
+    uint32_t fresh_next = 0;
 
     TypeDesc types[MAX_TYPES] = {};
     uint32_t ntypes = 1;
@@ -617,13 +623,11 @@ bool Heap::init_metadata() {
     if (!line_marks || !meta)
         return false;
 
-    for (uint32_t i = 0; i < nblocks; i++) {
-        meta[i].next = (i + 1 < nblocks) ? i + 1 : NO_BLOCK;
-        meta[i].state = static_cast<uint8_t>(BlockState::FREE);
-        meta[i].owner = 0xffffffffu;
-    }
-    free_head = nblocks ? 0 : NO_BLOCK;
+    // The metadata mappings are freshly zeroed, and BlockState::FREE is zero,
+    // so blocks start out free without an O(nblocks) initialization pass.
+    free_head = NO_BLOCK;
     recyclable_head = NO_BLOCK;
+    fresh_next = 0;
 
     types[0].size = 0;
     types[0].pointer_count = 0;
@@ -841,6 +845,9 @@ uint32_t Heap::acquire_block() {
             b = free_head;
             free_head = meta[b].next;
             meta[b].next = NO_BLOCK;
+            from_free = true;
+        } else if (fresh_next < nblocks) {
+            b = fresh_next++;
             from_free = true;
         }
         if (b == NO_BLOCK) {
@@ -1218,11 +1225,15 @@ static uint32_t count_live_lines(const uint8_t* marks, uint8_t epoch) {
     uint32_t live = 0;
     uint32_t i = 0;
     const uint64_t target = 0x0101010101010101ull * epoch;
-    const uint64_t high_bits = 0x8080808080808080ull;
     for (; i + 8 <= LINES_PER_BLOCK; i += 8) {
         uint64_t word = 0;
         std::memcpy(&word, marks + i, sizeof(word));
-        uint64_t equal = ~(word ^ target) & high_bits;
+        // Count the bytes of `word` that equal `epoch`.  `equal` marks every
+        // matching byte with its high bit set; there are no inter-byte carries
+        // because (x & 0x7f) + 0x7f never overflows a byte.
+        uint64_t x = word ^ target;
+        uint64_t equal = ~(((x & ~0x8080808080808080ull) + 0x7f7f7f7f7f7f7f7full) | x |
+                           0x7f7f7f7f7f7f7f7full);
 #if defined(__GNUC__) || defined(__clang__)
         live += static_cast<uint32_t>(__builtin_popcountll(equal));
 #else
@@ -1279,7 +1290,7 @@ void Heap::sweep_block(uint32_t b, std::atomic<uint64_t>& live_total) {
 void Heap::sweep_worker(SweepCtx& ctx) {
     for (;;) {
         uint32_t b = ctx.next->fetch_add(1, std::memory_order_relaxed);
-        if (b >= nblocks)
+        if (b >= ctx.limit)
             break;
         sweep_block(b, *ctx.live_total);
     }
@@ -1299,11 +1310,13 @@ void Heap::parallel_sweep() {
 
     std::atomic<uint32_t> next{0};
     std::atomic<uint64_t> live_total{0};
+    uint32_t limit = fresh_next;
     SweepCtx contexts[MAX_WORKERS];
     for (uint32_t i = 0; i < count; i++) {
         contexts[i].heap = this;
         contexts[i].next = &next;
         contexts[i].live_total = &live_total;
+        contexts[i].limit = limit;
     }
 
     ThreadStart starts[MAX_WORKERS];
@@ -1469,7 +1482,7 @@ void Heap::verify(bool after) {
         if (reinterpret_cast<uintptr_t>(large[i].base) & (GRANULE - 1))
             fail("large object is not granule aligned");
 
-    for (uint32_t b = 0; b < nblocks; b++) {
+    for (uint32_t b = 0; b < fresh_next; b++) {
         uint8_t state = meta[b].state;
         if (state > static_cast<uint8_t>(BlockState::LOS_RESERVED))
             fail("invalid block state");
@@ -1609,7 +1622,6 @@ extern "C" {
 
 void haze_runtime_init(void) {
     install_fatal_signal_handlers();
-    g_heap.init();
 }
 
 void* haze_alloc_slow(uint32_t payload_size, uint32_t type_id) {
@@ -1648,8 +1660,11 @@ void haze_gc_request(void) {
 }
 
 void haze_gc_poll(void) {
+    // The heap is initialized on first use.  Programs that never allocate
+    // (the overwhelmingly common case for short-lived utilities) must not pay
+    // for reserving and initializing the collector.
     if (!g_heap.initialized)
-        g_heap.init();
+        return;
     if (g_heap.safepoint_request.load(std::memory_order_acquire)) {
         g_heap.enter_safepoint();
         g_heap.leave_safepoint();
