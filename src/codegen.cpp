@@ -259,6 +259,7 @@ private:
     };
     std::unordered_map<std::string, RangeInfo> var_ranges_;
     std::unordered_map<std::string, Value> index_cache_;
+    std::unordered_set<const Expr*> bounds_prechecked_;
 
     std::string new_temp() {
         return "%t" + std::to_string(next_temp_++);
@@ -2497,6 +2498,251 @@ private:
         return r;
     }
 
+    bool const_int_expr(const Expr& e, long long& value) {
+        if (e.kind == Expr::Kind::Int && !e.unsigned_literal) {
+            value = e.ival;
+            return true;
+        }
+        if (e.kind == Expr::Kind::Unary && e.op == "-" && e.lhs) {
+            if (!const_int_expr(*e.lhs, value))
+                return false;
+            value = -value;
+            return true;
+        }
+        if (e.kind == Expr::Kind::Binary && e.lhs && e.rhs &&
+            (e.op == "+" || e.op == "-" || e.op == "*")) {
+            long long a = 0, b = 0;
+            if (!const_int_expr(*e.lhs, a) || !const_int_expr(*e.rhs, b))
+                return false;
+            if (e.op == "+")
+                return !__builtin_add_overflow(a, b, &value);
+            if (e.op == "-")
+                return !__builtin_sub_overflow(a, b, &value);
+            if (__builtin_mul_overflow(a, b, &value))
+                return false;
+            return true;
+        }
+        return false;
+    }
+
+    bool affine_in_slot(const Expr& e, const std::string& slot, long long& coeff) {
+        coeff = 0;
+        switch (e.kind) {
+        case Expr::Kind::Int:
+            return !e.unsigned_literal;
+        case Expr::Kind::Var: {
+            Local* l = lookup_local(e.text);
+            if (!l)
+                return false;
+            coeff = l->slot == slot ? 1 : 0;
+            return true;
+        }
+        case Expr::Kind::Cast:
+            return false;
+        case Expr::Kind::Unary: {
+            if (e.op != "-" || !e.lhs || !affine_in_slot(*e.lhs, slot, coeff))
+                return false;
+            coeff = -coeff;
+            return true;
+        }
+        case Expr::Kind::Field:
+            return false;
+        case Expr::Kind::Binary: {
+            long long a = 0, b = 0;
+            if (!e.lhs || !e.rhs || !affine_in_slot(*e.lhs, slot, a) ||
+                !affine_in_slot(*e.rhs, slot, b))
+                return false;
+            if (e.op == "+" || e.op == "-") {
+                if (e.op == "+")
+                    return !__builtin_add_overflow(a, b, &coeff);
+                return !__builtin_sub_overflow(a, b, &coeff);
+            }
+            if (e.op != "*")
+                return false;
+            long long ca = 0, cb = 0;
+            bool a_const = const_int_expr(*e.lhs, ca);
+            bool b_const = const_int_expr(*e.rhs, cb);
+            if (a_const && b_const) {
+                coeff = 0;
+                return true;
+            }
+            if (a_const)
+                return !__builtin_mul_overflow(ca, b, &coeff);
+            if (b_const)
+                return !__builtin_mul_overflow(cb, a, &coeff);
+            return false;
+        }
+        default:
+            return false;
+        }
+    }
+
+    bool bound_expr_supported(const Expr& e) {
+        switch (e.kind) {
+        case Expr::Kind::Int:
+            return !e.unsigned_literal;
+        case Expr::Kind::Var: {
+            Local* l = lookup_local(e.text);
+            return l && is_int(l->ty);
+        }
+        case Expr::Kind::Unary:
+            return e.op == "-" && e.lhs && bound_expr_supported(*e.lhs);
+        case Expr::Kind::Binary:
+            return (e.op == "+" || e.op == "-" || e.op == "*") && e.lhs && e.rhs &&
+                   bound_expr_supported(*e.lhs) && bound_expr_supported(*e.rhs);
+        default:
+            return false;
+        }
+    }
+
+    Value gen_bound_expr(const Expr& e, const std::string& slot, const Value& subst) {
+        switch (e.kind) {
+        case Expr::Kind::Int:
+            return Value{e.ty ? e.ty : t_i32(), std::to_string(e.ival), true};
+        case Expr::Kind::Var: {
+            Local* l = lookup_local(e.text);
+            if (!l)
+                return {};
+            if (l->slot == slot)
+                return coerce(subst, l->ty);
+            return load_slot(l->slot, l->ty);
+        }
+        case Expr::Kind::Unary: {
+            Value v = gen_bound_expr(*e.lhs, slot, subst);
+            if (!v.valid)
+                return {};
+            TypePtr ty = e.operand_type ? e.operand_type : e.ty;
+            v = coerce(v, ty);
+            std::string t = new_temp();
+            emit(t + " =" + qbe_type(ty) + " sub 0, " + v.s);
+            return Value{ty, t, true};
+        }
+        case Expr::Kind::Binary: {
+            Value a = gen_bound_expr(*e.lhs, slot, subst);
+            Value b = gen_bound_expr(*e.rhs, slot, subst);
+            if (!a.valid || !b.valid)
+                return {};
+            TypePtr ty = e.operand_type ? e.operand_type : e.ty;
+            a = coerce(a, ty);
+            b = coerce(b, ty);
+            std::string ins = e.op == "+" ? "add" : (e.op == "-" ? "sub" : "mul");
+            std::string t = new_temp();
+            emit(t + " =" + qbe_type(ty) + " " + ins + " " + a.s + ", " + b.s);
+            return Value{ty, t, true};
+        }
+        default:
+            return {};
+        }
+    }
+
+    bool expr_bounds_versionable(const Expr& e) {
+        if (e.kind == Expr::Kind::Call || e.kind == Expr::Kind::Lambda ||
+            e.kind == Expr::Kind::Match || e.kind == Expr::Kind::List ||
+            e.kind == Expr::Kind::RecordLit || e.kind == Expr::Kind::Interp)
+            return false;
+        if (e.kind == Expr::Kind::Block && e.block) {
+            for (auto& s : e.block->stmts)
+                if (!stmt_bounds_versionable(*s))
+                    return false;
+        }
+        if (e.lhs && !expr_bounds_versionable(*e.lhs))
+            return false;
+        if (e.rhs && !expr_bounds_versionable(*e.rhs))
+            return false;
+        if (e.cond && !expr_bounds_versionable(*e.cond))
+            return false;
+        if (e.then_e && !expr_bounds_versionable(*e.then_e))
+            return false;
+        if (e.else_e && !expr_bounds_versionable(*e.else_e))
+            return false;
+        for (auto& a : e.args)
+            if (a && !expr_bounds_versionable(*a))
+                return false;
+        return true;
+    }
+
+    bool stmt_bounds_versionable(const Stmt& s) {
+        switch (s.kind) {
+        case Stmt::Kind::Assign:
+            if (!s.expr || s.expr->kind == Expr::Kind::Var)
+                return false;
+            return expr_bounds_versionable(*s.expr) && s.rhs &&
+                   expr_bounds_versionable(*s.rhs);
+        case Stmt::Kind::Expr:
+            return s.expr && expr_bounds_versionable(*s.expr);
+        case Stmt::Kind::Block: {
+            if (!s.block)
+                return true;
+            for (auto& inner : s.block->stmts)
+                if (!stmt_bounds_versionable(*inner))
+                    return false;
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    bool block_bounds_versionable(const Block& b) {
+        if (b.stmts.empty())
+            return false;
+        for (auto& s : b.stmts)
+            if (!stmt_bounds_versionable(*s))
+                return false;
+        return true;
+    }
+
+    void collect_index_exprs(Expr& e, std::vector<Expr*>& out) {
+        if (e.kind == Expr::Kind::Index)
+            out.push_back(&e);
+        if (e.lhs)
+            collect_index_exprs(*e.lhs, out);
+        if (e.rhs)
+            collect_index_exprs(*e.rhs, out);
+        if (e.cond)
+            collect_index_exprs(*e.cond, out);
+        if (e.then_e)
+            collect_index_exprs(*e.then_e, out);
+        if (e.else_e)
+            collect_index_exprs(*e.else_e, out);
+        for (auto& a : e.args)
+            if (a)
+                collect_index_exprs(*a, out);
+        for (auto& arm : e.arms)
+            if (arm.body)
+                collect_index_exprs(*arm.body, out);
+        if (e.block)
+            for (auto& s : e.block->stmts) {
+                if (s->expr)
+                    collect_index_exprs(*s->expr, out);
+                if (s->rhs)
+                    collect_index_exprs(*s->rhs, out);
+                if (s->cond)
+                    collect_index_exprs(*s->cond, out);
+                if (s->lo)
+                    collect_index_exprs(*s->lo, out);
+                if (s->hi)
+                    collect_index_exprs(*s->hi, out);
+            }
+    }
+
+    void block_collect_index_exprs(Block& b, std::vector<Expr*>& out) {
+        for (auto& s : b.stmts) {
+            if (s->expr)
+                collect_index_exprs(*s->expr, out);
+            if (s->rhs)
+                collect_index_exprs(*s->rhs, out);
+            if (s->cond)
+                collect_index_exprs(*s->cond, out);
+            if (s->lo)
+                collect_index_exprs(*s->lo, out);
+            if (s->hi)
+                collect_index_exprs(*s->hi, out);
+            if (s->block)
+                block_collect_index_exprs(*s->block, out);
+        }
+    }
+
     std::string expr_key(const Expr& e, int depth = 0) {
         if (depth > 64)
             return {};
@@ -2541,6 +2787,8 @@ private:
 
     bool index_provably_in_bounds(const Expr& base_expr, const Expr& index_expr,
                                   const TypePtr& base_ty) {
+        if (bounds_prechecked_.count(&index_expr))
+            return true;
         if (!base_ty || base_ty->kind != Type::Kind::List)
             return false;
         std::string key;
@@ -3848,82 +4096,169 @@ private:
         /// 0..7 iterations with the original one-at-a-time shape.  This removes
         /// most of the branch and induction overhead without changing semantics.
         constexpr int kUnroll = 8;
-        std::string fast_limit_slot = alloc_slot(it);
-        std::string fast_entry = new_label("for.fast.entry");
-        std::string fast_cond = new_label("for.fast.cond");
-        std::string fast_body = new_label("for.fast.body");
-        std::string slow_cond = new_label("for.slow.cond");
-        std::string slow_body = new_label("for.slow.body");
-        std::string slow_incr = new_label("for.slow.incr");
 
-        std::string enough = new_temp();
-        emit(enough + " =w " + (is_unsigned_int(it) ? "cuge" : "csge") +
-             (qbe_type(it) == "l" ? "l " : "w ") + hi.s + ", " + std::to_string(kUnroll));
-        branch(Value{t_bool(), enough, true}, fast_entry, slow_cond);
+        // Version a loop when every list index it performs can be bounded from
+        // the induction variable.  The unchecked copy runs only when a single
+        // preheader check proves the accesses in range; otherwise the checked
+        // copy preserves the usual panic behavior.
+        std::vector<Expr*> bound_indices;
+        if (track_range && block_bounds_versionable(*s.block)) {
+            std::vector<Expr*> indexes;
+            block_collect_index_exprs(*s.block, indexes);
+            for (Expr* idx : indexes) {
+                if (!idx->lhs || idx->lhs->kind != Expr::Kind::Var || !idx->rhs)
+                    continue;
+                Local* base = lookup_local(idx->lhs->text);
+                if (!base || !base->ty || base->ty->kind != Type::Kind::List)
+                    continue;
+                if (!bound_expr_supported(*idx->rhs))
+                    continue;
+                RangeInfo r = analyze_range(*idx->rhs);
+                if (!r.lower_known || r.lower < 0 || !r.upper_known || r.upper_coeff != 0 ||
+                    r.upper_offset < r.lower || r.upper_offset > INT32_MAX)
+                    continue;
+                long long coeff = 0;
+                if (!affine_in_slot(*idx->rhs, i_slot, coeff) || coeff > INT32_MAX ||
+                    coeff < -static_cast<long long>(INT32_MAX))
+                    continue;
+                bound_indices.push_back(idx);
+            }
+        }
 
-        start_block(fast_entry);
-        std::string limit = new_temp();
-        emit(limit + " =" + qbe_type(it) + " sub " + hi.s + ", " + std::to_string(kUnroll));
-        emit("store" + store_suffix(it) + " " + limit + ", " + fast_limit_slot);
-        jump(fast_cond);
+        std::string unchecked_entry;
+        std::string checked_entry;
+        std::string version_join;
+        if (!bound_indices.empty()) {
+            unchecked_entry = new_label("bounds.unchecked");
+            checked_entry = new_label("bounds.checked");
+            version_join = new_label("bounds.join");
+            for (Expr* idx : bound_indices) {
+                long long coeff = 0;
+                affine_in_slot(*idx->rhs, i_slot, coeff);
+                Value endpoint = lo;
+                if (coeff > 0) {
+                    std::string t = new_temp();
+                    emit(t + " =" + qbe_type(it) + " sub " + hi.s + ", 1");
+                    endpoint = Value{it, t, true};
+                }
+                Value maxv = gen_bound_expr(*idx->rhs, i_slot, endpoint);
+                Local* base = lookup_local(idx->lhs->text);
+                Value basev = load_slot(base->slot, base->ty);
+                Value lenv = load_at(basev, kObjectHeader, t_i32());
+                std::string ok = new_temp();
+                if (qbe_type(maxv.ty) == "l") {
+                    Value len64 = coerce(lenv, t_i64());
+                    emit(ok + " =w csgtl " + len64.s + ", " + maxv.s);
+                } else {
+                    Value max32 = coerce(maxv, t_i32());
+                    emit(ok + " =w csgtw " + lenv.s + ", " + max32.s);
+                }
+                std::string next = new_label("bounds.next");
+                branch(Value{t_bool(), ok, true}, next, checked_entry);
+                start_block(next);
+            }
+            jump(unchecked_entry);
+        }
 
-        start_block(fast_cond);
-        if (poll)
-            gen_gc_poll();
-        Value iv = load_slot(i_slot, it);
-        Value fv = load_slot(fast_limit_slot, it);
-        std::string fc = new_temp();
-        emit(fc + " =w " + (is_unsigned_int(it) ? "cule" : "csle") +
-             (qbe_type(it) == "l" ? "l " : "w ") + iv.s + ", " + fv.s);
-        branch(Value{t_bool(), fc, true}, fast_body, slow_cond);
+        auto emit_unrolled_loop = [&]() {
+            std::string loop_end = new_label("for.end");
+            std::string fast_limit_slot = alloc_slot(it);
+            std::string fast_entry = new_label("for.fast.entry");
+            std::string fast_cond = new_label("for.fast.cond");
+            std::string fast_body = new_label("for.fast.body");
+            std::string slow_cond = new_label("for.slow.cond");
+            std::string slow_body = new_label("for.slow.body");
+            std::string slow_incr = new_label("for.slow.incr");
 
-        std::string block_label = fast_body;
-        for (int k = 0; k < kUnroll; k++) {
-            start_block(block_label);
+            std::string enough = new_temp();
+            emit(enough + " =w " + (is_unsigned_int(it) ? "cuge" : "csge") +
+                 (qbe_type(it) == "l" ? "l " : "w ") + hi.s + ", " +
+                 std::to_string(kUnroll));
+            branch(Value{t_bool(), enough, true}, fast_entry, slow_cond);
+
+            start_block(fast_entry);
+            std::string limit = new_temp();
+            emit(limit + " =" + qbe_type(it) + " sub " + hi.s + ", " +
+                 std::to_string(kUnroll));
+            emit("store" + store_suffix(it) + " " + limit + ", " + fast_limit_slot);
+            jump(fast_cond);
+
+            start_block(fast_cond);
+            if (poll)
+                gen_gc_poll();
+            Value iv = load_slot(i_slot, it);
+            Value fv = load_slot(fast_limit_slot, it);
+            std::string fc = new_temp();
+            emit(fc + " =w " + (is_unsigned_int(it) ? "cule" : "csle") +
+                 (qbe_type(it) == "l" ? "l " : "w ") + iv.s + ", " + fv.s);
+            branch(Value{t_bool(), fc, true}, fast_body, slow_cond);
+
+            std::string block_label = fast_body;
+            for (int k = 0; k < kUnroll; k++) {
+                start_block(block_label);
+                gen_invariants(s);
+                std::string copy_incr = new_label("for.fast.incr");
+                loops_.push_back(LoopCtx{loop_end, copy_incr, defer_scopes_.size()});
+                gen_block_stmt(*s.block);
+                loops_.pop_back();
+                if (!terminated())
+                    jump(copy_incr);
+
+                start_block(copy_incr);
+                iv = load_slot(i_slot, it);
+                std::string n = new_temp();
+                emit(n + " =" + qbe_type(it) + " add " + iv.s + ", 1");
+                emit("store" + store_suffix(it) + " " + n + ", " + i_slot);
+                if (k + 1 < kUnroll)
+                    block_label = new_label("for.fast.body");
+            }
+            jump(fast_cond);
+
+            start_block(slow_cond);
+            if (poll)
+                gen_gc_poll();
             gen_invariants(s);
-            std::string copy_incr = new_label("for.fast.incr");
-            loops_.push_back(LoopCtx{end, copy_incr, defer_scopes_.size()});
+            iv = load_slot(i_slot, it);
+            Value hv = load_slot(hi_slot, it);
+            std::string sc = new_temp();
+            emit(sc + " =w " + (is_unsigned_int(it) ? "cult" : "cslt") +
+                 (qbe_type(it) == "l" ? "l " : "w ") + iv.s + ", " + hv.s);
+            branch(Value{t_bool(), sc, true}, slow_body, loop_end);
+
+            start_block(slow_body);
+            loops_.push_back(LoopCtx{loop_end, slow_incr, defer_scopes_.size()});
             gen_block_stmt(*s.block);
             loops_.pop_back();
             if (!terminated())
-                jump(copy_incr);
+                jump(slow_incr);
 
-            start_block(copy_incr);
+            start_block(slow_incr);
             iv = load_slot(i_slot, it);
-            std::string n = new_temp();
-            emit(n + " =" + qbe_type(it) + " add " + iv.s + ", 1");
-            emit("store" + store_suffix(it) + " " + n + ", " + i_slot);
-            if (k + 1 < kUnroll)
-                block_label = new_label("for.fast.body");
+            std::string sn = new_temp();
+            emit(sn + " =" + qbe_type(it) + " add " + iv.s + ", 1");
+            emit("store" + store_suffix(it) + " " + sn + ", " + i_slot);
+            jump(slow_cond);
+
+            start_block(loop_end);
+        };
+
+        if (!bound_indices.empty()) {
+            for (Expr* idx : bound_indices)
+                bounds_prechecked_.insert(idx->rhs.get());
+            start_block(unchecked_entry);
+            emit_unrolled_loop();
+            jump(version_join);
+
+            bounds_prechecked_.clear();
+            start_block(checked_entry);
+            emit_unrolled_loop();
+            jump(version_join);
+
+            start_block(version_join);
+        } else {
+            emit_unrolled_loop();
         }
-        jump(fast_cond);
 
-        start_block(slow_cond);
-        if (poll)
-            gen_gc_poll();
-        gen_invariants(s);
-        iv = load_slot(i_slot, it);
-        Value hv = load_slot(hi_slot, it);
-        std::string sc = new_temp();
-        emit(sc + " =w " + (is_unsigned_int(it) ? "cult" : "cslt") +
-             (qbe_type(it) == "l" ? "l " : "w ") + iv.s + ", " + hv.s);
-        branch(Value{t_bool(), sc, true}, slow_body, end);
-
-        start_block(slow_body);
-        loops_.push_back(LoopCtx{end, slow_incr, defer_scopes_.size()});
-        gen_block_stmt(*s.block);
-        loops_.pop_back();
-        if (!terminated())
-            jump(slow_incr);
-
-        start_block(slow_incr);
-        iv = load_slot(i_slot, it);
-        std::string sn = new_temp();
-        emit(sn + " =" + qbe_type(it) + " add " + iv.s + ", 1");
-        emit("store" + store_suffix(it) + " " + sn + ", " + i_slot);
-        jump(slow_cond);
-
-        start_block(end);
         var_ranges_.erase(i_slot);
         pop_scope();
     }
