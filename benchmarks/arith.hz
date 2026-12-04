@@ -1,0 +1,10 @@
+fn main() {
+    var sum i64 = 0
+
+    for i in cast[i64](1)..10000000 {
+        sum += (i * 7919) / 17
+        sum += (i * 3571) % 997
+    }
+
+    print(sum)
+}
