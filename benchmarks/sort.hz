@@ -1,0 +1,20 @@
+fn main() {
+    var values List[i32] = []
+
+    for i in 0..100000 {
+        values += [(i * 7919 + 104729) % 100003]
+    }
+
+    for i in 0..values.len {
+        for j in 0..values.len - i - 1 {
+            if values[j] > values[j + 1] {
+                const t = values[j]
+                values[j] = values[j + 1]
+                values[j + 1] = t
+            }
+        }
+    }
+
+    print(values[0])
+    print(values[values.len - 1])
+}
