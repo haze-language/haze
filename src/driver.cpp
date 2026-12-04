@@ -943,6 +943,7 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "hz: lsp takes no arguments\n");
                 return 2;
             }
+            haze::set_stdlib_root((executable_dir(argv[0]) / "hazelib").string());
             haze::run_lsp_server();
             return 0;
         }
