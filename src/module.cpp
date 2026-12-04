@@ -16,7 +16,17 @@ namespace fs = std::filesystem;
 
 fs::path g_stdlib_root;
 
-std::string read_source(const fs::path& path) {
+std::string read_source(const fs::path& path,
+                        const std::unordered_map<std::string, std::string>* overrides) {
+    if (overrides) {
+        std::error_code ec;
+        fs::path resolved = fs::weakly_canonical(path, ec);
+        if (ec)
+            resolved = path;
+        auto it = overrides->find(resolved.generic_string());
+        if (it != overrides->end())
+            return it->second;
+    }
     std::ifstream in(path, std::ios::binary);
     if (!in)
         throw Error(Pos{}, "cannot read module '" + path.string() + "'");
@@ -681,7 +691,16 @@ void set_stdlib_root(const std::string& path) {
     g_stdlib_root = fs::path(path);
 }
 
+std::string stdlib_root() {
+    return g_stdlib_root.string();
+}
+
 Program load_program(const std::string& entry_path) {
+    return load_program(entry_path, {});
+}
+
+Program load_program(const std::string& entry_path,
+                     const std::unordered_map<std::string, std::string>& overrides) {
     std::unordered_map<std::string, ModuleCtx> modules;
     std::vector<std::string> order;
 
@@ -745,7 +764,7 @@ Program load_program(const std::string& entry_path) {
         ctx.name = name;
         ctx.path = path;
         ctx.entry = entry;
-        ctx.program = parse_program(read_source(path));
+        ctx.program = parse_program(read_source(path, &overrides));
         ctx.program.module = name;
         modules.emplace(name, std::move(ctx));
         order.push_back(name);
