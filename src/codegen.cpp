@@ -2091,6 +2091,8 @@ private:
             if (g != globals_.end()) {
                 if (g->second->expr && g->second->expr->kind == Expr::Kind::RecordLit)
                     return gen_record_lit(*g->second->expr);
+                if (g->second->expr && g->second->expr->kind == Expr::Kind::List)
+                    return gen_list_lit(*g->second->expr);
                 return global_value(*g->second);
             }
             auto f = sigs_.find(e.text);

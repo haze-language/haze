@@ -46,6 +46,15 @@ public:
                     p.types.push_back(std::move(type));
                 continue;
             }
+            if (is_ident("const") && at(1).kind == Tok::LParen) {
+                if (pure)
+                    throw Error(cur().pos, "'pure' is only valid on functions");
+                std::vector<Global> globals = parse_global_group(pub);
+                if (enabled)
+                    for (auto& global : globals)
+                        p.globals.push_back(std::move(global));
+                continue;
+            }
             if (is_ident("const")) {
                 if (pure)
                     throw Error(cur().pos, "'pure' is only valid on functions");
@@ -54,6 +63,10 @@ public:
                     p.globals.push_back(std::move(global));
                 continue;
             }
+            if (is_ident("var") && at(1).kind == Tok::LParen)
+                throw Error(cur().pos,
+                            "mutable globals are not supported; declare variables inside "
+                            "a function");
             if (is_ident("extern")) {
                 if (pure)
                     throw Error(cur().pos, "'pure' is not valid on extern functions");
@@ -603,11 +616,100 @@ private:
         return t;
     }
 
-    Global parse_global(bool pub) {
-        Pos p = cur().pos;
-        expect_ident("const");
+    const Expr* find_try_block(const Block& b) {
+        for (auto& stmt : b.stmts) {
+            if (stmt->expr) {
+                if (const Expr* found = find_try_expr(*stmt->expr))
+                    return found;
+            }
+            if (stmt->rhs) {
+                if (const Expr* found = find_try_expr(*stmt->rhs))
+                    return found;
+            }
+            if (stmt->cond) {
+                if (const Expr* found = find_try_expr(*stmt->cond))
+                    return found;
+            }
+            if (stmt->lo) {
+                if (const Expr* found = find_try_expr(*stmt->lo))
+                    return found;
+            }
+            if (stmt->hi) {
+                if (const Expr* found = find_try_expr(*stmt->hi))
+                    return found;
+            }
+            for (auto& inv : stmt->invariants) {
+                if (const Expr* found = find_try_expr(*inv))
+                    return found;
+            }
+            if (stmt->block) {
+                if (const Expr* found = find_try_block(*stmt->block))
+                    return found;
+            }
+        }
+        return nullptr;
+    }
+
+    const Expr* find_try_expr(const Expr& e) {
+        if (e.kind == Expr::Kind::Try)
+            return &e;
+        if (e.lhs) {
+            if (const Expr* found = find_try_expr(*e.lhs))
+                return found;
+        }
+        if (e.rhs) {
+            if (const Expr* found = find_try_expr(*e.rhs))
+                return found;
+        }
+        if (e.cond) {
+            if (const Expr* found = find_try_expr(*e.cond))
+                return found;
+        }
+        if (e.then_e) {
+            if (const Expr* found = find_try_expr(*e.then_e))
+                return found;
+        }
+        if (e.else_e) {
+            if (const Expr* found = find_try_expr(*e.else_e))
+                return found;
+        }
+        if (e.arrow) {
+            if (const Expr* found = find_try_expr(*e.arrow))
+                return found;
+        }
+        for (auto& arg : e.args) {
+            if (arg) {
+                if (const Expr* found = find_try_expr(*arg))
+                    return found;
+            }
+        }
+        for (auto& arm : e.arms) {
+            if (arm.body) {
+                if (const Expr* found = find_try_expr(*arm.body))
+                    return found;
+            }
+        }
+        for (auto& part : e.interp) {
+            if (part.expr) {
+                if (const Expr* found = find_try_expr(*part.expr))
+                    return found;
+            }
+        }
+        if (e.block) {
+            if (const Expr* found = find_try_block(*e.block))
+                return found;
+        }
+        return nullptr;
+    }
+
+    void reject_bulk_try(const Expr& e) {
+        if (const Expr* found = find_try_expr(e))
+            throw Error(found->pos, "'?' is not allowed in a bulk declaration");
+    }
+
+    Global parse_global_entry(bool pub) {
         Global g;
-        g.pos = p;
+        g.pos = cur().pos;
         g.pub = pub;
         g.name = expect_decl_ident("constant name");
         if (!at(Tok::Assign))
@@ -615,6 +717,37 @@ private:
         expect(Tok::Assign, "'=' in constant declaration");
         g.expr = parse_expr();
         return g;
+    }
+
+    Global parse_global(bool pub) {
+        expect_ident("const");
+        return parse_global_entry(pub);
+    }
+
+    std::vector<Global> parse_global_group(bool pub) {
+        expect_ident("const");
+        expect(Tok::LParen, "'(' after const");
+        std::vector<Global> globals;
+        std::unordered_set<std::string> names;
+        while (!at(Tok::RParen)) {
+            if (at(Tok::End))
+                throw Error(cur().pos, "unterminated const declaration group");
+            if (match(Tok::Comma))
+                continue;
+            if (is_ident("pub"))
+                throw Error(cur().pos, "'pub' applies to the whole declaration group; write "
+                                       "'pub const (' before the block");
+            if (is_ident("pure"))
+                throw Error(cur().pos, "'pure' is not allowed inside a declaration group");
+            Global global = parse_global_entry(pub);
+            reject_bulk_try(*global.expr);
+            if (!names.insert(global.name).second)
+                throw Error(global.pos,
+                            "duplicate declaration of '" + global.name + "' in const group");
+            globals.push_back(std::move(global));
+        }
+        expect(Tok::RParen, "')' after const declaration group");
+        return globals;
     }
 
     ExprPtr parse_cfg_attribute() {
@@ -1015,7 +1148,7 @@ private:
         while (!at(Tok::RBrace)) {
             if (at(Tok::End))
                 throw Error(cur().pos, "unterminated block");
-            b->stmts.push_back(parse_stmt());
+            parse_stmt_into(b->stmts);
         }
         expect(Tok::RBrace, "'}'");
         if (i_ > 0)
@@ -1092,11 +1225,57 @@ private:
         if (cur().pos.line > indent.line && cur().pos.col > indent.col) {
             auto b = std::make_unique<Block>();
             b->pos = cur().pos;
-            b->stmts.push_back(parse_stmt());
-            b->end = b->stmts.back()->end;
+            parse_stmt_into(b->stmts);
+            b->end = b->stmts.empty() ? b->pos : b->stmts.back()->end;
             return b;
         }
         throw Error(cur().pos, "expected '{' or an indented body");
+    }
+
+    bool at_decl_group(bool& is_const) const {
+        if (!is_ident("var") && !is_ident("const"))
+            return false;
+        if (at(1).kind != Tok::LParen)
+            return false;
+        is_const = is_ident("const");
+        return true;
+    }
+
+    void parse_decl_group(std::vector<StmtPtr>& out, bool is_const) {
+        expect_ident(is_const ? "const" : "var");
+        expect(Tok::LParen, "'(' after declaration keyword");
+        while (!at(Tok::RParen)) {
+            if (at(Tok::End))
+                throw Error(cur().pos, "unterminated declaration group");
+            if (match(Tok::Comma))
+                continue;
+            if (is_ident("pub"))
+                throw Error(cur().pos, "'pub' is not allowed inside a declaration group");
+            if (is_ident("pure"))
+                throw Error(cur().pos, "'pure' is not allowed inside a declaration group");
+            auto s = std::make_unique<Stmt>();
+            s->kind = is_const ? Stmt::Kind::Let : Stmt::Kind::Var;
+            s->pos = cur().pos;
+            s->name = expect_decl_ident("variable name");
+            if (match(Tok::Colon))
+                s->decl_type = parse_type();
+            else if (!at(Tok::Assign))
+                s->decl_type = parse_type();
+            expect(Tok::Assign, "'=' in variable declaration");
+            s->expr = parse_expr();
+            reject_bulk_try(*s->expr);
+            out.push_back(std::move(s));
+        }
+        expect(Tok::RParen, "')' after declaration group");
+    }
+
+    void parse_stmt_into(std::vector<StmtPtr>& out) {
+        bool is_const = false;
+        if (at_decl_group(is_const)) {
+            parse_decl_group(out, is_const);
+            return;
+        }
+        out.push_back(parse_stmt());
     }
 
     StmtPtr parse_stmt() {

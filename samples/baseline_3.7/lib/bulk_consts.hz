@@ -1,0 +1,4 @@
+pub const (
+    alpha i32 = 11
+    beta  i32 = 31
+)

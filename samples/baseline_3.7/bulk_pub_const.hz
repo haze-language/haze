@@ -1,0 +1,8 @@
+pub const (
+    exported      i32 = 7
+    also_exported i32 = 8
+)
+
+fn main() {
+    print(exported + also_exported)
+}

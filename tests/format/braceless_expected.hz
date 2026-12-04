@@ -34,6 +34,24 @@ pure fn fib(n i32) i32 =>
         fib(n - 1) + fib(n - 2)
     }
 
+fn prime_count(n i32) i32 {
+    var count = 0
+    for i in 2..n {
+        var prime = true
+        for d in 2..i {
+            if d * d > i
+                break
+            if i % d == 0 {
+                prime = false
+                break
+            }
+        }
+        if prime
+            count++
+    }
+    return count
+}
+
 fn with_invariant(n i32) {
     for i in 0..n
         : invariant i >= 0

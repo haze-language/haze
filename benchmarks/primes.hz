@@ -12,6 +12,6 @@ fn main() {
         }
         if prime
             count++
-        }
+    }
     print(count)
 }

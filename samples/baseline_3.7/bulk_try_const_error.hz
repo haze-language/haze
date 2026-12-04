@@ -1,0 +1,7 @@
+const (
+    x i32 = Some(1)?
+)
+
+fn main() {
+    print(x)
+}
