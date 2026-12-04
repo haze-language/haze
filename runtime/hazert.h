@@ -56,6 +56,9 @@ void haze_unpin(void* object);
 void haze_wb(void* object, void** slot, void* value);
 
 /* Small runtime used by generated programs. */
+uint64_t haze_memo_get(void** slot, uint64_t key, int32_t* found);
+void haze_memo_put(void** slot, uint64_t key, uint64_t value);
+
 void haze_print_i32(int32_t value);
 void haze_print_i64(int64_t value);
 void haze_print_bool(int32_t value);

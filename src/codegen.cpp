@@ -229,6 +229,13 @@ private:
     std::vector<InlineFrame> inline_frames_;
     std::vector<std::string> inline_stack_;
     int inline_depth_ = 0;
+    bool memoized_ = false;
+    bool memo_store_ = true;
+    std::string memo_sym_;
+    std::string memo_param_slot_;
+    std::string memo_key_slot_;
+    std::string memo_val_slot_;
+    TypePtr memo_param_type_;
     // 0 = being analyzed, 1 = may allocate, 2 = cannot allocate.  Keeping
     // callee summaries lets loops that only call pure scalar helpers skip the
     // safepoint check and lets the inliner see through small call chains.
@@ -968,6 +975,22 @@ private:
         }
     }
 
+    Value memo_bits(Value v) {
+        if (v.ty && qbe_type(v.ty) == "l")
+            return v;
+        std::string t = new_temp();
+        emit(t + " =l extuw " + v.s);
+        return Value{t_i64(), t, true};
+    }
+
+    void emit_memo_store(const Value& v) {
+        Value bits = memo_bits(v);
+        Value key = load_slot(memo_key_slot_, t_i64());
+        std::string addr = new_temp();
+        emit(addr + " =l copy $" + memo_sym_);
+        emit("call $haze_memo_put(l " + addr + ", l " + key.s + ", l " + bits.s + ")");
+    }
+
     void emit_ret(Value v, bool has_value) {
         if (!inline_frames_.empty()) {
             InlineFrame& frame = inline_frames_.back();
@@ -986,6 +1009,8 @@ private:
             gen_post_checks(v);
             checking_post_ = false;
         }
+        if (memoized_ && memo_store_ && has_value)
+            emit_memo_store(v);
         if (has_root_frame_)
             emit("call $haze_root_leave(l " + root_frame_ + ")");
         if (has_value)
@@ -1234,8 +1259,8 @@ private:
             return false;
         long long max = max_signed_value(t);
         RangeInfo r = analyze_range(e);
-        if (max < 0 || !r.lower_known || r.lower < 0 || !r.upper_known ||
-            r.upper_coeff != 0 || r.upper_offset > max)
+        if (max < 0 || !r.lower_known || r.lower < 0 || !r.upper_known || r.upper_coeff != 0 ||
+            r.upper_offset > max)
             return false;
         if (e.kind == Expr::Kind::Int || e.kind == Expr::Kind::Var)
             return true;
@@ -1252,8 +1277,7 @@ private:
         if (!a.lower_known || !a.upper_known || a.upper_coeff != 0 || !b.lower_known ||
             !b.upper_known || b.upper_coeff != 0)
             return false;
-        if (!expr_provably_nonnegative(*e.lhs, op_t) ||
-            !expr_provably_nonnegative(*e.rhs, op_t))
+        if (!expr_provably_nonnegative(*e.lhs, op_t) || !expr_provably_nonnegative(*e.rhs, op_t))
             return false;
         long long max_op = max_signed_value(op_t);
         if (e.op == "+")
@@ -1306,6 +1330,51 @@ private:
                 return true;
         }
         return false;
+    }
+
+    int expr_calls_count(const Expr& e, const std::string& name) {
+        int count = 0;
+        if (e.kind == Expr::Kind::Call && e.lhs && e.lhs->kind == Expr::Kind::Var &&
+            e.lhs->text == name)
+            count++;
+        if (e.lhs)
+            count += expr_calls_count(*e.lhs, name);
+        if (e.rhs)
+            count += expr_calls_count(*e.rhs, name);
+        if (e.cond)
+            count += expr_calls_count(*e.cond, name);
+        if (e.then_e)
+            count += expr_calls_count(*e.then_e, name);
+        if (e.else_e)
+            count += expr_calls_count(*e.else_e, name);
+        for (auto& a : e.args)
+            if (a)
+                count += expr_calls_count(*a, name);
+        for (auto& arm : e.arms)
+            if (arm.body)
+                count += expr_calls_count(*arm.body, name);
+        if (e.block)
+            count += block_calls_count(*e.block, name);
+        return count;
+    }
+
+    int block_calls_count(const Block& b, const std::string& name) {
+        int count = 0;
+        for (auto& s : b.stmts) {
+            if (s->expr)
+                count += expr_calls_count(*s->expr, name);
+            if (s->rhs)
+                count += expr_calls_count(*s->rhs, name);
+            if (s->cond)
+                count += expr_calls_count(*s->cond, name);
+            if (s->lo)
+                count += expr_calls_count(*s->lo, name);
+            if (s->hi)
+                count += expr_calls_count(*s->hi, name);
+            if (s->block)
+                count += block_calls_count(*s->block, name);
+        }
+        return count;
     }
 
     bool expr_fits(const Expr& e, int& budget) {
@@ -1362,6 +1431,30 @@ private:
             return false;
         int budget = 128;
         return block_fits(*f.body, budget);
+    }
+
+    static bool memo_word_type(const TypePtr& t) {
+        return t && (is_int(t) || t->kind == Type::Kind::Bool);
+    }
+
+    bool memoizable_function(const Function& f) {
+        static const bool disabled = std::getenv("HAZE_NO_MEMOIZE") != nullptr;
+        if (disabled)
+            return false;
+        if (f.is_lambda || f.is_extern || f.name == "main" || !f.type_params.empty())
+            return false;
+        if (!f.ret || !memo_word_type(f.ret) || f.params.size() != 1 ||
+            !memo_word_type(f.params[0].type))
+            return false;
+        if (!f.contracts.empty() || (!f.body && !f.arrow))
+            return false;
+        if (function_has_managed(f) || (f.body && block_has_defer(*f.body)))
+            return false;
+        if (f.body ? block_may_alloc(*f.body, f.name) : expr_may_alloc(*f.arrow, f.name))
+            return false;
+        int calls =
+            f.body ? block_calls_count(*f.body, f.name) : expr_calls_count(*f.arrow, f.name);
+        return calls >= 2;
     }
 
     bool can_inline_function(const Function& f) {
@@ -1581,6 +1674,13 @@ private:
         temp_root_high_ = 0;
         inline_frames_.clear();
         inline_depth_ = 0;
+        memoized_ = memoizable_function(fn);
+        memo_store_ = true;
+        memo_sym_.clear();
+        memo_param_slot_.clear();
+        memo_key_slot_.clear();
+        memo_val_slot_.clear();
+        memo_param_type_ = nullptr;
         gc_pending_addr_.clear();
         has_post_ = false;
         checking_post_ = false;
@@ -1654,6 +1754,35 @@ private:
                 Value copy = copy_extern(source, p.type);
                 emit("storel " + copy.s + ", " + local->slot);
             }
+        }
+
+        if (memoized_ && fn.params.size() == 1) {
+            memo_param_slot_ = scopes_.back()[fn.params[0].name].slot;
+            memo_param_type_ = fn.params[0].type;
+            memo_sym_ = func_sym(fn.name) + "_memo";
+            data_ << "data $" << memo_sym_ << " = { l 0 }\n\n";
+
+            Value key = memo_bits(load_slot(memo_param_slot_, memo_param_type_));
+            std::string found = alloc_slot(t_i32());
+            memo_key_slot_ = alloc_slot(t_i64());
+            memo_val_slot_ = alloc_slot(t_i64());
+            emit("storel " + key.s + ", " + memo_key_slot_);
+            emit("storew 0, " + found);
+            std::string addr = new_temp();
+            emit(addr + " =l copy $" + memo_sym_);
+            std::string val = new_temp();
+            emit(val + " =l call $haze_memo_get(l " + addr + ", l " + key.s + ", l " + found + ")");
+            std::string flag = new_temp();
+            emit(flag + " =w loadw " + found);
+            std::string hit = new_label("memo.hit");
+            std::string miss = new_label("memo.miss");
+            branch(Value{t_bool(), flag, true}, hit, miss);
+            start_block(hit);
+            emit("storel " + val + ", " + memo_val_slot_);
+            memo_store_ = false;
+            emit_ret(load_slot(memo_val_slot_, fn.ret), true);
+            memo_store_ = true;
+            start_block(miss);
         }
 
         gen_gc_poll();
@@ -2710,8 +2839,7 @@ private:
                 return false;
             long long a = 0, b = 0;
             if (e.op == "+" || e.op == "-") {
-                if (!loop_affine_step(*e.lhs, slot, a) ||
-                    !loop_affine_step(*e.rhs, slot, b))
+                if (!loop_affine_step(*e.lhs, slot, a) || !loop_affine_step(*e.rhs, slot, b))
                     return false;
                 if (e.op == "+")
                     return !__builtin_add_overflow(a, b, &coeff);
@@ -2720,11 +2848,9 @@ private:
             if (e.op != "*")
                 return false;
             long long constant = 0;
-            if (const_int_expr(*e.lhs, constant) &&
-                loop_affine_step(*e.rhs, slot, b))
+            if (const_int_expr(*e.lhs, constant) && loop_affine_step(*e.rhs, slot, b))
                 return !__builtin_mul_overflow(constant, b, &coeff);
-            if (const_int_expr(*e.rhs, constant) &&
-                loop_affine_step(*e.lhs, slot, a))
+            if (const_int_expr(*e.rhs, constant) && loop_affine_step(*e.lhs, slot, a))
                 return !__builtin_mul_overflow(constant, a, &coeff);
             return false;
         }
@@ -2736,8 +2862,7 @@ private:
     void collect_affine_expr(Expr& e, const std::string& slot,
                              std::vector<std::pair<Expr*, long long>>& out) {
         long long coeff = 0;
-        if (e.kind == Expr::Kind::Binary &&
-            (e.op == "+" || e.op == "-" || e.op == "*") &&
+        if (e.kind == Expr::Kind::Binary && (e.op == "+" || e.op == "-" || e.op == "*") &&
             loop_affine_step(e, slot, coeff) && (coeff > 1 || coeff < -1)) {
             out.push_back({&e, coeff});
             return;
@@ -2885,8 +3010,7 @@ private:
         case Stmt::Kind::Assign:
             if (!s.expr || s.expr->kind == Expr::Kind::Var)
                 return false;
-            return expr_bounds_versionable(*s.expr) && s.rhs &&
-                   expr_bounds_versionable(*s.rhs);
+            return expr_bounds_versionable(*s.expr) && s.rhs && expr_bounds_versionable(*s.rhs);
         case Stmt::Kind::Expr:
             return s.expr && expr_bounds_versionable(*s.expr);
         case Stmt::Kind::Block: {
@@ -3948,7 +4072,7 @@ private:
         if (name == "__gc_unpin")
             return call("haze_unpin", {t_ptr()}, t_void());
 
-        if (inline_depth_ == 0 && name == fn_->name && can_inline_self(*fn_))
+        if (!memoized_ && inline_depth_ == 0 && name == fn_->name && can_inline_self(*fn_))
             return gen_inline_call(*fn_, args);
 
         auto callee_fn = functions_by_name_.find(name);
@@ -4280,9 +4404,8 @@ private:
                 loop_range.upper_offset = hi_r.upper_offset - 1;
             }
         }
-        bool track_range = stable_var &&
-                           (!block_has_var_assignment(*s.block) ||
-                            loop_range.upper_len_key.empty());
+        bool track_range =
+            stable_var && (!block_has_var_assignment(*s.block) || loop_range.upper_len_key.empty());
 
         scopes_.back()[s.name] = loopvar;
         if (track_range && loop_range.lower_known && loop_range.upper_known)
@@ -4429,14 +4552,12 @@ private:
 
             std::string enough = new_temp();
             emit(enough + " =w " + (is_unsigned_int(it) ? "cuge" : "csge") +
-                 (qbe_type(it) == "l" ? "l " : "w ") + hi.s + ", " +
-                 std::to_string(kUnroll));
+                 (qbe_type(it) == "l" ? "l " : "w ") + hi.s + ", " + std::to_string(kUnroll));
             branch(Value{t_bool(), enough, true}, fast_entry, slow_cond);
 
             start_block(fast_entry);
             std::string limit = new_temp();
-            emit(limit + " =" + qbe_type(it) + " sub " + hi.s + ", " +
-                 std::to_string(kUnroll));
+            emit(limit + " =" + qbe_type(it) + " sub " + hi.s + ", " + std::to_string(kUnroll));
             emit("store" + store_suffix(it) + " " + limit + ", " + fast_limit_slot);
             jump(fast_cond);
 
