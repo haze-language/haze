@@ -32,6 +32,20 @@
 #endif
 #endif
 
+// Non-zero when a collection or safepoint rendezvous is pending.  Generated
+// code checks this before calling haze_gc_poll, so loop safepoints are a load
+// and a branch in the common case.  Declared with C linkage so QBE can emit
+// direct references to the symbol.
+extern "C" {
+std::atomic<uint32_t> haze_gc_pending{0};
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+#define HAZE_ALWAYS_INLINE __attribute__((always_inline)) inline
+#else
+#define HAZE_ALWAYS_INLINE inline
+#endif
+
 namespace {
 
 constexpr uint32_t GRANULE = 16;
@@ -276,7 +290,8 @@ struct alignas(64) Mutator {
     uint32_t thread_id;
     uint32_t flags;
     uint8_t poll;
-    uint8_t reserved[7];
+    uint8_t fresh;
+    uint8_t reserved[6];
     uint32_t current_block;
     uint32_t overflow_block;
     uint32_t safepoint_state;
@@ -338,11 +353,14 @@ void* os_reserve(size_t n) {
 #ifdef MAP_NORESERVE
     flags |= MAP_NORESERVE;
 #endif
-    void* p = mmap(nullptr, n, PROT_NONE, flags, -1, 0);
+    // Reserve the whole heap writable.  With MAP_NORESERVE this only costs
+    // virtual address space, and the pages are faulted in on first touch, so
+    // per-block mprotect (commit) calls are unnecessary.
+    void* p = mmap(nullptr, n, PROT_READ | PROT_WRITE, flags, -1, 0);
     return p == MAP_FAILED ? nullptr : p;
 }
-bool os_commit(void* p, size_t n) {
-    return mprotect(p, n, PROT_READ | PROT_WRITE) == 0;
+bool os_commit(void*, size_t) {
+    return true;
 }
 void* os_alloc_zeroed(size_t n) {
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -487,6 +505,9 @@ struct Heap {
     uint8_t* line_marks = nullptr;
     uint32_t free_head = NO_BLOCK;
     uint32_t recyclable_head = NO_BLOCK;
+    // Blocks [0, committed) have been made writable.  Committing in chunks
+    // keeps the number of mprotect/VirtualAlloc calls tiny for short runs.
+    uint32_t committed = 0;
     // High-water mark of blocks that have ever been handed out.  The block
     // metadata is allocated zeroed, so fresh blocks are FREE without needing
     // an O(nblocks) initialization pass (and a short-lived program never pays
@@ -495,6 +516,8 @@ struct Heap {
 
     TypeDesc types[MAX_TYPES] = {};
     uint32_t ntypes = 1;
+    // Direct-mapped cache for type_for_size: packs (aligned_size << 32) | id.
+    std::atomic<uint64_t> size_type_cache[64] = {};
 
     uint8_t epoch = 1;
     std::atomic<bool> initialized{false};
@@ -504,8 +527,13 @@ struct Heap {
     uint32_t stress_n = 0;
     uint32_t stress_counter = 0;
     uint64_t collections = 0;
-    uint64_t allocations = 0;
     uint64_t live_lines_last = 0;
+    // Growth budget: collect once this many bytes have been handed out since
+    // the previous collection.  Keeps the resident set proportional to the
+    // live set instead of consuming the whole reservation.
+    std::atomic<uint64_t> bytes_since_gc{0};
+    std::atomic<uint64_t> gc_threshold{4ull << 20};
+    uint64_t min_gc_threshold = 4ull << 20;
 
     Mutator main_mutator = {};
     Mutator* mutator = nullptr;
@@ -565,9 +593,10 @@ struct Heap {
     uint32_t register_type(uint32_t total, uint32_t ptr_count, const uint32_t* offsets);
 
     void* allocate(uint32_t payload, uint32_t type_id);
-    void* allocate_ordinary(uint32_t total, uint32_t type_id);
+    void* allocate_fast(uint32_t payload, uint32_t type_id, Mutator* m);
+    void* allocate_ordinary(uint32_t total, uint32_t type_id, Mutator* m);
     void* allocate_large(uint32_t total, uint32_t type_id);
-    uint32_t acquire_block();
+    uint32_t acquire_block(Mutator* m);
     void push_free(uint32_t b);
     void push_recyclable(uint32_t b);
     bool try_alloc(Mutator* m, uint32_t total, uint32_t type_id, void** out);
@@ -589,6 +618,11 @@ struct Heap {
 };
 
 Heap g_heap;
+// The runtime is linked into the executable, so initial-exec TLS avoids the
+// dynamic TLS resolver on every allocation.
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((tls_model("initial-exec")))
+#endif
 thread_local Mutator* tls_mutator = nullptr;
 
 void spin_lock(std::atomic_flag& lock) {
@@ -628,6 +662,7 @@ bool Heap::init_metadata() {
     free_head = NO_BLOCK;
     recyclable_head = NO_BLOCK;
     fresh_next = 0;
+    committed = 0;
 
     types[0].size = 0;
     types[0].pointer_count = 0;
@@ -638,11 +673,11 @@ bool Heap::init_metadata() {
 }
 
 bool Heap::init() {
-    if (initialized)
+    if (initialized.load(std::memory_order_relaxed))
         return true;
 
     spin_lock(init_lock);
-    if (initialized) {
+    if (initialized.load(std::memory_order_relaxed)) {
         spin_unlock(init_lock);
         return true;
     }
@@ -651,6 +686,10 @@ bool Heap::init() {
     verify_mode = env_on("HAZE_GC_VERIFY");
     poison = env_on("HAZE_GC_POISON");
     stress_n = static_cast<uint32_t>(env_u64("HAZE_GC_STRESS", 0));
+    min_gc_threshold = env_u64("HAZE_GC_HEAP_BUDGET", 4ull << 20);
+    if (min_gc_threshold < (1ull << 20))
+        min_gc_threshold = 1ull << 20;
+    gc_threshold.store(min_gc_threshold, std::memory_order_relaxed);
     workers = detect_workers();
     if (workers < 1)
         workers = 1;
@@ -691,6 +730,9 @@ bool Heap::init() {
     register_mutator(&main_mutator);
     initialized = true;
     spin_unlock(init_lock);
+
+    if (gc_requested.load(std::memory_order_relaxed))
+        haze_gc_pending.store(1, std::memory_order_release);
 
     if (log)
         report("heap: %llu bytes, %u blocks, %u lines/block", static_cast<unsigned long long>(size),
@@ -759,19 +801,26 @@ Mutator* Heap::attach_current() {
 }
 
 Mutator* Heap::current() {
-    if (!initialized)
+    Mutator* m = tls_mutator;
+    if (m)
+        return m;
+    if (!initialized.load(std::memory_order_relaxed))
         init();
-    if (!tls_mutator)
-        return attach_current();
-    return tls_mutator;
+    return tls_mutator ? tls_mutator : attach_current();
 }
 
 uint32_t Heap::type_for_size(uint32_t total) {
     total = align_up(total, GRANULE);
+    std::atomic<uint64_t>& cached = size_type_cache[(total >> 4) & 63];
+    uint64_t entry = cached.load(std::memory_order_relaxed);
+    if (static_cast<uint32_t>(entry >> 32) == total)
+        return static_cast<uint32_t>(entry);
+
     spin_lock(type_lock);
     for (uint32_t i = 1; i < ntypes; i++) {
         if (types[i].size == total && types[i].pointer_count == 0) {
             spin_unlock(type_lock);
+            cached.store((static_cast<uint64_t>(total) << 32) | i, std::memory_order_relaxed);
             return i;
         }
     }
@@ -786,6 +835,7 @@ uint32_t Heap::type_for_size(uint32_t total) {
     types[id].flags = 0;
     types[id].pointer_offsets = nullptr;
     spin_unlock(type_lock);
+    cached.store((static_cast<uint64_t>(total) << 32) | id, std::memory_order_relaxed);
     return id;
 }
 
@@ -810,6 +860,9 @@ uint32_t Heap::register_type(uint32_t total, uint32_t ptr_count, const uint32_t*
     types[id].flags = 0;
     types[id].pointer_offsets = offsets;
     spin_unlock(type_lock);
+    if (ptr_count == 0)
+        size_type_cache[(total >> 4) & 63].store((static_cast<uint64_t>(total) << 32) | id,
+                                                 std::memory_order_relaxed);
     return id;
 }
 
@@ -831,11 +884,11 @@ void Heap::push_recyclable(uint32_t b) {
     spin_unlock(block_lock);
 }
 
-uint32_t Heap::acquire_block() {
-    Mutator* m = current();
+uint32_t Heap::acquire_block(Mutator* m) {
     for (;;) {
         uint32_t b = NO_BLOCK;
         bool from_free = false;
+        bool fresh = false;
         spin_lock(block_lock);
         if (recyclable_head != NO_BLOCK) {
             b = recyclable_head;
@@ -849,6 +902,7 @@ uint32_t Heap::acquire_block() {
         } else if (fresh_next < nblocks) {
             b = fresh_next++;
             from_free = true;
+            fresh = true;
         }
         if (b == NO_BLOCK) {
             spin_unlock(block_lock);
@@ -860,25 +914,38 @@ uint32_t Heap::acquire_block() {
         spin_unlock(block_lock);
 
         if (from_free) {
-            uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
-            if (!os_commit(block, BLOCK_SIZE)) {
-                report("could not commit block %u", b);
-                std::abort();
+            if (b >= committed) {
+                constexpr uint32_t COMMIT_CHUNK = 128; // 4 MiB
+                uint32_t end = b + COMMIT_CHUNK;
+                if (end > nblocks || end < b)
+                    end = nblocks;
+                if (!os_commit(base + static_cast<size_t>(committed) * BLOCK_SIZE,
+                               static_cast<size_t>(end - committed) * BLOCK_SIZE)) {
+                    report("could not commit blocks %u..%u", committed, end);
+                    std::abort();
+                }
+                committed = end;
             }
-            std::memset(block, 0, BLOCK_SIZE);
-            std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0, LINES_PER_BLOCK);
+            if (!fresh) {
+                // Objects allocated in a reused block are cleared one by one
+                // in try_alloc; only the line marks need bulk clearing.
+                std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0,
+                            LINES_PER_BLOCK);
+            }
             meta[b].holes = LINES_PER_BLOCK;
             meta[b].marked_lines = 0;
         }
+        // Never-used blocks are still zero; reused blocks are cleared per object.
+        m->fresh = fresh ? 1 : 0;
 
         uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
         m->current_block = b;
         m->cursor = block;
         m->limit = block + BLOCK_SIZE;
+        bytes_since_gc.fetch_add(BLOCK_SIZE, std::memory_order_relaxed);
 
-        if (meta[b].marked_lines == 0) {
+        if (meta[b].marked_lines == 0 && !from_free) {
             std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0, LINES_PER_BLOCK);
-            return b;
         }
 
         return b;
@@ -915,7 +982,8 @@ bool Heap::find_hole(Mutator* m, uint32_t total) {
     return false;
 }
 
-bool Heap::try_alloc(Mutator* m, uint32_t total, uint32_t type_id, void** out) {
+HAZE_ALWAYS_INLINE bool Heap::try_alloc(Mutator* m, uint32_t total, uint32_t type_id,
+                                        void** out) {
     uint8_t* p = static_cast<uint8_t*>(m->cursor);
     if (!p || p + total > static_cast<uint8_t*>(m->limit))
         return false;
@@ -936,13 +1004,25 @@ bool Heap::try_alloc(Mutator* m, uint32_t total, uint32_t type_id, void** out) {
     h->mark = 0;
     h->flags = 0;
     h->aux = 0;
-    std::memset(p + HEADER_SIZE, 0, total - HEADER_SIZE);
+    // Most allocations are small; a short store loop avoids a libc memset
+    // call on every allocation while still zeroing reused memory.  Blocks that
+    // were just committed (or fully cleared) do not need it at all.
+    {
+        uint32_t zero_bytes = total - HEADER_SIZE;
+        if (zero_bytes <= 128) {
+            uint64_t* words = reinterpret_cast<uint64_t*>(p + HEADER_SIZE);
+            do {
+                *words++ = 0;
+                zero_bytes -= 8;
+            } while (zero_bytes);
+        } else {
+            std::memset(p + HEADER_SIZE, 0, zero_bytes);
+        }
+    }
 
     for (uint32_t line = first_line; line <= last_line; line++)
         line_marks[base_line + line] = epoch;
 
-    meta[b].state = static_cast<uint8_t>(BlockState::ALLOCATING);
-    allocations++;
     *out = p;
     return true;
 }
@@ -963,13 +1043,11 @@ void* Heap::allocate_large(uint32_t total, uint32_t type_id) {
     large[nlarge].base = p;
     large[nlarge].size = total;
     nlarge++;
-    allocations++;
+    bytes_since_gc.fetch_add(total, std::memory_order_relaxed);
     return p;
 }
 
-void* Heap::allocate_ordinary(uint32_t total, uint32_t type_id) {
-    Mutator* m = current();
-
+void* Heap::allocate_ordinary(uint32_t total, uint32_t type_id, Mutator* m) {
     for (uint32_t attempt = 0; attempt < 2; attempt++) {
         for (;;) {
             if (m->current_block != NO_BLOCK) {
@@ -983,7 +1061,7 @@ void* Heap::allocate_ordinary(uint32_t total, uint32_t type_id) {
                 m->cursor = m->limit = nullptr;
             }
 
-            uint32_t b = acquire_block();
+            uint32_t b = acquire_block(m);
             if (b == NO_BLOCK)
                 break;
             m->current_block = b;
@@ -1013,8 +1091,36 @@ void* Heap::allocate_ordinary(uint32_t total, uint32_t type_id) {
     return nullptr;
 }
 
+HAZE_ALWAYS_INLINE void* Heap::allocate_fast(uint32_t payload, uint32_t type_id, Mutator* m) {
+    if (stress_n)
+        return nullptr;
+    uint32_t total = align_up(HEADER_SIZE + payload, GRANULE);
+    uint32_t tid = type_id;
+    if (tid == 0) {
+        uint64_t entry = size_type_cache[(total >> 4) & 63].load(std::memory_order_relaxed);
+        if (static_cast<uint32_t>(entry >> 32) != total)
+            return nullptr;
+        tid = static_cast<uint32_t>(entry);
+    } else {
+        uint32_t known = types[tid].size;
+        if (known > total)
+            total = known;
+    }
+    if (total > LARGE_THRESHOLD)
+        return nullptr;
+    void* p = nullptr;
+    if (!try_alloc(m, total, tid, &p))
+        return nullptr;
+    return p;
+}
+
 void* Heap::allocate(uint32_t payload, uint32_t type_id) {
-    init();
+    if (!initialized.load(std::memory_order_relaxed))
+        init();
+
+    if (bytes_since_gc.load(std::memory_order_relaxed) >=
+        gc_threshold.load(std::memory_order_relaxed))
+        collect();
 
     if (stress_n) {
         if (++stress_counter >= stress_n) {
@@ -1042,10 +1148,11 @@ void* Heap::allocate(uint32_t payload, uint32_t type_id) {
         return p;
     }
 
-    void* p = allocate_ordinary(total, type_id);
+    Mutator* m = current();
+    void* p = allocate_ordinary(total, type_id, m);
     if (!p) {
         collect();
-        p = allocate_ordinary(total, type_id);
+        p = allocate_ordinary(total, type_id, m);
     }
     if (!p) {
         report("out of heap after collection");
@@ -1150,6 +1257,9 @@ void Heap::parallel_mark() {
         count = 1;
     if (count > MAX_WORKERS)
         count = MAX_WORKERS;
+    // Spawning threads costs more than it saves for small heaps.
+    if (fresh_next < 1024)
+        count = 1;
 
     MarkWork works[MAX_WORKERS];
     MarkWorkerCtx contexts[MAX_WORKERS];
@@ -1307,6 +1417,8 @@ void Heap::parallel_sweep() {
         count = 1;
     if (count > MAX_WORKERS)
         count = MAX_WORKERS;
+    if (fresh_next < 1024)
+        count = 1;
 
     std::atomic<uint32_t> next{0};
     std::atomic<uint64_t> live_total{0};
@@ -1363,7 +1475,8 @@ void Heap::collect_locked() {
     collections++;
 
     if (epoch == 255) {
-        std::memset(line_marks, 0, static_cast<size_t>(nblocks) * LINES_PER_BLOCK);
+        // Only blocks that have ever been handed out can carry marks.
+        std::memset(line_marks, 0, static_cast<size_t>(fresh_next) * LINES_PER_BLOCK);
         epoch = 1;
     } else {
         epoch++;
@@ -1385,6 +1498,15 @@ void Heap::collect_locked() {
 
     parallel_mark();
     parallel_sweep();
+
+    bytes_since_gc.store(0, std::memory_order_relaxed);
+    {
+        uint64_t live_bytes = live_lines_last * LINE_SIZE;
+        uint64_t next = live_bytes + live_bytes / 2;
+        if (next < min_gc_threshold)
+            next = min_gc_threshold;
+        gc_threshold.store(next, std::memory_order_relaxed);
+    }
 
     gc_requested.store(false, std::memory_order_release);
 
@@ -1411,6 +1533,7 @@ void Heap::collect() {
     }
 
     safepoint_request.store(1, std::memory_order_release);
+    haze_gc_pending.store(1, std::memory_order_release);
     enter_safepoint();
 
     for (;;) {
@@ -1429,6 +1552,8 @@ void Heap::collect() {
     collect_locked();
 
     safepoint_request.store(0, std::memory_order_release);
+    if (!gc_requested.load(std::memory_order_acquire))
+        haze_gc_pending.store(0, std::memory_order_release);
     if (self && self->safepoint_state)
         leave_safepoint();
     collector_lock.clear(std::memory_order_release);
@@ -1630,6 +1755,11 @@ void haze_runtime_init(void) {
 }
 
 void* haze_alloc_slow(uint32_t payload_size, uint32_t type_id) {
+    Mutator* m = tls_mutator;
+    if (m) {
+        if (void* p = g_heap.allocate_fast(payload_size, type_id, m))
+            return p;
+    }
     return g_heap.allocate(payload_size, type_id);
 }
 
@@ -1662,20 +1792,26 @@ uint32_t haze_register_type(uint32_t total_size, uint32_t pointer_count,
 
 void haze_gc_request(void) {
     g_heap.gc_requested.store(true, std::memory_order_release);
+    haze_gc_pending.store(1, std::memory_order_release);
 }
 
 void haze_gc_poll(void) {
     // The heap is initialized on first use.  Programs that never allocate
     // (the overwhelmingly common case for short-lived utilities) must not pay
     // for reserving and initializing the collector.
-    if (!g_heap.initialized)
+    if (!g_heap.initialized) {
+        haze_gc_pending.store(0, std::memory_order_release);
         return;
+    }
     if (g_heap.safepoint_request.load(std::memory_order_acquire)) {
         g_heap.enter_safepoint();
         g_heap.leave_safepoint();
     }
     if (g_heap.gc_requested.load(std::memory_order_acquire))
         g_heap.collect();
+    if (!g_heap.gc_requested.load(std::memory_order_acquire) &&
+        !g_heap.safepoint_request.load(std::memory_order_acquire))
+        haze_gc_pending.store(0, std::memory_order_release);
 }
 
 void haze_gc_collect(void) {

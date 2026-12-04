@@ -222,6 +222,7 @@ private:
     std::string root_slots_;
     std::string rootmap_sym_;
     std::string rootoffs_sym_;
+    std::string gc_pending_addr_;
     int root_count_ = 0;
     // Root slots above root_count_ are used to keep heap values produced by
     // allocation sites alive until the enclosing function returns.  Without
@@ -1100,6 +1101,7 @@ private:
         loops_.clear();
         root_count_ = 0;
         temp_root_high_ = 0;
+        gc_pending_addr_.clear();
         has_post_ = false;
         checking_post_ = false;
         post_slots_.clear();
@@ -2898,6 +2900,53 @@ private:
         return Value{};
     }
 
+    // Inline the capacity-hit path of a single-element list push.  The slow
+    // path handles growth and is the only part that needs a runtime call.
+    void gen_list_push_fast(Local& l, Value old, const std::string& bits, size_t stride,
+                            bool scan) {
+        Value len = load_at(old, kObjectHeader, t_i32());
+        Value cap = load_at(old, kObjectHeader + 4, t_i32());
+        std::string cmp = new_temp();
+        emit(cmp + " =w csltw " + len.s + ", " + cap.s);
+        std::string fast = new_label("push.fast");
+        std::string slow = new_label("push.slow");
+        std::string done = new_label("push.done");
+        branch(Value{t_bool(), cmp, true}, fast, slow);
+
+        start_block(fast);
+        Value idx = coerce(len, t_i64());
+        std::string off = new_temp();
+        emit(off + " =l mul " + idx.s + ", " + std::to_string(stride));
+        std::string base = new_temp();
+        emit(base + " =l add " + old.s + ", " + std::to_string(kObjectHeader + 8));
+        std::string addr = new_temp();
+        emit(addr + " =l add " + base + ", " + off);
+        emit(std::string("store") + (stride == 4 ? "w" : "l") + " " + bits + ", " + addr);
+        std::string next = new_temp();
+        emit(next + " =w add " + len.s + ", 1");
+        std::string lenaddr = new_temp();
+        emit(lenaddr + " =l add " + old.s + ", " + std::to_string(kObjectHeader));
+        emit("storew " + next + ", " + lenaddr);
+        if (scan) {
+            std::string faddr = new_temp();
+            emit(faddr + " =l add " + old.s + ", 5");
+            std::string f = new_temp();
+            emit(f + " =w loadub " + faddr);
+            std::string f2 = new_temp();
+            emit(f2 + " =w or " + f + ", " + std::to_string(1u << 3));
+            emit("storeb " + f2 + ", " + faddr);
+        }
+        jump(done);
+
+        start_block(slow);
+        std::string t = new_temp();
+        emit(t + " =l call $haze_list_push_scan(l " + old.s + ", l " + bits + ", w " +
+             std::to_string(stride) + ", w " + std::to_string(scan ? 1 : 0) + ")");
+        store_local(l, Value{l.ty, t, true});
+        jump(done);
+        start_block(done);
+    }
+
     void gen_stmt(Stmt& s) {
         switch (s.kind) {
         case Stmt::Kind::Let:
@@ -2941,11 +2990,8 @@ private:
                             emit(widened + " =l extuw " + elem.s);
                             bits = widened;
                         }
-                        std::string t = new_temp();
-                        emit(t + " =l call $haze_list_push_scan(l " + old.s + ", l " + bits +
-                             ", w " + std::to_string(stride) + ", w " +
-                             std::to_string(trace_slot(l->ty->elem) ? 1 : 0) + ")");
-                        store_local(*l, Value{l->ty, t, true});
+                        gen_list_push_fast(*l, old, bits, stride,
+                                           trace_slot(l->ty->elem));
                     } else {
                         Value rhs = coerce(gen_expr(*s.rhs), l->ty);
                         std::string t = new_temp();
@@ -3034,7 +3080,23 @@ private:
     }
 
     void gen_gc_poll() {
+        // Fast path: a single load of the runtime's pending flag.  The full
+        // poll (safepoint rendezvous + requested collections) only runs when
+        // the collector has something to say, which is essentially never.
+        if (gc_pending_addr_.empty()) {
+            gc_pending_addr_ = new_temp();
+            emit(gc_pending_addr_ + " =l copy $haze_gc_pending");
+        }
+        std::string flag = new_temp();
+        emit(flag + " =w loadw " + gc_pending_addr_);
+        std::string slow = new_label("gc.poll");
+        std::string cont = new_label("gc.cont");
+        emit("jnz " + flag + ", " + slow + ", " + cont);
+        blocks_[cur_].terminated = true;
+        start_block(slow);
         emit("call $haze_gc_poll()");
+        jump(cont);
+        start_block(cont);
     }
 
     void gen_invariants(Stmt& s) {

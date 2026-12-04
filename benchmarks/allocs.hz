@@ -1,0 +1,15 @@
+fn main() {
+    var checksum i32 = 0
+    for round in 0..10000 {
+        var batch List[List[i32]] = []
+        for i in 0..64 {
+            batch += [[round, i, 1, 2, 3, 4, 5, 6]]
+        }
+        for values in batch {
+            for value in values {
+                checksum += value
+            }
+        }
+    }
+    print(checksum)
+}
