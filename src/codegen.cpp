@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cctype>
+#include <cstdlib>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -218,6 +219,14 @@ private:
     std::vector<size_t> lookup_floors_;
     std::vector<LoopCtx> loops_;
     bool has_root_frame_ = false;
+    bool gc_poll_ = true;
+    struct InlineFrame {
+        std::string ret_label;
+        std::string ret_slot;
+        TypePtr ret_type;
+    };
+    std::vector<InlineFrame> inline_frames_;
+    int inline_depth_ = 0;
     std::string root_frame_;
     std::string root_slots_;
     std::string rootmap_sym_;
@@ -939,6 +948,14 @@ private:
     }
 
     void emit_ret(Value v, bool has_value) {
+        if (!inline_frames_.empty()) {
+            InlineFrame& frame = inline_frames_.back();
+            if (has_value && !frame.ret_slot.empty())
+                emit("store" + store_suffix(frame.ret_type) + " " + v.s + ", " +
+                     frame.ret_slot);
+            jump(frame.ret_label);
+            return;
+        }
         if (!checking_post_) {
             emit_defers_down_to(0);
             if (terminated())
@@ -963,6 +980,185 @@ private:
             emit_ret(Value{t_i32(), "0", true}, true);
         else
             emit_ret(Value{}, false);
+    }
+
+    bool expr_may_alloc(const Expr& e, const std::string& self) {
+        switch (e.kind) {
+        case Expr::Kind::List:
+        case Expr::Kind::RecordLit:
+        case Expr::Kind::Lambda:
+            return true;
+        case Expr::Kind::Var:
+            if (e.ctor_type)
+                return true;
+            if (e.text == "None" && !ctors_.count("None"))
+                return true;
+            break;
+        case Expr::Kind::Call:
+            if (!e.lhs || e.lhs->kind != Expr::Kind::Var || e.lhs->text != self)
+                return true;
+            break;
+        default:
+            break;
+        }
+        if (e.lhs && expr_may_alloc(*e.lhs, self))
+            return true;
+        if (e.rhs && expr_may_alloc(*e.rhs, self))
+            return true;
+        if (e.cond && expr_may_alloc(*e.cond, self))
+            return true;
+        if (e.then_e && expr_may_alloc(*e.then_e, self))
+            return true;
+        if (e.else_e && expr_may_alloc(*e.else_e, self))
+            return true;
+        for (auto& a : e.args)
+            if (a && expr_may_alloc(*a, self))
+                return true;
+        for (auto& arm : e.arms)
+            if (arm.body && expr_may_alloc(*arm.body, self))
+                return true;
+        if (e.block && block_may_alloc(*e.block, self))
+            return true;
+        return false;
+    }
+
+    bool block_may_alloc(const Block& b, const std::string& self) {
+        for (auto& s : b.stmts) {
+            if (s->expr && expr_may_alloc(*s->expr, self))
+                return true;
+            if (s->rhs && expr_may_alloc(*s->rhs, self))
+                return true;
+            if (s->cond && expr_may_alloc(*s->cond, self))
+                return true;
+            if (s->lo && expr_may_alloc(*s->lo, self))
+                return true;
+            if (s->hi && expr_may_alloc(*s->hi, self))
+                return true;
+            if (s->block && block_may_alloc(*s->block, self))
+                return true;
+        }
+        return false;
+    }
+
+    bool block_has_loop(const Block& b) {
+        for (auto& s : b.stmts) {
+            if (s->kind == Stmt::Kind::ForRange || s->kind == Stmt::Kind::ForIn ||
+                s->kind == Stmt::Kind::ForCond)
+                return true;
+            if (s->block && block_has_loop(*s->block))
+                return true;
+        }
+        return false;
+    }
+
+    bool block_has_defer(const Block& b) {
+        for (auto& s : b.stmts) {
+            if (s->kind == Stmt::Kind::Defer)
+                return true;
+            if (s->block && block_has_defer(*s->block))
+                return true;
+        }
+        return false;
+    }
+
+    bool expr_fits(const Expr& e, int& budget) {
+        if (--budget < 0)
+            return false;
+        if (e.lhs && !expr_fits(*e.lhs, budget))
+            return false;
+        if (e.rhs && !expr_fits(*e.rhs, budget))
+            return false;
+        if (e.cond && !expr_fits(*e.cond, budget))
+            return false;
+        if (e.then_e && !expr_fits(*e.then_e, budget))
+            return false;
+        if (e.else_e && !expr_fits(*e.else_e, budget))
+            return false;
+        for (auto& a : e.args)
+            if (a && !expr_fits(*a, budget))
+                return false;
+        for (auto& arm : e.arms)
+            if (arm.body && !expr_fits(*arm.body, budget))
+                return false;
+        if (e.block && !block_fits(*e.block, budget))
+            return false;
+        return true;
+    }
+
+    bool block_fits(const Block& b, int& budget) {
+        if (--budget < 0)
+            return false;
+        for (auto& s : b.stmts) {
+            if (s->expr && !expr_fits(*s->expr, budget))
+                return false;
+            if (s->rhs && !expr_fits(*s->rhs, budget))
+                return false;
+            if (s->cond && !expr_fits(*s->cond, budget))
+                return false;
+            if (s->lo && !expr_fits(*s->lo, budget))
+                return false;
+            if (s->hi && !expr_fits(*s->hi, budget))
+                return false;
+            if (s->block && !block_fits(*s->block, budget))
+                return false;
+        }
+        return true;
+    }
+
+    bool can_inline_self(const Function& f) {
+        static const bool disabled = std::getenv("HAZE_NO_RECURSIVE_INLINE") != nullptr;
+        if (disabled)
+            return false;
+        if (f.is_lambda || f.name == "main" || !f.ret ||
+            f.ret->kind == Type::Kind::Void || !f.contracts.empty() ||
+            function_has_managed(f) || !f.body || block_has_defer(*f.body) ||
+            block_may_alloc(*f.body, f.name))
+            return false;
+        int budget = 128;
+        return block_fits(*f.body, budget);
+    }
+
+    Value gen_inline_call(Function& f, std::vector<Value>& args) {
+        bool want = f.ret && f.ret->kind != Type::Kind::Void;
+        InlineFrame frame;
+        frame.ret_type = f.ret;
+        frame.ret_label = new_label("inline.ret");
+        if (want)
+            frame.ret_slot = alloc_slot(f.ret);
+        inline_frames_.push_back(frame);
+        inline_depth_++;
+        push_scope();
+        for (size_t i = 0; i < f.params.size() && i < args.size(); i++) {
+            Value v = coerce(args[i], f.params[i].type);
+            declare_local(f.params[i].name, f.params[i].type, v);
+        }
+        if (f.body) {
+            if (!want) {
+                gen_block_stmt(*f.body);
+                if (!terminated())
+                    emit_ret(Value{}, false);
+            } else {
+                Value v = gen_block_value(*f.body);
+                if (!terminated()) {
+                    if (v.valid) {
+                        v = coerce(v, f.ret);
+                        emit_ret(v, true);
+                    } else {
+                        emit_ret(Value{f.ret, "0", true}, true);
+                    }
+                }
+            }
+        } else {
+            Value v = coerce(gen_expr(*f.arrow), f.ret);
+            emit_ret(v, true);
+        }
+        pop_scope();
+        inline_depth_--;
+        inline_frames_.pop_back();
+        start_block(frame.ret_label);
+        if (want)
+            return load_slot(frame.ret_slot, f.ret);
+        return Value{};
     }
 
     bool expr_has_managed(const Expr& e) {
@@ -1101,11 +1297,21 @@ private:
         loops_.clear();
         root_count_ = 0;
         temp_root_high_ = 0;
+        inline_frames_.clear();
+        inline_depth_ = 0;
         gc_pending_addr_.clear();
         has_post_ = false;
         checking_post_ = false;
         post_slots_.clear();
         has_root_frame_ = function_has_managed(fn);
+        // A function only needs safepoint polling if it can hold managed
+        // roots or can put new objects on the heap.  Pure scalar code (the
+        // hot path in recursive benchmarks) skips the check entirely.
+        gc_poll_ = has_root_frame_ || (!program_.release && !fn.contracts.empty());
+        if (!gc_poll_ && fn.body)
+            gc_poll_ = block_has_loop(*fn.body) || block_may_alloc(*fn.body, fn.name);
+        if (!gc_poll_ && fn.arrow)
+            gc_poll_ = expr_may_alloc(*fn.arrow, fn.name);
         word_return_ = (fn.name == "main") || (fn.ret && fn.ret->kind != Type::Kind::Void);
 
         if (fn.name == "main" && !fn.params.empty())
@@ -2874,6 +3080,9 @@ private:
         if (name == "__gc_unpin")
             return call("haze_unpin", {t_ptr()}, t_void());
 
+        if (inline_depth_ == 0 && name == fn_->name && can_inline_self(*fn_))
+            return gen_inline_call(*fn_, args);
+
         auto it = sigs_.find(name);
         if (it == sigs_.end())
             throw Error(e.pos, "unknown function '" + name + "'");
@@ -3080,6 +3289,8 @@ private:
     }
 
     void gen_gc_poll() {
+        if (!gc_poll_)
+            return;
         // Fast path: a single load of the runtime's pending flag.  The full
         // poll (safepoint rendezvous + requested collections) only runs when
         // the collector has something to say, which is essentially never.

@@ -15,8 +15,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 # UQBE is pinned to a commit and archive checksum so builds do not depend on a
 # sibling checkout or on the system curl/tar tools.
-set(UQBE_REV "9f2f2d35c3c6ec7eb0f8fa81de1941eb9097a11e" CACHE STRING "UQBE revision")
-set(UQBE_SHA256 "a5d36e2e59a5a24f30bd8b8158a716aa2dc5c553b8e2bf5d568828018349b254"
+set(UQBE_REV "0ab6b8feca8b84bb081eeafdfe51c270f73032d0" CACHE STRING "UQBE revision")
+set(UQBE_SHA256 "b02a2ac75cbc106447f81e781d6765de4d7d2da1d66507c81437acfbd917fcf2"
     CACHE STRING "UQBE archive SHA-256")
 set(UQBE_DIR "" CACHE PATH "Existing UQBE source directory")
 
@@ -353,6 +353,10 @@ add_test(
 add_test(
     NAME stdlib_tests
     COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib")
+
+add_test(
+    NAME inline_recursion
+    COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/tests/inline_recursion.hz")
 
 add_test(
     NAME lsp
