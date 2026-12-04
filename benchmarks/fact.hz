@@ -1,0 +1,15 @@
+pure fn factorial(n i32) i32
+    : pre n >= 0
+    : pre n <= 12
+    : post r => r >= 1
+    => if n <= 1 {
+        1
+    } else {
+        n * factorial(n - 1)
+    }
+
+const answer i32 = factorial(12)
+
+fn main() {
+    print(answer)
+}
