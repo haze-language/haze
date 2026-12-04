@@ -11,6 +11,10 @@
 #include <new>
 #include <string>
 
+#if defined(_MSC_VER)
+#include <intrin.h>
+#endif
+
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -47,6 +51,165 @@ constexpr uint32_t MAX_WORKERS = 8;
 constexpr uint32_t MARK_STACK = 1u << 20;
 constexpr uint64_t DEFAULT_HEAP = 64ull << 30;
 constexpr uint64_t MIN_HEAP = 16ull << 20;
+
+template <typename T>
+class AtomicRef {
+  public:
+    explicit AtomicRef(T& value) : ptr_(&value) {}
+
+    AtomicRef(const AtomicRef&) = delete;
+    AtomicRef& operator=(const AtomicRef&) = delete;
+
+#if defined(_MSC_VER)
+    T load(std::memory_order) const {
+        if constexpr (sizeof(T) == 1)
+            return static_cast<T>(_InterlockedCompareExchange8(
+                reinterpret_cast<volatile char*>(ptr_), 0, 0));
+        else if constexpr (sizeof(T) == 2)
+            return static_cast<T>(_InterlockedCompareExchange16(
+                reinterpret_cast<volatile short*>(ptr_), 0, 0));
+        else if constexpr (sizeof(T) == 4)
+            return static_cast<T>(_InterlockedCompareExchange(
+                reinterpret_cast<volatile long*>(ptr_), 0, 0));
+        else
+            return static_cast<T>(_InterlockedCompareExchange64(
+                reinterpret_cast<volatile long long*>(ptr_), 0, 0));
+    }
+
+    void store(T value, std::memory_order) const {
+        if constexpr (sizeof(T) == 1)
+            _InterlockedExchange8(reinterpret_cast<volatile char*>(ptr_), static_cast<char>(value));
+        else if constexpr (sizeof(T) == 2)
+            _InterlockedExchange16(reinterpret_cast<volatile short*>(ptr_),
+                                   static_cast<short>(value));
+        else if constexpr (sizeof(T) == 4)
+            _InterlockedExchange(reinterpret_cast<volatile long*>(ptr_), static_cast<long>(value));
+        else
+            _InterlockedExchange64(reinterpret_cast<volatile long long*>(ptr_),
+                                   static_cast<long long>(value));
+    }
+
+    T exchange(T value, std::memory_order) const {
+        if constexpr (sizeof(T) == 1)
+            return static_cast<T>(_InterlockedExchange8(reinterpret_cast<volatile char*>(ptr_),
+                                                        static_cast<char>(value)));
+        else if constexpr (sizeof(T) == 2)
+            return static_cast<T>(_InterlockedExchange16(reinterpret_cast<volatile short*>(ptr_),
+                                                         static_cast<short>(value)));
+        else if constexpr (sizeof(T) == 4)
+            return static_cast<T>(
+                _InterlockedExchange(reinterpret_cast<volatile long*>(ptr_), static_cast<long>(value)));
+        else
+            return static_cast<T>(_InterlockedExchange64(
+                reinterpret_cast<volatile long long*>(ptr_), static_cast<long long>(value)));
+    }
+
+    bool compare_exchange_strong(T& expected, T desired, std::memory_order,
+                                 std::memory_order) const {
+        T old;
+        if constexpr (sizeof(T) == 1)
+            old = static_cast<T>(_InterlockedCompareExchange8(
+                reinterpret_cast<volatile char*>(ptr_), static_cast<char>(desired),
+                static_cast<char>(expected)));
+        else if constexpr (sizeof(T) == 2)
+            old = static_cast<T>(_InterlockedCompareExchange16(
+                reinterpret_cast<volatile short*>(ptr_), static_cast<short>(desired),
+                static_cast<short>(expected)));
+        else if constexpr (sizeof(T) == 4)
+            old = static_cast<T>(_InterlockedCompareExchange(
+                reinterpret_cast<volatile long*>(ptr_), static_cast<long>(desired),
+                static_cast<long>(expected)));
+        else
+            old = static_cast<T>(_InterlockedCompareExchange64(
+                reinterpret_cast<volatile long long*>(ptr_), static_cast<long long>(desired),
+                static_cast<long long>(expected)));
+        if (old == expected)
+            return true;
+        expected = old;
+        return false;
+    }
+
+    T fetch_or(T value, std::memory_order) const {
+        if constexpr (sizeof(T) == 1)
+            return static_cast<T>(_InterlockedOr8(reinterpret_cast<volatile char*>(ptr_),
+                                                  static_cast<char>(value)));
+        else if constexpr (sizeof(T) == 2)
+            return static_cast<T>(_InterlockedOr16(reinterpret_cast<volatile short*>(ptr_),
+                                                   static_cast<short>(value)));
+        else if constexpr (sizeof(T) == 4)
+            return static_cast<T>(
+                _InterlockedOr(reinterpret_cast<volatile long*>(ptr_), static_cast<long>(value)));
+        else
+            return static_cast<T>(_InterlockedOr64(
+                reinterpret_cast<volatile long long*>(ptr_), static_cast<long long>(value)));
+    }
+
+    T fetch_and(T value, std::memory_order) const {
+        if constexpr (sizeof(T) == 1)
+            return static_cast<T>(_InterlockedAnd8(reinterpret_cast<volatile char*>(ptr_),
+                                                   static_cast<char>(value)));
+        else if constexpr (sizeof(T) == 2)
+            return static_cast<T>(_InterlockedAnd16(reinterpret_cast<volatile short*>(ptr_),
+                                                    static_cast<short>(value)));
+        else if constexpr (sizeof(T) == 4)
+            return static_cast<T>(
+                _InterlockedAnd(reinterpret_cast<volatile long*>(ptr_), static_cast<long>(value)));
+        else
+            return static_cast<T>(_InterlockedAnd64(
+                reinterpret_cast<volatile long long*>(ptr_), static_cast<long long>(value)));
+    }
+
+#else
+    T load(std::memory_order order) const {
+        return __atomic_load_n(ptr_, order_to_builtin(order));
+    }
+
+    void store(T value, std::memory_order order) const {
+        __atomic_store_n(ptr_, value, order_to_builtin(order));
+    }
+
+    T exchange(T value, std::memory_order order) const {
+        return __atomic_exchange_n(ptr_, value, order_to_builtin(order));
+    }
+
+    bool compare_exchange_strong(T& expected, T desired, std::memory_order success,
+                                 std::memory_order failure) const {
+        return __atomic_compare_exchange_n(ptr_, &expected, desired, false,
+                                           order_to_builtin(success),
+                                           order_to_builtin(failure));
+    }
+
+    T fetch_or(T value, std::memory_order order) const {
+        return __atomic_fetch_or(ptr_, value, order_to_builtin(order));
+    }
+
+    T fetch_and(T value, std::memory_order order) const {
+        return __atomic_fetch_and(ptr_, value, order_to_builtin(order));
+    }
+
+  private:
+    static int order_to_builtin(std::memory_order order) {
+        switch (order) {
+        case std::memory_order_relaxed:
+            return __ATOMIC_RELAXED;
+        case std::memory_order_consume:
+            return __ATOMIC_CONSUME;
+        case std::memory_order_acquire:
+            return __ATOMIC_ACQUIRE;
+        case std::memory_order_release:
+            return __ATOMIC_RELEASE;
+        case std::memory_order_acq_rel:
+            return __ATOMIC_ACQ_REL;
+        case std::memory_order_seq_cst:
+            return __ATOMIC_SEQ_CST;
+        }
+        return __ATOMIC_SEQ_CST;
+    }
+#endif
+
+  private:
+    T* ptr_;
+};
 
 struct alignas(8) Header {
     uint32_t type_id;
@@ -897,13 +1060,13 @@ void Heap::scan_object(void* obj, MarkWorkerCtx& ctx) {
     uint8_t previous = h->mark;
     if (previous == epoch)
         return;
-    std::atomic_ref<uint8_t> mark(h->mark);
+    AtomicRef<uint8_t> mark(h->mark);
     uint8_t expected = previous;
     if (!mark.compare_exchange_strong(expected, epoch, std::memory_order_acq_rel,
                                       std::memory_order_acquire))
         return;
 
-    uint8_t header_flags = std::atomic_ref<uint8_t>(h->flags).load(std::memory_order_acquire);
+    uint8_t header_flags = AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire);
     if (!(header_flags & LARGE) && !large_object) {
         uint32_t b = block_index(obj);
         uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
@@ -915,7 +1078,7 @@ void Heap::scan_object(void* obj, MarkWorkerCtx& ctx) {
             static_cast<uint32_t>((static_cast<uint8_t*>(obj) + total - 1) - block) / LINE_SIZE;
         uint32_t base_line = b * LINES_PER_BLOCK;
         for (uint32_t line = first; line <= last; line++)
-            std::atomic_ref<uint8_t>(line_marks[base_line + line])
+            AtomicRef<uint8_t>(line_marks[base_line + line])
                 .store(epoch, std::memory_order_relaxed);
     }
 
@@ -1241,7 +1404,7 @@ void Heap::collect() {
         spin_lock(mutator_lock);
         uint32_t need = 0;
         for (uint32_t i = 0; i < nmutators; i++)
-            if (!(std::atomic_ref<uint32_t>(mutators[i]->flags).load(std::memory_order_acquire) &
+            if (!(AtomicRef<uint32_t>(mutators[i]->flags).load(std::memory_order_acquire) &
                   IN_NATIVE))
                 need++;
         spin_unlock(mutator_lock);
@@ -1579,14 +1742,14 @@ void haze_native_enter(void) {
     Mutator* m = g_heap.current();
     if (!m)
         return;
-    std::atomic_ref<uint32_t>(m->flags).fetch_or(IN_NATIVE, std::memory_order_acq_rel);
+    AtomicRef<uint32_t>(m->flags).fetch_or(IN_NATIVE, std::memory_order_acq_rel);
 }
 
 void haze_native_exit(void) {
     Mutator* m = g_heap.current();
     if (!m)
         return;
-    std::atomic_ref<uint32_t>(m->flags).fetch_and(~IN_NATIVE, std::memory_order_acq_rel);
+    AtomicRef<uint32_t>(m->flags).fetch_and(~IN_NATIVE, std::memory_order_acq_rel);
     if (g_heap.safepoint_request.load(std::memory_order_acquire)) {
         g_heap.enter_safepoint();
         g_heap.leave_safepoint();
@@ -1598,9 +1761,9 @@ void haze_pin(void* object) {
         return;
     Header* h = static_cast<Header*>(object);
     spin_lock(g_heap.pinned_lock);
-    uint8_t flags = std::atomic_ref<uint8_t>(h->flags).load(std::memory_order_acquire);
+    uint8_t flags = AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire);
     if (!(flags & PINNED)) {
-        std::atomic_ref<uint8_t>(h->flags).fetch_or(PINNED, std::memory_order_acq_rel);
+        AtomicRef<uint8_t>(h->flags).fetch_or(PINNED, std::memory_order_acq_rel);
         if (g_heap.npinned < MAX_PINNED)
             g_heap.pinned[g_heap.npinned++] = object;
     }
@@ -1612,7 +1775,7 @@ void haze_unpin(void* object) {
         return;
     Header* h = static_cast<Header*>(object);
     spin_lock(g_heap.pinned_lock);
-    std::atomic_ref<uint8_t>(h->flags).fetch_and(~PINNED, std::memory_order_acq_rel);
+    AtomicRef<uint8_t>(h->flags).fetch_and(~PINNED, std::memory_order_acq_rel);
     for (uint32_t i = 0; i < g_heap.npinned; i++) {
         if (g_heap.pinned[i] == object) {
             g_heap.pinned[i] = g_heap.pinned[--g_heap.npinned];
@@ -1627,7 +1790,7 @@ void haze_wb(void* object, void** slot, void* value) {
         return;
     *slot = value;
     Header* h = static_cast<Header*>(object);
-    std::atomic_ref<uint8_t>(h->flags).fetch_or(REMEMBERED, std::memory_order_acq_rel);
+    AtomicRef<uint8_t>(h->flags).fetch_or(REMEMBERED, std::memory_order_acq_rel);
 }
 
 void haze_print_i32(int32_t value) {
