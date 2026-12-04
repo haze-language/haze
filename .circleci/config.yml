@@ -1,8 +1,5 @@
 version: 2.1
 
-# macOS is intentionally not built here: macOS binaries have to be built from
-# source on the host.
-
 executors:
   ubuntu:
     docker:
@@ -22,6 +19,7 @@ commands:
               ca-certificates \
               cmake \
               curl \
+              gh \
               git \
               ninja-build \
               openssh-client \
@@ -95,6 +93,10 @@ jobs:
       - store_artifacts:
           path: artifacts
           destination: haze
+      - persist_to_workspace:
+          root: .
+          paths:
+            - artifacts
 
   build-windows:
     executor: ubuntu
@@ -129,6 +131,55 @@ jobs:
       - store_artifacts:
           path: artifacts
           destination: haze
+      - persist_to_workspace:
+          root: .
+          paths:
+            - artifacts
+
+  publish:
+    executor: ubuntu
+    steps:
+      - install-common
+      - attach_workspace:
+          at: .
+      - run:
+          name: Publish to GitHub Releases
+          command: |
+            set -eu
+            repo="haze-language/haze"
+
+            if [ -z "${GH_TOKEN:-}" ]; then
+              echo "error: GH_TOKEN is not set; it must be a GitHub token with contents:write on $repo" >&2
+              exit 1
+            fi
+
+            release_tag="latest"
+            if [ -n "${CIRCLE_TAG:-}" ]; then
+              release_tag="$CIRCLE_TAG"
+            fi
+
+            if ! gh release view "$release_tag" --repo "$repo" >/dev/null 2>&1; then
+              if [ "$release_tag" = "latest" ]; then
+                gh release create "$release_tag" \
+                  --repo "$repo" \
+                  --title "Latest build" \
+                  --notes "Rolling build from ${CIRCLE_SHA1}" \
+                  --prerelease
+              else
+                gh release create "$release_tag" \
+                  --repo "$repo" \
+                  --title "$release_tag" \
+                  --generate-notes
+              fi
+            fi
+
+            gh release upload "$release_tag" artifacts/* --clobber --repo "$repo"
+
+            if [ "$release_tag" = "latest" ]; then
+              gh release edit "$release_tag" \
+                --repo "$repo" \
+                --notes "Rolling build from ${CIRCLE_SHA1}"
+            fi
 
 workflows:
   build:
@@ -146,5 +197,15 @@ workflows:
             parameters:
               arch: ["x86_64", "arm64"]
           filters:
+            tags:
+              only: /.*/
+
+      - publish:
+          requires:
+            - build-linux
+            - build-windows
+          filters:
+            branches:
+              only: master
             tags:
               only: /.*/
