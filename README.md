@@ -1,15 +1,15 @@
-## Haze
+# Haze
 
 [Haze](https://hazelang.org) is a DbC language with a highly optimized Immix garbage collector, it aims to combine the functional programming and imperative programming paradigms, while making compile-time checks of a program's contracts a core language feature.
 
-### Resources
+## Resources
 
 - [Documentation](https://www.haze-lang.cc/guide/site/index.html)
 - [Site](https://www.haze-lang.cc)
 - [Source](https://veinsforge.top/navid/haze)
 - [Discord](https://discord.gg/nCGTGczgF3)
 
-### Examples
+## Examples
 
 A simple program iterating over a list:
 
@@ -34,7 +34,7 @@ fn main() {
 }
 ```
 
-The first call is checked at compile time, and the second is rejected with an error that points at both the failing call and the contract it broke:
+The first call is checked at compile time, and the second is rejected (again at compile time) with an error that points at both the failing call and the contract it broke:
 
 ```
 error: invariant not satisfied
