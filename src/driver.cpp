@@ -140,6 +140,137 @@ void write_file(const fs::path& p, const std::string& s) {
     out << s;
 }
 
+std::string trim_copy(const std::string& s) {
+    size_t b = 0;
+    size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b])))
+        b++;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
+        e--;
+    return s.substr(b, e - b);
+}
+
+std::string invert_cc(const std::string& cc) {
+    if (cc == "e" || cc == "z")
+        return "ne";
+    if (cc == "ne" || cc == "nz")
+        return "e";
+    if (cc == "l")
+        return "ge";
+    if (cc == "ge")
+        return "l";
+    if (cc == "g")
+        return "le";
+    if (cc == "le")
+        return "g";
+    if (cc == "b" || cc == "c")
+        return "ae";
+    if (cc == "ae" || cc == "nb" || cc == "nc")
+        return "b";
+    if (cc == "a")
+        return "be";
+    if (cc == "be")
+        return "a";
+    if (cc == "s")
+        return "ns";
+    if (cc == "ns")
+        return "s";
+    if (cc == "o")
+        return "no";
+    if (cc == "no")
+        return "o";
+    if (cc == "p")
+        return "np";
+    if (cc == "np")
+        return "p";
+    return {};
+}
+
+// QBE sometimes materialises a comparison into an 8-bit flag result before
+// branching because its scheduler moved an address computation between the
+// compare and the jump.  That turns one conditional branch into
+// setcc/movzbl/test/jcc.  Fold the sequence back into a direct branch.  Both
+// setcc and movzbl preserve flags, so the compare immediately above still
+// supplies the condition.
+void peephole_amd64(const fs::path& p) {
+    std::string text = read_file(p);
+    std::vector<std::string> lines;
+    {
+        std::istringstream in(text);
+        std::string line;
+        while (std::getline(in, line))
+            lines.push_back(line);
+    }
+    bool changed = false;
+    for (size_t i = 1; i + 3 < lines.size(); i++) {
+        std::string s0 = trim_copy(lines[i]);
+        std::string s1 = trim_copy(lines[i + 1]);
+        std::string s2 = trim_copy(lines[i + 2]);
+        std::string s3 = trim_copy(lines[i + 3]);
+        if (s0.rfind("set", 0) != 0)
+            continue;
+        size_t sp = s0.find_first_of(" \t", 3);
+        if (sp == std::string::npos)
+            continue;
+        std::string cc = s0.substr(3, sp - 3);
+        std::string src = trim_copy(s0.substr(sp));
+        if (src.size() < 2 || src[0] != '%')
+            continue;
+
+        std::string mov_prefix = "movzbl " + src + ", ";
+        if (s1.rfind(mov_prefix, 0) != 0)
+            continue;
+        std::string dst = s1.substr(mov_prefix.size());
+        if (s2 != "testl " + dst + ", " + dst)
+            continue;
+        if (s3.rfind("jz ", 0) != 0 && s3.rfind("jnz ", 0) != 0)
+            continue;
+
+        std::string prev = trim_copy(lines[i - 1]);
+        if (prev.rfind("cmp", 0) != 0 && prev.rfind("test", 0) != 0)
+            continue;
+
+        bool jump_if_zero = s3.rfind("jz ", 0) == 0;
+        std::string jcc = jump_if_zero ? invert_cc(cc) : cc;
+        if (jcc.empty())
+            continue;
+        std::string target = trim_copy(s3.substr(jump_if_zero ? 3 : 4));
+        if (target.empty() || target[0] != '.')
+            continue;
+
+        // The flag value must not be live on the fallthrough path; otherwise
+        // removing the mov/test would lose a real value.
+        bool used_after = false;
+        for (size_t j = i + 4; j < lines.size(); j++) {
+            std::string next = trim_copy(lines[j]);
+            if (next.empty())
+                continue;
+            if (next.back() == ':')
+                break;
+            if (next.find(src) != std::string::npos || next.find(dst) != std::string::npos) {
+                used_after = true;
+                break;
+            }
+        }
+        if (used_after)
+            continue;
+
+        lines[i] = "\tj" + jcc + "\t" + target;
+        lines[i + 1].clear();
+        lines[i + 2].clear();
+        lines[i + 3].clear();
+        i += 3;
+        changed = true;
+    }
+    if (!changed)
+        return;
+    std::ostringstream out;
+    for (auto& line : lines)
+        if (!line.empty())
+            out << line << '\n';
+    write_file(p, out.str());
+}
+
 void write_embedded_runtime(const fs::path& p) {
     std::ofstream out(p, std::ios::binary);
     if (!out)
@@ -639,6 +770,9 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
 
     if (qbe_compile_file(ilpath.string().c_str(), asmpath.string().c_str(), target.c_str()) != 0)
         throw std::runtime_error("UQBE failed to compile the generated IL");
+
+    if (target.rfind("amd64", 0) == 0)
+        peephole_amd64(asmpath);
 
     if (opt.emit_asm) {
         std::string out = opt.output.empty() ? default_output(opt.input, ".s") : opt.output;

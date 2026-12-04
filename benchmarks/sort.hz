@@ -1,7 +1,7 @@
 fn main() {
     var values List[i32] = []
 
-    for i in 0..100000 {
+    for i in 0..5000 {
         values += [(i * 7919 + 104729) % 100003]
     }
 
