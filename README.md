@@ -2,13 +2,16 @@
 
 [Haze](https://hazelang.org) is a DbC language with a highly optimized Immix garbage collector, it aims to combine the functional programming and imperative programming paradigms, while making compile-time checks of a program's contracts a core language feature.
 
----
+### Resources
 
-Contracts live next to the code they describe. Functions declare preconditions and postconditions, and types declare invariants, all written as plain pure predicates. The compiler checks what it can at compile time, and anything it cannot establish has to be handled explicitly.
+- [Documentation](https://www.haze-lang.cc/guide/site/index.html)
+- [Site](https://www.haze-lang.cc)
+- [Source](https://veinsforge.top/navid/haze)
+- [Discord](https://discord.gg/nCGTGczgF3)
 
-Haze has sum types with exhaustive pattern matching, `Option` and `Result` for missing and failed values, and no `unwrap`: test a value with `is` or `match` and handle both outcomes. Functions are ordinary free functions that can be called with method syntax, and every file is a module.
+### Examples
 
-Example:
+A simple program iterating over a list:
 
 ```haze
 fn main() {
@@ -45,8 +48,6 @@ error: invariant not satisfied
 ```
 
 Values the compiler cannot verify, such as ones read at runtime, are built with checked construction (`Positive { n }?`), which returns the failure to the caller instead of aborting.
-
-Haze is in early development, so the language and its tooling will change.
 
 ---
 
