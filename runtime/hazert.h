@@ -61,6 +61,8 @@ void haze_wb(void* object, void** slot, void* value);
 uint64_t haze_memo_get(void** slot, uint64_t key, int32_t* found);
 void haze_memo_put(void** slot, uint64_t key, uint64_t value);
 
+const char* haze_str_builder_new(const char* init);
+const char* haze_str_builder_append(const char* value, const char* suffix);
 void haze_print_i32(int32_t value);
 void haze_print_i64(int64_t value);
 void haze_print_bool(int32_t value);

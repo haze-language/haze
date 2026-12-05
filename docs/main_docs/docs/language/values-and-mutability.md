@@ -131,6 +131,14 @@ xs += [3, 4]
 xs += xs
 ```
 
+String append with `+=` accepts another `str` and rebinds the variable to the concatenated value. Existing aliases keep the string they already reference.
+
+```haze
+var text = "hello"
+text += " world"
+text += text
+```
+
 `++` and `--` are postfix statements equivalent to `+= 1` and `-= 1`. They are not expressions.
 
 ```haze

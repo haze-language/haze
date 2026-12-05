@@ -1,0 +1,38 @@
+fn main() {
+    const n = 1000000
+
+    var sieve List[bool] = []
+    match sieve.resize(n + 1, true) {
+        Success(_) => {
+        }
+        Error(e)   => print($"Couldn't allocate: {e}")
+    }
+
+    sieve[0] = false
+    sieve[1] = false
+
+    for i in 2..n + 1 {
+        if i * i > n {
+            break
+        }
+
+        if sieve[i] {
+            var j = i * i
+
+            for j <= n {
+                sieve[j] = false
+                j += i
+            }
+        }
+    }
+
+    var count = 0
+
+    for i in 2..n + 1 {
+        if sieve[i] {
+            count += 1
+        }
+    }
+
+    print(count)
+}

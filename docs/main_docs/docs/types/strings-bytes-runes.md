@@ -16,9 +16,12 @@ print(text[0])           // 97, the first byte
 print(text + "!")
 ```
 
-Indexing yields a `u8`. Bounds are checked at runtime. Strings cannot be mutated. Build a new string with `str::slice`, concatenation, or a byte buffer.
+Indexing yields a `u8`. Bounds are checked at runtime. Strings cannot be mutated. Build a new string with `str::slice`, concatenation, or a byte buffer. `+=` on a `var` string rebinds it to the concatenated value.
 
 ```haze
+var greeting = "hello"
+greeting += " world"
+
 const prefix = str::slice(text, 0, 1)
 const rest = str::slice(text, 1, text.len)
 print(prefix + rest)

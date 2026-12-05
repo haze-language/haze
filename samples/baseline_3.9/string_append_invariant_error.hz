@@ -1,0 +1,8 @@
+type Label : invariant text.len > 0 {
+    text str
+}
+
+fn main() {
+    var label = Label { text = "a" }
+    label.text += "b"
+}
