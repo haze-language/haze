@@ -433,6 +433,9 @@ TypePtr substitute_type_params(const TypePtr& type, const TypeSubst& subst) {
     }
     case Type::Kind::List:
         return t_list(substitute_type_params(type->elem, subst));
+    case Type::Kind::Map:
+        return t_map(substitute_type_params(type->key, subst),
+                     substitute_type_params(type->value, subst));
     case Type::Kind::Option:
         return t_option(substitute_type_params(type->elem, subst));
     case Type::Kind::Result:
@@ -1262,6 +1265,7 @@ private:
         case Type::Kind::Ptr:
         case Type::Kind::Bytes:
         case Type::Kind::List:
+        case Type::Kind::Map:
         case Type::Kind::Option:
         case Type::Kind::Result:
         case Type::Kind::Function:
@@ -1394,6 +1398,8 @@ private:
             t = t->base;
         if (t->kind == Type::Kind::List && name == "len")
             return t_i32();
+        if (t->kind == Type::Kind::Map && name == "len")
+            return t_i32();
         if ((t->kind == Type::Kind::Str || t->kind == Type::Kind::Bytes) && name == "len")
             return t_u64();
         if (t->kind == Type::Kind::Record || t->kind == Type::Kind::ExternRecord) {
@@ -1435,6 +1441,9 @@ private:
         switch (pattern->kind) {
         case Type::Kind::List:
             return receiver_matches(pattern->elem, a->elem);
+        case Type::Kind::Map:
+            return receiver_matches(pattern->key, a->key) &&
+                   receiver_matches(pattern->value, a->value);
         case Type::Kind::Option:
             return receiver_matches(pattern->elem, a->elem);
         case Type::Kind::Result:
@@ -1637,6 +1646,15 @@ private:
             return nullptr;
         }
         case Expr::Kind::List: {
+            if (expr.map_literal) {
+                TypePtr key = expr.args.empty()
+                                  ? t_unknown("?")
+                                  : infer_expr(index, current, *expr.args[0], vars, depth + 1);
+                TypePtr value = expr.args.size() < 2
+                                    ? t_unknown("?")
+                                    : infer_expr(index, current, *expr.args[1], vars, depth + 1);
+                return t_map(key ? key : t_unknown("?"), value ? value : t_unknown("?"));
+            }
             TypePtr elem = expr.args.empty()
                                ? t_unknown("?")
                                : infer_expr(index, current, *expr.args[0], vars, depth + 1);
@@ -1665,6 +1683,8 @@ private:
                 return nullptr;
             if (base->kind == Type::Kind::List)
                 return base->elem;
+            if (base->kind == Type::Kind::Map)
+                return base->value;
             if (base->kind == Type::Kind::Str || base->kind == Type::Kind::Bytes)
                 return t_u8();
             return nullptr;

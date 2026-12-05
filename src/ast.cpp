@@ -122,6 +122,8 @@ std::string type_kind_name(Type::Kind kind) {
         return "bytes";
     case Type::Kind::List:
         return "List";
+    case Type::Kind::Map:
+        return "Map";
     case Type::Kind::Record:
         return "record";
     case Type::Kind::ExternRecord:
@@ -696,9 +698,17 @@ std::string expr_to_string(const Expr& e) {
         return "{ ... }";
     case Expr::Kind::List: {
         std::string out = "[";
+        if (e.map_literal && e.args.empty())
+            out += ":";
         for (size_t i = 0; i < e.args.size(); i++) {
-            if (i)
-                out += ", ";
+            if (i) {
+                if (e.map_literal && i % 2 == 0)
+                    out += ", ";
+                else if (!e.map_literal)
+                    out += ", ";
+                else
+                    out += ": ";
+            }
             out += expr_to_string(*e.args[i]);
         }
         out += "]";

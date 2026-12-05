@@ -2388,7 +2388,7 @@ private:
         case Expr::Kind::Block:
             return gen_block_value(*e.block);
         case Expr::Kind::List:
-            return gen_list_lit(e);
+            return e.map_literal ? gen_map_literal(e) : gen_list_lit(e);
         case Expr::Kind::RecordLit:
             return gen_record_lit(e);
         case Expr::Kind::Field:
@@ -2546,6 +2546,64 @@ private:
         return gen_type_invariants(refinement, {{"self", self}});
     }
 
+    Value gen_pattern_literal_test(const Value& subject, const TypePtr& subject_type,
+                                   const Pattern& pattern, Value condition) {
+        for (size_t i = 0; i < pattern.literals.size() && i < pattern.binders.size(); i++) {
+            const PatternLiteral& literal = pattern.literals[i];
+            if (literal.kind == 0)
+                continue;
+            TypePtr field_type;
+            size_t offset = 0;
+            if (subject_type->kind == Type::Kind::Option) {
+                field_type = subject_type->elem;
+                offset = kObjectHeader + 8;
+            } else if (subject_type->kind == Type::Kind::Result) {
+                field_type = pattern.ctor == "Success" ? subject_type->elem : subject_type->err;
+                offset = kObjectHeader + 8;
+            } else if (subject_type->kind == Type::Kind::Sum) {
+                const Variant* variant = nullptr;
+                for (auto& candidate : subject_type->variants)
+                    if (candidate.name == pattern.ctor)
+                        variant = &candidate;
+                if (!variant || i >= variant->fields.size())
+                    continue;
+                FieldLayout layout = layout_fields(variant->fields, 8);
+                field_type = variant->fields[i].type;
+                offset = kObjectHeader + layout.offsets[i];
+            } else {
+                continue;
+            }
+
+            Value value = load_at(subject, offset, field_type);
+            Value literal_value;
+            if (literal.kind == 1)
+                literal_value = Value{t_i32(), std::to_string(literal.integer), true};
+            else if (literal.kind == 2)
+                literal_value = Value{t_bool(), literal.boolean ? "1" : "0", true};
+            else if (literal.kind == 3)
+                literal_value = Value{t_str(), "$" + intern_string(literal.string), true};
+            else
+                literal_value = Value{t_f64(), double_literal(literal.floating), true};
+            literal_value = coerce(literal_value, field_type);
+
+            std::string equal = new_temp();
+            if (field_type->kind == Type::Kind::Str) {
+                std::string ordering = new_temp();
+                emit(ordering + " =w call $strcmp(l " + value.s + ", l " + literal_value.s + ")");
+                emit(equal + " =w ceqw " + ordering + ", 0");
+            } else if (field_type->kind == Type::Kind::F64) {
+                emit(equal + " =w ceqd " + value.s + ", " + literal_value.s);
+            } else {
+                emit(equal + " =w ceq" + qbe_type(field_type) + " " + value.s + ", " +
+                     literal_value.s);
+            }
+            std::string combined = new_temp();
+            emit(combined + " =w and " + condition.s + ", " + equal);
+            condition = Value{t_bool(), combined, true};
+        }
+        return condition;
+    }
+
     Value gen_is_value(Expr& e) {
         Value subject = gen_expr(*e.lhs);
         if (e.pattern.wildcard)
@@ -2558,7 +2616,8 @@ private:
         std::string cmp = new_temp();
         emit(cmp + " =w ceqw " + tag.s + ", " +
              std::to_string(builtin_pattern_tag(subject.ty, e.pattern)));
-        return Value{t_bool(), cmp, true};
+        return gen_pattern_literal_test(subject, subject.ty, e.pattern,
+                                        Value{t_bool(), cmp, true});
     }
 
     Value gen_try(Expr& e) {
@@ -2667,8 +2726,10 @@ private:
             std::string cmp = new_temp();
             emit(cmp + " =w ceqw " + tag.s + ", " +
                  std::to_string(builtin_pattern_tag(s, e.arms[i].pat)));
+            Value condition = Value{t_bool(), cmp, true};
+            condition = gen_pattern_literal_test(scrutinee, s, e.arms[i].pat, condition);
             std::string next = new_label("match.next");
-            emit("jnz " + cmp + ", " + labels[i] + ", " + next);
+            emit("jnz " + condition.s + ", " + labels[i] + ", " + next);
             blocks_[cur_].terminated = true;
             start_block(next);
         }
@@ -2819,6 +2880,8 @@ private:
             return load_at(base, kObjectHeader, t_i32());
         if (base.ty->kind == Type::Kind::List && e.text == "capacity")
             return load_at(base, kObjectHeader + 4, t_i32());
+        if (base.ty->kind == Type::Kind::Map && e.text == "len")
+            return load_at(base, kObjectHeader, t_i32());
         if (base.ty->kind == Type::Kind::Bytes && e.text == "len")
             return load_at(base, kObjectHeader, t_u64());
         if (base.ty->kind == Type::Kind::Str && e.text == "len") {
@@ -3430,6 +3493,11 @@ private:
 
     Value gen_index(Expr& e) {
         Value base = gen_expr(*e.lhs);
+        if (base.ty && base.ty->kind == Type::Kind::Map) {
+            Value map = root_temp(base);
+            Value idx = gen_expr(*e.rhs);
+            return gen_map_index_read(map, idx, e);
+        }
         Value idx = gen_expr(*e.rhs);
         std::string cache_key = index_cache_key(*e.lhs, *e.rhs);
         if (!cache_key.empty()) {
@@ -3503,8 +3571,11 @@ private:
                     index = k;
             std::string cmp = new_temp();
             emit(cmp + " =w ceqw " + tag.s + ", " + std::to_string(index));
+            Value condition = Value{t_bool(), cmp, true};
+            condition =
+                gen_pattern_literal_test(scrutinee, e.lhs->ty, e.arms[i].pat, condition);
             std::string next = new_label("match.next");
-            emit("jnz " + cmp + ", " + labels[i] + ", " + next);
+            emit("jnz " + condition.s + ", " + labels[i] + ", " + next);
             blocks_[cur_].terminated = true;
             start_block(next);
         }
@@ -3916,7 +3987,9 @@ private:
             std::string cmp = new_temp();
             emit(cmp + " =w ceqw " + tag.s + ", " +
                  std::to_string(builtin_pattern_tag(s, e.cond->pattern)));
-            branch(Value{t_bool(), cmp, true}, then_l, else_l);
+            Value condition = Value{t_bool(), cmp, true};
+            condition = gen_pattern_literal_test(subject, s, e.cond->pattern, condition);
+            branch(condition, then_l, else_l);
         }
 
         start_block(then_l);
@@ -4287,6 +4360,176 @@ private:
         return load_slot(result_slot, e.ty);
     }
 
+    static int map_key_kind(const TypePtr& type) {
+        if (!type)
+            return 0;
+        if (type->kind == Type::Kind::Str)
+            return 1;
+        if (type->kind == Type::Kind::F64)
+            return 2;
+        return 0;
+    }
+
+    std::string map_bits(Value value, const TypePtr& type) {
+        value = coerce(value, type);
+        if (qbe_type(type) == "l")
+            return value.s;
+        if (qbe_type(type) == "d") {
+            std::string bits = new_temp();
+            emit(bits + " =l cast " + value.s);
+            return bits;
+        }
+        std::string bits = new_temp();
+        emit(bits + " =l extuw " + value.s);
+        return bits;
+    }
+
+    Value map_value_from_bits(const std::string& bits, const TypePtr& type) {
+        std::string slot = alloc_slot(t_i64());
+        emit("storel " + bits + ", " + slot);
+        return load_slot(slot, type);
+    }
+
+    Value gen_map_new(const TypePtr& map_type) {
+        bool scan = trace_slot(map_type->value);
+        std::string object = new_temp();
+        emit(object + " =l call $haze_map_new(w " + std::to_string(scan ? 1 : 0) + ")");
+        return root_temp(Value{map_type, object, true});
+    }
+
+    Value gen_map_literal(Expr& e) {
+        TypePtr map_type = e.ty;
+        Value map = gen_map_new(map_type);
+        int kind = map_key_kind(map_type->key);
+        for (size_t i = 0; i + 1 < e.args.size(); i += 2) {
+            Value key = coerce(gen_expr(*e.args[i]), map_type->key);
+            Value value = coerce(gen_expr(*e.args[i + 1]), map_type->value);
+            std::string key_bits = map_bits(key, map_type->key);
+            std::string value_bits = map_bits(value, map_type->value);
+            emit("call $haze_map_put(l " + map.s + ", l " + key_bits + ", l " + value_bits +
+                 ", w " + std::to_string(kind) + ")");
+        }
+        return map;
+    }
+
+    Value gen_map_option_from_bits(Expr& e, const std::string& bits, const std::string& found,
+                                   const TypePtr& value_type) {
+        TypePtr result_type = e.ty;
+        std::string slot = alloc_slot(result_type);
+        Local result{result_type, slot, -1};
+        std::string some = new_label("map.some");
+        std::string none = new_label("map.none");
+        std::string done = new_label("map.done");
+
+        std::string flag = new_temp();
+        emit(flag + " =w loadw " + found);
+        branch(Value{t_bool(), flag, true}, some, none);
+
+        start_block(some);
+        Value value = map_value_from_bits(bits, value_type);
+        if (trace_slot(value_type))
+            value = root_temp(value);
+        std::vector<size_t> offsets;
+        if (trace_slot(value_type))
+            offsets.push_back(kObjectHeader + 8);
+        Value object = alloc_object(16, offsets);
+        store_at(object, kObjectHeader, Value{t_i32(), "1", true}, t_i32());
+        store_at(object, kObjectHeader + 8, value, value_type);
+        store_local(result, object);
+        jump(done);
+
+        start_block(none);
+        Value missing = alloc_object(16);
+        store_at(missing, kObjectHeader, Value{t_i32(), "0", true}, t_i32());
+        store_local(result, missing);
+        jump(done);
+
+        start_block(done);
+        return load_slot(slot, result_type);
+    }
+
+    Value gen_map_get(Expr& e, const std::vector<Value>& args) {
+        TypePtr map_type = args[0].ty;
+        Value map = root_temp(args[0]);
+        Value key = coerce(args[1], map_type->key);
+        std::string key_bits = map_bits(key, map_type->key);
+        std::string found = alloc_slot(t_i32());
+        emit("storew 0, " + found);
+        std::string bits = new_temp();
+        emit(bits + " =l call $haze_map_get(l " + map.s + ", l " + key_bits + ", w " +
+             std::to_string(map_key_kind(map_type->key)) + ", l " + found + ")");
+        return gen_map_option_from_bits(e, bits, found, map_type->value);
+    }
+
+    Value gen_map_remove(Expr& e, const std::vector<Value>& args) {
+        TypePtr map_type = args[0].ty;
+        Value map = root_temp(args[0]);
+        Value key = coerce(args[1], map_type->key);
+        std::string key_bits = map_bits(key, map_type->key);
+        std::string found = alloc_slot(t_i32());
+        emit("storew 0, " + found);
+        std::string bits = new_temp();
+        emit(bits + " =l call $haze_map_remove(l " + map.s + ", l " + key_bits + ", w " +
+             std::to_string(map_key_kind(map_type->key)) + ", l " + found + ")");
+        return gen_map_option_from_bits(e, bits, found, map_type->value);
+    }
+
+    Value gen_map_has(Expr& e, const std::vector<Value>& args) {
+        TypePtr map_type = args[0].ty;
+        Value map = root_temp(args[0]);
+        Value key = coerce(args[1], map_type->key);
+        std::string key_bits = map_bits(key, map_type->key);
+        std::string result = new_temp();
+        emit(result + " =w call $haze_map_has(l " + map.s + ", l " + key_bits + ", w " +
+             std::to_string(map_key_kind(map_type->key)) + ")");
+        return Value{t_bool(), result, true};
+    }
+
+    Value gen_map_elements(Expr& e, const std::vector<Value>& args, bool keys) {
+        TypePtr map_type = args[0].ty;
+        TypePtr element = keys ? map_type->key : map_type->value;
+        Value map = root_temp(args[0]);
+        size_t stride = slot_size(element);
+        bool scan = trace_slot(element);
+        std::string result = new_temp();
+        const char* symbol = keys ? "$haze_map_keys" : "$haze_map_values";
+        emit(result + " =l call " + std::string(symbol) + "(l " + map.s + ", w " +
+             std::to_string(stride) + ", w " + std::to_string(scan ? 1 : 0) + ")");
+        return root_temp(Value{t_list(element), result, true});
+    }
+
+    Value gen_map_index_read(Value map, Value index, Expr& e) {
+        TypePtr map_type = e.lhs->ty;
+        map = root_temp(map);
+        Value key = coerce(index, map_type->key);
+        std::string key_bits = map_bits(key, map_type->key);
+        std::string found = alloc_slot(t_i32());
+        emit("storew 0, " + found);
+        std::string bits = new_temp();
+        emit(bits + " =l call $haze_map_get(l " + map.s + ", l " + key_bits + ", w " +
+             std::to_string(map_key_kind(map_type->key)) + ", l " + found + ")");
+        std::string ok = new_label("map.index.ok");
+        std::string missing = new_label("map.index.missing");
+        std::string flag = new_temp();
+        emit(flag + " =w loadw " + found);
+        branch(Value{t_bool(), flag, true}, ok, missing);
+        start_block(missing);
+        panic_block("map key not found (" + source_name_ + ":" + std::to_string(e.pos.line) + ")");
+        start_block(ok);
+        return map_value_from_bits(bits, map_type->value);
+    }
+
+    void gen_map_assign(Stmt& s) {
+        TypePtr map_type = s.expr->lhs->ty;
+        Value map = root_temp(gen_expr(*s.expr->lhs));
+        Value key = coerce(gen_expr(*s.expr->rhs), map_type->key);
+        Value value = coerce(gen_expr(*s.rhs), map_type->value);
+        std::string key_bits = map_bits(key, map_type->key);
+        std::string value_bits = map_bits(value, map_type->value);
+        emit("call $haze_map_put(l " + map.s + ", l " + key_bits + ", l " + value_bits + ", w " +
+             std::to_string(map_key_kind(map_type->key)) + ")");
+    }
+
     Value gen_call(Expr& e) {
         struct IndexCacheClear {
             std::unordered_map<std::string, Value>* cache;
@@ -4318,6 +4561,17 @@ private:
         std::vector<Value> args;
         for (auto& a : e.args)
             args.push_back(gen_expr(*a));
+
+        if (e.builtin_map_get)
+            return gen_map_get(e, args);
+        if (e.builtin_map_remove)
+            return gen_map_remove(e, args);
+        if (e.builtin_map_has)
+            return gen_map_has(e, args);
+        if (e.builtin_map_keys)
+            return gen_map_elements(e, args, true);
+        if (e.builtin_map_values)
+            return gen_map_elements(e, args, false);
 
         if (e.builtin_list_get)
             return gen_list_get(e, args);
@@ -4658,6 +4912,12 @@ private:
         }
         case Stmt::Kind::Assign: {
             if (s.expr->kind != Expr::Kind::Var) {
+                if (s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
+                    s.expr->lhs->ty->kind == Type::Kind::Map) {
+                    gen_map_assign(s);
+                    index_cache_.clear();
+                    break;
+                }
                 Value addr = gen_lvalue(*s.expr);
                 bool byte_store = s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
                                   s.expr->lhs->ty->kind == Type::Kind::Bytes;
@@ -5165,6 +5425,16 @@ private:
 
     void gen_for_in(Stmt& s) {
         Value listv = gen_expr(*s.expr);
+        if (listv.ty && listv.ty->kind == Type::Kind::Map) {
+            TypePtr key_type = listv.ty->key;
+            Value map = root_temp(listv);
+            size_t key_stride = slot_size(key_type);
+            bool key_scan = trace_slot(key_type);
+            std::string keys = new_temp();
+            emit(keys + " =l call $haze_map_keys(l " + map.s + ", w " +
+                 std::to_string(key_stride) + ", w " + std::to_string(key_scan ? 1 : 0) + ")");
+            listv = root_temp(Value{t_list(key_type), keys, true});
+        }
         TypePtr lt = listv.ty;
         TypePtr elem = lt->elem;
         size_t stride = slot_size(elem);

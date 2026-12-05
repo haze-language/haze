@@ -604,7 +604,7 @@ bool token_is_unary(const std::vector<FmtToken>& tokens, size_t i) {
            prev == "{" || prev == "return";
 }
 
-bool need_space(const std::vector<FmtToken>& tokens, size_t i) {
+bool need_space(const std::vector<FmtToken>& tokens, size_t i, int initial_brackets = 0) {
     const std::string& cur = tokens[i].text;
     const std::string& prev = tokens[i - 1].text;
 
@@ -614,8 +614,16 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i) {
         return false;
     if (prev == "(" || prev == "[" || prev == "." || prev == "::")
         return false;
-    if (cur == ":")
-        return true;
+    if (cur == ":") {
+        int brackets = initial_brackets;
+        for (size_t k = 0; k < i; k++) {
+            if (tokens[k].text == "[")
+                brackets++;
+            else if (tokens[k].text == "]")
+                brackets--;
+        }
+        return brackets <= 0;
+    }
     if (prev == ":")
         return true;
     if (cur == "(") {
@@ -689,7 +697,7 @@ std::string format_use_tokens(const std::vector<FmtToken>& tokens) {
 std::string format_tokens(const std::vector<FmtToken>& tokens,
                           size_t align_pad_after = static_cast<size_t>(-1),
                           size_t align_pad_before = static_cast<size_t>(-1), size_t align_pad = 0,
-                          size_t align_pad_before_width = 0) {
+                          size_t align_pad_before_width = 0, int initial_brackets = 0) {
     if (!tokens.empty() && tokens[0].kind == FmtToken::Kind::Word && tokens[0].text == "use")
         return format_use_tokens(tokens);
 
@@ -705,7 +713,7 @@ std::string format_tokens(const std::vector<FmtToken>& tokens,
         }
         if (i == align_pad_before && !code.empty())
             code.append(align_pad_before_width, ' ');
-        if (!code.empty() && need_space(tokens, i))
+        if (!code.empty() && need_space(tokens, i, initial_brackets))
             code += ' ';
         code += tokens[i].text;
         if (i == align_pad_after)
@@ -1463,7 +1471,8 @@ std::string format_source(const std::string& source) {
 
         std::string text =
             format_tokens(line.tokens, line.align_pad_after, line.align_pad_before,
-                          line.align_pad, line.align_pad_before_width);
+                          line.align_pad, line.align_pad_before_width,
+                          std::max(bracket_depth, 0));
         output.push_back(rstrip(indent(line_depth) + text));
 
         for (auto& t : line.tokens)

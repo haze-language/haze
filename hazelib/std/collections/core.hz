@@ -6,7 +6,7 @@ pub type Entry[K, V] {
     value V
 }
 
-pub type Map[K, V] {
+pub type ListMap[K, V] {
     entries List[Entry[K, V]]
 }
 
@@ -83,32 +83,32 @@ fn entry_values[K, V](entries List[Entry[K, V]]) List[V] {
     return out
 }
 
-pub fn map_of[K, V](key K, value V) Map[K, V] =>
-    Map[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
+pub fn map_of[K, V](key K, value V) ListMap[K, V] =>
+    ListMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
 
-pub fn map_put[K, V](container Map[K, V], key K, value V) Map[K, V] =>
-    Map[K, V] { entries = put_entry(container.entries, key, value) }
+pub fn map_put[K, V](container ListMap[K, V], key K, value V) ListMap[K, V] =>
+    ListMap[K, V] { entries = put_entry(container.entries, key, value) }
 
-pub fn map_get[K, V](container Map[K, V], key K) Option[V] =>
+pub fn map_get[K, V](container ListMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
         None        => None
     }
 
-pub fn map_contains[K, V](container Map[K, V], key K) bool =>
+pub fn map_contains[K, V](container ListMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
         None        => false
     }
 
-pub fn map_remove[K, V](container Map[K, V], key K) Map[K, V] =>
-    Map[K, V] { entries = remove_entry(container.entries, key) }
+pub fn map_remove[K, V](container ListMap[K, V], key K) ListMap[K, V] =>
+    ListMap[K, V] { entries = remove_entry(container.entries, key) }
 
-pub fn map_len[K, V](container Map[K, V]) i32 => container.entries.len
+pub fn map_len[K, V](container ListMap[K, V]) i32 => container.entries.len
 
-pub fn map_keys[K, V](container Map[K, V]) List[K] => entry_keys(container.entries)
+pub fn map_keys[K, V](container ListMap[K, V]) List[K] => entry_keys(container.entries)
 
-pub fn map_values[K, V](container Map[K, V]) List[V] => entry_values(container.entries)
+pub fn map_values[K, V](container ListMap[K, V]) List[V] => entry_values(container.entries)
 
 pub fn hash_map_of[K, V](key K, value V) HashMap[K, V] =>
     HashMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }

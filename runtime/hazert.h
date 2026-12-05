@@ -37,6 +37,14 @@ void* haze_list_reserve(void* dest, uint64_t capacity, uint32_t stride, int32_t 
 void* haze_list_resize(void* dest, uint64_t length, uint64_t bits, uint32_t stride, int32_t scan);
 void haze_list_set_scan(void* list, int32_t scan);
 
+void* haze_map_new(uint32_t value_scan);
+void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t key_kind);
+uint64_t haze_map_get(void* map, uint64_t key, uint32_t key_kind, int32_t* found);
+uint64_t haze_map_remove(void* map, uint64_t key, uint32_t key_kind, int32_t* found);
+int32_t haze_map_has(void* map, uint64_t key, uint32_t key_kind);
+void* haze_map_keys(void* map, uint32_t stride, int32_t scan);
+void* haze_map_values(void* map, uint32_t stride, int32_t scan);
+
 void haze_gc_poll(void);
 void haze_gc_request(void);
 void haze_gc_collect(void);
