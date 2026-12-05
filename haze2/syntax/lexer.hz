@@ -426,9 +426,9 @@ pub fn lex(source str) Result[List[Token], Diagnostic] {
         const op = operator_at(state, start)
         if op is None {
             return Error(diagnostic(
-                DiagnosticKind.Lex,
-                "unexpected character '" + str::slice(source, start.offset, start.offset + 1) + "'",
-                span_from(state, start),
+                    DiagnosticKind.Lex,
+                    "unexpected character '" + str::slice(source, start.offset, start.offset + 1) + "'",
+                    span_from(state, start),
             ))
         }
         state.tokens = state.tokens + [kind_or_none_token(op, start, state)]

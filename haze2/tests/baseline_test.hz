@@ -6,7 +6,7 @@ use ./harness {
 
 fn check(name str, flags CompileOptions) bool => match run_baseline(name, flags) {
     Success(result) => result.code == 0 && result.stdout == expected(name)
-    Error(_) => false
+    Error(_)        => false
 }
 
 fn check_both(name str) bool =>

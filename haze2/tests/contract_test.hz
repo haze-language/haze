@@ -6,14 +6,15 @@ use ./harness {
 }
 
 fn failure(source str, name str) str => match check_source(source, name) {
-    Success(_) => ""
+    Success(_)     => ""
     Error(message) => message
 }
 
-fn runtime(source str, name str, label str, flags CompileOptions) RunOutput => match run_source(source, name, label, flags) {
-    Success(output) => output
-    Error(message) => RunOutput { code = 255, stdout = "", stderr = message }
-}
+fn runtime(source str, name str, label str, flags CompileOptions) RunOutput =>
+    match run_source(source, name, label, flags) {
+        Success(output) => output
+        Error(message)  => RunOutput { code = 255, stdout = "", stderr = message }
+    }
 
 test "named contracts expand into preconditions" {
     const source = "pure fn even(n i32) bool => n % 2 == 0\ncontract Even(n i32) {\n    pre even(n)\n}\nfn half(n i32) i32 : Even(n) => n / 2\nfn main() {\n    print(half(10))\n}\n"

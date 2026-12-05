@@ -37,37 +37,38 @@ pub fn baseline_path(name str) str => baseline_dir() + "/" + name
 
 pub fn baseline_source(name str) Result[str, str] => match read_file(baseline_path(name)) {
     Success(text) => Success(text)
-    Error(_) => Error("could not read baseline " + name)
+    Error(_)      => Error("could not read baseline " + name)
 }
 
-pub fn compile_il(source str, name str, flags CompileOptions) Result[str, str] => match compile_source(source, name, flags) {
-    Success(il) => Success(il)
-    Error(err) => Error(err.message)
-}
+pub fn compile_il(source str, name str, flags CompileOptions) Result[str, str] =>
+    match compile_source(source, name, flags) {
+        Success(il) => Success(il)
+        Error(err)  => Error(err.message)
+    }
 
 fn lex_str(source str) Result[List[Token], str] => match lex(source) {
     Success(value) => Success(value)
-    Error(err) => Error(err.message)
+    Error(err)     => Error(err.message)
 }
 
 fn parse_str(tokens List[Token]) Result[Program, str] => match parse_program(tokens) {
     Success(value) => Success(value)
-    Error(err) => Error(err.message)
+    Error(err)     => Error(err.message)
 }
 
 fn expand_str(program Program) Result[Program, str] => match expand_contracts(program) {
     Success(value) => Success(value)
-    Error(err) => Error(err.message)
+    Error(err)     => Error(err.message)
 }
 
 fn check_str(program Program) Result[CheckedProgram, str] => match check(program) {
     Success(value) => Success(value)
-    Error(err) => Error(err.message)
+    Error(err)     => Error(err.message)
 }
 
 fn verify_str(checked CheckedProgram) Result[bool, str] => match verify(checked) {
     Success(value) => Success(value)
-    Error(err) => Error(err.message)
+    Error(err)     => Error(err.message)
 }
 
 pub fn check_source(source str, name str) Result[bool, str] {
@@ -87,10 +88,11 @@ pub fn optimized_checked(source str, name str) Result[CheckedProgram, str] {
     return check_str(optimized)
 }
 
-pub fn run_source(source str, name str, label str, flags CompileOptions) Result[RunOutput, str] => match compile_and_run(source, name, label, flags) {
-    Success(output) => Success(output)
-    Error(err) => Error(err.message)
-}
+pub fn run_source(source str, name str, label str, flags CompileOptions) Result[RunOutput, str] =>
+    match compile_and_run(source, name, label, flags) {
+        Success(output) => Success(output)
+        Error(err)      => Error(err.message)
+    }
 
 pub fn run_optimized(source str, name str, label str) Result[RunOutput, str] =>
     run_source(source, name, label, options())
@@ -164,23 +166,21 @@ pub fn contains(text str, needle str) bool {
     return false
 }
 
-pub fn assert_success(result Result[RunOutput, str]) RunOutput {
-    return match result {
-        Success(output) => output
-        Error(message) => {
-            print("unexpected error: " + message)
-            RunOutput { code = 255, stdout = "", stderr = message }
-        }
+pub fn assert_success(result Result[RunOutput, str]) RunOutput => match result {
+    Success(output) => output
+    Error(message)  => {
+        print("unexpected error: " + message)
+        RunOutput { code = 255, stdout = "", stderr = message }
     }
 }
 
 pub fn assert_error(result Result[RunOutput, str]) str => match result {
     Success(output) => "unexpected success"
-    Error(message) => message
+    Error(message)  => message
 }
 
 pub fn expect_error(result Result[str, str]) str => match result {
-    Success(_) => "unexpected success"
+    Success(_)     => "unexpected success"
     Error(message) => message
 }
 

@@ -2,16 +2,16 @@ use ./harness {baseline_source, check_source, contains}
 
 fn source_of(name str) str => match baseline_source(name) {
     Success(value) => value
-    Error(_) => ""
+    Error(_)       => ""
 }
 
 fn ok(source str, name str) bool => match check_source(source, name) {
     Success(_) => true
-    Error(_) => false
+    Error(_)   => false
 }
 
 fn failure(source str, name str) str => match check_source(source, name) {
-    Success(_) => ""
+    Success(_)     => ""
     Error(message) => message
 }
 

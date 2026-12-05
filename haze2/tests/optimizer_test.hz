@@ -11,7 +11,11 @@ use ./harness {
 fn il(source str, name str, optimized bool) str => match compile_il(
     source,
     name,
-    if optimized { options() } else { unoptimized_options() },
+    if optimized {
+        options()
+    } else {
+        unoptimized_options()
+    },
 ) {
     Success(value) => value
     Error(_) => ""
@@ -21,12 +25,12 @@ fn output_of(source str, name str, optimized bool) str {
     if optimized {
         return match run_optimized(source, name, name + "_o1") {
             Success(result) => result.stdout
-            Error(message) => message
+            Error(message)  => message
         }
     }
     return match run_unoptimized(source, name, name + "_o0") {
         Success(result) => result.stdout
-        Error(message) => message
+        Error(message)  => message
     }
 }
 

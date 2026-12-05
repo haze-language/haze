@@ -105,29 +105,29 @@ type Layout {
 }
 
 type CgState {
-    checked         CheckedProgram
-    file_name       str
-    release         bool
-    data            List[str]
-    functions       List[str]
-    body            List[str]
-    allocs          List[str]
-    entry           List[str]
-    next_temp       i32
-    next_label      i32
-    next_slot       i32
-    next_root       i32
-    next_rootmap    i32
-    string_ids      Map[str, i32]
-    string_count    i32
-    scopes          List[Scope]
-    roots_var       str
-    frame_var       str
-    rootmap_sym     str
-    rootoffs_sym    str
-    current_return  Type
-    break_labels    List[str]
-    continue_labels List[str]
+    checked          CheckedProgram
+    file_name        str
+    release          bool
+    data             List[str]
+    functions        List[str]
+    body             List[str]
+    allocs           List[str]
+    entry            List[str]
+    next_temp        i32
+    next_label       i32
+    next_slot        i32
+    next_root        i32
+    next_rootmap     i32
+    string_ids       Map[str, i32]
+    string_count     i32
+    scopes           List[Scope]
+    roots_var        str
+    frame_var        str
+    rootmap_sym      str
+    rootoffs_sym     str
+    current_return   Type
+    break_labels     List[str]
+    continue_labels  List[str]
     current_function str
 }
 
@@ -166,11 +166,11 @@ fn alloc_stack(state CgState, directive str) str {
 }
 
 fn slot_size(ty Type) i32 => match ty {
-    TI32 => 4
-    TU8 => 4
-    TBool => 4
+    TI32     => 4
+    TU8      => 4
+    TBool    => 4
     TEnum(_) => 4
-    _ => 8
+    _        => 8
 }
 
 fn alloc_slot(state CgState, ty Type) str {
@@ -181,12 +181,12 @@ fn alloc_slot(state CgState, ty Type) str {
 }
 
 fn qbe_type(ty Type) str => match ty {
-    TVoid => ""
-    TI32 => "w"
-    TU8 => "w"
-    TBool => "w"
+    TVoid    => ""
+    TI32     => "w"
+    TU8      => "w"
+    TBool    => "w"
     TEnum(_) => "w"
-    _ => "l"
+    _        => "l"
 }
 
 fn type_at(checked CheckedProgram, id i32) Type => match checked.expr_types.entries.get(id) {
@@ -240,7 +240,8 @@ fn new_local(state CgState, ty Type, is_const bool) Local {
     return Local { slot = slot, ty = ty, root = root, is_const = is_const }
 }
 
-fn find_type_info(state CgState, name str) Option[TypeInfo] => state.checked.type_names.entries.get(name)
+fn find_type_info(state CgState, name str) Option[TypeInfo] =>
+    state.checked.type_names.entries.get(name)
 
 fn find_variant(state CgState, name str) Option[VariantInfo] {
     for variant in state.checked.variants {
@@ -265,10 +266,11 @@ fn require_type_info(value Option[TypeInfo], at Span) Result[TypeInfo, Diagnosti
     None        => Error(cg_error("unknown type", at))
 }
 
-fn require_signature(value Option[FunctionSignature], at Span) Result[FunctionSignature, Diagnostic] => match value {
-    Some(found) => Success(found)
-    None        => Error(cg_error("missing signature", at))
-}
+fn require_signature(value Option[FunctionSignature], at Span) Result[FunctionSignature, Diagnostic] =>
+    match value {
+        Some(found) => Success(found)
+        None        => Error(cg_error("missing signature", at))
+    }
 
 fn find_function_decl(state CgState, name str) Option[FunctionDecl] {
     for function in state.checked.program.functions {
@@ -476,7 +478,8 @@ fn emit_return(state CgState, value Option[QVal]) Result[bool, Diagnostic] {
             Some(inner) => {
                 const ignored = emit_postconditions(state, found, inner)?
             }
-            None => {}
+            None        => {
+            }
         }
     }
     match value {
@@ -493,7 +496,7 @@ fn emit_return(state CgState, value Option[QVal]) Result[bool, Diagnostic] {
                 emit(state, "ret " + inner.text)
             }
         }
-        None => {
+        None        => {
             emit(state, "call $haze_root_leave(l " + state.frame_var + ")")
             if state.current_function == "main" {
                 emit(state, "ret 0")
@@ -515,12 +518,12 @@ fn block_terminates(value Block) bool {
 }
 
 fn stmt_terminates(value Stmt) bool => match value.kind {
-    SReturn(_) => true
-    SBreak => true
-    SContinue => true
+    SReturn(_)    => true
+    SBreak        => true
+    SContinue     => true
     SBlock(block) => block_terminates(block)
-    SExpr(expr) => expr_terminates(expr)
-    _ => false
+    SExpr(expr)   => expr_terminates(expr)
+    _             => false
 }
 
 fn expr_terminates(value Expr) bool => match value.kind {
@@ -616,7 +619,7 @@ fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
                     const evaluated = emit_expr(state, expr)?
                     emit_return(state, Some(evaluated))?
                 }
-                None => emit_return(state, None)?
+                None       => emit_return(state, None)?
             }
             Success(true)
         }
@@ -640,11 +643,11 @@ fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
 }
 
 fn assign_op_name(op AssignOp) str => match op {
-    AssignOp.Add => "add"
-    AssignOp.Sub => "sub"
-    AssignOp.Mul => "mul"
-    AssignOp.Div => "div"
-    AssignOp.Rem => "rem"
+    AssignOp.Add    => "add"
+    AssignOp.Sub    => "sub"
+    AssignOp.Mul    => "mul"
+    AssignOp.Div    => "div"
+    AssignOp.Rem    => "rem"
     AssignOp.Assign => "add"
 }
 
@@ -692,7 +695,7 @@ fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, D
             state.continue_labels = drop_last(state.continue_labels)
             pop_scope(state)
         }
-        ForEach(name, iterable) => {
+        ForEach(name, iterable)      => {
             const iterable_ty = expr_type(state, iterable)
             const list_slot = alloc_slot(state, iterable_ty)
             const index_slot = alloc_slot(state, TI32)
@@ -719,7 +722,11 @@ fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, D
             emit(state, compare + " =w csltw " + index_value + ", " + length_value)
             emit(state, "jnz " + compare + ", " + body_label + ", " + end_label)
             emit(state, body_label)
-            const stride = if slot_size(var_ty) == 4 { 4 } else { 8 }
+            const stride = if slot_size(var_ty) == 4 {
+                4
+            } else {
+                8
+            }
             const index64 = fresh_temp(state)
             emit(state, index64 + " =l extsw " + index_value)
             const offset = fresh_temp(state)
@@ -745,7 +752,7 @@ fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, D
             state.continue_labels = drop_last(state.continue_labels)
             pop_scope(state)
         }
-        ForWhile(condition) => {
+        ForWhile(condition)          => {
             state.break_labels = state.break_labels + [end_label]
             state.continue_labels = state.continue_labels + [continue_label]
             emit(state, "jmp " + condition_label)
@@ -763,7 +770,7 @@ fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, D
             state.break_labels = drop_last(state.break_labels)
             state.continue_labels = drop_last(state.continue_labels)
         }
-        ForEver => {
+        ForEver                      => {
             state.break_labels = state.break_labels + [end_label]
             state.continue_labels = state.continue_labels + [continue_label]
             emit(state, "jmp " + body_label)
@@ -795,7 +802,8 @@ fn emit_expr(state CgState, value Expr) Result[QVal, Diagnostic] {
         EIndex(object, index) => emit_index(state, object, index, value)
         EList(items) => emit_list(state, items, value)
         ERecord(type_name_value, fields) => emit_record(state, type_name_value, fields, value)
-        EIf(condition, then_block, else_block) => emit_if(state, condition, then_block, else_block, value)
+        EIf(condition, then_block, else_block) =>
+            emit_if(state, condition, then_block, else_block, value)
         EMatch(subject, arms) => emit_match(state, subject, arms, value)
         EBlock(block) => {
             const inner = emit_block(state, block)?
@@ -1058,7 +1066,11 @@ fn emit_index(state CgState, object Expr, index Expr, whole Expr) Result[QVal, D
         emit(state, ok)
         const offset64 = fresh_temp(state)
         emit(state, offset64 + " =l extsw " + offset.text)
-        const stride = if slot_size(element) == 4 { 4 } else { 8 }
+        const stride = if slot_size(element) == 4 {
+            4
+        } else {
+            8
+        }
         const scaled = fresh_temp(state)
         emit(state, scaled + " =l mul " + offset64 + ", " + $"{stride}")
         const base_address = fresh_temp(state)
@@ -1082,7 +1094,11 @@ fn emit_list(state CgState, items List[Expr], whole Expr) Result[QVal, Diagnosti
     if ty is TList(inner) {
         element = inner
     }
-    const stride = if slot_size(element) == 4 { 4 } else { 8 }
+    const stride = if slot_size(element) == 4 {
+        4
+    } else {
+        8
+    }
     const payload = 8 + items.len * stride
     const object = fresh_temp(state)
     emit(state, object + " =l call $haze_alloc_slow(w " + $"{payload}" + ", w 0)")
@@ -1171,7 +1187,8 @@ fn emit_if(
                 emit(state, "jmp " + end_label)
             }
         }
-        None => {}
+        None        => {
+        }
     }
     emit(state, end_label)
     if wants_value {
@@ -1322,7 +1339,7 @@ fn gen_function(state CgState, function FunctionDecl) Result[bool, Diagnostic] {
     prepare_post_slots(state, function)
     emit_preconditions(state, function)?
     match function.body {
-        ExprBody(expr) => {
+        ExprBody(expr)   => {
             const result = emit_expr(state, expr)?
             const ignored = emit_return(state, Some(result))?
         }
@@ -1332,7 +1349,7 @@ fn gen_function(state CgState, function FunctionDecl) Result[bool, Diagnostic] {
                 Some(inner) => {
                     const ignored = emit_return(state, Some(inner))?
                 }
-                None => {
+                None        => {
                     if !block_terminates(block) {
                         const ignored = emit_return(state, None)?
                     }

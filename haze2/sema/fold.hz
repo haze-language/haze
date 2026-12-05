@@ -311,9 +311,9 @@ fn eval_arithmetic(op BinaryOp, left Value, right Value) Result[Value, EvalError
                     Error(NotConstant)
                 }
             }
-            _ => Error(NotConstant)
+            _                  => Error(NotConstant)
         }
-        _ => Error(NotConstant)
+        _                 => Error(NotConstant)
     }
 }
 
@@ -353,7 +353,8 @@ fn eval_preconditions(state EvalState, function FunctionDecl, env List[EnvEntry]
                     return Success(false)
                 }
             }
-            _ => {}
+            _               => {
+            }
         }
     }
     return Success(true)
@@ -376,7 +377,8 @@ fn eval_postconditions(
                     return Success(false)
                 }
             }
-            _ => {}
+            _ => {
+            }
         }
     }
     return Success(true)
@@ -394,7 +396,7 @@ fn eval_function_inner(state EvalState, function FunctionDecl, args List[Value])
         return Error(NotConstant)
     }
     const body = match function.body {
-        ExprBody(expr) => eval_expr(state, expr, env)?
+        ExprBody(expr)   => eval_expr(state, expr, env)?
         BlockBody(block) => eval_block(state, block, env)?
     }
     if !eval_postconditions(state, function, env, body)? {
@@ -469,7 +471,7 @@ fn eval_pattern(
     fields List[Value],
     env List[EnvEntry],
 ) Result[Value, EvalError] => match arm.pattern.kind {
-    PatternWild => eval_expr(state, arm.body, env)
+    PatternWild             => eval_expr(state, arm.body, env)
     PatternCtor(_, binders) => {
         if binders.len != fields.len {
             return Error(NotConstant)
@@ -559,50 +561,52 @@ fn eval_if(
     }
 }
 
-pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, EvalError] => match value.kind {
-    EInt(number) => Success(VInt(number))
-    EString(text) => Success(VStr(text))
-    EBool(flag) => Success(VBool(flag))
-    EName(name) => {
-        if env_get(env, name) is Some(found) {
-            Success(found)
-        } else if const_get(state, name) is Some(found) {
-            Success(found)
-        } else if find_variant(state.variants, name) is Some(variant) {
-            if variant.fields.len == 0 {
-                Success(VSum(variant.name, variant.sum_name, no_values()))
+pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, EvalError] =>
+    match value.kind {
+        EInt(number) => Success(VInt(number))
+        EString(text) => Success(VStr(text))
+        EBool(flag) => Success(VBool(flag))
+        EName(name) => {
+            if env_get(env, name) is Some(found) {
+                Success(found)
+            } else if const_get(state, name) is Some(found) {
+                Success(found)
+            } else if find_variant(state.variants, name) is Some(variant) {
+                if variant.fields.len == 0 {
+                    Success(VSum(variant.name, variant.sum_name, no_values()))
+                } else {
+                    Error(NotConstant)
+                }
             } else {
                 Error(NotConstant)
             }
-        } else {
-            Error(NotConstant)
         }
-    }
-    EUnary(op, operand) => eval_unary(state, op, operand, env)
-    EBinary(op, left, right) => eval_binary(state, op, left, right, env)
-    ECall(callee, args) => eval_call(state, callee, args, env)
-    EField(object, field_name) => eval_field(state, object, field_name, env)
-    EIndex(object, index) => eval_index(state, object, index, env)
-    EList(items) => {
-        const values = eval_args(state, items, env)?
-        Success(VList(values))
-    }
-    ERecord(type_name, fields) => {
-        var values List[NamedValue] = []
-        for field in fields {
-            values = values + [NamedValue {
-                name = field.name,
-                value = eval_expr(state, field.value, env)?,
-            }]
+        EUnary(op, operand) => eval_unary(state, op, operand, env)
+        EBinary(op, left, right) => eval_binary(state, op, left, right, env)
+        ECall(callee, args) => eval_call(state, callee, args, env)
+        EField(object, field_name) => eval_field(state, object, field_name, env)
+        EIndex(object, index) => eval_index(state, object, index, env)
+        EList(items) => {
+            const values = eval_args(state, items, env)?
+            Success(VList(values))
         }
-        Success(VRecord(type_name, values))
+        ERecord(type_name, fields) => {
+            var values List[NamedValue] = []
+            for field in fields {
+                values = values + [NamedValue {
+                        name = field.name,
+                        value = eval_expr(state, field.value, env)?,
+                    }]
+            }
+            Success(VRecord(type_name, values))
+        }
+        EIf(condition, then_block, else_block) => eval_if(state, condition, then_block, else_block, env)
+        EMatch(subject, arms) => eval_match(state, subject, arms, env)
+        EBlock(block) => eval_block(state, block, env)
     }
-    EIf(condition, then_block, else_block) => eval_if(state, condition, then_block, else_block, env)
-    EMatch(subject, arms) => eval_match(state, subject, arms, env)
-    EBlock(block) => eval_block(state, block, env)
-}
 
-pub fn eval_constant(state EvalState, value Expr) Result[Value, EvalError] => eval_expr(state, value, no_env())
+pub fn eval_constant(state EvalState, value Expr) Result[Value, EvalError] =>
+    eval_expr(state, value, no_env())
 
 pub type ConvertState {
     next_id i32
@@ -616,12 +620,12 @@ fn fresh(state ConvertState) i32 {
 pub fn value_to_expr(state ConvertState, value Value) Expr {
     const span = zero_span()
     return match value {
-        VInt(number) => Expr { id = fresh(state), span = span, kind = EInt(number) }
-        VInt64(number) => Expr { id = fresh(state), span = span, kind = EInt(trunc[i32](number)) }
-        VU8(byte) => Expr { id = fresh(state), span = span, kind = EInt(cast[i32](byte)) }
-        VBool(flag) => Expr { id = fresh(state), span = span, kind = EBool(flag) }
-        VStr(text) => Expr { id = fresh(state), span = span, kind = EString(text) }
-        VList(items) => {
+        VInt(number)               => Expr { id = fresh(state), span = span, kind = EInt(number) }
+        VInt64(number)             => Expr { id = fresh(state), span = span, kind = EInt(trunc[i32](number)) }
+        VU8(byte)                  => Expr { id = fresh(state), span = span, kind = EInt(cast[i32](byte)) }
+        VBool(flag)                => Expr { id = fresh(state), span = span, kind = EBool(flag) }
+        VStr(text)                 => Expr { id = fresh(state), span = span, kind = EString(text) }
+        VList(items)               => {
             var out List[Expr] = []
             for item in items {
                 out = out + [value_to_expr(state, item)]
@@ -632,14 +636,14 @@ pub fn value_to_expr(state ConvertState, value Value) Expr {
             var out List[FieldInit] = []
             for field in fields {
                 out = out + [FieldInit {
-                    name = field.name,
-                    value = value_to_expr(state, field.value),
-                    span = span,
-                }]
+                        name = field.name,
+                        value = value_to_expr(state, field.value),
+                        span = span,
+                    }]
             }
             Expr { id = fresh(state), span = span, kind = ERecord(type_name, out) }
         }
-        VSum(variant, _, fields) => {
+        VSum(variant, _, fields)   => {
             if fields.len == 0 {
                 Expr { id = fresh(state), span = span, kind = EName(variant) }
             } else {

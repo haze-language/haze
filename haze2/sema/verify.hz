@@ -77,7 +77,8 @@ fn build_eval_state(checked CheckedProgram) EvalState {
                 constants = constants + [ConstValue { name = constant.name, value = value }]
                 state.constants = constants
             }
-            Error(_) => {}
+            Error(_)       => {
+            }
         }
     }
     return state
@@ -101,16 +102,16 @@ fn check_static_clauses(state EvalState, function FunctionDecl) Result[bool, Dia
         if clause is PreClause(expr) {
             if eval_false(state, expr, no_env()) {
                 return Error(contract_error(
-                    "precondition of '" + function.name + "' is always false",
-                    expr.span,
+                        "precondition of '" + function.name + "' is always false",
+                        expr.span,
                 ))
             }
         } else if clause is PostClause(result_name, expr) {
             if result_name is None {
                 if eval_false(state, expr, no_env()) {
                     return Error(contract_error(
-                        "postcondition of '" + function.name + "' is always false",
-                        expr.span,
+                            "postcondition of '" + function.name + "' is always false",
+                            expr.span,
                     ))
                 }
             }
@@ -148,8 +149,8 @@ fn check_call_site(
                 if clause is PreClause(expr) {
                     if eval_false(state, expr, env) {
                         return Error(contract_error(
-                            "precondition of '" + found.name + "' is not satisfied at this call",
-                            at,
+                                "precondition of '" + found.name + "' is not satisfied at this call",
+                                at,
                         ))
                     }
                 }

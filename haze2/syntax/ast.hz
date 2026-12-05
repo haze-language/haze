@@ -196,7 +196,8 @@ pub fn expr(id i32, span Span, kind ExprKind) Expr => Expr { id = id, span = spa
 
 pub fn stmt(id i32, span Span, kind StmtKind) Stmt => Stmt { id = id, span = span, kind = kind }
 
-pub fn block(span Span, statements List[Stmt]) Block => Block { span = span, statements = statements }
+pub fn block(span Span, statements List[Stmt]) Block =>
+    Block { span = span, statements = statements }
 
 pub fn empty_block(span Span) Block => Block { span = span, statements = [] }
 

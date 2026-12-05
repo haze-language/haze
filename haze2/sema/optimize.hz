@@ -66,8 +66,8 @@ use ./fold {
 }
 
 pub type OptimizeOptions {
-    fold       bool
-    dead_code  bool
+    fold      bool
+    dead_code bool
 }
 
 pub fn default_options() OptimizeOptions => OptimizeOptions { fold = true, dead_code = true }
@@ -98,7 +98,8 @@ fn env_remove(entries List[EnvEntry], name str) List[EnvEntry] {
     return out
 }
 
-fn env_set(entries List[EnvEntry], name str, value Value) List[EnvEntry] => env_remove(entries, name) + [EnvEntry { name = name, value = value }]
+fn env_set(entries List[EnvEntry], name str, value Value) List[EnvEntry] =>
+    env_remove(entries, name) + [EnvEntry { name = name, value = value }]
 
 fn int_literal(value Expr) Option[i32] => match value.kind {
     EInt(number) => Some(number)
@@ -110,11 +111,14 @@ fn bool_literal(value Expr) Option[bool] => match value.kind {
     _           => None
 }
 
-fn replace_kind(value Expr, kind ExprKind) Expr => Expr { id = value.id, span = value.span, kind = kind }
+fn replace_kind(value Expr, kind ExprKind) Expr =>
+    Expr { id = value.id, span = value.span, kind = kind }
 
-fn int_expr(value Expr, number i32) Expr => Expr { id = value.id, span = value.span, kind = EInt(number) }
+fn int_expr(value Expr, number i32) Expr =>
+    Expr { id = value.id, span = value.span, kind = EInt(number) }
 
-fn bool_expr(value Expr, flag bool) Expr => Expr { id = value.id, span = value.span, kind = EBool(flag) }
+fn bool_expr(value Expr, flag bool) Expr =>
+    Expr { id = value.id, span = value.span, kind = EBool(flag) }
 
 fn is_int(value Expr, wanted i32) bool => match value.kind {
     EInt(number) => number == wanted
@@ -211,12 +215,12 @@ fn expr_terminates(value Expr) bool => match value.kind {
 }
 
 fn stmt_terminates(value Stmt) bool => match value.kind {
-    SReturn(_) => true
-    SBreak => true
-    SContinue => true
+    SReturn(_)    => true
+    SBreak        => true
+    SContinue     => true
     SBlock(block) => block_terminates(block)
-    SExpr(expr) => expr_terminates(expr)
-    _ => false
+    SExpr(expr)   => expr_terminates(expr)
+    _             => false
 }
 
 fn block_terminates(value Block) bool {
@@ -295,12 +299,13 @@ fn optimize_stmt(
                     optimize_expr(state, convert, lower, env, options),
                     optimize_expr(state, convert, upper, env, options),
                 )
-                ForEach(name, iterable) => ForEach(
+                ForEach(name, iterable)      => ForEach(
                     name,
                     optimize_expr(state, convert, iterable, env, options),
                 )
-                ForWhile(condition) => ForWhile(optimize_expr(state, convert, condition, env, options))
-                ForEver => ForEver
+                ForWhile(condition)          =>
+                    ForWhile(optimize_expr(state, convert, condition, env, options))
+                ForEver                      => ForEver
             }
             const loop_name = match kind {
                 ForRange(name, _, _) => Some(name)
@@ -315,9 +320,9 @@ fn optimize_stmt(
             SFor(new_kind, optimize_block(state, convert, body, body_env, options))
         }
         SReturn(value) => SReturn(match value {
-            Some(expr) => Some(optimize_expr(state, convert, expr, env, options))
-            None       => None
-        })
+                Some(expr) => Some(optimize_expr(state, convert, expr, env, options))
+                None       => None
+            })
         SBreak => SBreak
         SContinue => SContinue
         SBlock(inner) => SBlock(optimize_block(state, convert, inner, env, options))
@@ -381,10 +386,10 @@ fn optimize_expr(
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
-                    name = field.name,
-                    value = optimize_expr(state, convert, field.value, env, options),
-                    span = field.span,
-                }]
+                        name = field.name,
+                        value = optimize_expr(state, convert, field.value, env, options),
+                        span = field.span,
+                    }]
             }
             replace_kind(value, ERecord(type_name, new_fields))
         }
@@ -397,28 +402,30 @@ fn optimize_expr(
                         replace_kind(value, EBlock(optimize_block(state, convert, then_block, env, options)))
                     } else {
                         match else_block {
-                            Some(other) => replace_kind(value, EBlock(optimize_block(state, convert, other, env, options)))
-                            None        => replace_kind(value, EBlock(Block { span = value.span, statements = [] }))
+                            Some(other) =>
+                                replace_kind(value, EBlock(optimize_block(state, convert, other, env, options)))
+                            None        =>
+                                replace_kind(value, EBlock(Block { span = value.span, statements = [] }))
                         }
                     }
                 } else {
                     replace_kind(value, EIf(
+                            new_condition,
+                            optimize_block(state, convert, then_block, env, options),
+                            match else_block {
+                                Some(other) => Some(optimize_block(state, convert, other, env, options))
+                                None        => None
+                            },
+                    ))
+                }
+            } else {
+                replace_kind(value, EIf(
                         new_condition,
                         optimize_block(state, convert, then_block, env, options),
                         match else_block {
                             Some(other) => Some(optimize_block(state, convert, other, env, options))
                             None        => None
                         },
-                    ))
-                }
-            } else {
-                replace_kind(value, EIf(
-                    new_condition,
-                    optimize_block(state, convert, then_block, env, options),
-                    match else_block {
-                        Some(other) => Some(optimize_block(state, convert, other, env, options))
-                        None        => None
-                    },
                 ))
             }
         }
@@ -427,14 +434,15 @@ fn optimize_expr(
             var new_arms List[MatchArm] = []
             for arm in arms {
                 new_arms = new_arms + [MatchArm {
-                    id = arm.id,
-                    pattern = arm.pattern,
-                    body = optimize_expr(state, convert, arm.body, env, options),
-                }]
+                        id = arm.id,
+                        pattern = arm.pattern,
+                        body = optimize_expr(state, convert, arm.body, env, options),
+                    }]
             }
             replace_kind(value, EMatch(new_subject, new_arms))
         }
-        EBlock(block) => replace_kind(value, EBlock(optimize_block(state, convert, block, env, options)))
+        EBlock(block) =>
+            replace_kind(value, EBlock(optimize_block(state, convert, block, env, options)))
     }
     if options.fold {
         const folded = eval_expr(state, optimized, env)
@@ -531,10 +539,10 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
-                    name = field.name,
-                    value = subst_expr(state, field.value, bindings),
-                    span = field.span,
-                }]
+                        name = field.name,
+                        value = subst_expr(state, field.value, bindings),
+                        span = field.span,
+                    }]
             }
             ERecord(type_name, new_fields)
         }
@@ -551,10 +559,10 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
             for arm in arms {
                 const arm_bindings = without_binders(bindings, pattern_names(arm.pattern))
                 new_arms = new_arms + [MatchArm {
-                    id = fresh_inline(state),
-                    pattern = arm.pattern,
-                    body = subst_expr(state, arm.body, arm_bindings),
-                }]
+                        id = fresh_inline(state),
+                        pattern = arm.pattern,
+                        body = subst_expr(state, arm.body, arm_bindings),
+                    }]
             }
             EMatch(subst_expr(state, subject, bindings), new_arms)
         }
@@ -565,7 +573,7 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
 
 fn pattern_names(value Pattern) List[str] => match value.kind {
     PatternCtor(_, binders) => binders
-    PatternWild            => empty_names()
+    PatternWild             => empty_names()
 }
 
 fn empty_names() List[str] {
@@ -578,10 +586,10 @@ fn subst_value_block(state InlineState, block Block, bindings List[SubstBinding]
     for statement in block.statements {
         if statement.kind is SExpr(expr) {
             statements = statements + [Stmt {
-                id = fresh_inline(state),
-                span = statement.span,
-                kind = SExpr(subst_expr(state, expr, bindings)),
-            }]
+                    id = fresh_inline(state),
+                    span = statement.span,
+                    kind = SExpr(subst_expr(state, expr, bindings)),
+                }]
         } else {
             statements = statements + [statement]
         }
@@ -643,7 +651,8 @@ fn inlineable_expr(value Expr) bool => match value.kind {
                     ok = false
                 }
             }
-            None => {}
+            None        => {
+            }
         }
         ok
     }
@@ -692,8 +701,11 @@ fn expr_size(value Expr) i32 => match value.kind {
     EIf(condition, then_block, else_block) => {
         var total = 1 + expr_size(condition) + block_size(then_block)
         match else_block {
-            Some(other) => { total += block_size(other) }
-            None        => {}
+            Some(other) => {
+                total += block_size(other)
+            }
+            None        => {
+            }
         }
         total
     }
@@ -766,7 +778,8 @@ fn calls_name(value Expr, name str) bool => match value.kind {
                     found = true
                 }
             }
-            None => {}
+            None        => {
+            }
         }
         found
     }
@@ -826,8 +839,11 @@ fn count_name(value Expr, name str) i32 => match value.kind {
     EIf(condition, then_block, else_block) => {
         var total = count_name(condition, name) + block_count(then_block, name)
         match else_block {
-            Some(other) => { total += block_count(other, name) }
-            None        => {}
+            Some(other) => {
+                total += block_count(other, name)
+            }
+            None        => {
+            }
         }
         total
     }
@@ -852,11 +868,11 @@ fn block_count(block Block, name str) i32 {
 }
 
 fn simple_arg(value Expr) bool => match value.kind {
-    EInt(_) => true
+    EInt(_)    => true
     EString(_) => true
-    EBool(_) => true
-    EName(_) => true
-    _ => false
+    EBool(_)   => true
+    EName(_)   => true
+    _          => false
 }
 
 fn candidate_of(function FunctionDecl) Option[InlineCandidate] {
@@ -946,9 +962,9 @@ fn inline_expr(
                                 var bindings List[SubstBinding] = []
                                 for i in 0..candidate.params.len {
                                     bindings = bindings + [SubstBinding {
-                                        name = candidate.params[i],
-                                        value = new_args[i],
-                                    }]
+                                            name = candidate.params[i],
+                                            value = new_args[i],
+                                        }]
                                 }
                                 state.stack = state.stack + [name]
                                 const expanded = subst_expr(state, candidate.body, bindings)
@@ -980,10 +996,10 @@ fn inline_expr(
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
-                    name = field.name,
-                    value = inline_expr(state, field.value, candidates, depth),
-                    span = field.span,
-                }]
+                        name = field.name,
+                        value = inline_expr(state, field.value, candidates, depth),
+                        span = field.span,
+                    }]
             }
             ERecord(type_name, new_fields)
         }
@@ -999,10 +1015,10 @@ fn inline_expr(
             var new_arms List[MatchArm] = []
             for arm in arms {
                 new_arms = new_arms + [MatchArm {
-                    id = arm.id,
-                    pattern = arm.pattern,
-                    body = inline_expr(state, arm.body, candidates, depth),
-                }]
+                        id = arm.id,
+                        pattern = arm.pattern,
+                        body = inline_expr(state, arm.body, candidates, depth),
+                    }]
             }
             EMatch(inline_expr(state, subject, candidates, depth), new_arms)
         }
@@ -1021,10 +1037,10 @@ fn inline_block(
     for statement in block.statements {
         if statement.kind is SExpr(expr) {
             statements = statements + [Stmt {
-                id = statement.id,
-                span = statement.span,
-                kind = SExpr(inline_expr(state, expr, candidates, depth)),
-            }]
+                    id = statement.id,
+                    span = statement.span,
+                    kind = SExpr(inline_expr(state, expr, candidates, depth)),
+                }]
         } else {
             statements = statements + [statement]
         }
@@ -1054,19 +1070,19 @@ fn inline_program(program Program) Program {
     var functions List[FunctionDecl] = []
     for function in program.functions {
         const body = match function.body {
-            ExprBody(expr) => ExprBody(inline_expr(state, expr, candidates, 0))
+            ExprBody(expr)   => ExprBody(inline_expr(state, expr, candidates, 0))
             BlockBody(block) => BlockBody(inline_block(state, block, candidates, 0))
         }
         functions = functions + [FunctionDecl {
-            name = function.name,
-            is_pure = function.is_pure,
-            is_pub = function.is_pub,
-            params = function.params,
-            return_type = function.return_type,
-            clauses = function.clauses,
-            body = body,
-            span = function.span,
-        }]
+                name = function.name,
+                is_pure = function.is_pure,
+                is_pub = function.is_pub,
+                params = function.params,
+                return_type = function.return_type,
+                clauses = function.clauses,
+                body = body,
+                span = function.span,
+            }]
     }
     return Program {
         functions = functions,
@@ -1082,7 +1098,7 @@ fn optimize_clause(
     clause ContractClause,
     options OptimizeOptions,
 ) ContractClause => match clause {
-    PreClause(expr) => PreClause(optimize_expr(state, convert, expr, no_env(), options))
+    PreClause(expr)               => PreClause(optimize_expr(state, convert, expr, no_env(), options))
     PostClause(result_name, expr) => PostClause(
         result_name,
         optimize_expr(state, convert, expr, no_env(), options),
@@ -1101,7 +1117,7 @@ fn optimize_function(
         clauses = clauses + [optimize_clause(state, convert, clause, options)]
     }
     const body = match function.body {
-        ExprBody(expr) => ExprBody(optimize_expr(state, convert, expr, no_env(), options))
+        ExprBody(expr)   => ExprBody(optimize_expr(state, convert, expr, no_env(), options))
         BlockBody(block) => BlockBody(optimize_block(state, convert, block, no_env(), options))
     }
     return FunctionDecl {
@@ -1131,7 +1147,8 @@ fn build_eval_state(checked CheckedProgram) EvalState {
                 constants = constants + [ConstValue { name = constant.name, value = value }]
                 state.constants = constants
             }
-            Error(_) => {}
+            Error(_)       => {
+            }
         }
     }
     return state

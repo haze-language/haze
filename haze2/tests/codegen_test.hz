@@ -9,12 +9,12 @@ use ./harness {
 
 fn out(result Result[RunOutput, str]) str => match result {
     Success(value) => value.stdout
-    Error(_) => ""
+    Error(_)       => ""
 }
 
 fn code(result Result[RunOutput, str]) i32 => match result {
     Success(value) => value.code
-    Error(_) => 255
+    Error(_)       => 255
 }
 
 fn err(result Result[RunOutput, str]) str => match result {
@@ -37,7 +37,7 @@ test "emits runtime print and allocation calls" {
     const source = "fn main() {\n    const xs = [1, 2, 3]\n    print(xs[1])\n}\n"
     const emitted = match compile_il(source, "calls", unoptimized_options()) {
         Success(value) => value
-        Error(_) => ""
+        Error(_)       => ""
     }
     assert contains(emitted, "call $haze_print_i32")
     assert contains(emitted, "call $haze_alloc_slow")
