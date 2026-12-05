@@ -134,3 +134,9 @@ test "reports a missing expression" {
     const message = error_of(result)
     assert contains(message, "expected an expression")
 }
+
+test "rejects colon type annotations" {
+    const result = parse("fn main() {\n    var value: i32 = 1\n}\n")
+    const message = error_of(result)
+    assert contains(message, "type annotations use a space")
+}

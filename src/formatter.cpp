@@ -1040,6 +1040,63 @@ bool line_starts_decl_group(const FmtLine& line) {
            last_code_index(line) == open;
 }
 
+void strip_declaration_colons(std::vector<FmtLine>& lines) {
+    std::vector<int> groups;
+    int paren = 0;
+    for (auto& line : lines) {
+        if (line.removed || line.raw)
+            continue;
+        const bool starts_group = line_starts_decl_group(line);
+        const bool inside_group = !groups.empty();
+        if (!inside_group) {
+            for (size_t i = 0; i + 1 < line.tokens.size(); i++) {
+                if (line.tokens[i].kind != FmtToken::Kind::Word ||
+                    (line.tokens[i].text != "var" && line.tokens[i].text != "const"))
+                    continue;
+                size_t name = i + 1;
+                while (name < line.tokens.size() &&
+                       line.tokens[name].kind == FmtToken::Kind::Comment)
+                    name++;
+                if (name >= line.tokens.size() || line.tokens[name].kind != FmtToken::Kind::Word)
+                    break;
+                size_t colon = name + 1;
+                while (colon < line.tokens.size() &&
+                       line.tokens[colon].kind == FmtToken::Kind::Comment)
+                    colon++;
+                if (colon < line.tokens.size() && line.tokens[colon].text == ":")
+                    line.tokens.erase(line.tokens.begin() + static_cast<std::ptrdiff_t>(colon));
+                break;
+            }
+        } else {
+            size_t name = 0;
+            while (name < line.tokens.size() && line.tokens[name].kind == FmtToken::Kind::Comment)
+                name++;
+            if (name < line.tokens.size() && line.tokens[name].kind == FmtToken::Kind::Word) {
+                size_t colon = name + 1;
+                while (colon < line.tokens.size() &&
+                       line.tokens[colon].kind == FmtToken::Kind::Comment)
+                    colon++;
+                if (colon < line.tokens.size() && line.tokens[colon].text == ":")
+                    line.tokens.erase(line.tokens.begin() + static_cast<std::ptrdiff_t>(colon));
+            }
+        }
+        for (const auto& token : line.tokens) {
+            if (token.kind == FmtToken::Kind::Comment)
+                continue;
+            if (token.text == "(")
+                paren++;
+            else if (token.text == ")")
+                paren--;
+        }
+        if (starts_group) {
+            groups.push_back(paren);
+        } else if (!groups.empty()) {
+            while (!groups.empty() && paren < groups.back())
+                groups.pop_back();
+        }
+    }
+}
+
 void align_declarations(std::vector<FmtLine>& lines) {
     constexpr size_t kMaxMatchPadding = 24;
 
@@ -1296,6 +1353,7 @@ std::string format_source(const std::string& source) {
     expand_inline_blocks(lines);
     flatten_single_return_functions(lines);
     wrap_long_arrow_lines(lines);
+    strip_declaration_colons(lines);
     align_declarations(lines);
 
     struct Braceless {

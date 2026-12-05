@@ -168,8 +168,16 @@ pub fn base64_encode(data bytes) str {
         const a = cast[u32](data[i])
         const has_b = i + 1 < data.len
         const has_c = i + 2 < data.len
-        const b = if has_b { cast[u32](data[i + 1]) } else { cast[u32](0) }
-        const c = if has_c { cast[u32](data[i + 2]) } else { cast[u32](0) }
+        const b = if has_b {
+            cast[u32](data[i + 1])
+        } else {
+            cast[u32](0)
+        }
+        const c = if has_c {
+            cast[u32](data[i + 2])
+        } else {
+            cast[u32](0)
+        }
         const triple = (a << 16) | (b << 8) | c
         out[oi] = base64_char((triple >> 18) & cast[u32](63))
         out[oi + 1] = base64_char((triple >> 12) & cast[u32](63))
@@ -203,8 +211,16 @@ pub fn base64_decode(text str) Result[bytes, EncodingError] {
             return Error(EncodingError.InvalidBase64)
         const av = cast[u32](a)
         const bv = cast[u32](b)
-        const cv = if c == -2 { cast[u32](0) } else { cast[u32](c) }
-        const dv = if d == -2 { cast[u32](0) } else { cast[u32](d) }
+        const cv = if c == -2 {
+            cast[u32](0)
+        } else {
+            cast[u32](c)
+        }
+        const dv = if d == -2 {
+            cast[u32](0)
+        } else {
+            cast[u32](d)
+        }
         const triple = (av << 18) | (bv << 12) | (cv << 6) | dv
         if oi < count
             out[oi] = trunc[u8](triple >> 16)

@@ -671,7 +671,7 @@ fn check_list(state CheckState, items List[Expr], expected Option[Type], at Span
         }
         return Error(type_error("cannot infer the element type of an empty list", at))
     }
-    var element: Option[Type] = None
+    var element Option[Type] = None
     match expected {
         Some(ty) => {
             if ty is TList(inner) {

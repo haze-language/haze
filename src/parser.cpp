@@ -1265,9 +1265,9 @@ private:
             s->kind = is_const ? Stmt::Kind::Let : Stmt::Kind::Var;
             s->pos = cur().pos;
             s->name = expect_decl_ident("variable name");
-            if (match(Tok::Colon))
-                s->decl_type = parse_type();
-            else if (!at(Tok::Assign))
+            if (at(Tok::Colon))
+                throw Error(cur().pos, "type annotations use a space, not ':'");
+            if (!at(Tok::Assign))
                 s->decl_type = parse_type();
             expect(Tok::Assign, "'=' in variable declaration");
             s->expr = parse_expr();
@@ -1316,9 +1316,9 @@ private:
             s->kind = is_const ? Stmt::Kind::Let : Stmt::Kind::Var;
             s->pos = p;
             s->name = expect_decl_ident("variable name");
-            if (match(Tok::Colon))
-                s->decl_type = parse_type();
-            else if (!at(Tok::Assign))
+            if (at(Tok::Colon))
+                throw Error(cur().pos, "type annotations use a space, not ':'");
+            if (!at(Tok::Assign))
                 s->decl_type = parse_type();
             expect(Tok::Assign, "'=' in variable declaration");
             s->expr = parse_expr();

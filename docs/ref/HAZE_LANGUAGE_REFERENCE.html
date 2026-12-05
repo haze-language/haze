@@ -2120,7 +2120,7 @@ const fixed = [1, 2, 3]
 </div>
 </div>
 <div class="paragraph">
-<p>A type annotation follows the name after a colon. An empty list literal requires one.</p>
+<p>A type annotation follows the name after a space. An empty list literal requires one. A colon between the name and its type is not valid syntax.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -2130,7 +2130,7 @@ const label str = "total"</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>A declaration may omit the colon when the type is followed directly by <code>=</code>, as in <code>var total i64 = 0</code>. The formatter writes the colon form for variables and the space form for typed globals.</p>
+<p>The type is separated from the name by a space, as in <code>var total i64 = 0</code> and <code>var values List[i32] = []</code>. Writing <code>var total: i64 = 0</code> is a parse error; the formatter normalizes the colon form to the space form when it sees one.</p>
 </div>
 </div>
 <div class="sect3">

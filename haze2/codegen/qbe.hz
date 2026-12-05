@@ -554,7 +554,7 @@ fn drop_last(values List[str]) List[str] {
 
 fn emit_block(state CgState, block Block) Result[Option[QVal], Diagnostic] {
     push_scope(state)
-    var last: Option[QVal] = None
+    var last Option[QVal] = None
     var terminated = false
     for i in 0..block.statements.len {
         if terminated {
@@ -1369,7 +1369,7 @@ fn gen_function(state CgState, function FunctionDecl) Result[bool, Diagnostic] {
     }
     offsets_line += " }"
     state.data = state.data + [rootmap_line, offsets_line]
-    var output: List[str] = []
+    var output List[str] = []
     output = output + [header]
     output = output + ["@start"]
     for line in state.allocs {
