@@ -53,6 +53,15 @@ int haze_gc_object_alive(void* object);
 
 void haze_thread_attach(void);
 void haze_thread_detach(void);
+void* haze_thread_spawn(void* entry);
+int32_t haze_thread_join(void* thread);
+void haze_thread_sleep(int64_t milliseconds);
+void haze_thread_yield(void);
+
+void* haze_mutex_new(void);
+void haze_mutex_lock(void* mutex);
+void haze_mutex_unlock(void* mutex);
+void haze_mutex_free(void* mutex);
 
 void haze_root_enter(HazeRootFrame* frame);
 void haze_root_leave(HazeRootFrame* frame);

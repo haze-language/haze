@@ -1,6 +1,7 @@
 #include "hazert.h"
 
 #include <atomic>
+#include <cerrno>
 #include <csignal>
 #include <cstdarg>
 #include <cstddef>
@@ -8,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <new>
 #include <string>
 
@@ -432,6 +434,33 @@ void os_yield() {
     sched_yield();
 }
 #endif
+
+struct HazeThread {
+    ThreadStart start;
+    OsThread thread;
+    void* entry;
+    bool pinned;
+};
+
+struct HazeMutex {
+#if defined(_WIN32)
+    CRITICAL_SECTION lock;
+#else
+    pthread_mutex_t lock;
+#endif
+};
+
+void haze_thread_entry(void* arg) {
+    HazeThread* thread = static_cast<HazeThread*>(arg);
+    haze_thread_attach();
+    using Entry = void (*)(void*);
+    void** closure = static_cast<void**>(thread->entry);
+    Entry entry = reinterpret_cast<Entry>(closure[1]);
+    entry(thread->entry);
+    if (thread->pinned)
+        haze_unpin(thread->entry);
+    haze_thread_detach();
+}
 
 uint32_t detect_workers() {
     uint64_t configured = env_u64("HAZE_GC_WORKERS", 0);
@@ -2002,6 +2031,108 @@ void haze_thread_detach(void) {
     tls_mutator = nullptr;
     if (m != &g_heap.main_mutator)
         os_free(m, sizeof(Mutator));
+}
+
+void* haze_thread_spawn(void* entry) {
+    if (!entry)
+        return nullptr;
+    g_heap.init();
+    HazeThread* thread = static_cast<HazeThread*>(std::malloc(sizeof(HazeThread)));
+    if (!thread)
+        return nullptr;
+    thread->entry = entry;
+    thread->pinned = g_heap.in_heap(entry) || g_heap.is_large_object(entry);
+    if (thread->pinned)
+        haze_pin(entry);
+    thread->start.fn = haze_thread_entry;
+    thread->start.arg = thread;
+    if (!os_thread_start(thread->thread, &thread->start)) {
+        if (thread->pinned)
+            haze_unpin(entry);
+        std::free(thread);
+        return nullptr;
+    }
+    return thread;
+}
+
+int32_t haze_thread_join(void* handle) {
+    if (!handle)
+        return -1;
+    HazeThread* thread = static_cast<HazeThread*>(handle);
+    os_thread_join(thread->thread);
+    std::free(thread);
+    return 0;
+}
+
+void haze_thread_sleep(int64_t milliseconds) {
+    if (milliseconds <= 0) {
+        os_yield();
+        return;
+    }
+#if defined(_WIN32)
+    DWORD amount = milliseconds > 0xffffffffll ? 0xffffffffu
+                                               : static_cast<DWORD>(milliseconds);
+    Sleep(amount);
+#else
+    struct timespec request;
+    request.tv_sec = static_cast<time_t>(milliseconds / 1000);
+    request.tv_nsec = static_cast<long>((milliseconds % 1000) * 1000000);
+    while (nanosleep(&request, &request) != 0 && errno == EINTR) {
+    }
+#endif
+}
+
+void haze_thread_yield(void) {
+    os_yield();
+}
+
+void* haze_mutex_new(void) {
+    HazeMutex* mutex = static_cast<HazeMutex*>(std::malloc(sizeof(HazeMutex)));
+    if (!mutex)
+        return nullptr;
+#if defined(_WIN32)
+    InitializeCriticalSection(&mutex->lock);
+#else
+    if (pthread_mutex_init(&mutex->lock, nullptr) != 0) {
+        std::free(mutex);
+        return nullptr;
+    }
+#endif
+    return mutex;
+}
+
+void haze_mutex_lock(void* handle) {
+    if (!handle)
+        return;
+    HazeMutex* mutex = static_cast<HazeMutex*>(handle);
+#if defined(_WIN32)
+    EnterCriticalSection(&mutex->lock);
+#else
+    pthread_mutex_lock(&mutex->lock);
+#endif
+}
+
+void haze_mutex_unlock(void* handle) {
+    if (!handle)
+        return;
+    HazeMutex* mutex = static_cast<HazeMutex*>(handle);
+#if defined(_WIN32)
+    LeaveCriticalSection(&mutex->lock);
+#else
+    pthread_mutex_unlock(&mutex->lock);
+#endif
+}
+
+void haze_mutex_free(void* handle) {
+    if (!handle)
+        return;
+    HazeMutex* mutex = static_cast<HazeMutex*>(handle);
+#if defined(_WIN32)
+    DeleteCriticalSection(&mutex->lock);
+#else
+    pthread_mutex_destroy(&mutex->lock);
+#endif
+    std::free(mutex);
 }
 
 void haze_root_enter(HazeRootFrame* frame) {
