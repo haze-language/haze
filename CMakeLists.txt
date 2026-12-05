@@ -115,6 +115,13 @@ add_custom_target(haze-version
     COMMENT "Generating version header"
     VERBATIM)
 
+add_library(qbe STATIC ${UQBE_SOURCES})
+target_include_directories(qbe PUBLIC
+    "${UQBE_DIR}"
+    "${UQBE_DIR}/amd64"
+    "${UQBE_DIR}/arm64"
+    "${UQBE_DIR}/rv64")
+
 add_executable(haze
     src/ast.cpp
     src/cfg.cpp
@@ -129,8 +136,7 @@ add_executable(haze
     src/sema.cpp
     src/types.cpp
     ${EMBEDDED_RUNTIME}
-    ${EMBEDDED_HLR}
-    ${UQBE_SOURCES})
+    ${EMBEDDED_HLR})
 add_dependencies(haze haze-version)
 add_custom_target(haze-hazelib ALL
     COMMAND "${CMAKE_COMMAND}" -E remove_directory
@@ -142,12 +148,8 @@ add_custom_target(haze-hazelib ALL
 add_dependencies(haze haze-hazelib)
 target_include_directories(haze PRIVATE
     src
-    "${CMAKE_CURRENT_BINARY_DIR}"
-    "${UQBE_DIR}"
-    "${UQBE_DIR}/amd64"
-    "${UQBE_DIR}/arm64"
-    "${UQBE_DIR}/rv64")
-target_link_libraries(haze PRIVATE hazert)
+    "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(haze PRIVATE hazert qbe)
 
 find_package(Threads REQUIRED)
 add_executable(hazert_test tests/runtime_test.cpp)
