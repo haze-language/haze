@@ -120,6 +120,8 @@ struct Local {
     std::string slot;
     int root_index = -1;
     bool str_builder = false;
+    bool cached_value = false;
+    Value cached;
 };
 
 struct LoopCtx {
@@ -1825,6 +1827,19 @@ private:
         return false;
     }
 
+    bool block_declares_managed(const Block& b) {
+        for (auto& s : b.stmts) {
+            if (s->kind == Stmt::Kind::Let || s->kind == Stmt::Kind::Var) {
+                TypePtr type = s->decl_type ? s->decl_type : (s->expr ? s->expr->ty : nullptr);
+                if (is_managed(type))
+                    return true;
+            }
+            if (s->block && block_declares_managed(*s->block))
+                return true;
+        }
+        return false;
+    }
+
     bool function_has_managed(const Function& fn) {
         for (auto& p : fn.params)
             if (is_managed(p.type))
@@ -2324,8 +2339,11 @@ private:
                 return Value{e.ty, obj.s, true};
             }
             Local* l = lookup_local(e.text);
-            if (l)
+            if (l) {
+                if (l->cached_value)
+                    return l->cached;
                 return load_slot(l->slot, l->ty);
+            }
             auto c = ctors_.find(e.text);
             if (c != ctors_.end())
                 return gen_construct(e.text, {});
@@ -4935,9 +4953,14 @@ private:
                 emit(t + " =l call $haze_str_builder_new(l " + v.s + ")");
                 v = Value{t_str(), t, true};
             }
-            declare_local(s.name, ty, v);
+            Local& local = declare_local(s.name, ty, v);
             if (builder)
-                lookup_local(s.name)->str_builder = true;
+                local.str_builder = true;
+            if (s.kind == Stmt::Kind::Let && !builder && !is_managed(ty) &&
+                ty->kind != Type::Kind::ExternRecord) {
+                local.cached_value = true;
+                local.cached = v;
+            }
             break;
         }
         case Stmt::Kind::Assign: {
@@ -5159,9 +5182,10 @@ private:
         static const bool disabled = std::getenv("HAZE_NO_LOOP_UNROLL") != nullptr;
         if (disabled || !s.block || !s.invariants.empty())
             return false;
-        if (block_has_loop(*s.block) || block_has_managed(*s.block))
+        if (block_has_loop(*s.block) || block_may_alloc(*s.block, fn_->name) ||
+            block_declares_managed(*s.block))
             return false;
-        int budget = 32;
+        int budget = 128;
         return block_fits(*s.block, budget);
     }
 
@@ -5284,7 +5308,7 @@ private:
         /// at least eight full iterations remain; the tail loop handles the last
         /// 0..7 iterations with the original one-at-a-time shape.  This removes
         /// most of the branch and induction overhead without changing semantics.
-        constexpr int kUnroll = 8;
+        constexpr int kUnroll = 16;
 
         // Version a loop when every list index it performs can be bounded from
         // the induction variable.  The unchecked copy runs only when a single
