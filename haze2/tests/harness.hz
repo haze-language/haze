@@ -35,10 +35,28 @@ pub fn baseline_dir() str {
 
 pub fn baseline_path(name str) str => baseline_dir() + "/" + name
 
-pub fn baseline_source(name str) Result[str, str] => match read_file(baseline_path(name)) {
-    Success(text) => Success(text)
-    Error(_)      => Error("could not read baseline " + name)
+pub fn versioned_dir(version str) str {
+    if exists("samples/" + version) {
+        return "samples/" + version
+    }
+    if exists("../samples/" + version) {
+        return "../samples/" + version
+    }
+    if exists("../../samples/" + version) {
+        return "../../samples/" + version
+    }
+    return "samples/" + version
 }
+
+pub fn versioned_path(version str, name str) str => versioned_dir(version) + "/" + name
+
+pub fn versioned_source(version str, name str) Result[str, str] =>
+    match read_file(versioned_path(version, name)) {
+        Success(text) => Success(text)
+        Error(_)      => Error("could not read sample " + version + "/" + name)
+    }
+
+pub fn baseline_source(name str) Result[str, str] => versioned_source("baseline", name)
 
 pub fn compile_il(source str, name str, flags CompileOptions) Result[str, str] =>
     match compile_source(source, name, flags) {
@@ -100,6 +118,25 @@ pub fn run_optimized(source str, name str, label str) Result[RunOutput, str] =>
 pub fn run_unoptimized(source str, name str, label str) Result[RunOutput, str] =>
     run_source(source, name, label, unoptimized_options())
 
+fn sample_label(version str, name str) str {
+    var label = ""
+    const joined = version + "/" + name
+    for i in 0..joined.len {
+        const byte = joined[i]
+        if byte == 46 || byte == 47 || byte == 92 {
+            label += "_"
+        } else {
+            label += str::slice(joined, i, i + 1)
+        }
+    }
+    return label
+}
+
+pub fn run_versioned(version str, name str, flags CompileOptions) Result[RunOutput, str] {
+    const source = versioned_source(version, name)?
+    return run_source(source, name, sample_label(version, name), flags)
+}
+
 pub fn run_baseline(name str, flags CompileOptions) Result[RunOutput, str] {
     const source = baseline_source(name)?
     var label = ""
@@ -147,6 +184,25 @@ pub fn expected(name str) str {
     }
     if name == "11_for_idt.hz" {
         return "1\n2\n3\n4\n"
+    }
+    return ""
+}
+
+pub fn expected_2_1(name str) str {
+    if name == "invariant_success.hz" {
+        return "0\n1\n2\n"
+    }
+    if name == "post_success.hz" {
+        return "14\n"
+    }
+    if name == "pre_success.hz" {
+        return "5\n"
+    }
+    if name == "propagation_success.hz" {
+        return "36\n"
+    }
+    if name == "pure_fold_success.hz" {
+        return "55\n"
     }
     return ""
 }

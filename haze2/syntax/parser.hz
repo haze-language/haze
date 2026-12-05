@@ -540,11 +540,26 @@ fn parse_let(state ParserState) Result[Stmt, Diagnostic] {
     )))
 }
 
+fn parse_loop_invariants(state ParserState) Result[List[Expr], Diagnostic] {
+    var invariants List[Expr] = []
+    for match_token(state, TokenKind.Colon) {
+        expect(state, TokenKind.KwInvariant, "expected 'invariant' after ':'")?
+        invariants = invariants + [parse_expression(state)?]
+    }
+    return Success(invariants)
+}
+
 fn parse_for(state ParserState) Result[Stmt, Diagnostic] {
     const start = expect(state, TokenKind.KwFor, "expected 'for'")?.span
     if check(state, TokenKind.LBrace) {
         const body = parse_block(state)?
-        return Success(stmt(fresh(state), from_start(state, start), SFor(ForEver, body)))
+        const no_invariants List[Expr] = []
+        return Success(stmt(fresh(state), from_start(state, start), SFor(ForEver, no_invariants, body)))
+    }
+    if check(state, TokenKind.Colon) {
+        const invariants = parse_loop_invariants(state)?
+        const body = parse_body_block(state)?
+        return Success(stmt(fresh(state), from_start(state, start), SFor(ForEver, invariants, body)))
     }
     if check(state, TokenKind.Ident) && peek(state, 1).kind == TokenKind.KwIn {
         const name_token = advance(state)
@@ -555,12 +570,14 @@ fn parse_for(state ParserState) Result[Stmt, Diagnostic] {
             const upper = parse_expression(state)?
             kind = ForRange(name_token.text, first, upper)
         }
+        const invariants = parse_loop_invariants(state)?
         const body = parse_body_block(state)?
-        return Success(stmt(fresh(state), from_start(state, start), SFor(kind, body)))
+        return Success(stmt(fresh(state), from_start(state, start), SFor(kind, invariants, body)))
     }
     const condition = parse_expression(state)?
+    const invariants = parse_loop_invariants(state)?
     const body = parse_body_block(state)?
-    return Success(stmt(fresh(state), from_start(state, start), SFor(ForWhile(condition), body)))
+    return Success(stmt(fresh(state), from_start(state, start), SFor(ForWhile(condition), invariants, body)))
 }
 
 fn parse_expression(state ParserState) Result[Expr, Diagnostic] => parse_or(state)

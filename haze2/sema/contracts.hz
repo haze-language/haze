@@ -217,7 +217,7 @@ fn subst_stmt(state ExpandState, value Stmt, mapping List[Substitution]) Stmt {
             subst_expr(state, operand, mapping),
         )
         SExpr(expr) => SExpr(subst_expr(state, expr, mapping))
-        SFor(kind, body) => {
+        SFor(kind, invariants, body) => {
             const for_kind = match kind {
                 ForRange(name, lower, upper) => ForRange(
                     name,
@@ -234,7 +234,15 @@ fn subst_stmt(state ExpandState, value Stmt, mapping List[Substitution]) Stmt {
                 ForWhile(_)          => no_binders()
                 ForEver              => no_binders()
             }
-            SFor(for_kind, subst_block_with(state, body, without_keys(mapping, binders)))
+            var new_invariants List[Expr] = []
+            for invariant in invariants {
+                new_invariants = new_invariants + [subst_expr(state, invariant, without_keys(mapping, binders))]
+            }
+            SFor(
+                for_kind,
+                new_invariants,
+                subst_block_with(state, body, without_keys(mapping, binders)),
+            )
         }
         SReturn(value) => SReturn(match value {
                 Some(expr) => Some(subst_expr(state, expr, mapping))
@@ -317,25 +325,26 @@ fn highest_stmt(value Stmt, highest i32) i32 {
         result = value.id
     }
     return match value.kind {
-        SLet(_, _, _, initial)      => highest_expr(initial, result)
-        SAssign(target, _, operand) => highest_expr(operand, highest_expr(target, result))
-        SExpr(expr)                 => highest_expr(expr, result)
-        SFor(kind, body)            => {
+        SLet(_, _, _, initial)       => highest_expr(initial, result)
+        SAssign(target, _, operand)  => highest_expr(operand, highest_expr(target, result))
+        SExpr(expr)                  => highest_expr(expr, result)
+        SFor(kind, invariants, body) => {
             const after_kind = match kind {
                 ForRange(_, lower, upper) => highest_expr(upper, highest_expr(lower, result))
                 ForEach(_, iterable)      => highest_expr(iterable, result)
                 ForWhile(condition)       => highest_expr(condition, result)
                 ForEver                   => result
             }
-            highest_block(body, after_kind)
+            const after_invariants = highest_exprs(invariants, after_kind)
+            highest_block(body, after_invariants)
         }
-        SReturn(value)              => match value {
+        SReturn(value)               => match value {
             Some(expr) => highest_expr(expr, result)
             None       => result
         }
-        SBreak                      => result
-        SContinue                   => result
-        SBlock(block)               => highest_block(block, result)
+        SBreak                       => result
+        SContinue                    => result
+        SBlock(block)                => highest_block(block, result)
     }
 }
 

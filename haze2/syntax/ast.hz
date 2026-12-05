@@ -73,7 +73,7 @@ pub type StmtKind =
     | SLet(is_const bool, name str, annotation Option[TypeExpr], value Expr)
     | SAssign(target Expr, op AssignOp, value Expr)
     | SExpr(expr Expr)
-    | SFor(kind ForKind, body Block)
+    | SFor(kind ForKind, invariants List[Expr], body Block)
     | SReturn(value Option[Expr])
     | SBreak
     | SContinue
