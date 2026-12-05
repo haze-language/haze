@@ -40,6 +40,18 @@ test "parses the baseline hello program" {
     assert program.functions[0].params.len == 0
 }
 
+test "parses parameter lists with trailing commas" {
+    const program = program_of("fn add(\n    a i32,\n    b i32,\n) i32 => a + b\n")
+    assert program.functions[0].params.len == 2
+    assert program.functions[0].params[0].name == "a"
+    assert program.functions[0].params[1].name == "b"
+}
+
+test "requires commas between parameters" {
+    const result = parse("fn add(\n    a i32\n    b i32\n) i32 => a + b\n")
+    assert contains(error_of(result), "expected ')' after parameters")
+}
+
 test "parses records" {
     const source = source_of("07_records.hz")
     const program = program_of(source)

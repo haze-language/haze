@@ -186,7 +186,11 @@ fn subst_block_with(state ExpandState, value Block, mapping List[Substitution]) 
     return Block { span = value.span, statements = statements }
 }
 
-fn subst_statements(state ExpandState, values List[Stmt], mapping List[Substitution]) List[Stmt] {
+fn subst_statements(
+    state   ExpandState,
+    values  List[Stmt],
+    mapping List[Substitution],
+) List[Stmt] {
     var out List[Stmt] = []
     var current = mapping
     for value in values {
@@ -243,7 +247,11 @@ fn subst_stmt(state ExpandState, value Stmt, mapping List[Substitution]) Stmt {
     return Stmt { id = fresh(state), span = value.span, kind = kind }
 }
 
-fn subst_clause(state ExpandState, value ContractClause, mapping List[Substitution]) ContractClause =>
+fn subst_clause(
+    state   ExpandState,
+    value   ContractClause,
+    mapping List[Substitution],
+) ContractClause =>
     match value {
         PreClause(expr)               => PreClause(subst_expr(state, expr, mapping))
         PostClause(result_name, expr) => PostClause(
@@ -386,8 +394,8 @@ fn find_contract(contracts List[ContractDecl], name str) Option[ContractDecl] {
 }
 
 fn require_contract(
-    name str,
-    at Span,
+    name      str,
+    at        Span,
     contracts List[ContractDecl],
 ) Result[ContractDecl, Diagnostic] => match find_contract(contracts, name) {
     Some(value) => Success(value)
@@ -399,8 +407,8 @@ fn require_contract(
 }
 
 fn expand_function(
-    state ExpandState,
-    function FunctionDecl,
+    state     ExpandState,
+    function  FunctionDecl,
     contracts List[ContractDecl],
 ) Result[FunctionDecl, Diagnostic] {
     var clauses List[ContractClause] = []

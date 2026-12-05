@@ -456,6 +456,17 @@ add_test(
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
 
 add_test(
+    NAME check_multiline_parameters
+    COMMAND $<TARGET_FILE:haze> check
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/format/multiline_parameters.hz")
+
+add_test(
+    NAME reject_missing_parameter_comma
+    COMMAND $<TARGET_FILE:haze> check
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/format/missing_parameter_comma.hz")
+set_tests_properties(reject_missing_parameter_comma PROPERTIES WILL_FAIL TRUE)
+
+add_test(
     NAME format_spacing
     COMMAND "${CMAKE_COMMAND}"
         "-DHZ=$<TARGET_FILE:haze>"

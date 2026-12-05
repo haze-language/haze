@@ -211,7 +211,7 @@ pub fn pattern(span Span, kind PatternKind) Pattern => Pattern { span = span, ki
 
 pub fn program(
     functions List[FunctionDecl],
-    types List[TypeDecl],
+    types     List[TypeDecl],
     contracts List[ContractDecl],
     constants List[ConstDecl],
 ) Program =>
@@ -250,7 +250,13 @@ pub fn list(items List[Expr], id i32, span Span) Expr => expr(id, span, EList(it
 pub fn record(type_name str, fields List[FieldInit], id i32, span Span) Expr =>
     expr(id, span, ERecord(type_name, fields))
 
-pub fn if_expr(condition Expr, then_block Block, else_block Option[Block], id i32, span Span) Expr =>
+pub fn if_expr(
+    condition  Expr,
+    then_block Block,
+    else_block Option[Block],
+    id         i32,
+    span       Span,
+) Expr =>
     expr(id, span, EIf(condition, then_block, else_block))
 
 pub fn match_expr(subject Expr, arms List[MatchArm], id i32, span Span) Expr =>

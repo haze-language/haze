@@ -1202,6 +1202,72 @@ void fold_long_function_signatures(std::vector<FmtLine>& lines) {
     }
 }
 
+size_t first_code_token(const FmtLine& line);
+
+void add_function_parameter_commas(std::vector<FmtLine>& lines) {
+    std::vector<int> paren_before(lines.size(), 0);
+    int paren_depth = 0;
+    for (size_t i = 0; i < lines.size(); i++) {
+        paren_before[i] = paren_depth;
+        if (lines[i].removed || lines[i].raw)
+            continue;
+        for (auto& token : lines[i].tokens) {
+            if (token.kind == FmtToken::Kind::Comment)
+                continue;
+            if (token.text == "(")
+                paren_depth++;
+            else if (token.text == ")")
+                paren_depth--;
+        }
+        if (paren_depth < 0)
+            paren_depth = 0;
+    }
+
+    for (size_t start = 0; start < lines.size(); start++) {
+        if (lines[start].removed || lines[start].raw)
+            continue;
+        if (!line_starts_function_decl(lines[start]))
+            continue;
+        if (function_param_open(lines[start]) != last_code_index(lines[start]))
+            continue;
+
+        int base_paren = paren_before[start];
+        size_t close = lines.size();
+        for (size_t j = start + 1; j < lines.size(); j++) {
+            if (lines[j].removed || lines[j].raw)
+                continue;
+            if (first_code_text(lines[j]) == ")" && paren_before[j] == base_paren + 1) {
+                close = j;
+                break;
+            }
+        }
+        if (close == lines.size())
+            continue;
+
+        for (size_t j = start + 1; j < close; j++) {
+            if (lines[j].removed || lines[j].raw || !has_code(lines[j]))
+                continue;
+            if (paren_before[j] != base_paren + 1)
+                continue;
+            size_t first = first_code_token(lines[j]);
+            if (first >= lines[j].tokens.size() ||
+                lines[j].tokens[first].kind != FmtToken::Kind::Word)
+                continue;
+            size_t code_count = 0;
+            for (size_t k = first; k < lines[j].tokens.size(); k++)
+                if (lines[j].tokens[k].kind != FmtToken::Kind::Comment)
+                    code_count++;
+            if (code_count < 2)
+                continue;
+            size_t last = last_code_index(lines[j]);
+            if (last >= lines[j].tokens.size() || lines[j].tokens[last].text == ",")
+                continue;
+            lines[j].tokens.insert(lines[j].tokens.begin() + static_cast<std::ptrdiff_t>(last + 1),
+                                   FmtToken{FmtToken::Kind::Punct, ","});
+        }
+    }
+}
+
 size_t first_code_token(const FmtLine& line) {
     for (size_t i = 0; i < line.tokens.size(); i++)
         if (line.tokens[i].kind != FmtToken::Kind::Comment)
@@ -1618,6 +1684,7 @@ std::string format_source(const std::string& source) {
     expand_inline_blocks(lines);
     flatten_single_return_functions(lines);
     fold_long_function_signatures(lines);
+    add_function_parameter_commas(lines);
     wrap_long_arrow_lines(lines);
     strip_declaration_colons(lines);
     align_declarations(lines);
