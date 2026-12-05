@@ -1,0 +1,4 @@
+fn main() {
+    var m Map[List[i32], i32] = [:]
+    print(m.len)
+}

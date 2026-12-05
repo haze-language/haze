@@ -1,0 +1,86 @@
+fn empty_lists() Map[str, List[i32]] => ["a": [], "b": []]
+
+fn main() {
+}
+
+test "empty lists in map literals, returns, and assignments" {
+    var m Map[str, List[i32]] = ["a": [], "b": [1, 2]]
+    assert m.len == 2
+    assert m["a"].len == 0
+    assert m["b"].len == 2
+
+    m["c"] = []
+    assert m["c"].len == 0
+
+    const returned = empty_lists()
+    assert returned.len == 2
+    assert returned["a"].len == 0
+    assert returned["b"].len == 0
+}
+
+test "append to lists stored in maps" {
+    var m Map[str, List[i32]] = ["a": []]
+    m["a"] += [1]
+    m["a"] += [2, 3]
+    assert m["a"].len == 3
+    assert m["a"][0] == 1
+    assert m["a"][2] == 3
+
+    m["a"] += m["a"]
+    assert m["a"].len == 6
+    assert m["a"][3] == 1
+    assert m["a"][5] == 3
+}
+
+test "list elements and list fields are mutable through maps" {
+    var m Map[str, List[i32]] = ["a": [1, 2, 3]]
+    m["a"][1] = 9
+    assert m["a"][1] == 9
+
+    var alias = m["a"]
+    alias[2] = 7
+    assert m["a"][2] == 7
+}
+
+test "list values survive collection and removal" {
+    var m Map[i32, List[i32]] = [:]
+    for i in 0..300 {
+        var values List[i32] = []
+        for j in 0.. (i % 9) {
+            values += [i + j]
+        }
+        m[i] = values
+    }
+    __gc_collect()
+    __gc_verify()
+    assert m.len == 300
+    assert m[299].len == 299 % 9
+    assert m[299][298 % 9] == 299 + (298 % 9)
+
+    const removed = m.remove(299)
+    __gc_collect()
+    __gc_verify()
+    if removed is Some(values) {
+        assert values.len == 299 % 9
+        assert values[0] == 299
+    } else {
+        assert false
+    }
+    assert m.get(299) is None
+}
+
+test "lists of maps and maps of lists nest safely" {
+    var outer Map[str, List[Map[str, i32]]] = [:]
+    outer["a"] = []
+    var inner = ["x": 1]
+    outer["a"] += [inner]
+    assert outer["a"].len == 1
+    assert outer["a"][0].get("x") is Some(1)
+
+    inner["y"] = 2
+    assert outer["a"][0].get("y") is Some(2)
+
+    __gc_collect()
+    __gc_verify()
+    assert outer["a"][0].len == 2
+}

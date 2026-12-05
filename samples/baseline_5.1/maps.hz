@@ -1,7 +1,7 @@
 // map edges. get/remove return Option and iteration is insertion order.
 fn main() {
     var m Map[str, i32] = ["a": 1, "b": 2]
-    var e Map[str, i32] = [:] // [:] indicates a map, while [] stays an empty list
+    var e Map[str, i32] = [:]  // [:] indicates a map, while [] stays an empty list
 
     m["c"] = 3  // insert
     m["a"] = 10  // overwrite keeps position

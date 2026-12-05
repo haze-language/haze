@@ -9,7 +9,7 @@ The compiler identifies values that need tracing, emits root maps at collection 
 
 | Category           | Types                                                                       | Management                                                                 |
 | ------------------ | --------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Managed            | `List[T]`, `bytes`, records, sum types, `Option`, `Result`, closures, `ptr` | Traced by the collector; `ptr` is traced as a root but its pointee is not  |
+| Managed            | `List[T]`, `Map[K, V]`, `bytes`, records, sum types, `Option`, `Result`, closures, `ptr` | Traced by the collector; `ptr` is traced as a root but its pointee is not  |
 | Runtime-owned text | `str`                                                                       | Immutable; storage is owned by the runtime; not reclaimed by the collector |
 | Unmanaged scalar   | Integers, `f64`, `bool`, `rune`, enums                                      | Copied by value                                                            |
 | Foreign            | `cstr`, extern records                                                      | C representation; not traced; lifetime is the program's responsibility     |

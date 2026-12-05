@@ -13,13 +13,13 @@ Haze is statically typed and nominal. Every declared type has an identity; two r
 | Text       | `str`, `cstr`                                                         | `str` is immutable and runtime-owned; `cstr` is raw | Built-in             |
 | Buffer     | `bytes`                                                               | Yes                                                 | Built-in             |
 | Pointer    | `ptr`                                                                 | Root value; points to unmanaged memory              | Built-in             |
-| Collection | `List[T]`                                                             | Yes                                                 | Built-in generic     |
+| Collection | `List[T]`, `Map[K, V]`                                                | Yes                                                 | Built-in generic     |
 | Product    | record                                                                | Yes                                                 | Yes                  |
 | Sum        | sum type, `Option[T]`, `Result[T, E]`                                 | Yes                                                 | Yes                  |
 | Function   | `fn(T) U`                                                             | Yes when it is a closure                            | Structural           |
 | Refinement | `type Positive = i32 : invariant ...`                                 | Follows the base                                    | Yes                  |
 
-`void` is a type only in return position. It cannot be used for a parameter, variable, list element, option payload, or generic argument. There are no higher-kinded types or associated types.
+`void` is a type only in return position. It cannot be used for a parameter, variable, list element, map key or value, option payload, or generic argument. There are no higher-kinded types or associated types.
 
 ## Type Syntax
 
@@ -27,6 +27,7 @@ Haze is statically typed and nominal. Every declared type has an identity; two r
 | -------------------- | ----------------------------------------------------- |
 | `i32`, `bool`, `str` | A built-in scalar or text type                        |
 | `List[T]`            | A list whose elements have type `T`                   |
+| `Map[K, V]`          | A hash map from keys `K` to values `V`                |
 | `Option[T]`          | A value that is `Some(T)` or `None`                   |
 | `Result[T, E]`       | A value that is `Success(T)` or `Error(E)`            |
 | `fn(T, U) R`         | A function value taking `T` and `U` and returning `R` |

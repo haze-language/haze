@@ -303,6 +303,9 @@ add_test(
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.8/reserve_resize_aliases.hz")
 
 foreach(source IN LISTS baseline_5_samples baseline_51_samples)
+    if(source MATCHES "_error\\.hz$")
+        continue()
+    endif()
     file(RELATIVE_PATH relative "${CMAKE_CURRENT_SOURCE_DIR}/samples" "${source}")
     string(REPLACE "/" "_" test_name "${relative}")
     add_test(
@@ -349,6 +352,22 @@ add_test(
         $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.1/maps_managed.hz")
 set_tests_properties(baseline_51_maps_workers PROPERTIES TIMEOUT 120)
+
+add_test(
+    NAME baseline_51_maps_edges_stress
+    COMMAND ${CMAKE_COMMAND} -E env
+        "HAZE_GC_STRESS=1" "HAZE_GC_VERIFY=1" "HAZE_GC_POISON=1" "HAZE_GC_WORKERS=4"
+        $<TARGET_FILE:haze> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.1/maps_edges.hz")
+set_tests_properties(baseline_51_maps_edges_stress PROPERTIES TIMEOUT 120)
+
+add_test(
+    NAME baseline_51_maps_list_stress
+    COMMAND ${CMAKE_COMMAND} -E env
+        "HAZE_GC_STRESS=1" "HAZE_GC_VERIFY=1" "HAZE_GC_POISON=1" "HAZE_GC_WORKERS=4"
+        $<TARGET_FILE:haze> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.1/maps_list_values.hz")
+set_tests_properties(baseline_51_maps_list_stress PROPERTIES TIMEOUT 120)
 
 add_test(NAME runtime COMMAND hazert_test)
 set_tests_properties(runtime PROPERTIES

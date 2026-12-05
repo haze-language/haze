@@ -1,0 +1,36 @@
+fn work(round i64, n i64) i64 {
+    var m Map[i64, i64] = [:]
+    var total i64 = 0
+    for i in 0..n {
+        m[i] = i * 3 + round
+    }
+    for i in 0..n {
+        if m.get(i) is Some(v) {
+            total += v
+        }
+    }
+    for i in 0..n {
+        if i % 2 == 0 {
+            m.remove(i)
+        }
+    }
+    for i in 0..n {
+        if i % 2 == 1 {
+            m[i] = i * 5 + round
+        }
+    }
+    for i in 0..n {
+        if m.get(i) is Some(v) {
+            total += v
+        }
+    }
+    return total
+}
+
+fn main() {
+    var total i64 = 0
+    for round in 0..10 {
+        total += work(cast[i64](round), 500000)
+    }
+    print(total)
+}

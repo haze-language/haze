@@ -44,6 +44,7 @@ Whitespace and newlines separate tokens. There are no semicolons. A control body
 | `f64`                                                 | Floating point                            |
 | `bool`, `str`, `rune`, `cstr`, `ptr`, `bytes`, `void` | Built-in types                            |
 | `List[T]`                                             | List of `T`                               |
+| `Map[K, V]`                                           | Hash map from `K` to `V`                  |
 | `Option[T]`                                           | Optional `T`                              |
 | `Result[T, E]`                                        | Success `T` or error `E`                  |
 | `fn(T, U) R`                                          | Function type                             |
@@ -111,6 +112,7 @@ Whitespace and newlines separate tokens. There are no semicolons. A control body
 | Field access             | `value.field`                                        |
 | Index                    | `value[index]`                                       |
 | List literal             | `[a, b, c]`                                          |
+| Map literal              | `[key: value, ...]` or `[:]`                         |
 | Record literal           | `Type { field = value, ... }`                        |
 | Generic record literal   | `Type[A, B] { field = value, ... }`                  |
 | Refinement literal       | `Type { value }`                                     |
