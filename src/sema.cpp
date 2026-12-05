@@ -2413,6 +2413,9 @@ private:
                 TypePtr amount = check_expr(*e.args[1]);
                 if (!is_int(amount))
                     throw Error(e.args[1]->pos, "resize expects an integer length");
+                if (!e.args[2]->ty && e.args[2]->kind == Expr::Kind::List &&
+                    e.args[2]->args.empty() && recv->elem->kind == Type::Kind::List)
+                    e.args[2]->ty = recv->elem;
                 TypePtr fill = check_expr(*e.args[2]);
                 if (!value_assignable(recv->elem, fill, *e.args[2]))
                     throw Error(e.args[2]->pos,

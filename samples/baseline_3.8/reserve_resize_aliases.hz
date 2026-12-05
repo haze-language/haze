@@ -1,0 +1,67 @@
+type Point {
+    x i32
+    y i32
+}
+
+fn main() {
+}
+
+test "reserve no-op shares storage and growth rebinds" {
+    var a List[i32] = [1, 2, 3]
+    var b List[i32] = a
+    assert a.reserve(a.capacity) is Success(_)
+    a[0] = 7
+    assert b[0] == 7
+    assert a.reserve(a.capacity + 20) is Success(_)
+    a[0] = 9
+    assert a[0] == 9
+    assert b[0] == 7
+    assert b.len == 3
+}
+
+test "resize within capacity is visible through aliases" {
+    var a List[i32] = [1, 2, 3]
+    var b List[i32] = a
+    assert a.resize(2, 0) is Success(_)
+    assert b.len == 2
+    assert b[0] == 1 && b[1] == 2
+    assert a.resize(3, 5) is Success(_)
+    assert b.len == 3
+    assert b[2] == 5
+}
+
+test "resize growth rebinds and leaves aliases alone" {
+    var a List[i32] = [1]
+    var b List[i32] = a
+    assert a.resize(10, 4) is Success(_)
+    a[0] = 8
+    assert a.len == 10 && a[0] == 8
+    assert b.len == 1 && b[0] == 1
+}
+
+test "resize evaluates the fill value once for all new slots" {
+    var xs List[List[i32]] = []
+    assert xs.resize(3, [1]) is Success(_)
+    xs[0][0] = 9
+    assert xs[1][0] == 9
+    assert xs[2][0] == 9
+}
+
+test "resize shares a record fill between new slots" {
+    var pts List[Point] = []
+    assert pts.resize(2, Point { x = 1, y = 2 }) is Success(_)
+    assert pts[0].x == 1 && pts[1].y == 2
+    pts[0].x = 9
+    assert pts[1].x == 9
+}
+
+test "resize grows managed fill values under allocation" {
+    var xs List[List[i32]] = []
+    for i in 0..50 {
+        assert xs.resize(i, [i]) is Success(_)
+    }
+    assert xs.len == 49
+    for i in 0..49 {
+        assert xs[i][0] == i + 1
+    }
+}
