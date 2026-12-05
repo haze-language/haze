@@ -30,8 +30,8 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 
 | Flag            | Meaning                                    |
 | --------------- | ------------------------------------------ |
-| `-o file`       | Output path                                |
-| `-target name`  | Select a UQBE target                       |
+| `-o file` or `-o:file` | Output path                         |
+| `-target:name`  | Select a UQBE target                       |
 | `-S`            | Stop after assembly                        |
 | `-c`            | Stop after object file                     |
 | `-qbe`          | Stop after UQBE IL emission                |
@@ -39,10 +39,10 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 | `-release`      | Omit runtime contract and invariant checks |
 | `-d`            | Link dynamically; the default is static    |
 | `-keep`         | Keep temporary files                       |
-| `-cc path`      | C compiler used for assembly and linking   |
-| `-runtime path` | Path to the runtime archive                |
-| `-Ldir`         | Add a linker search directory              |
-| `-llib`         | Link an external library                   |
+| `-cc:path`      | C compiler used for assembly and linking   |
+| `-runtime:path` | Path to the runtime archive                |
+| `-L:dir`        | Add a linker search directory              |
+| `-l:lib`        | Link an external library                   |
 | `-v`            | Print the version                          |
 | `-verbose`      | Print the tool commands                    |
 | `-w`            | Format in place                            |
@@ -76,7 +76,7 @@ Platform aliases such as `linux/amd64`, `darwin/arm64`, and `windows/amd64` are 
 | `-c`               | `<input>.o`                                            |
 | Windows executable | The same path with `.exe` when no extension is present |
 
-`-o -` writes IL or assembly to standard output. Executable mode requires a real output path.
+`-o -` or `-o:-` writes IL or assembly to standard output. Executable mode requires a real output path.
 
 ## Release Mode
 
@@ -103,8 +103,8 @@ The formatter does not type-check and does not evaluate `@cfg`. A malformed toke
 
 | Variable          | Effect                                                   |
 | ----------------- | -------------------------------------------------------- |
-| `HAZE_RUNTIME`    | Path to the runtime archive when `-runtime` is not given |
-| `HAZE_CC`         | C compiler when `-cc` is not given                       |
+| `HAZE_RUNTIME`    | Path to the runtime archive when `-runtime:path` is not given |
+| `HAZE_CC`         | C compiler when `-cc:path` is not given                       |
 | `CC`              | Fallback C compiler                                      |
 | `HAZE_HEAP_SIZE`  | Runtime heap size for the generated program              |
 | `HAZE_GC_WORKERS` | Number of collector workers                              |

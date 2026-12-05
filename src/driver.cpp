@@ -78,8 +78,8 @@ void usage(FILE* f) {
                     "  uqbe              emit UQBE IL\n"
                     "\n"
                     "flags:\n"
-                    "  -o file           output path\n"
-                    "  -target name      UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
+                    "  -o file           output path (also -o:file)\n"
+                    "  -target:name      UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
                     "                    arm64, arm64_apple, arm64_win, rv64)\n"
                     "  -S                stop after assembly\n"
                     "  -c                stop after object file\n"
@@ -90,10 +90,10 @@ void usage(FILE* f) {
                     "  -fcheck           fail if the file is not formatted\n"
                     "  -stdin            read source from standard input (fmt)\n"
                     "  -keep             keep temporary files\n"
-                    "  -cc path          compiler used for assembly/linking\n"
-                    "  -runtime path     path to libhazert.a\n"
-                    "  -Ldir             add a linker library search directory\n"
-                    "  -llib             link an external C library\n"
+                    "  -cc:path          compiler used for assembly/linking\n"
+                    "  -runtime:path     path to libhazert.a\n"
+                    "  -L:dir            add a linker library search directory\n"
+                    "  -l:lib            link an external C library\n"
                     "  -h                print this help\n");
 }
 
@@ -598,7 +598,7 @@ std::string find_cc(const Options& o) {
         if (!p.empty())
             return p;
     }
-    throw std::runtime_error("no C compiler found; pass -cc path");
+    throw std::runtime_error("no C compiler found; pass -cc:path");
 }
 
 std::string default_output(const std::string& input, const char* ext) {
@@ -1112,18 +1112,12 @@ int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
             result.out = tmp / ("out-" + std::to_string(index) + ".log");
             result.err = tmp / ("err-" + std::to_string(index) + ".log");
             std::vector<std::string> args = {self, "test", files[index].string()};
-            if (!opt.target.empty()) {
-                args.push_back("-target");
-                args.push_back(opt.target);
-            }
-            if (!opt.cc.empty()) {
-                args.push_back("-cc");
-                args.push_back(opt.cc);
-            }
-            if (!opt.runtime.empty()) {
-                args.push_back("-runtime");
-                args.push_back(opt.runtime);
-            }
+            if (!opt.target.empty())
+                args.push_back("-target:" + opt.target);
+            if (!opt.cc.empty())
+                args.push_back("-cc:" + opt.cc);
+            if (!opt.runtime.empty())
+                args.push_back("-runtime:" + opt.runtime);
             if (opt.release)
                 args.push_back("-release");
             if (opt.dynamic)
@@ -1131,9 +1125,9 @@ int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
             if (opt.keep)
                 args.push_back("-keep");
             for (auto& dir : opt.link_dirs)
-                args.push_back("-L" + dir);
+                args.push_back("-L:" + dir);
             for (auto& lib : opt.link_libs)
-                args.push_back("-l" + lib);
+                args.push_back("-l:" + lib);
             result.rc = run_tool_capture(args, result.out, result.err, opt.verbose, test_color);
         }
     };
@@ -1350,47 +1344,74 @@ int main(int argc, char** argv) {
             opt.verbose = true;
             continue;
         }
-        if (a == "-o" || a == "-target" || a == "-cc" || a == "-runtime") {
+        if (a == "-o") {
             if (i + 1 >= argc) {
-                std::fprintf(stderr, "haze: missing value after %s\n", a.c_str());
+                std::fprintf(stderr, "haze: missing value after -o\n");
                 return 1;
             }
-            std::string v = argv[++i];
-            if (a == "-o")
-                opt.output = v;
-            else if (a == "-target")
-                opt.target = v;
-            else if (a == "-cc")
-                opt.cc = v;
-            else
-                opt.runtime = v;
+            opt.output = argv[++i];
             continue;
         }
-        if (a == "-l" || a == "-L") {
-            if (i + 1 >= argc) {
-                std::fprintf(stderr, "haze: missing value after %s\n", a.c_str());
+        if (a == "-target" || a == "-cc" || a == "-runtime" || a == "-l" || a == "-L") {
+            std::fprintf(stderr, "haze: flag '%s' requires a value; use %s:<value>\n", a.c_str(),
+                         a.c_str());
+            return 1;
+        }
+        if (a.rfind("-o:", 0) == 0) {
+            std::string v = a.substr(3);
+            if (v.empty()) {
+                std::fprintf(stderr, "haze: missing value after -o:\n");
                 return 1;
             }
-            std::string v = argv[++i];
-            if (a == "-l")
-                opt.link_libs.push_back(v);
-            else
-                opt.link_dirs.push_back(v);
+            opt.output = v;
             continue;
         }
-        if (a.size() > 2 && a[0] == '-' && a[1] == 'o')
-            opt.output = a.substr(2);
-        else if (a.size() > 7 && a.substr(0, 7) == "-target")
-            opt.target = a.substr(7);
-        else if (a.size() > 3 && a.substr(0, 3) == "-cc")
-            opt.cc = a.substr(3);
-        else if (a.size() > 8 && a.substr(0, 8) == "-runtime")
-            opt.runtime = a.substr(8);
-        else if (a.size() > 2 && a.substr(0, 2) == "-l")
-            opt.link_libs.push_back(a.substr(2));
-        else if (a.size() > 2 && a.substr(0, 2) == "-L")
-            opt.link_dirs.push_back(a.substr(2));
-        else if (!a.empty() && a[0] == '-') {
+        if (a.rfind("-target:", 0) == 0) {
+            std::string v = a.substr(8);
+            if (v.empty()) {
+                std::fprintf(stderr, "haze: missing value after -target:\n");
+                return 1;
+            }
+            opt.target = v;
+            continue;
+        }
+        if (a.rfind("-cc:", 0) == 0) {
+            std::string v = a.substr(4);
+            if (v.empty()) {
+                std::fprintf(stderr, "haze: missing value after -cc:\n");
+                return 1;
+            }
+            opt.cc = v;
+            continue;
+        }
+        if (a.rfind("-runtime:", 0) == 0) {
+            std::string v = a.substr(9);
+            if (v.empty()) {
+                std::fprintf(stderr, "haze: missing value after -runtime:\n");
+                return 1;
+            }
+            opt.runtime = v;
+            continue;
+        }
+        if (a.rfind("-l:", 0) == 0) {
+            std::string v = a.substr(3);
+            if (v.empty()) {
+                std::fprintf(stderr, "haze: missing value after -l:\n");
+                return 1;
+            }
+            opt.link_libs.push_back(v);
+            continue;
+        }
+        if (a.rfind("-L:", 0) == 0) {
+            std::string v = a.substr(3);
+            if (v.empty()) {
+                std::fprintf(stderr, "haze: missing value after -L:\n");
+                return 1;
+            }
+            opt.link_dirs.push_back(v);
+            continue;
+        }
+        if (!a.empty() && a[0] == '-') {
             if (a.size() > 1 && a[1] == '-') {
                 std::fprintf(stderr,
                              "haze: GNU-style flag '%s' rejected; use single-dash "

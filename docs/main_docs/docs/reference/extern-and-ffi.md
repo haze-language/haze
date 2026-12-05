@@ -86,12 +86,12 @@ There is no dereference syntax and no pointer arithmetic operator. A pointer car
 ## Calling and Linking
 
 ```sh
-haze app.hz -L/usr/local/lib -lexample
+haze app.hz -L:/usr/local/lib -l:example
 ```
 
-The default is static linking; `-d` requests dynamic linking. On Unix, `-lm` is added automatically. The runtime archive is found next to the compiler, through `-runtime`, or through `HAZE_RUNTIME`.
+The default is static linking; `-d` requests dynamic linking. On Unix, `-lm` is added automatically. The runtime archive is found next to the compiler, through `-runtime:path`, or through `HAZE_RUNTIME`.
 
-A cross-target build also needs a C compiler for the target. `-cc` selects the compiler and `-target` selects the ABI.
+A cross-target build also needs a C compiler for the target. `-cc:path` selects the compiler and `-target:name` selects the ABI.
 
 ## Platform Variation
 

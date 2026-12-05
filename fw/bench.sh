@@ -6,7 +6,7 @@ cmake --build build --target haze
 mkdir -p benchmarks
 
 for name in arith matrix sort primes fib_iter calls fib allocs fact maps; do
-	./build/haze "benchmarks/${name}.hz" -release -o "benchmarks/${name}"
+	./build/haze "benchmarks/${name}.hz" -release "-o:benchmarks/${name}"
 	go build -o "benchmarks/${name}_go" "benchmarks/${name}_go.go"
 
 	hyperfine \

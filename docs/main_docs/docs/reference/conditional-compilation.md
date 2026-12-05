@@ -87,7 +87,7 @@ use std/env {args}
 
 ## Target Selection
 
-The condition is evaluated against the compile target. `-target` selects the architecture, and the target name determines the platform when it contains `apple` or `win`. A target such as `arm64` on a Linux host keeps the host platform; `arm64_apple` selects macOS and `arm64_win` selects Windows. QBE targets report a 64-bit pointer width and little-endian byte order.
+The condition is evaluated against the compile target. `-target:name` selects the architecture, and the target name determines the platform when it contains `apple` or `win`. A target such as `arm64` on a Linux host keeps the host platform; `arm64_apple` selects macOS and `arm64_win` selects Windows. QBE targets report a 64-bit pointer width and little-endian byte order.
 
 `haze ast` parses and evaluates `@cfg` against the host target. `haze fmt` is token-based and does not parse or evaluate `@cfg`.
 

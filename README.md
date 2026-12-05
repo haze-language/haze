@@ -5,7 +5,7 @@
 Build the self hosted compiler with:
 
 ```sh
-haze haze2/main.hz -Lbuild -l qbe
+haze haze2/main.hz -L:build -l:qbe
 ```
 
 ## Resources

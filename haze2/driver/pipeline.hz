@@ -957,7 +957,7 @@ fn find_runtime(explicit str, argv0 str) Result[str, Diagnostic] {
             return Success(candidate)
         }
     }
-    return Error(io_error("could not find libhazert.a (use HAZE_RUNTIME or -runtime)"))
+    return Error(io_error("could not find libhazert.a (use HAZE_RUNTIME or -runtime:path)"))
 }
 
 fn contains_text(text str, needle str) bool {

@@ -17,7 +17,7 @@ Compile and run it:
 haze run hello.hz
 ```
 
-The compiler produces an executable next to the source. `haze hello.hz -o hello` names the output explicitly; running `./hello` produces the same line.
+The compiler produces an executable next to the source. `haze hello.hz -o:hello` names the output explicitly; running `./hello` produces the same line.
 
 ## Functions
 

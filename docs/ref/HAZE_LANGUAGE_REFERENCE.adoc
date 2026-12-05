@@ -117,7 +117,7 @@ printf 'fn main() {\n    print("ok")\n}\n' > /tmp/hello.hz
 haze run /tmp/hello.hz
 ----
 
-The program prints `ok`. If the runtime cannot be found, the diagnostic lists the searched locations. `HAZE_RUNTIME` names `libhazert.a` directly; `-runtime` overrides both.
+The program prints `ok`. If the runtime cannot be found, the diagnostic lists the searched locations. `HAZE_RUNTIME` names `libhazert.a` directly; `-runtime:path` overrides both.
 
 ==== Editor Support
 
@@ -143,10 +143,10 @@ Use `haze fmt` for formatting. `haze fmt -w file.hz` rewrites in place; `haze fm
 |===
 |Symptom |Cause |Remedy
 |`cannot find module 'std/...'` |`hazelib` is not next to the compiler |Reinstall, or keep `build/haze` and `build/hazelib` together
-|Linker cannot find `libhazert.a` |Runtime archive missing from the search path |Use `-runtime path/to/libhazert.a` or set `HAZE_RUNTIME`
-|Linker cannot find a C library |Library not passed to the compiler |Add `-l name` and, if needed, `-L directory`
-|Binary fails on another machine |The default link is static but the runtime may depend on libc |Rebuild for the target platform with `-target`
-|`haze: ... rejected; use single-dash` |GNU-style long flags are not accepted |Use Plan 9 style flags such as `-target`
+|Linker cannot find `libhazert.a` |Runtime archive missing from the search path |Use `-runtime:path/to/libhazert.a` or set `HAZE_RUNTIME`
+|Linker cannot find a C library |Library not passed to the compiler |Add `-l:name` and, if needed, `-L:directory`
+|Binary fails on another machine |The default link is static but the runtime may depend on libc |Rebuild for the target platform with `-target:name`
+|`haze: ... rejected; use single-dash` |GNU-style long flags are not accepted |Use Plan 9 style flags such as `-target:name`
 |===
 
 [[hlr-getting-started-first-program]]
@@ -168,7 +168,7 @@ Compile and run it:
 haze run hello.hz
 ----
 
-The compiler produces an executable next to the source. `haze hello.hz -o hello` names the output explicitly; running `./hello` produces the same line.
+The compiler produces an executable next to the source. `haze hello.hz -o:hello` names the output explicitly; running `./hello` produces the same line.
 
 ==== Functions
 
@@ -6621,14 +6621,14 @@ The lifetime of a C pointer is not tracked. If a C function returns memory the c
 
 ==== Linking
 
-Additional libraries are passed with `-l` and search directories with `-L`.
+Additional libraries are passed with `-l:` and search directories with `-L:`.
 
 [source,sh]
 ----
-haze app.hz -L/usr/local/lib -lexample
+haze app.hz -L:/usr/local/lib -l:example
 ----
 
-The default is static linking. `-d` requests dynamic linking. On Unix, `-lm` is added automatically. The runtime archive is found next to the compiler, through `HAZE_RUNTIME`, or through `-runtime`. See <<hlr-reference-cli,Command-Line Tool>>.
+The default is static linking. `-d` requests dynamic linking. On Unix, `-lm` is added automatically. The runtime archive is found next to the compiler, through `HAZE_RUNTIME`, or through `-runtime:path`. See <<hlr-reference-cli,Command-Line Tool>>.
 
 ==== Platform Variation
 
@@ -7090,8 +7090,8 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 [cols=",",options="header",]
 |===
 |Flag |Meaning
-|`-o file` |Output path
-|`-target name` |Select a UQBE target
+|`-o file` or `-o:file` |Output path
+|`-target:name` |Select a UQBE target
 |`-S` |Stop after assembly
 |`-c` |Stop after object file
 |`-qbe` |Stop after UQBE IL emission
@@ -7099,10 +7099,10 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 |`-release` |Omit runtime contract and invariant checks
 |`-d` |Link dynamically; the default is static
 |`-keep` |Keep temporary files
-|`-cc path` |C compiler used for assembly and linking
-|`-runtime path` |Path to the runtime archive
-|`-Ldir` |Add a linker search directory
-|`-llib` |Link an external library
+|`-cc:path` |C compiler used for assembly and linking
+|`-runtime:path` |Path to the runtime archive
+|`-L:dir` |Add a linker search directory
+|`-l:lib` |Link an external library
 |`-v` |Print the version
 |`-verbose` |Print the tool commands
 |`-w` |Format in place
@@ -7141,7 +7141,7 @@ Platform aliases such as `linux/amd64`, `darwin/arm64`, and `windows/amd64` are 
 |Windows executable |The same path with `.exe` when no extension is present
 |===
 
-`-o -` writes IL or assembly to standard output. Executable mode requires a real output path.
+`-o -` or `-o:-` writes IL or assembly to standard output. Executable mode requires a real output path.
 
 ==== Release Mode
 
@@ -7171,8 +7171,8 @@ The formatter does not type-check and does not evaluate `@cfg`. A malformed toke
 [width="100%",cols="24%,76%",options="header",]
 |===
 |Variable |Effect
-|`HAZE_RUNTIME` |Path to the runtime archive when `-runtime` is not given
-|`HAZE_CC` |C compiler when `-cc` is not given
+|`HAZE_RUNTIME` |Path to the runtime archive when `-runtime:path` is not given
+|`HAZE_CC` |C compiler when `-cc:path` is not given
 |`CC` |Fallback C compiler
 |`HAZE_HEAP_SIZE` |Runtime heap size for the generated program
 |`HAZE_GC_WORKERS` |Number of collector workers
@@ -7402,12 +7402,12 @@ There is no dereference syntax and no pointer arithmetic operator. A pointer car
 
 [source,sh]
 ----
-haze app.hz -L/usr/local/lib -lexample
+haze app.hz -L:/usr/local/lib -l:example
 ----
 
-The default is static linking; `-d` requests dynamic linking. On Unix, `-lm` is added automatically. The runtime archive is found next to the compiler, through `-runtime`, or through `HAZE_RUNTIME`.
+The default is static linking; `-d` requests dynamic linking. On Unix, `-lm` is added automatically. The runtime archive is found next to the compiler, through `-runtime:path`, or through `HAZE_RUNTIME`.
 
-A cross-target build also needs a C compiler for the target. `-cc` selects the compiler and `-target` selects the ABI.
+A cross-target build also needs a C compiler for the target. `-cc:path` selects the compiler and `-target:name` selects the ABI.
 
 ==== Platform Variation
 
@@ -7598,7 +7598,7 @@ use std/env {args}
 
 ==== Target Selection
 
-The condition is evaluated against the compile target. `-target` selects the architecture, and the target name determines the platform when it contains `apple` or `win`. A target such as `arm64` on a Linux host keeps the host platform; `arm64_apple` selects macOS and `arm64_win` selects Windows. QBE targets report a 64-bit pointer width and little-endian byte order.
+The condition is evaluated against the compile target. `-target:name` selects the architecture, and the target name determines the platform when it contains `apple` or `win`. A target such as `arm64` on a Linux host keeps the host platform; `arm64_apple` selects macOS and `arm64_win` selects Windows. QBE targets report a 64-bit pointer width and little-endian byte order.
 
 `haze ast` parses and evaluates `@cfg` against the host target. `haze fmt` is token-based and does not parse or evaluate `@cfg`.
 
