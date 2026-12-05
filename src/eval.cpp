@@ -495,8 +495,7 @@ private:
                 TypePtr it = result_int_type(e);
                 if (it) {
                     eq = value_bits(*a, it) == value_bits(*b, it);
-                } else if (a->kind == ConstValue::Kind::UInt ||
-                           b->kind == ConstValue::Kind::UInt) {
+                } else if (a->kind == ConstValue::Kind::UInt || b->kind == ConstValue::Kind::UInt) {
                     unsigned long long x = a->kind == ConstValue::Kind::UInt
                                                ? a->uinteger
                                                : static_cast<unsigned long long>(a->integer);
@@ -705,9 +704,9 @@ private:
                 err.at(e.args[i]->end);
                 for (auto* inv : check.failed)
                     err.label(inv->pos, inv->end, "required by this invariant");
-                err.primary_message = leaf ? explain_false(*leaf, inv_env)
-                                           : "argument violates the invariant of '" +
-                                                 type_name(pt) + "'";
+                err.primary_message =
+                    leaf ? explain_false(*leaf, inv_env)
+                         : "argument violates the invariant of '" + type_name(pt) + "'";
                 throw err;
             }
             if (!check.result && !(e.args[i]->ty && same_type(pt, e.args[i]->ty))) {
@@ -716,9 +715,8 @@ private:
                 std::string all = unknown_text(check.unknown);
                 for (auto* inv : check.unknown)
                     err.label(inv->pos, inv->end, "required by this invariant");
-                err.primary_message =
-                    "cannot prove invariant for parameter '" + fn.params[i].name + "`" +
-                    (all.empty() ? "" : " (" + all + ")");
+                err.primary_message = "cannot prove invariant for parameter '" + fn.params[i].name +
+                                      "`" + (all.empty() ? "" : " (" + all + ")");
                 for (auto& note : type_notes(pt, nullptr))
                     err.note(note);
                 throw err;
@@ -943,15 +941,13 @@ private:
     }
 
     std::string explain_false(const Expr& e, const Env& env) {
-        if (e.kind == Expr::Kind::Binary &&
-            (e.op == ">" || e.op == ">=" || e.op == "<" || e.op == "<=" || e.op == "==" ||
-             e.op == "!=")) {
+        if (e.kind == Expr::Kind::Binary && (e.op == ">" || e.op == ">=" || e.op == "<" ||
+                                             e.op == "<=" || e.op == "==" || e.op == "!=")) {
             auto l = e.lhs ? eval_expr(*e.lhs, env) : std::nullopt;
             auto r = e.rhs ? eval_expr(*e.rhs, env) : std::nullopt;
-            bool rhs_literal = e.rhs && (e.rhs->kind == Expr::Kind::Int ||
-                                         e.rhs->kind == Expr::Kind::Float ||
-                                         e.rhs->kind == Expr::Kind::Bool ||
-                                         e.rhs->kind == Expr::Kind::String);
+            bool rhs_literal =
+                e.rhs && (e.rhs->kind == Expr::Kind::Int || e.rhs->kind == Expr::Kind::Float ||
+                          e.rhs->kind == Expr::Kind::Bool || e.rhs->kind == Expr::Kind::String);
             if (l && r && !rhs_literal)
                 return "`" + expr_to_string(*e.lhs) + "` is " + value_text(*l) + " and `" +
                        expr_to_string(*e.rhs) + "` is " + value_text(*r) + ", but `" +
@@ -1014,8 +1010,8 @@ private:
             if (guarantees.empty())
                 notes.push_back(names + " are `" + entry.first + "`");
             else
-                notes.push_back(names + " are `" + entry.first +
-                                "`, which only guarantees " + guarantees);
+                notes.push_back(names + " are `" + entry.first + "`, which only guarantees " +
+                                guarantees);
         }
         return notes;
     }
@@ -1040,9 +1036,8 @@ private:
         inv_env["self"] = *v;
         auto check = eval_type_invariants_detail(type, inv_env);
         if (check.result && !*check.result) {
-            const Expr* leaf = check.failed.empty()
-                                   ? nullptr
-                                   : first_false_leaf(*check.failed.front(), inv_env);
+            const Expr* leaf =
+                check.failed.empty() ? nullptr : first_false_leaf(*check.failed.front(), inv_env);
             Error err("invariant not satisfied", value.pos);
             err.at(value.end);
             for (auto* inv : check.failed)
@@ -1096,9 +1091,9 @@ private:
                     err.at(primary.end);
                     for (auto* inv : check.failed)
                         err.label(inv->pos, inv->end, "required by this invariant");
-                    err.primary_message = leaf ? explain_false(*leaf, inv_env)
-                                               : "invariant for '" + type_name(e.ty) +
-                                                     "' does not hold";
+                    err.primary_message =
+                        leaf ? explain_false(*leaf, inv_env)
+                             : "invariant for '" + type_name(e.ty) + "' does not hold";
                     throw err;
                 }
                 if (check.result)
@@ -1119,10 +1114,9 @@ private:
             } else if (!e.checked_construction) {
                 if (!(e.args.size() == 1 && e.args[0]->ty && same_type(e.ty, e.args[0]->ty))) {
                     const Expr& primary = e.args.size() == 1 ? *e.args[0] : e;
-                    throw Error(primary.pos,
-                                "normal construction of '" + type_name(e.ty) +
-                                    "' requires a compile-time constant; use checked "
-                                    "construction '?'")
+                    throw Error(primary.pos, "normal construction of '" + type_name(e.ty) +
+                                                 "' requires a compile-time constant; use checked "
+                                                 "construction '?'")
                         .at(primary.end);
                 }
                 e.const_verified = true;
@@ -1161,9 +1155,9 @@ private:
                     err.at(e.args[i]->end);
                     for (auto* inv : check.failed)
                         err.label(inv->pos, inv->end, "required by this invariant");
-                    err.primary_message = leaf ? explain_false(*leaf, inv_env)
-                                               : "invariant for field '" + field->name +
-                                                     "' does not hold";
+                    err.primary_message =
+                        leaf ? explain_false(*leaf, inv_env)
+                             : "invariant for field '" + field->name + "' does not hold";
                     throw err;
                 }
                 if (!check.result && !e.checked_construction && !already) {
@@ -1172,14 +1166,12 @@ private:
                     std::string all = unknown_text(check.unknown);
                     for (auto* inv : check.unknown)
                         err.label(inv->pos, inv->end, "required by this invariant");
-                    err.primary_message =
-                        "cannot prove invariant for field `" + field->name + "`" +
-                        (all.empty() ? "" : " (" + all + ")");
+                    err.primary_message = "cannot prove invariant for field `" + field->name + "`" +
+                                          (all.empty() ? "" : " (" + all + ")");
                     for (auto& note : type_notes(field->type, nullptr))
                         err.note(note);
                     if (e.args[i]->kind == Expr::Kind::RecordLit)
-                        err.hint("use checked construction: `" + expr_to_string(*e.args[i]) +
-                                 "?`");
+                        err.hint("use checked construction: `" + expr_to_string(*e.args[i]) + "?`");
                     throw err;
                 }
                 if (!check.result && e.checked_construction && !already)
@@ -1241,9 +1233,9 @@ private:
                     err.at(primary->end);
                     for (auto* inv : check.failed)
                         err.label(inv->pos, inv->end, "required by this invariant");
-                    err.primary_message = leaf ? explain_false(*leaf, inv_env)
-                                               : "invariant for '" + type_name(e.ty) +
-                                                     "' does not hold";
+                    err.primary_message =
+                        leaf ? explain_false(*leaf, inv_env)
+                             : "invariant for '" + type_name(e.ty) + "' does not hold";
                     throw err;
                 }
                 if (check.result) {
@@ -1552,8 +1544,8 @@ private:
             auto old = env.find(s.expr->text);
             if (s.op == "=") {
                 env[s.expr->text] = normalize_value(*v, s.expr->ty);
-            } else if (old != env.end() && is_int(old->second) && is_int(*v) &&
-                       s.expr->ty && haze::is_int(s.expr->ty)) {
+            } else if (old != env.end() && is_int(old->second) && is_int(*v) && s.expr->ty &&
+                       haze::is_int(s.expr->ty)) {
                 TypePtr ty = s.expr->ty;
                 int bits = int_width(ty);
                 bool uns = is_unsigned_int(ty);
@@ -1575,8 +1567,7 @@ private:
                     } else {
                         long long sa = sign_extend_bits(a, bits);
                         long long sb = sign_extend_bits(b, bits);
-                        long long min_value =
-                            bits >= 64 ? LLONG_MIN : -(1LL << (bits - 1));
+                        long long min_value = bits >= 64 ? LLONG_MIN : -(1LL << (bits - 1));
                         if (sa == min_value && sb == -1) {
                             if (s.op == "/=")
                                 ok = false;
@@ -1631,8 +1622,7 @@ private:
             }
             unsigned long long span = static_cast<unsigned long long>(*hi_value) -
                                       static_cast<unsigned long long>(*lo_value);
-            if (*hi_value <= *lo_value ||
-                span > static_cast<unsigned long long>(kMaxIterations)) {
+            if (*hi_value <= *lo_value || span > static_cast<unsigned long long>(kMaxIterations)) {
                 flow.known = false;
                 return flow;
             }

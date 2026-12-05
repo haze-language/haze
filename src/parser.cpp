@@ -2071,9 +2071,8 @@ private:
                 bool uppercase =
                     !cur().text.empty() && std::isupper(static_cast<unsigned char>(cur().text[0]));
                 bool known = rt != named_types_.end();
-                bool record_like =
-                    known && (rt->second->kind == Type::Kind::Record ||
-                              rt->second->kind == Type::Kind::ExternRecord);
+                bool record_like = known && (rt->second->kind == Type::Kind::Record ||
+                                             rt->second->kind == Type::Kind::ExternRecord);
                 bool generic_like = known && !rt->second->type_params.empty();
                 if (record_like || generic_like || uppercase || imported_names_.count(cur().text))
                     return parse_record_lit();

@@ -734,18 +734,15 @@ void collapse_for_true(std::vector<FmtLine>& lines) {
         if (line.removed || line.raw)
             continue;
         for (size_t i = 0; i + 1 < line.tokens.size(); i++) {
-            if (line.tokens[i].kind != FmtToken::Kind::Word ||
-                line.tokens[i].text != "for")
+            if (line.tokens[i].kind != FmtToken::Kind::Word || line.tokens[i].text != "for")
                 continue;
             size_t next = i + 1;
-            if (line.tokens[next].kind != FmtToken::Kind::Word ||
-                line.tokens[next].text != "true")
+            if (line.tokens[next].kind != FmtToken::Kind::Word || line.tokens[next].text != "true")
                 break;
             size_t after = next + 1;
             bool collapse = after >= line.tokens.size() ||
                             line.tokens[after].kind == FmtToken::Kind::Comment ||
-                            line.tokens[after].text == "{" ||
-                            line.tokens[after].text == ":";
+                            line.tokens[after].text == "{" || line.tokens[after].text == ":";
             if (collapse)
                 line.tokens.erase(line.tokens.begin() + next);
             break;
@@ -889,8 +886,8 @@ bool expand_inline_line(const FmtLine& line, std::vector<FmtLine>& out) {
                 brackets--;
         } else if (token.text == "{") {
             bool inside_literal = !braces.empty() && !braces.back();
-            bool block = !inside_literal && parens == 0 && brackets == 0 &&
-                         inline_block_open(current);
+            bool block =
+                !inside_literal && parens == 0 && brackets == 0 && inline_block_open(current);
             braces.push_back(block);
             current.push_back(token);
             if (block)
@@ -1226,8 +1223,7 @@ void align_declarations(std::vector<FmtLine>& lines) {
                 continue;
             size_t width = entry.prefix_width + (max_name - entry.name_width);
             lines[entry.line].align_pad_before = entry.eq;
-            lines[entry.line].align_pad_before_width =
-                width < max_prefix ? max_prefix - width : 0;
+            lines[entry.line].align_pad_before_width = width < max_prefix ? max_prefix - width : 0;
         }
     }
 
@@ -1470,9 +1466,8 @@ std::string format_source(const std::string& source) {
             line_depth = braceless.back().header_depth + 1;
 
         std::string text =
-            format_tokens(line.tokens, line.align_pad_after, line.align_pad_before,
-                          line.align_pad, line.align_pad_before_width,
-                          std::max(bracket_depth, 0));
+            format_tokens(line.tokens, line.align_pad_after, line.align_pad_before, line.align_pad,
+                          line.align_pad_before_width, std::max(bracket_depth, 0));
         output.push_back(rstrip(indent(line_depth) + text));
 
         for (auto& t : line.tokens)
@@ -1537,8 +1532,7 @@ std::string format_source(const std::string& source) {
                 complete = depth <= ctx.base_depth;
             } else if (depth <= ctx.base_depth && bracket_depth == 0) {
                 std::string last = last_code_text(line);
-                complete = last == "++" || last == "--" ||
-                           (last != "," && !is_operator(last));
+                complete = last == "++" || last == "--" || (last != "," && !is_operator(last));
             }
             if (complete)
                 finish_top(index);
