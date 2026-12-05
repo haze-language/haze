@@ -6,6 +6,7 @@ pub type TokenKind enum {
     End
     Ident
     Int
+    Float
     Str
 
     LParen
@@ -18,6 +19,7 @@ pub type TokenKind enum {
     Dot
     DotDot
     Colon
+    ColonColon
     Pipe
 
     Plus
@@ -85,6 +87,7 @@ pub type Token {
     text         str
     string_value str
     int_value    i64
+    float_value  f64
     span         Span
 }
 
@@ -94,6 +97,7 @@ pub fn token(kind TokenKind, text str, span Span) Token =>
         text = text,
         string_value = "",
         int_value = 0,
+        float_value = 0.0,
         span = span,
     }
 
@@ -103,6 +107,17 @@ pub fn int_token(value i64, text str, span Span) Token =>
         text = text,
         string_value = "",
         int_value = value,
+        float_value = 0.0,
+        span = span,
+    }
+
+pub fn float_token(value f64, text str, span Span) Token =>
+    Token {
+        kind = TokenKind.Float,
+        text = text,
+        string_value = "",
+        int_value = 0,
+        float_value = value,
         span = span,
     }
 
@@ -112,6 +127,7 @@ pub fn string_token(value str, text str, span Span) Token =>
         text = text,
         string_value = value,
         int_value = 0,
+        float_value = 0.0,
         span = span,
     }
 
@@ -119,6 +135,7 @@ pub fn token_name(kind TokenKind) str => match kind {
     TokenKind.End         => "end of file"
     TokenKind.Ident       => "identifier"
     TokenKind.Int         => "integer"
+    TokenKind.Float       => "float"
     TokenKind.Str         => "string"
     TokenKind.LParen      => "("
     TokenKind.RParen      => ")"
@@ -130,6 +147,7 @@ pub fn token_name(kind TokenKind) str => match kind {
     TokenKind.Dot         => "."
     TokenKind.DotDot      => ".."
     TokenKind.Colon       => ":"
+    TokenKind.ColonColon  => "::"
     TokenKind.Pipe        => "|"
     TokenKind.Plus        => "+"
     TokenKind.Minus       => "-"

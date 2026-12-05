@@ -13,6 +13,7 @@ use ../support/source {
 use ./token {
     Token,
     TokenKind,
+    float_token,
     int_token,
     string_token,
     token,
@@ -195,15 +196,56 @@ fn lex_ident(state LexState, start Pos) Token {
 
 fn lex_number(state LexState, start Pos) Token {
     var value i64 = 0
+    var float_value f64 = 0.0
+    var is_float = false
     var any = false
     for !at_end(state) && (is_digit(peek(state, 0)) || peek(state, 0) == 95) {
         const ch = advance(state)
         if ch != 95 {
-            value = value * 10 + cast[i64](ch - 48)
+            const digit = cast[i64](ch - 48)
+            value = value * 10 + digit
+            float_value = float_value * 10.0 + cast[f64](digit)
             any = true
         }
     }
+    if any && peek(state, 0) == 46 && peek(state, 1) != 46 && is_digit(peek(state, 1)) {
+        is_float = true
+        advance(state)
+        var scale f64 = 0.1
+        for !at_end(state) && (is_digit(peek(state, 0)) || peek(state, 0) == 95) {
+            const ch = advance(state)
+            if ch != 95 {
+                float_value = float_value + cast[f64](ch - 48) * scale
+                scale = scale * 0.1
+            }
+        }
+    }
+    if any && (peek(state, 0) == 101 || peek(state, 0) == 69) {
+        is_float = true
+        advance(state)
+        var negative = false
+        if peek(state, 0) == 43 || peek(state, 0) == 45 {
+            negative = peek(state, 0) == 45
+            advance(state)
+        }
+        var exponent i32 = 0
+        for !at_end(state) && is_digit(peek(state, 0)) {
+            exponent = exponent * 10 + cast[i32](advance(state) - 48)
+        }
+        var factor f64 = 1.0
+        for _i in 0..exponent {
+            factor = factor * 10.0
+        }
+        if negative {
+            float_value = float_value / factor
+        } else {
+            float_value = float_value * factor
+        }
+    }
     const spelling = str::slice(state.source, start.offset, state.index)
+    if is_float {
+        return float_token(float_value, spelling, span_from(state, start))
+    }
     if !any {
         return int_token(0, spelling, span_from(state, start))
     }
@@ -292,7 +334,7 @@ fn lex_string(state LexState, start Pos) Result[Token, Diagnostic] {
 
 fn operator_at(state LexState, start Pos) Option[Token] {
     const pairs = [
-        "..", "=>", "==", "!=", "<=", ">=", ">>", "&&", "||", "<<",
+        "..", "=>", "==", "!=", "<=", ">=", ">>", "&&", "||", "<<", "::",
         "+=", "-=", "*=", "/=", "%=", "++", "--",
     ]
     for text in pairs {
@@ -319,6 +361,9 @@ fn kind_or_none(value Option[TokenKind]) TokenKind => match value {
 fn operator_kind(text str) TokenKind {
     if text == ".." {
         return TokenKind.DotDot
+    }
+    if text == "::" {
+        return TokenKind.ColonColon
     }
     if text == "=>" {
         return TokenKind.Arrow

@@ -1,14 +1,69 @@
-// Human-readable syntax tree rendering for `haze2 ast`.
+// Syntax tree rendering that mirrors the C++ compiler's `haze ast` output.
 
 use ./ast
-use std/fmt {join, repeat}
+use std/fmt {join}
 
 type Dump {
     lines List[str]
 }
 
-fn push(state Dump, depth i32, text str) {
-    state.lines = state.lines + [repeat("  ", depth) + text]
+type Node {
+    label    str
+    detail   str
+    children List[Node]
+}
+
+fn leaf(label str, detail str) Node => Node { label = label, detail = detail, children = [] }
+
+fn with_child(value Node, child Node) Node =>
+    Node { label = value.label, detail = value.detail, children = value.children + [child] }
+
+fn relabel(value Node, prefix str) Node =>
+    Node { label = prefix + value.label, detail = value.detail, children = value.children }
+
+fn type_text(value TypeExpr) str => match value.kind {
+    TypeName(name)        => name
+    TypeApply(name, args) => name + "[" + join_types(args) + "]"
+}
+
+fn join_types(values List[TypeExpr]) str {
+    var rendered List[str] = []
+    for value in values {
+        rendered = rendered + [type_text(value)]
+    }
+    return join(rendered, ", ")
+}
+
+fn escape_string(value str) str {
+    var out = ""
+    for i in 0..value.len {
+        const byte = value[i]
+        if byte == 10 {
+            out += "\\n"
+        } else if byte == 9 {
+            out += "\\t"
+        } else if byte == 13 {
+            out += "\\r"
+        } else if byte == 92 {
+            out += "\\\\"
+        } else if byte == 34 {
+            out += "\\\""
+        } else {
+            out += str::slice(value, i, i + 1)
+        }
+    }
+    return out
+}
+
+fn pattern_text(value Pattern) str => match value.kind {
+    PatternWild => "_"
+    PatternCtor(name, binders) => {
+        if binders.len == 0 {
+            name
+        } else {
+            name + "(" + join(binders, ", ") + ")"
+        }
+    }
 }
 
 fn unary_name(op UnaryOp) str => match op {
@@ -47,342 +102,474 @@ fn assign_name(op AssignOp) str => match op {
     AssignOp.Rem    => "%="
 }
 
-fn type_text(value TypeExpr) str => match value.kind {
-    TypeName(name)        => name
-    TypeApply(name, args) => name + "[" + join_types(args) + "]"
-}
-
-fn join_types(values List[TypeExpr]) str {
-    var rendered List[str] = []
-    for value in values {
-        rendered = rendered + [type_text(value)]
+fn block_node(value Block) Node {
+    var node = leaf("Block", if value.statements.len == 0 { "empty" } else { "" })
+    for statement in value.statements {
+        node.children = node.children + [stmt_node(statement)]
     }
-    return join(rendered, ", ")
+    return node
 }
 
-fn dump_type_expr(state Dump, depth i32, label str, value TypeExpr) {
-    push(state, depth, label + " [" + type_text(value) + "]")
-}
-
-fn dump_expr(state Dump, value Expr, depth i32) {
+fn expr_node(value Expr) Node {
     match value.kind {
-        EInt(number) => push(state, depth, "expr Int [" + $"{number}" + "]")
-        EString(text) => push(state, depth, "expr String [\"" + text + "\"]")
-        EBool(flag) => push(state, depth, "expr Bool [" + $"{flag}" + "]")
-        EName(name) => push(state, depth, "expr Var [" + name + "]")
+        EInt(number) => {
+            leaf("Int", $"{number}")
+        }
+        EUInt(number) => {
+            leaf("Int", $"{number}")
+        }
+        EFloat(number) => {
+            leaf("Float", $"{number}")
+        }
+        EString(text) => {
+            leaf("String", "\"" + escape_string(text) + "\"")
+        }
+        EBool(flag) => {
+            leaf("Bool", if flag { "true" } else { "false" })
+        }
+        EName(name) => {
+            var node = leaf("Var", name)
+            node
+        }
         EUnary(op, operand) => {
-            push(state, depth, "expr Unary [" + unary_name(op) + "]")
-            dump_expr(state, operand, depth + 1)
+            var node = leaf("Unary", unary_name(op))
+            node = with_child(node, relabel(expr_node(operand), "lhs "))
+            node
         }
         EBinary(op, left, right) => {
-            push(state, depth, "expr Binary [" + binary_name(op) + "]")
-            push(state, depth + 1, "lhs")
-            dump_expr(state, left, depth + 2)
-            push(state, depth + 1, "rhs")
-            dump_expr(state, right, depth + 2)
+            var node = leaf("Binary", binary_name(op))
+            node = with_child(node, relabel(expr_node(left), "lhs "))
+            node = with_child(node, relabel(expr_node(right), "rhs "))
+            node
         }
         ECall(callee, args) => {
-            push(state, depth, "expr Call")
-            push(state, depth + 1, "callee")
-            dump_expr(state, callee, depth + 2)
+            var node = leaf("Call", "")
+            node = with_child(node, relabel(expr_node(callee), "callee "))
             for arg in args {
-                push(state, depth + 1, "arg")
-                dump_expr(state, arg, depth + 2)
+                node = with_child(node, relabel(expr_node(arg), "arg "))
             }
+            node
         }
         EField(object, field) => {
-            push(state, depth, "expr Field [" + field + "]")
-            push(state, depth + 1, "lhs")
-            dump_expr(state, object, depth + 2)
+            var node = leaf("Field", field)
+            node = with_child(node, relabel(expr_node(object), "lhs "))
+            node
         }
         EIndex(object, index) => {
-            push(state, depth, "expr Index")
-            push(state, depth + 1, "lhs")
-            dump_expr(state, object, depth + 2)
-            push(state, depth + 1, "index")
-            dump_expr(state, index, depth + 2)
+            var node = leaf("Index", "")
+            node = with_child(node, relabel(expr_node(object), "lhs "))
+            node = with_child(node, relabel(expr_node(index), "rhs "))
+            node
         }
         EList(items) => {
-            push(state, depth, "expr List")
+            var node = leaf("List", "")
             for item in items {
-                push(state, depth + 1, "item")
-                dump_expr(state, item, depth + 2)
+                node = with_child(node, relabel(expr_node(item), "arg "))
             }
+            node
         }
         ERecord(type_named, fields) => {
-            push(state, depth, "expr RecordLit [" + type_named + "]")
+            var node = leaf("RecordLit", type_named)
             for field in fields {
-                push(state, depth + 1, "field [" + field.name + "]")
-                dump_expr(state, field.value, depth + 2)
+                node = with_child(node, relabel(expr_node(field.value), "arg "))
             }
+            for field in fields {
+                node = with_child(node, leaf("field", field.name))
+            }
+            node
+        }
+        EGenericRecord(type_named, args, fields) => {
+            var node = leaf("RecordLit", type_named)
+            for field in fields {
+                node = with_child(node, relabel(expr_node(field.value), "arg "))
+            }
+            for field in fields {
+                node = with_child(node, leaf("field", field.name))
+            }
+            node
+        }
+        ECast(target, truncate, inner) => {
+            const op = if truncate { "trunc" } else { "cast" }
+            var node = leaf("Cast", op + " to " + type_text(target))
+            node = with_child(node, relabel(expr_node(inner), "lhs "))
+            node
+        }
+        EIs(subject, pattern) => {
+            var node = leaf("Is", pattern_text(pattern))
+            node = with_child(node, relabel(expr_node(subject), "lhs "))
+            node
+        }
+        ETry(inner) => {
+            var node = leaf("Try", "")
+            node = with_child(node, relabel(expr_node(inner), "lhs "))
+            node
         }
         EIf(condition, then_block, else_block) => {
-            push(state, depth, "expr If")
-            push(state, depth + 1, "condition")
-            dump_expr(state, condition, depth + 2)
-            push(state, depth + 1, "then")
-            dump_block_body(state, then_block, depth + 2)
+            var node = leaf("If", "")
+            node = with_child(node, relabel(expr_node(condition), "cond "))
+            node = with_child(node, Node {
+                    label = "then Block",
+                    detail = "",
+                    children = [relabel(block_node(then_block), "body ")],
+                })
             match else_block {
                 Some(block) => {
-                    push(state, depth + 1, "else")
-                    dump_block_body(state, block, depth + 2)
+                    if block.statements.len == 1 {
+                        if block.statements[0].kind is SExpr(inner) {
+                            if inner.kind is EIf(_, _, _) {
+                                node = with_child(node, relabel(expr_node(inner), "else "))
+                            } else {
+                                node = with_child(node, Node {
+                                        label = "else Block",
+                                        detail = "",
+                                        children = [relabel(block_node(block), "body ")],
+                                    })
+                            }
+                        } else {
+                            node = with_child(node, Node {
+                                    label = "else Block",
+                                    detail = "",
+                                    children = [relabel(block_node(block), "body ")],
+                                })
+                        }
+                    } else {
+                        node = with_child(node, Node {
+                                label = "else Block",
+                                detail = "",
+                                children = [relabel(block_node(block), "body ")],
+                            })
+                    }
                 }
                 None => {
                 }
             }
+            node
         }
         EMatch(subject, arms) => {
-            push(state, depth, "expr Match")
-            push(state, depth + 1, "subject")
-            dump_expr(state, subject, depth + 2)
+            var node = leaf("Match", "")
+            node = with_child(node, relabel(expr_node(subject), "lhs "))
             for arm in arms {
-                push(state, depth + 1, "arm")
-                dump_pattern(state, arm.pattern, depth + 2)
-                dump_expr(state, arm.body, depth + 2)
+                var arm_node = leaf("Arm", pattern_text(arm.pattern))
+                arm_node = with_child(arm_node, relabel(expr_node(arm.body), "body "))
+                node = with_child(node, arm_node)
             }
+            node
         }
         EBlock(block) => {
-            push(state, depth, "expr Block")
-            dump_block_body(state, block, depth + 1)
+            var node = leaf("Block", "")
+            node = with_child(node, relabel(block_node(block), "body "))
+            node
         }
     }
 }
 
-fn dump_pattern(state Dump, value Pattern, depth i32) {
-    match value.kind {
-        PatternWild => push(state, depth, "pattern _")
-        PatternCtor(name, binders) => {
-            if binders.len == 0 {
-                push(state, depth, "pattern " + name)
-            } else {
-                push(state, depth, "pattern " + name + " [" + join(binders, ", ") + "]")
-            }
-        }
-    }
-}
-
-fn dump_block_body(state Dump, value Block, depth i32) {
-    for statement in value.statements {
-        dump_stmt(state, statement, depth)
-    }
-}
-
-fn dump_stmt(state Dump, value Stmt, depth i32) {
+fn stmt_node(value Stmt) Node {
     match value.kind {
         SLet(is_const, name, annotation, initial) => {
-            const flavour = if is_const { "Let" } else { "Var" }
-            push(state, depth, "Stmt " + flavour + " [" + name + "]")
+            var node = leaf("Stmt " + if is_const { "Let" } else { "Var" }, name)
             match annotation {
-                Some(ty) => dump_type_expr(state, depth + 1, "type", ty)
+                Some(ty) => {
+                    node = with_child(node, leaf("type", type_text(ty)))
+                }
                 None => {
                 }
             }
-            push(state, depth + 1, "value")
-            dump_expr(state, initial, depth + 2)
+            node = with_child(node, relabel(expr_node(initial), "expr "))
+            node
         }
-        SAssign(target, op, value) => {
-            push(state, depth, "Stmt Assign [" + assign_name(op) + "]")
-            push(state, depth + 1, "target")
-            dump_expr(state, target, depth + 2)
-            push(state, depth + 1, "value")
-            dump_expr(state, value, depth + 2)
+        SAssign(target, op, operand) => {
+            var node = leaf("Stmt Assign", assign_name(op))
+            node = with_child(node, relabel(expr_node(target), "expr "))
+            node = with_child(node, relabel(expr_node(operand), "rhs "))
+            node
         }
         SExpr(inner) => {
-            push(state, depth, "Stmt Expr")
-            dump_expr(state, inner, depth + 1)
+            var node = leaf("Stmt Expr", "")
+            node = with_child(node, relabel(expr_node(inner), "expr "))
+            node
         }
         SFor(kind, invariants, body) => {
-            match kind {
+            var node = match kind {
                 ForRange(name, lower, upper) => {
-                    push(state, depth, "Stmt ForRange [" + name + "]")
-                    push(state, depth + 1, "lo")
-                    dump_expr(state, lower, depth + 2)
-                    push(state, depth + 1, "hi")
-                    dump_expr(state, upper, depth + 2)
+                    var n = leaf("Stmt ForRange", name)
+                    n = with_child(n, relabel(expr_node(lower), "lo "))
+                    n = with_child(n, relabel(expr_node(upper), "hi "))
+                    n
                 }
                 ForEach(name, iterable) => {
-                    push(state, depth, "Stmt ForEach [" + name + "]")
-                    push(state, depth + 1, "iterable")
-                    dump_expr(state, iterable, depth + 2)
+                    var n = leaf("Stmt ForIn", name)
+                    n = with_child(n, relabel(expr_node(iterable), "expr "))
+                    n
                 }
                 ForWhile(condition) => {
-                    push(state, depth, "Stmt ForWhile")
-                    push(state, depth + 1, "condition")
-                    dump_expr(state, condition, depth + 2)
+                    var n = leaf("Stmt ForCond", "")
+                    n = with_child(n, relabel(expr_node(condition), "cond "))
+                    n
                 }
-                ForEver => push(state, depth, "Stmt ForEver")
+                ForEver => leaf("Stmt ForCond", "")
             }
             for invariant in invariants {
-                push(state, depth + 1, "invariant")
-                dump_expr(state, invariant, depth + 2)
+                node = with_child(node, relabel(expr_node(invariant), "invariant "))
             }
-            push(state, depth + 1, "body")
-            dump_block_body(state, body, depth + 2)
+            node = with_child(node, relabel(block_node(body), "body "))
+            node
         }
-        SReturn(inner) => {
-            push(state, depth, "Stmt Return")
-            match inner {
-                Some(expr) => dump_expr(state, expr, depth + 1)
+        SReturn(value) => {
+            var node = leaf("Stmt Return", "")
+            match value {
+                Some(inner) => {
+                    node = with_child(node, relabel(expr_node(inner), "expr "))
+                }
                 None => {
                 }
             }
+            node
         }
-        SBreak => push(state, depth, "Stmt Break")
-        SContinue => push(state, depth, "Stmt Continue")
+        SBreak => leaf("Stmt Break", "")
+        SContinue => leaf("Stmt Continue", "")
         SBlock(block) => {
-            push(state, depth, "Stmt Block")
-            dump_block_body(state, block, depth + 1)
+            var node = leaf("Stmt Block", "")
+            node = with_child(node, relabel(block_node(block), "body "))
+            node
         }
     }
 }
 
-fn dump_clause(state Dump, clause ContractClause, depth i32) {
+fn contract_node(clause ContractClause) Node {
     match clause {
         PreClause(value) => {
-            push(state, depth, "Contract pre")
-            dump_expr(state, value, depth + 1)
+            var node = leaf("Contract pre", "")
+            node = with_child(node, relabel(expr_node(value), "expr "))
+            node
         }
         PostClause(result_name, value) => {
-            match result_name {
-                Some(name) => push(state, depth, "Contract post [" + name + "]")
-                None => push(state, depth, "Contract post")
-            }
-            dump_expr(state, value, depth + 1)
+            var node = leaf("Contract post", "")
+            node = with_child(node, relabel(expr_node(value), "expr "))
+            node
         }
         NamedClause(name, args, at) => {
-            push(state, depth, "Contract [" + name + "]")
+            var node = leaf("Contract " + name, "")
             for arg in args {
-                dump_expr(state, arg, depth + 1)
+                node = with_child(node, relabel(expr_node(arg), "arg "))
             }
+            node
         }
     }
 }
 
-fn dump_function(state Dump, value FunctionDecl, depth i32) {
-    push(state, depth, "Function " + value.name)
-    if value.params.len > 0 {
-        push(state, depth + 1, "parameters")
-        for param in value.params {
-            dump_type_expr(state, depth + 2, "param " + param.name, param.ty)
-        }
-    }
-    match value.return_type {
-        Some(ty) => dump_type_expr(state, depth + 1, "return", ty)
-        None => push(state, depth + 1, "return [void]")
-    }
-    for clause in value.clauses {
-        dump_clause(state, clause, depth + 1)
-    }
-    match value.body {
-        ExprBody(expr) => {
-            push(state, depth + 1, "arrow")
-            dump_expr(state, expr, depth + 2)
-        }
-        BlockBody(block) => {
-            push(state, depth + 1, "body Block")
-            dump_block_body(state, block, depth + 2)
-        }
-    }
+fn type_kind_text(value TypeDecl) str => match value.kind {
+    RecordDecl(_)                     => "record"
+    SumDecl(_)                        => "sum"
+    EnumDecl(_)                       => "enum"
+    RefinementDecl(base, invariants)  => type_text(base)
 }
 
-fn dump_type_decl(state Dump, value TypeDecl, depth i32) {
-    push(state, depth, "Type " + value.name)
+fn type_node(value TypeDecl) Node {
+    var node = leaf("Type " + value.name, "")
+    node = with_child(node, leaf("kind", type_kind_text(value)))
+    match value.kind {
+        RefinementDecl(base, invariants) => {
+            node = with_child(node, leaf("refinement", "true"))
+            node = with_child(node, leaf("base", type_text(base)))
+        }
+        _ => {
+        }
+    }
+    if value.type_params.len > 0 {
+        var params = leaf("type parameters", "")
+        for param in value.type_params {
+            params = with_child(params, leaf("param", param))
+        }
+        node = with_child(node, params)
+    }
     match value.kind {
         RecordDecl(fields) => {
-            push(state, depth + 1, "kind [record]")
             if fields.len > 0 {
-                push(state, depth + 1, "fields")
+                var list = leaf("fields", "")
                 for field in fields {
-                    dump_type_expr(state, depth + 2, "field " + field.name, field.ty)
+                    list = with_child(list, leaf("field " + field.name, type_text(field.ty)))
                 }
+                node = with_child(node, list)
             }
         }
         SumDecl(variants) => {
-            push(state, depth + 1, "kind [sum]")
             if variants.len > 0 {
-                push(state, depth + 1, "variants")
+                var list = leaf("variants", "")
                 for variant in variants {
-                    push(state, depth + 2, "Variant " + variant.name)
+                    var variant_node = leaf("Variant " + variant.name, "")
                     for field in variant.fields {
-                        dump_type_expr(state, depth + 3, "field " + field.name, field.ty)
+                        variant_node = with_child(variant_node, leaf("field " + field.name, type_text(field.ty)))
                     }
+                    list = with_child(list, variant_node)
                 }
+                node = with_child(node, list)
             }
         }
         EnumDecl(variants) => {
-            push(state, depth + 1, "kind [enum]")
             if variants.len > 0 {
-                push(state, depth + 1, "variants")
+                var list = leaf("variants", "")
                 for variant in variants {
-                    push(state, depth + 2, "Variant " + variant)
+                    list = with_child(list, leaf("Variant " + variant, ""))
                 }
+                node = with_child(node, list)
             }
         }
         RefinementDecl(base, invariants) => {
-            push(state, depth + 1, "kind [refinement]")
-            dump_type_expr(state, depth + 1, "base", base)
-            for invariant in invariants {
-                push(state, depth + 1, "invariant")
-                dump_expr(state, invariant, depth + 2)
+            if invariants.len > 0 {
+                var list = leaf("invariants", "")
+                for invariant in invariants {
+                    list = with_child(list, expr_node(invariant))
+                }
+                node = with_child(node, list)
             }
         }
     }
+    return node
 }
 
-fn dump_contract_decl(state Dump, value ContractDecl, depth i32) {
-    push(state, depth, "ContractDecl " + value.name)
+fn function_node(value FunctionDecl) Node {
+    var flags = ""
+    if value.is_pure {
+        flags += "pure"
+    }
+    if value.is_pub {
+        if flags.len > 0 {
+            flags += " "
+        }
+        flags += "pub"
+    }
+    var node = leaf("Function " + value.name, flags)
+    if value.type_params.len > 0 {
+        var params = leaf("type parameters", "")
+        for param in value.type_params {
+            params = with_child(params, leaf("param", param))
+        }
+        node = with_child(node, params)
+    }
     if value.params.len > 0 {
-        push(state, depth + 1, "parameters")
+        var params = leaf("parameters", "")
         for param in value.params {
-            dump_type_expr(state, depth + 2, "param " + param.name, param.ty)
+            params = with_child(params, leaf("param " + param.name, type_text(param.ty)))
+        }
+        node = with_child(node, params)
+    }
+    match value.return_type {
+        Some(ty) => {
+            node = with_child(node, leaf("return", type_text(ty)))
+        }
+        None => {
+            node = with_child(node, leaf("return", "void"))
         }
     }
-    for clause in value.clauses {
-        dump_clause(state, clause, depth + 1)
+    if value.clauses.len > 0 {
+        var contracts = leaf("contracts", "")
+        for clause in value.clauses {
+            contracts = with_child(contracts, contract_node(clause))
+        }
+        node = with_child(node, contracts)
     }
+    match value.body {
+        ExprBody(expr) => {
+            node = with_child(node, relabel(expr_node(expr), "arrow "))
+        }
+        BlockBody(block) => {
+            node = with_child(node, relabel(block_node(block), "body "))
+        }
+    }
+    return node
 }
 
-fn dump_const_decl(state Dump, value ConstDecl, depth i32) {
-    push(state, depth, "Const " + value.name)
+fn contract_decl_node(value ContractDecl) Node {
+    var node = leaf("ContractDecl " + value.name, "")
+    if value.params.len > 0 {
+        var params = leaf("parameters", "")
+        for param in value.params {
+            params = with_child(params, leaf("param " + param.name, type_text(param.ty)))
+        }
+        node = with_child(node, params)
+    }
+    for clause in value.clauses {
+        node = with_child(node, contract_node(clause))
+    }
+    return node
+}
+
+fn const_node(value ConstDecl) Node {
+    var node = leaf("Global " + value.name, "")
     match value.annotation {
-        Some(ty) => dump_type_expr(state, depth + 1, "type", ty)
+        Some(ty) => {
+            node = with_child(node, leaf("type", type_text(ty)))
+        }
         None => {
         }
     }
-    push(state, depth + 1, "value")
-    dump_expr(state, value.value, depth + 2)
+    node = with_child(node, relabel(expr_node(value.value), "value "))
+    return node
 }
 
-fn dump_program(state Dump, value Program) {
-    push(state, 0, "Program")
-    if value.types.len > 0 {
-        push(state, 1, "types")
-        for declaration in value.types {
-            dump_type_decl(state, declaration, 2)
+fn use_node(value ImportDecl) Node {
+    var detail = value.path
+    if value.names.len > 0 {
+        detail += "::{" + join(value.names, ", ") + "}"
+    }
+    return leaf("Use", detail)
+}
+
+fn program_node(value Program) Node {
+    var root = leaf("Program", "")
+    if value.imports.len > 0 {
+        var uses = leaf("uses", "")
+        for declaration in value.imports {
+            uses = with_child(uses, use_node(declaration))
         }
+        root = with_child(root, uses)
+    }
+    if value.types.len > 0 {
+        var types = leaf("types", "")
+        for declaration in value.types {
+            types = with_child(types, type_node(declaration))
+        }
+        root = with_child(root, types)
     }
     if value.contracts.len > 0 {
-        push(state, 1, "contracts")
+        var contracts = leaf("contracts", "")
         for declaration in value.contracts {
-            dump_contract_decl(state, declaration, 2)
+            contracts = with_child(contracts, contract_decl_node(declaration))
         }
+        root = with_child(root, contracts)
     }
     if value.constants.len > 0 {
-        push(state, 1, "constants")
+        var globals = leaf("globals", "")
         for declaration in value.constants {
-            dump_const_decl(state, declaration, 2)
+            globals = with_child(globals, const_node(declaration))
         }
+        root = with_child(root, globals)
     }
     if value.functions.len > 0 {
-        push(state, 1, "functions")
+        var functions = leaf("functions", "")
         for declaration in value.functions {
-            dump_function(state, declaration, 2)
+            functions = with_child(functions, function_node(declaration))
         }
+        root = with_child(root, functions)
+    }
+    return root
+}
+
+fn render_node(state Dump, node Node, prefix str, last bool, root bool) {
+    const connector = if root { "" } else if last { "└─ " } else { "├─ " }
+    var line = prefix + connector + node.label
+    if node.detail.len > 0 {
+        line += " [" + node.detail + "]"
+    }
+    state.lines = state.lines + [line]
+    const child_prefix = if root { prefix } else { prefix + if last { "   " } else { "│  " } }
+    for i in 0..node.children.len {
+        render_node(state, node.children[i], child_prefix, i + 1 == node.children.len, false)
     }
 }
 
 pub fn format_ast(program Program) str {
     var state = Dump { lines = [] }
-    dump_program(state, program)
+    render_node(state, program_node(program), "", true, true)
     return join(state.lines, "\n") + "\n"
 }

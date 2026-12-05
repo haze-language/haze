@@ -21,6 +21,12 @@ use ../syntax/ast {
     EIf,
     EIndex,
     EInt,
+    EUInt,
+    EFloat,
+    EGenericRecord,
+    ECast,
+    EIs,
+    ETry,
     EList,
     EMatch,
     EName,
@@ -100,6 +106,8 @@ fn clone_block(state ExpandState, value Block) Block {
 fn subst_expr(state ExpandState, value Expr, mapping List[Substitution]) Expr {
     const kind = match value.kind {
         EInt(number) => EInt(number)
+        EUInt(number) => EUInt(number)
+        EFloat(number) => EFloat(number)
         EString(text) => EString(text)
         EBool(flag) => EBool(flag)
         EName(name) => {
@@ -145,6 +153,20 @@ fn subst_expr(state ExpandState, value Expr, mapping List[Substitution]) Expr {
             }
             ERecord(type_name, new_fields)
         }
+        EGenericRecord(type_name, args, fields) => {
+            var new_fields List[FieldInit] = []
+            for field in fields {
+                new_fields = new_fields + [FieldInit {
+                        name = field.name,
+                        value = subst_expr(state, field.value, mapping),
+                        span = field.span,
+                    }]
+            }
+            EGenericRecord(type_name, args, new_fields)
+        }
+        ECast(target, truncate, inner) => ECast(target, truncate, subst_expr(state, inner, mapping))
+        EIs(subject, pattern) => EIs(subst_expr(state, subject, mapping), pattern)
+        ETry(inner) => ETry(subst_expr(state, inner, mapping))
         EIf(condition, then_block, else_block) => EIf(
             subst_expr(state, condition, mapping),
             subst_block_with(state, then_block, mapping),
@@ -355,6 +377,8 @@ fn highest_expr(value Expr, highest i32) i32 {
     }
     return match value.kind {
         EInt(_) => result
+        EUInt(_) => result
+        EFloat(_) => result
         EString(_) => result
         EBool(_) => result
         EName(_) => result
@@ -371,6 +395,16 @@ fn highest_expr(value Expr, highest i32) i32 {
             }
             current
         }
+        EGenericRecord(_, _, fields) => {
+            var current = result
+            for field in fields {
+                current = highest_expr(field.value, current)
+            }
+            current
+        }
+        ECast(_, _, inner) => highest_expr(inner, result)
+        EIs(subject, _) => highest_expr(subject, result)
+        ETry(inner) => highest_expr(inner, result)
         EIf(condition, then_block, else_block) => {
             const after_condition = highest_expr(condition, result)
             const after_then = highest_block(then_block, after_condition)
@@ -415,42 +449,55 @@ fn require_contract(
     ))
 }
 
+fn expand_clause_list(
+    state     ExpandState,
+    values    List[ContractClause],
+    mapping   List[Substitution],
+    contracts List[ContractDecl],
+) Result[List[ContractClause], Diagnostic] {
+    var clauses List[ContractClause] = []
+    for clause in values {
+        match clause {
+            NamedClause(name, args, span) => {
+                var substituted_args List[Expr] = []
+                for arg in args {
+                    substituted_args = substituted_args + [subst_expr(state, arg, mapping)]
+                }
+                const found = require_contract(name, span, contracts)?
+                if substituted_args.len != found.params.len {
+                    return Error(diagnostic(
+                            DiagnosticKind.Contract,
+                            "contract '" + name + "' expects " + $"{found.params.len}" + " argument(s), got " + $"{substituted_args.len}",
+                            span,
+                    ))
+                }
+                var inner_mapping List[Substitution] = []
+                for i in 0..found.params.len {
+                    inner_mapping = inner_mapping + [Substitution {
+                            name = found.params[i].name,
+                            value = substituted_args[i],
+                        }]
+                }
+                const inner = expand_clause_list(state, found.clauses, inner_mapping, contracts)?
+                clauses = clauses + inner
+            }
+            PreClause(expr) => {
+                clauses = clauses + [PreClause(subst_expr(state, expr, mapping))]
+            }
+            PostClause(result_name, expr) => {
+                clauses = clauses + [PostClause(result_name, subst_expr(state, expr, mapping))]
+            }
+        }
+    }
+    return Success(clauses)
+}
+
 fn expand_function(
     state     ExpandState,
     function  FunctionDecl,
     contracts List[ContractDecl],
 ) Result[FunctionDecl, Diagnostic] {
-    var clauses List[ContractClause] = []
-    for clause in function.clauses {
-        match clause {
-            NamedClause(name, args, span) => {
-                const found = require_contract(name, span, contracts)?
-                if args.len != found.params.len {
-                    return Error(diagnostic(
-                            DiagnosticKind.Contract,
-                            "contract '" + name + "' expects " + $"{found.params.len}" + " argument(s), got " + $"{args.len}",
-                            span,
-                    ))
-                }
-                var mapping List[Substitution] = []
-                for i in 0..found.params.len {
-                    mapping = mapping + [Substitution {
-                            name = found.params[i].name,
-                            value = args[i],
-                        }]
-                }
-                for inner in found.clauses {
-                    clauses = clauses + [subst_clause(state, inner, mapping)]
-                }
-            }
-            PreClause(expr)               => {
-                clauses = clauses + [PreClause(subst_expr(state, expr, []))]
-            }
-            PostClause(result_name, expr) => {
-                clauses = clauses + [PostClause(result_name, subst_expr(state, expr, []))]
-            }
-        }
-    }
+    const clauses = expand_clause_list(state, function.clauses, [], contracts)?
     return Success(FunctionDecl {
             name = function.name,
             is_pure = function.is_pure,
@@ -482,6 +529,7 @@ pub fn expand_contracts(program Program) Result[Program, Diagnostic] {
         functions = functions + [expand_function(state, function, contracts)?]
     }
     return Success(Program {
+            imports = program.imports,
             functions = functions,
             types = program.types,
             contracts = program.contracts,

@@ -10,7 +10,9 @@ pub type Expr {
 }
 
 pub type ExprKind =
-    | EInt(value i32)
+    | EInt(value i64)
+    | EUInt(value u64)
+    | EFloat(value f64)
     | EString(value str)
     | EBool(value bool)
     | EName(name str)
@@ -21,6 +23,10 @@ pub type ExprKind =
     | EIndex(object Expr, index Expr)
     | EList(items List[Expr])
     | ERecord(type_name str, fields List[FieldInit])
+    | EGenericRecord(type_name str, args List[TypeExpr], fields List[FieldInit])
+    | ECast(target TypeExpr, truncate bool, value Expr)
+    | EIs(subject Expr, pattern Pattern)
+    | ETry(value Expr)
     | EIf(condition Expr, then_block Block, else_block Option[Block])
     | EMatch(subject Expr, arms List[MatchArm])
     | EBlock(block Block)
@@ -146,10 +152,11 @@ pub type ContractClause =
     | NamedClause(name str, args List[Expr], span Span)
 
 pub type TypeDecl {
-    name   str
-    is_pub bool
-    span   Span
-    kind   TypeDeclKind
+    name        str
+    is_pub      bool
+    type_params List[str]
+    span        Span
+    kind        TypeDeclKind
 }
 
 pub type TypeDeclKind =
@@ -186,7 +193,14 @@ pub type ConstDecl {
     span       Span
 }
 
+pub type ImportDecl {
+    path  str
+    names List[str]
+    span  Span
+}
+
 pub type Program {
+    imports   List[ImportDecl]
     functions List[FunctionDecl]
     types     List[TypeDecl]
     contracts List[ContractDecl]
@@ -211,12 +225,14 @@ pub fn type_apply(span Span, name str, args List[TypeExpr]) TypeExpr =>
 pub fn pattern(span Span, kind PatternKind) Pattern => Pattern { span = span, kind = kind }
 
 pub fn program(
+    imports   List[ImportDecl],
     functions List[FunctionDecl],
     types     List[TypeDecl],
     contracts List[ContractDecl],
     constants List[ConstDecl],
 ) Program =>
     Program {
+        imports = imports,
         functions = functions,
         types = types,
         contracts = contracts,
@@ -229,7 +245,19 @@ pub fn binary(op BinaryOp, left Expr, right Expr, id i32, span Span) Expr =>
 pub fn unary(op UnaryOp, operand Expr, id i32, span Span) Expr =>
     expr(id, span, EUnary(op, operand))
 
-pub fn int_literal(value i32, id i32, span Span) Expr => expr(id, span, EInt(value))
+pub fn int_literal(value i64, id i32, span Span) Expr => expr(id, span, EInt(value))
+
+pub fn uint_literal(value u64, id i32, span Span) Expr => expr(id, span, EUInt(value))
+
+pub fn float_literal(value f64, id i32, span Span) Expr => expr(id, span, EFloat(value))
+
+pub fn cast_expr(target TypeExpr, truncate bool, value Expr, id i32, span Span) Expr =>
+    expr(id, span, ECast(target, truncate, value))
+
+pub fn is_expr(subject Expr, value Pattern, id i32, span Span) Expr =>
+    expr(id, span, EIs(subject, value))
+
+pub fn try_expr(value Expr, id i32, span Span) Expr => expr(id, span, ETry(value))
 
 pub fn bool_literal(value bool, id i32, span Span) Expr => expr(id, span, EBool(value))
 
@@ -250,6 +278,15 @@ pub fn list(items List[Expr], id i32, span Span) Expr => expr(id, span, EList(it
 
 pub fn record(type_name str, fields List[FieldInit], id i32, span Span) Expr =>
     expr(id, span, ERecord(type_name, fields))
+
+pub fn generic_record(
+    type_name str,
+    args      List[TypeExpr],
+    fields    List[FieldInit],
+    id        i32,
+    span      Span,
+) Expr =>
+    expr(id, span, EGenericRecord(type_name, args, fields))
 
 pub fn if_expr(
     condition  Expr,
