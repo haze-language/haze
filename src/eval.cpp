@@ -224,6 +224,8 @@ private:
             if (e.lhs)
                 collect_vars(*e.lhs, out);
             break;
+        case Expr::Kind::Embed:
+            break;
         case Expr::Kind::Is:
             if (e.lhs)
                 collect_vars(*e.lhs, out);
@@ -1374,6 +1376,8 @@ private:
         case Expr::Kind::Is:
             if (e.lhs)
                 fold_expr(*e.lhs, env);
+            break;
+        case Expr::Kind::Embed:
             break;
         case Expr::Kind::Interp:
             for (auto& part : e.interp)

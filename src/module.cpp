@@ -61,8 +61,9 @@ std::string qualify(const std::string& module, const std::string& name) {
 
 class Resolver {
 public:
-    Resolver(std::unordered_map<std::string, ModuleCtx*>& modules, ModuleCtx& current)
-        : modules_(modules), current_(current) {
+    Resolver(std::unordered_map<std::string, ModuleCtx*>& modules, ModuleCtx& current,
+             const fs::path& embed_root)
+        : modules_(modules), current_(current), embed_root_(embed_root) {
         for (auto& use : current_.program.uses) {
             if (use.names.empty()) {
                 wildcards_.push_back(use.module);
@@ -214,6 +215,7 @@ public:
 private:
     std::unordered_map<std::string, ModuleCtx*>& modules_;
     ModuleCtx& current_;
+    fs::path embed_root_;
     std::vector<std::unordered_set<std::string>> scopes_;
     std::unordered_map<std::string, std::string> explicit_;
     std::vector<std::string> wildcards_;
@@ -649,6 +651,31 @@ private:
                 e.ty = resolve_type(e.ty, e.pos);
             resolve_expr(*e.lhs);
             break;
+        case Expr::Kind::Embed: {
+            if (e.ty)
+                e.ty = resolve_type(e.ty, e.pos);
+            fs::path requested(e.text);
+            if (requested.is_absolute())
+                throw Error(e.pos, "embed path must be relative to the source file");
+            std::error_code ec;
+            fs::path base = current_.path.parent_path();
+            fs::path resolved = fs::weakly_canonical(base / requested, ec);
+            if (ec)
+                resolved = (base / requested).lexically_normal();
+            auto within = [](const fs::path& path, const fs::path& root) {
+                if (root.empty())
+                    return false;
+                std::error_code rel_ec;
+                fs::path rel = fs::relative(path, root, rel_ec);
+                if (rel_ec || rel.empty())
+                    return !rel_ec;
+                return rel.generic_string().rfind("..", 0) != 0;
+            };
+            if (!within(resolved, embed_root_) && !within(resolved, g_stdlib_root))
+                throw Error(e.pos, "embed path escapes the project root: " + e.text);
+            e.text = resolved.generic_string();
+            break;
+        }
         case Expr::Kind::Is:
             resolve_expr(*e.lhs);
             resolve_enum_pattern(e.pattern);
@@ -837,7 +864,7 @@ Program load_program(const std::string& entry_path,
     }
 
     for (auto& entry : modules) {
-        Resolver resolver(by_name, entry.second);
+        Resolver resolver(by_name, entry.second, entry_dir);
         resolver.run();
     }
 

@@ -91,6 +91,18 @@ add_custom_command(
     COMMENT "Embedding libhazert.a into haze"
     VERBATIM)
 
+set(EMBEDDED_HLR "${CMAKE_CURRENT_BINARY_DIR}/embedded_hlr.cpp")
+set(HLR_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/HAZE_LANGUAGE_REFERENCE.adoc")
+add_custom_command(
+    OUTPUT "${EMBEDDED_HLR}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DINPUT=${HLR_SOURCE}"
+        "-DOUTPUT=${EMBEDDED_HLR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake"
+    DEPENDS "${HLR_SOURCE}" "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake"
+    COMMENT "Embedding HAZE_LANGUAGE_REFERENCE.adoc into haze"
+    VERBATIM)
+
 set(HAZE_VERSION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/haze_version.h")
 
 add_custom_target(haze-version
@@ -117,6 +129,7 @@ add_executable(haze
     src/sema.cpp
     src/types.cpp
     ${EMBEDDED_RUNTIME}
+    ${EMBEDDED_HLR}
     ${UQBE_SOURCES})
 add_dependencies(haze haze-version)
 add_custom_target(haze-hazelib ALL

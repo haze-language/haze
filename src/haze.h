@@ -312,6 +312,7 @@ struct Expr {
         Assign,
         Lambda,
         Cast,
+        Embed,
         Is,
         Try,
         Interp,
@@ -326,6 +327,8 @@ struct Expr {
     bool unsigned_literal = false;
     bool bval = false;
     std::string text;
+    std::string embedded;
+    bool embed_loaded = false;
     std::string op;
     ExprPtr lhs;
     ExprPtr rhs;
