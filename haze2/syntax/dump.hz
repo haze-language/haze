@@ -4,14 +4,16 @@ use ./ast
 use std/env {get}
 use std/fmt {join}
 
-const ANSI_RESET str = "0"
-const ANSI_DIM str = "2"
-const ANSI_GREEN str = "32"
-const ANSI_YELLOW str = "33"
-const ANSI_BLUE str = "34"
-const ANSI_MAGENTA str = "35"
-const ANSI_CYAN str = "36"
-const ANSI_BOLD str = "1"
+const (
+    ANSI_RESET   str = "0"
+    ANSI_DIM     str = "2"
+    ANSI_GREEN   str = "32"
+    ANSI_YELLOW  str = "33"
+    ANSI_BLUE    str = "34"
+    ANSI_MAGENTA str = "35"
+    ANSI_CYAN    str = "36"
+    ANSI_BOLD    str = "1"
+)
 
 @cfg(family == windows)
 extern (C) _isatty(fd i32) i32 = "_isatty"
