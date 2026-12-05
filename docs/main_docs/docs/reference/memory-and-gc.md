@@ -90,7 +90,7 @@ An out-of-range index aborts even in a release build.
 
 ## Concurrency
 
-The runtime supports multiple mutators and parallel collection for embedding and runtime tests. The language has no thread, async, or synchronization syntax. A Haze program can use operating-system processes through the standard library but cannot spawn a Haze thread. Do not assume a managed value is safe to share across threads unless the embedding layer provides a synchronization protocol.
+The runtime supports multiple mutators and parallel collection. Haze programs can spawn and join threads, sleep, yield, and synchronize with mutexes through `std/thread`; the language itself has no thread, async, or synchronization syntax. Do not assume a managed value is safe to share across threads unless access is serialized by a `std/thread` mutex or an embedding-level synchronization protocol.
 
 ## Rules
 

@@ -481,6 +481,14 @@ add_test(
     COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib")
 
 add_test(
+    NAME thread_stress
+    COMMAND ${CMAKE_COMMAND} -E env
+        "HAZE_GC_STRESS=1" "HAZE_GC_VERIFY=1" "HAZE_GC_POISON=1" "HAZE_GC_WORKERS=4"
+        $<TARGET_FILE:haze> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/thread/core.hz")
+set_tests_properties(thread_stress PROPERTIES TIMEOUT 120)
+
+add_test(
     NAME inline_recursion
     COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/tests/inline_recursion.hz")
 

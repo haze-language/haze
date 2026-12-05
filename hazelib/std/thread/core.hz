@@ -1,0 +1,155 @@
+pub type ThreadError =
+    | ThreadSpawnFailed
+    | ThreadJoinFailed
+    | MutexCreateFailed
+
+pub type Thread {
+    handle ptr
+}
+
+pub type Mutex {
+    handle ptr
+}
+
+type ThreadFlag {
+    value i32
+}
+
+type ThreadCounter {
+    n i32
+}
+
+extern (C) haze_thread_spawn(entry fn()) ptr = "haze_thread_spawn"
+extern (C) haze_thread_join(handle ptr) i32 = "haze_thread_join"
+extern (C) haze_thread_sleep(milliseconds i64) = "haze_thread_sleep"
+extern (C) haze_thread_yield() = "haze_thread_yield"
+
+extern (C) haze_mutex_new() ptr = "haze_mutex_new"
+extern (C) haze_mutex_lock(handle ptr) = "haze_mutex_lock"
+extern (C) haze_mutex_unlock(handle ptr) = "haze_mutex_unlock"
+extern (C) haze_mutex_free(handle ptr) = "haze_mutex_free"
+
+pub fn spawn(entry fn()) Result[Thread, ThreadError] {
+    const handle = haze_thread_spawn(entry)
+    if handle == ptr::null()
+        return Error(ThreadSpawnFailed)
+    return Success(Thread { handle = handle })
+}
+
+pub fn join(thread Thread) Result[bool, ThreadError] {
+    if haze_thread_join(thread.handle) != 0
+        return Error(ThreadJoinFailed)
+    return Success(true)
+}
+
+pub fn sleep(milliseconds i64) {
+    haze_thread_sleep(milliseconds)
+}
+
+pub fn yield() {
+    haze_thread_yield()
+}
+
+pub fn mutex() Result[Mutex, ThreadError] {
+    const handle = haze_mutex_new()
+    if handle == ptr::null()
+        return Error(MutexCreateFailed)
+    return Success(Mutex { handle = handle })
+}
+
+pub fn lock(m Mutex) {
+    haze_mutex_lock(m.handle)
+}
+
+pub fn unlock(m Mutex) {
+    haze_mutex_unlock(m.handle)
+}
+
+pub fn destroy(m Mutex) {
+    haze_mutex_free(m.handle)
+}
+
+pub fn with_lock[T](m Mutex, body fn() T) T {
+    lock(m)
+    defer unlock(m)
+    return body()
+}
+
+fn named_thread_entry() {
+    yield()
+}
+
+test "threads run and join" {
+    var flag = ThreadFlag { value = 0 }
+    const spawned = spawn(fn() {
+            sleep(1)
+            yield()
+            flag.value = 7
+        })
+    match spawned {
+        Success(thread) => match join(thread) {
+            Success(_) => assert flag.value == 7
+            Error(_)   => assert false
+        }
+        Error(_)        => assert false
+    }
+}
+
+test "mutex serializes increments" {
+    match mutex() {
+        Success(m) => {
+            var counter = ThreadCounter { n = 0 }
+            var threads List[Thread] = []
+            for worker in 0..4 {
+                const spawned = spawn(fn() {
+                        for step in 0..250 {
+                            lock(m)
+                            counter.n += 1
+                            unlock(m)
+                        }
+                    })
+                match spawned {
+                    Success(thread) => {
+                        threads += [thread]
+                    }
+                    Error(_)        => {
+                        assert false
+                    }
+                }
+            }
+            for thread in threads {
+                match join(thread) {
+                    Success(_) => {
+                    }
+                    Error(_)   => {
+                        assert false
+                    }
+                }
+            }
+            assert counter.n == 1000
+            destroy(m)
+        }
+        Error(_)   => assert false
+    }
+}
+
+test "with_lock returns the body value" {
+    match mutex() {
+        Success(m) => {
+            assert with_lock(m, fn() i32 => 42) == 42
+            assert with_lock(m, fn() bool => true)
+            destroy(m)
+        }
+        Error(_)   => assert false
+    }
+}
+
+test "named function entries can be spawned" {
+    match spawn(named_thread_entry) {
+        Success(thread) => match join(thread) {
+            Success(_) => assert true
+            Error(_)   => assert false
+        }
+        Error(_)        => assert false
+    }
+}
