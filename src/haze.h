@@ -337,6 +337,8 @@ struct Expr {
     bool needs_runtime_check = false;
     bool const_verified = false;
     bool builtin_list_get = false;
+    bool builtin_list_reserve = false;
+    bool builtin_list_resize = false;
     bool method_call = false;
 };
 

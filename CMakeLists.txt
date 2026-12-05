@@ -225,6 +225,8 @@ file(GLOB baseline_36_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.6/*.hz")
 file(GLOB baseline_37_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.7/*.hz")
+file(GLOB baseline_38_samples CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.8/*.hz")
 list(SORT baseline_samples)
 list(SORT baseline_21_samples)
 list(SORT baseline_22_samples)
@@ -243,13 +245,14 @@ list(SORT baseline_34_samples)
 list(SORT baseline_35_samples)
 list(SORT baseline_36_samples)
 list(SORT baseline_37_samples)
+list(SORT baseline_38_samples)
 
 foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
         baseline_23_samples baseline_24_samples baseline_25_samples baseline_26_samples
         baseline_27_samples baseline_28_samples baseline_29_samples
         baseline_3_language_samples baseline_31_samples baseline_32_samples
         baseline_33_samples baseline_34_samples baseline_35_samples baseline_36_samples
-        baseline_37_samples)
+        baseline_37_samples baseline_38_samples)
     add_haze_sample_test("${source}")
 endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
@@ -268,6 +271,11 @@ add_test(
     NAME traits_advanced_semantics
     COMMAND $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.6/traits_advanced_semantics.hz")
+
+add_test(
+    NAME reserve_resize_semantics
+    COMMAND $<TARGET_FILE:haze> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.8/reserve_resize.hz")
 
 add_test(NAME runtime COMMAND hazert_test)
 set_tests_properties(runtime PROPERTIES
