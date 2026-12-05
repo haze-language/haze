@@ -10,12 +10,40 @@ use ../sema/verify {verify}
 use ../sema/optimize {optimize, default_options}
 use ../codegen/qbe {CodegenOptions, generate, default_codegen_options}
 use std/env {get, get_or, pid}
-use std/fs {exists, make_dir, read_file, write_file}
-use std/process {run}
+use std/fs {
+    basename,
+    dirname,
+    exists,
+    join,
+    make_dir,
+    read_file,
+    remove_dir,
+    remove_file,
+    write_file,
+}
+use std/io {eprint}
+use std/process {run, spawn, wait}
 
 pub type CompileOptions {
     optimize bool
     release  bool
+}
+
+pub type BuildOptions {
+    target    str
+    cc        str
+    runtime   str
+    argv0     str
+    dynamic   bool
+    keep      bool
+    verbose   bool
+    link_dirs List[str]
+    link_libs List[str]
+}
+
+pub type Artifact {
+    dir  str
+    path str
 }
 
 pub type RunOutput {
@@ -27,6 +55,18 @@ pub type RunOutput {
 pub fn options() CompileOptions => CompileOptions { optimize = true, release = false }
 
 pub fn unoptimized_options() CompileOptions => CompileOptions { optimize = false, release = false }
+
+pub fn build_options() BuildOptions => BuildOptions {
+    target = "",
+    cc = "",
+    runtime = "",
+    argv0 = "",
+    dynamic = false,
+    keep = false,
+    verbose = false,
+    link_dirs = [],
+    link_libs = [],
+}
 
 pub fn compile_source(source str, file_name str, flags CompileOptions) Result[str, Diagnostic] {
     const tokens = lex(source)?
@@ -58,6 +98,16 @@ pub fn compile_file(path str, flags CompileOptions) Result[str, Diagnostic] {
     return compile_source(source, path, flags)
 }
 
+pub fn check_source(source str, file_name str) Result[bool, Diagnostic] {
+    const tokens = lex(source)?
+    const program = parse_program(tokens)?
+    const expanded = expand_contracts(program)?
+    const discovered = check(expanded)?
+    const specialized = monomorphize(discovered)?
+    const checked = check(specialized)?
+    return verify(checked)
+}
+
 fn io_error(message str) Diagnostic =>
     diagnostic(DiagnosticKind.Io, message, zero_span())
 
@@ -74,23 +124,201 @@ fn work_dir(label str) Result[str, Diagnostic] {
     return Error(io_error("could not create work directory '" + dir + "'"))
 }
 
-fn find_runtime() Result[str, Diagnostic] {
-    const from_env = get("HAZE_RUNTIME")
-    if from_env is Success(value) {
-        return Success(value)
+fn cc_path(explicit str) str {
+    if explicit.len > 0 {
+        return explicit
     }
-    const candidates = ["build/libhazert.a", "../build/libhazert.a", "../../build/libhazert.a"]
-    for candidate in candidates {
-        if exists(candidate) {
-            return Success(candidate)
+    if get("HAZE_CC") is Success(value) {
+        if value.len > 0 {
+            return value
         }
     }
-    return Error(io_error("could not find libhazert.a (use HAZE_RUNTIME)"))
+    if get("CC") is Success(value) {
+        if value.len > 0 {
+            return value
+        }
+    }
+    return "cc"
 }
 
 fn qbe_path() str => get_or("QBE", "qbe")
 
-fn cc_path() str => get_or("CC", "cc")
+fn runtime_candidates(argv0 str) List[str] {
+    const exe_dir = dirname(argv0)
+    return [
+        join(exe_dir, "libhazert.a"),
+        join(exe_dir, "hazert.lib"),
+        join(exe_dir, "libhazert.lib"),
+        join(exe_dir, "../lib/libhazert.a"),
+        join(exe_dir, "../lib/haze/libhazert.a"),
+        join(exe_dir, "../build/libhazert.a"),
+        join(exe_dir, "../../build/libhazert.a"),
+        "build/libhazert.a",
+        "../build/libhazert.a",
+        "../../build/libhazert.a",
+        "libhazert.a",
+        "hazert.lib",
+    ]
+}
+
+fn find_runtime(explicit str, argv0 str) Result[str, Diagnostic] {
+    if explicit.len > 0 {
+        if exists(explicit) {
+            return Success(explicit)
+        }
+        return Error(io_error("runtime archive not found: " + explicit))
+    }
+    if get("HAZE_RUNTIME") is Success(value) {
+        if value.len > 0 {
+            if exists(value) {
+                return Success(value)
+            }
+            return Error(io_error("runtime archive not found: " + value))
+        }
+    }
+    for candidate in runtime_candidates(argv0) {
+        if exists(candidate) {
+            return Success(candidate)
+        }
+    }
+    return Error(io_error("could not find libhazert.a (use HAZE_RUNTIME or -runtime)"))
+}
+
+fn contains_text(text str, needle str) bool {
+    if needle.len == 0 {
+        return true
+    }
+    if needle.len > text.len {
+        return false
+    }
+    for i in 0..text.len - needle.len + 1 {
+        if str::slice(text, i, i + needle.len) == needle {
+            return true
+        }
+    }
+    return false
+}
+
+fn log_text(path str) str => match read_file(path) {
+    Success(text) => text
+    Error(_)      => ""
+}
+
+fn run_command(command str, log_path str, verbose bool) i32 {
+    if verbose {
+        const ignored = eprint("+ " + command)
+    }
+    const status = run(command + " > " + quote(log_path) + " 2>&1")
+    return match status {
+        Success(code) => code
+        Error(_)      => 255
+    }
+}
+
+fn tool_failure(label str, log_path str) Diagnostic =>
+    io_error(label + ": " + log_text(log_path))
+
+pub fn assemble(il str, label str, target str, verbose bool) Result[Artifact, Diagnostic] {
+    const dir = work_dir(label)?
+    const ssa = dir + "/unit.ssa"
+    const asm = dir + "/unit.s"
+    const log = dir + "/tool.log"
+    if write_file(ssa, il) is Error(_) {
+        return Error(io_error("could not write " + ssa))
+    }
+    var command = quote(qbe_path())
+    if target.len > 0 {
+        command = command + " -t " + quote(target)
+    }
+    command = command + " -o " + quote(asm) + " " + quote(ssa)
+    const code = run_command(command, log, verbose)
+    if code != 0 {
+        return Error(tool_failure("UQBE failed to compile the generated IL", log))
+    }
+    return Success(Artifact { dir = dir, path = asm })
+}
+
+pub fn make_object(
+    artifact Artifact,
+    cc       str,
+    output   str,
+    verbose  bool,
+) Result[bool, Diagnostic] {
+    const log = artifact.dir + "/tool.log"
+    const command = quote(cc_path(cc)) + " -c " + quote(artifact.path) + " -o " + quote(output)
+    const code = run_command(command, log, verbose)
+    if code != 0 {
+        return Error(tool_failure("assembler failed", log))
+    }
+    return Success(true)
+}
+
+pub fn link_executable(
+    artifact Artifact,
+    options  BuildOptions,
+    output   str,
+) Result[bool, Diagnostic] {
+    const runtime = find_runtime(options.runtime, options.argv0)?
+    const log = artifact.dir + "/tool.log"
+    const apple = options.target == "amd64_apple" || options.target == "arm64_apple"
+    var command = quote(cc_path(options.cc))
+    @cfg(family == unix) {
+        if !options.dynamic && !apple {
+            command = command + " -static"
+        }
+        command = command + " -pthread"
+    }
+    command = command + " " + quote(artifact.path) + " " + quote(runtime)
+    for directory in options.link_dirs {
+        command = command + " -L" + quote(directory)
+    }
+    for library in options.link_libs {
+        command = command + " -l" + quote(library)
+    }
+    @cfg(family == unix) {
+        command = command + " -lm"
+    }
+    @cfg(family == windows) {
+        const compiler = basename(cc_path(options.cc))
+        if contains_text(compiler, "clang") || contains_text(compiler, "gcc") {
+            command = command + " -lkernel32 -ladvapi32 -lbcrypt"
+        }
+    }
+    command = command + " -o " + quote(output)
+    const code = run_command(command, log, options.verbose)
+    if code != 0 {
+        return Error(tool_failure("linker failed", log))
+    }
+    return Success(true)
+}
+
+pub fn run_program(path str, verbose bool) Result[i32, Diagnostic] {
+    var command = quote(path)
+    @cfg(family == unix) {
+        if !contains_text(path, "/") {
+            command = quote("./" + path)
+        }
+    }
+    if verbose {
+        const ignored = eprint("+ " + command)
+    }
+    const started = spawn(command)
+    if started is Success(process) {
+        const waited = wait(process)
+        return match waited {
+            Success(code) => Success(code)
+            Error(_)      => Error(io_error("failed to run " + path))
+        }
+    }
+    return Error(io_error("failed to run " + path))
+}
+
+pub fn discard_artifact(artifact Artifact) {
+    for name in ["unit.ssa", "unit.s", "unit.o", "unit", "stdout.txt", "stderr.txt", "tool.log"] {
+        const ignored = remove_file(artifact.dir + "/" + name)
+    }
+    const removed = remove_dir(artifact.dir)
+}
 
 fn run_tool(command str, log_path str) Result[bool, Diagnostic] {
     const status = run(command + " > " + quote(log_path) + " 2>&1")
@@ -99,11 +327,7 @@ fn run_tool(command str, log_path str) Result[bool, Diagnostic] {
         Error(_)       => 255
     }
     if code != 0 {
-        const text = match read_file(log_path) {
-            Success(value) => value
-            Error(_)       => ""
-        }
-        return Error(io_error("tool failed (" + $"{code}" + "): " + text))
+        return Error(io_error("tool failed (" + $"{code}" + "): " + log_text(log_path)))
     }
     return Success(true)
 }
@@ -120,11 +344,11 @@ pub fn run_il(il str, label str) Result[RunOutput, Diagnostic] {
         return Error(io_error("could not write " + ssa))
     }
     const qbe = qbe_path()
-    const qbe_command = qbe + " -o " + quote(asm) + " " + quote(ssa)
+    const qbe_command = quote(qbe) + " -o " + quote(asm) + " " + quote(ssa)
     const ignored_qbe = run_tool(qbe_command, tool_log)?
-    const runtime = find_runtime()?
-    const cc = cc_path()
-    const cc_command = cc + " -static -pthread " + quote(asm) + " " + quote(runtime) + " -lm -o " + quote(exe)
+    const runtime = find_runtime("", "")?
+    const cc = cc_path("")
+    const cc_command = quote(cc) + " -static -pthread " + quote(asm) + " " + quote(runtime) + " -lm -o " + quote(exe)
     const ignored_cc = run_tool(cc_command, tool_log)?
     const execute = quote(exe) + " > " + quote(out) + " 2> " + quote(err)
     const status = run(execute)

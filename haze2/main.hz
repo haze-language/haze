@@ -1,21 +1,287 @@
 // haze2 command line entry point.
 
 use ./driver/pipeline {
+    Artifact,
+    BuildOptions,
     CompileOptions,
-    compile_and_run,
+    assemble,
+    build_options,
+    check_source,
     compile_source,
-    options,
-    run_il,
-    unoptimized_options,
+    discard_artifact,
+    link_executable,
+    make_object,
+    run_program,
 }
-use ./support/source {Diagnostic, render}
-use std/env {args, set}
-use std/fs {read_file, write_file}
-use std/io {eprint, write_str}
+use ./syntax/dump {format_ast}
+use ./syntax/lexer {lex}
+use ./syntax/parser {parse_program}
+use ./support/source {Diagnostic, DiagnosticKind, render}
+use std/env {ARCH, OS, args}
+use std/fs {basename, dirname, exists, is_file, join, read_file, write_file}
+use std/io {eprint, print, write_str}
 
-fn usage() {
-    eprint("usage: haze2 [run|emit|check] <file.hz> [-O0] [-release] [-o path] [-runtime path]")
+const HAZE_VERSION str = "0.0.2"
+const TARGET_LIST str = "amd64_sysv, amd64_apple, amd64_win, arm64, arm64_apple, arm64_win, rv64"
+
+type Options {
+    input        str
+    output       str
+    target       str
+    cc           str
+    runtime      str
+    emit_il      bool
+    emit_asm     bool
+    emit_obj     bool
+    run          bool
+    parallel     bool
+    keep         bool
+    verbose      bool
+    dynamic      bool
+    release      bool
+    syntax_check bool
+    format_write bool
+    format_check bool
+    format_stdin bool
+    optimize     bool
+    link_dirs    List[str]
+    link_libs    List[str]
 }
+
+fn default_options() Options => Options {
+    input = "",
+    output = "",
+    target = "",
+    cc = "",
+    runtime = "",
+    emit_il = false,
+    emit_asm = false,
+    emit_obj = false,
+    run = false,
+    parallel = false,
+    keep = false,
+    verbose = false,
+    dynamic = false,
+    release = false,
+    syntax_check = false,
+    format_write = false,
+    format_check = false,
+    format_stdin = false,
+    optimize = true,
+    link_dirs = [],
+    link_libs = [],
+}
+
+fn join_lines(parts List[str], separator str) str {
+    if parts.len == 0 {
+        return ""
+    }
+    var out = parts[0]
+    for index in 1..parts.len {
+        out = out + separator + parts[index]
+    }
+    return out
+}
+
+fn usage_text() str => join_lines([
+    "haze is a tool for managing haze source code.",
+    "",
+    "usage: haze [options] file.hz",
+    "",
+    "commands:",
+    "  run   <file.hz>   compile and run an executable",
+    "  check <file.hz>   parse and type-check without generating output",
+    "  fmt   [-stdin]",
+    "        <file.hz>",
+    "                    format a source file and print to stdout",
+    "  ast   <file.hz>   print the parsed syntax tree as a colored tree",
+    "  test  [-parallel]",
+    "        <path>",
+    "                    run tests in a file or directory",
+    "  lsp               run the language server on stdio",
+    "  ref               write HAZE_LANGUAGE_REFERENCE.adoc here",
+    "  version           print version",
+    "  about             print more information about haze",
+    "  uqbe              emit UQBE IL",
+    "",
+    "flags:",
+    "  -o file           output path",
+    "  -target name      UQBE target (amd64_sysv, amd64_apple, amd64_win,",
+    "                    arm64, arm64_apple, arm64_win, rv64)",
+    "  -S                stop after assembly",
+    "  -c                stop after object file",
+    "  -parallel         run test files concurrently (test only)",
+    "  -d                link dynamically (default is static)",
+    "  -release          omit runtime contract and invariant checks",
+    "  -w                write formatted output back to the file",
+    "  -fcheck           fail if the file is not formatted",
+    "  -stdin            read source from standard input (fmt)",
+    "  -keep             keep temporary files",
+    "  -cc path          compiler used for assembly/linking",
+    "  -runtime path     path to libhazert.a",
+    "  -Ldir             add a linker library search directory",
+    "  -llib             link an external C library",
+    "  -h                print this help",
+    "",
+], "\n")
+
+fn write_usage(fd i32) {
+    const ignored = write_str(fd, usage_text())
+}
+
+fn host_target() str {
+    if OS == "macos" {
+        if ARCH == "aarch64" {
+            return "arm64_apple"
+        }
+        return "amd64_apple"
+    }
+    if OS == "windows" {
+        if ARCH == "aarch64" {
+            return "arm64_win"
+        }
+        return "amd64_win"
+    }
+    if ARCH == "aarch64" {
+        return "arm64"
+    }
+    if ARCH == "riscv64" {
+        return "rv64"
+    }
+    return "amd64_sysv"
+}
+
+fn version_text() str => "haze v" + HAZE_VERSION + " (uqbe target " + host_target() + ")"
+
+fn print_version() {
+    const ignored = print(version_text())
+}
+
+fn print_about() {
+    const a = print("Haze")
+    const b = print("Specification and Compiler by Navid Momtahen (C) 2026")
+    const c = print("License: GPL-3.0-only")
+    const d = print("Docs: https://www.haze-lang.cc/guide/site/index.html")
+    const e = print("Source: https://veinsforge.top/navid/haze")
+}
+
+fn is_command(name str) bool =>
+    name == "run" ||
+    name == "build" ||
+    name == "check" ||
+    name == "compile" ||
+    name == "uqbe" ||
+    name == "emit" ||
+    name == "asm" ||
+    name == "fmt" ||
+    name == "ast" ||
+    name == "test" ||
+    name == "lsp" ||
+    name == "ref" ||
+    name == "version" ||
+    name == "about"
+
+fn unsupported(name str) i32 {
+    const ignored = eprint("haze: " + name + " is not implemented in the self-hosted haze2 compiler")
+    return 2
+}
+
+fn lower_ascii(text str) str {
+    const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    const lower = "abcdefghijklmnopqrstuvwxyz"
+    var out = ""
+    for i in 0..text.len {
+        const byte = text[i]
+        if byte >= 65 && byte <= 90 {
+            const index = cast[u64](byte - 65)
+            out += str::slice(lower, index, index + 1)
+        } else {
+            out += str::slice(text, i, i + 1)
+        }
+    }
+    return out
+}
+
+fn starts_with(text str, prefix str) bool {
+    if prefix.len > text.len {
+        return false
+    }
+    return str::slice(text, 0, prefix.len) == prefix
+}
+
+fn ends_with(text str, suffix str) bool {
+    if suffix.len > text.len {
+        return false
+    }
+    return str::slice(text, text.len - suffix.len, text.len) == suffix
+}
+
+fn canonical_target(name str) str {
+    const value = lower_ascii(name)
+    if value == "amd64_sysv" || value == "amd64_apple" || value == "amd64_win" ||
+        value == "arm64" || value == "arm64_apple" || value == "arm64_win" ||
+        value == "rv64" {
+        return value
+    }
+    if value == "linux/amd64" || value == "freebsd/amd64" || value == "openbsd/amd64" ||
+        value == "netbsd/amd64" || value == "dragonfly/amd64" {
+        return "amd64_sysv"
+    }
+    if value == "linux/arm64" || value == "freebsd/arm64" || value == "openbsd/arm64" ||
+        value == "netbsd/arm64" {
+        return "arm64"
+    }
+    if value == "linux/riscv64" {
+        return "rv64"
+    }
+    if value == "darwin/amd64" || value == "macos/amd64" || value == "macosx/amd64" {
+        return "amd64_apple"
+    }
+    if value == "darwin/arm64" || value == "macos/arm64" || value == "macosx/arm64" {
+        return "arm64_apple"
+    }
+    if value == "windows/amd64" || value == "win/amd64" {
+        return "amd64_win"
+    }
+    if value == "windows/arm64" || value == "win/arm64" {
+        return "arm64_win"
+    }
+    return value
+}
+
+fn target_supported(target str) bool =>
+    target == "amd64_sysv" ||
+    target == "amd64_apple" ||
+    target == "amd64_win" ||
+    target == "arm64" ||
+    target == "arm64_apple" ||
+    target == "arm64_win" ||
+    target == "rv64"
+
+fn has_hz_extension(path str) bool => ends_with(lower_ascii(basename(path)), ".hz")
+
+fn last_dot(text str) i32 {
+    var found = -1
+    for i in 0..text.len {
+        if text[i] == 46 {
+            found = trunc[i32](i)
+        }
+    }
+    return found
+}
+
+fn strip_extension(path str) str {
+    const directory = dirname(path)
+    const name = basename(path)
+    const dot = last_dot(name)
+    const stem = if dot > 0 { str::slice(name, 0, dot) } else { name }
+    if directory == "." {
+        return stem
+    }
+    return directory + "/" + stem
+}
+
+fn default_output(path str, extension str) str => strip_extension(path) + extension
 
 fn sanitize(path str) str {
     var out = ""
@@ -33,93 +299,430 @@ fn sanitize(path str) str {
 }
 
 fn report(err Diagnostic, path str, source str) {
-    if source.len > 0 {
-        eprint(render(err, path, source) + "\n")
-    } else {
-        eprint(err.message + "\n")
+    if err.kind == DiagnosticKind.Io {
+        const ignored = eprint("haze: " + err.message)
+        return
     }
+    if source.len > 0 {
+        const ignored = eprint(render(err, path, source))
+    } else {
+        const ignored = eprint(err.message)
+    }
+}
+
+fn report_build(err Diagnostic) {
+    const ignored = eprint("haze: " + err.message)
+}
+
+fn print_ast(source str, path str) i32 {
+    match lex(source) {
+        Success(tokens) => {
+            match parse_program(tokens) {
+                Success(program) => {
+                    const ignored = write_str(1, format_ast(program))
+                    return 0
+                }
+                Error(err) => {
+                    report(err, path, source)
+                    return 1
+                }
+            }
+        }
+        Error(err) => {
+            report(err, path, source)
+            return 1
+        }
+    }
+    return 1
+}
+
+fn generate_reference(argv0 str) i32 {
+    const exe_dir = dirname(argv0)
+    const candidates = [
+        join(exe_dir, "docs/ref/HAZE_LANGUAGE_REFERENCE.adoc"),
+        join(exe_dir, "../docs/ref/HAZE_LANGUAGE_REFERENCE.adoc"),
+        join(exe_dir, "../../docs/ref/HAZE_LANGUAGE_REFERENCE.adoc"),
+        "docs/ref/HAZE_LANGUAGE_REFERENCE.adoc",
+        "../docs/ref/HAZE_LANGUAGE_REFERENCE.adoc",
+        "../../docs/ref/HAZE_LANGUAGE_REFERENCE.adoc",
+    ]
+    for candidate in candidates {
+        if exists(candidate) {
+            match read_file(candidate) {
+                Success(text) => {
+                    if write_file("HAZE_LANGUAGE_REFERENCE.adoc", text) is Success(_) {
+                        const ignored = print("generated HLR in current directory")
+                        return 0
+                    }
+                    const ignored = eprint("haze: could not write HAZE_LANGUAGE_REFERENCE.adoc")
+                    return 1
+                }
+                Error(_) => {
+                }
+            }
+        }
+    }
+    const ignored = eprint("haze: language reference is not available in this haze2 build")
+    return 1
+}
+
+fn build_config(opts Options, target str, argv0 str) BuildOptions {
+    var config = build_options()
+    config.target = target
+    config.cc = opts.cc
+    config.runtime = opts.runtime
+    config.argv0 = argv0
+    config.dynamic = opts.dynamic
+    config.keep = opts.keep
+    config.verbose = opts.verbose
+    config.link_dirs = opts.link_dirs
+    config.link_libs = opts.link_libs
+    return config
+}
+
+fn finish_artifact(artifact Artifact, keep bool) {
+    if keep {
+        const ignored = eprint("haze: kept " + artifact.dir)
+    } else {
+        discard_artifact(artifact)
+    }
+}
+
+fn emit_il(il str, input str, opts Options) i32 {
+    const out = if opts.output.len > 0 { opts.output } else { default_output(input, ".ssa") }
+    if out == "-" {
+        const ignored = write_str(1, il)
+        return 0
+    }
+    if write_file(out, il) is Error(_) {
+        const ignored = eprint("haze: cannot write '" + out + "'")
+        return 1
+    }
+    if opts.verbose {
+        const ignored = eprint("haze: wrote " + out)
+    }
+    return 0
+}
+
+fn handle_build(il str, input str, opts Options, target str, argv0 str) i32 {
+    if opts.emit_il {
+        return emit_il(il, input, opts)
+    }
+    var artifact = Artifact { dir = "", path = "" }
+    match assemble(il, sanitize(input), target, opts.verbose) {
+        Success(value) => {
+            artifact = value
+        }
+        Error(err) => {
+            report_build(err)
+            return 1
+        }
+    }
+
+    if opts.emit_asm {
+        const out = if opts.output.len > 0 { opts.output } else { default_output(input, ".s") }
+        var text = ""
+        match read_file(artifact.path) {
+            Success(value) => {
+                text = value
+            }
+            Error(_) => {
+                const ignored = eprint("haze: could not read generated assembly")
+                finish_artifact(artifact, opts.keep)
+                return 1
+            }
+        }
+        if out == "-" {
+            const ignored = write_str(1, text)
+        } else if write_file(out, text) is Error(_) {
+            const ignored = eprint("haze: cannot write '" + out + "'")
+            finish_artifact(artifact, opts.keep)
+            return 1
+        }
+        finish_artifact(artifact, opts.keep)
+        return 0
+    }
+
+    if opts.emit_obj {
+        const out = if opts.output.len > 0 { opts.output } else { default_output(input, ".o") }
+        match make_object(artifact, opts.cc, out, opts.verbose) {
+            Success(_) => {
+            }
+            Error(err) => {
+                report_build(err)
+                finish_artifact(artifact, opts.keep)
+                return 1
+            }
+        }
+        finish_artifact(artifact, opts.keep)
+        return 0
+    }
+
+    var out = opts.output
+    if out.len == 0 {
+        out = default_output(input, "")
+        @cfg(family == windows) {
+            if last_dot(basename(out)) < 0 {
+                out += ".exe"
+            }
+        }
+    }
+    const config = build_config(opts, target, argv0)
+    match link_executable(artifact, config, out) {
+        Success(_) => {
+        }
+        Error(err) => {
+            report_build(err)
+            finish_artifact(artifact, opts.keep)
+            return 1
+        }
+    }
+    finish_artifact(artifact, opts.keep)
+
+    if opts.run {
+        match run_program(out, opts.verbose) {
+            Success(code) => {
+                return code
+            }
+            Error(err)    => {
+                report_build(err)
+                return 1
+            }
+        }
+    }
+    return 0
 }
 
 fn main() i32 {
     const all = args()
-    var command = "run"
-    var path = ""
-    var output_path = ""
-    var flags = options()
+    var opts = default_options()
+    var positional List[str] = []
     var i = 1
     for i < all.len {
         const arg = all[i]
-        if arg == "run" || arg == "emit" || arg == "check" {
-            command = arg
-        } else if arg == "-O0" {
-            flags = unoptimized_options()
-        } else if arg == "-release" {
-            flags = CompileOptions { optimize = flags.optimize, release = true }
-        } else if arg == "-o" {
+        if arg == "-h" {
+            write_usage(1)
+            return 0
+        }
+        if arg == "-v" {
+            print_version()
+            return 0
+        }
+        if arg == "-S" {
+            opts.emit_asm = true
             i += 1
-            if i < all.len {
-                output_path = all[i]
-            }
-        } else if arg == "-runtime" {
+            continue
+        }
+        if arg == "-c" {
+            opts.emit_obj = true
             i += 1
-            if i < all.len {
-                const ignored = set("HAZE_RUNTIME", all[i])
+            continue
+        }
+        if arg == "-parallel" {
+            opts.parallel = true
+            i += 1
+            continue
+        }
+        if arg == "-d" {
+            opts.dynamic = true
+            i += 1
+            continue
+        }
+        if arg == "-release" {
+            opts.release = true
+            i += 1
+            continue
+        }
+        if arg == "-keep" {
+            opts.keep = true
+            i += 1
+            continue
+        }
+        if arg == "-w" {
+            opts.format_write = true
+            i += 1
+            continue
+        }
+        if arg == "-fcheck" {
+            opts.format_check = true
+            i += 1
+            continue
+        }
+        if arg == "-stdin" {
+            opts.format_stdin = true
+            i += 1
+            continue
+        }
+        if arg == "-verbose" {
+            opts.verbose = true
+            i += 1
+            continue
+        }
+        if arg == "-O0" {
+            opts.optimize = false
+            i += 1
+            continue
+        }
+        if arg == "-o" || arg == "-target" || arg == "-cc" || arg == "-runtime" {
+            if i + 1 >= all.len {
+                const ignored = eprint("haze: missing value after " + arg)
+                return 1
             }
+            const value = all[i + 1]
+            if arg == "-o" {
+                opts.output = value
+            } else if arg == "-target" {
+                opts.target = value
+            } else if arg == "-cc" {
+                opts.cc = value
+            } else {
+                opts.runtime = value
+            }
+            i += 2
+            continue
+        }
+        if arg == "-l" || arg == "-L" {
+            if i + 1 >= all.len {
+                const ignored = eprint("haze: missing value after " + arg)
+                return 1
+            }
+            const value = all[i + 1]
+            if arg == "-l" {
+                opts.link_libs = opts.link_libs + [value]
+            } else {
+                opts.link_dirs = opts.link_dirs + [value]
+            }
+            i += 2
+            continue
+        }
+        if starts_with(arg, "-o") && arg.len > 2 {
+            opts.output = str::slice(arg, 2, arg.len)
+        } else if starts_with(arg, "-target") && arg.len > 7 {
+            opts.target = str::slice(arg, 7, arg.len)
+        } else if starts_with(arg, "-cc") && arg.len > 3 {
+            opts.cc = str::slice(arg, 3, arg.len)
+        } else if starts_with(arg, "-runtime") && arg.len > 8 {
+            opts.runtime = str::slice(arg, 8, arg.len)
+        } else if starts_with(arg, "-l") && arg.len > 2 {
+            opts.link_libs = opts.link_libs + [str::slice(arg, 2, arg.len)]
+        } else if starts_with(arg, "-L") && arg.len > 2 {
+            opts.link_dirs = opts.link_dirs + [str::slice(arg, 2, arg.len)]
         } else if arg.len > 0 && arg[0] == 45 {
-            usage()
-            return 2
+            if arg.len > 1 && arg[1] == 45 {
+                const ignored = eprint("haze: GNU-style flag '" + arg + "' rejected; use single-dash flags such as -target")
+                return 1
+            }
+            const ignored = eprint("haze: unknown flag '" + arg + "' (try -h)")
+            return 1
         } else {
-            path = arg
+            positional = positional + [arg]
         }
         i += 1
     }
-    if path.len == 0 {
-        usage()
+
+    var command = ""
+    var start = 0
+    if positional.len > 0 && is_command(positional[0]) {
+        command = positional[0]
+        start = 1
+    }
+    const arg_count = positional.len - start
+
+    if opts.parallel && command != "test" {
+        const ignored = eprint("haze: -parallel is only valid with the test command")
         return 2
     }
-    const source = match read_file(path) {
-        Success(text) => text
-        Error(_)      => ""
+    if opts.format_stdin && command != "fmt" {
+        const ignored = eprint("haze: -stdin is only valid with fmt")
+        return 2
     }
-    if command == "emit" {
-        match compile_source(source, path, flags) {
-            Success(il) => {
-                if output_path.len > 0 {
-                    if write_file(output_path, il) is Success(written) {
-                        return 0
-                    }
-                    eprint("could not write " + output_path + "\n")
-                    return 1
-                }
-                const ignored = write_str(1, il)
-                return 0
-            }
-            Error(err)  => {
-                report(err, path, source)
-                return 1
-            }
+    if command == "lsp" {
+        return unsupported("lsp")
+    }
+    if command == "fmt" {
+        return unsupported("fmt")
+    }
+    if command == "test" {
+        return unsupported("test")
+    }
+    if command == "version" {
+        print_version()
+        return 0
+    }
+    if command == "about" {
+        print_about()
+        return 0
+    }
+    if command == "ref" {
+        if arg_count != 0 {
+            const ignored = eprint("haze: ref takes no arguments")
+            return 2
+        }
+        return generate_reference(all[0])
+    }
+    if command == "run" {
+        opts.run = true
+    } else if command == "check" {
+        opts.syntax_check = true
+    } else if command == "uqbe" || command == "emit" {
+        opts.emit_il = true
+    } else if command == "asm" {
+        opts.emit_asm = true
+    }
+
+    if arg_count != 1 {
+        write_usage(2)
+        return 2
+    }
+    const input = positional[start]
+    if !exists(input) || !is_file(input) {
+        const ignored = eprint("haze: input file not found: " + input)
+        return 1
+    }
+    if !has_hz_extension(input) {
+        const ignored = eprint("haze: haze expects a .hz source file")
+        return 1
+    }
+    var source = ""
+    match read_file(input) {
+        Success(text) => {
+            source = text
+        }
+        Error(_) => {
+            const ignored = eprint("haze: cannot read '" + input + "'")
+            return 1
         }
     }
-    if command == "check" {
-        match compile_source(source, path, flags) {
+
+    if command == "ast" {
+        return print_ast(source, input)
+    }
+
+    const target = if opts.target.len == 0 { host_target() } else { canonical_target(opts.target) }
+    if !target_supported(target) {
+        const ignored = eprint("haze: unknown target '" + target + "'; supported: " + TARGET_LIST)
+        return 1
+    }
+
+    if opts.syntax_check {
+        match check_source(source, input) {
             Success(_) => {
-                const ignored = write_str(1, path + ": ok\n")
                 return 0
             }
             Error(err) => {
-                report(err, path, source)
+                report(err, input, source)
                 return 1
             }
         }
     }
-    match compile_and_run(source, path, sanitize(path), flags) {
-        Success(result) => {
-            const ignored_out = write_str(1, result.stdout)
-            const ignored_err = write_str(2, result.stderr)
-            return result.code
+
+    const flags = CompileOptions { optimize = opts.optimize, release = opts.release }
+    match compile_source(source, input, flags) {
+        Success(il) => {
+            return handle_build(il, input, opts, target, all[0])
         }
-        Error(err)      => {
-            report(err, path, source)
+        Error(err)  => {
+            report(err, input, source)
             return 1
         }
     }
