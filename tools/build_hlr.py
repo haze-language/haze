@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build HAZE_LANGUAGE_REFERENCE.adoc from the fragmented docs/main_docs guide."""
+"""Build docs/ref/HAZE_LANGUAGE_REFERENCE.adoc from the docs/main_docs guide."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DOC_ROOT = ROOT / "docs" / "main_docs" / "docs"
 MKDOCS = ROOT / "docs" / "main_docs" / "mkdocs.yml"
-OUTPUT = ROOT / "HAZE_LANGUAGE_REFERENCE.adoc"
+OUTPUT = ROOT / "docs" / "ref" / "HAZE_LANGUAGE_REFERENCE.adoc"
 
 
 def parse_nav() -> list[dict]:
@@ -150,6 +150,7 @@ def main() -> int:
             parts.append(render_document(node["value"], node["title"], 1, anchors))
             parts.append("")
 
+    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text("\n".join(parts).rstrip() + "\n", encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(ROOT)}")
     return 0
