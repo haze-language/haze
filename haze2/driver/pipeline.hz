@@ -24,7 +24,7 @@ use ../sema/traits {lower_traits}
 use ../sema/verify {verify}
 use ../sema/optimize {optimize, default_options}
 use ../codegen/qbe {CodegenOptions, generate, default_codegen_options}
-use std/env {ARCH, OS, get, get_or, pid}
+use std/env {ARCH, OS, get, pid}
 use std/fs {
     basename,
     dirname,
@@ -47,6 +47,8 @@ extern (C) _isatty(fd i32) i32 = "_isatty"
 
 @cfg(family == unix)
 extern (C) isatty(fd i32) i32 = "isatty"
+
+extern (C) qbe_compile_file(in_path cstr, out_path cstr, target cstr) i32 = "qbe_compile_file"
 
 pub type CompileOptions {
     optimize bool
@@ -888,8 +890,6 @@ fn cc_path(explicit str) str {
     return "cc"
 }
 
-fn qbe_path() str => get_or("QBE", "qbe")
-
 fn environment(name str) Option[str] => match get(name) {
     Success(value) => Some(value)
     Error(_)       => None
@@ -1002,14 +1002,12 @@ pub fn assemble(il str, label str, target str, verbose bool) Result[Artifact, Di
     if write_file(ssa, il) is Error(_) {
         return Error(io_error("could not write " + ssa))
     }
-    var command = quote(qbe_path())
-    if target.len > 0 {
-        command = command + " -t " + quote(target)
+    if verbose {
+        const ignored = eprint("+ UQBE " + ssa + " -> " + asm)
     }
-    command = command + " -o " + quote(asm) + " " + quote(ssa)
-    const code = run_command(command, log, verbose)
+    const code = qbe_compile_file(cstr::from_str(ssa), cstr::from_str(asm), cstr::from_str(target))
     if code != 0 {
-        return Error(tool_failure("UQBE failed to compile the generated IL", log))
+        return Error(io_error("UQBE failed to compile the generated IL"))
     }
     return Success(Artifact { dir = dir, path = asm })
 }
@@ -1119,9 +1117,10 @@ pub fn run_il(il str, label str) Result[RunOutput, Diagnostic] {
     if write_file(ssa, il) is Error(_) {
         return Error(io_error("could not write " + ssa))
     }
-    const qbe = qbe_path()
-    const qbe_command = quote(qbe) + " -o " + quote(asm) + " " + quote(ssa)
-    const ignored_qbe = run_tool(qbe_command, tool_log)?
+    const qbe_code = qbe_compile_file(cstr::from_str(ssa), cstr::from_str(asm), cstr::from_str(""))
+    if qbe_code != 0 {
+        return Error(io_error("UQBE failed to compile the generated IL"))
+    }
     const runtime = find_runtime("", "")?
     const cc = cc_path("")
     const cc_command = quote(cc) + " -static -pthread " + quote(asm) + " " + quote(runtime) + " -lm -o " + quote(exe)
