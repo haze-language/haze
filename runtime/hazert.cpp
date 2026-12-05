@@ -62,6 +62,21 @@ constexpr uint32_t MAX_PINNED = 8192;
 constexpr uint32_t MAX_LARGE = 65536;
 constexpr uint32_t MAX_MUTATORS = 256;
 constexpr uint32_t MAX_WORKERS = 8;
+constexpr uint32_t MAP_LEN_OFF = 8;
+constexpr uint32_t MAP_USED_OFF = 12;
+constexpr uint32_t MAP_ENTRY_CAP_OFF = 16;
+constexpr uint32_t MAP_TABLE_CAP_OFF = 20;
+constexpr uint32_t MAP_TABLE_USED_OFF = 24;
+constexpr uint32_t MAP_FLAGS_OFF = 28;
+constexpr uint32_t MAP_KEYS_OFF = 32;
+constexpr uint32_t MAP_VALUES_OFF = 40;
+constexpr uint32_t MAP_HASHES_OFF = 48;
+constexpr uint32_t MAP_TABLE_OFF = 56;
+constexpr uint32_t MAP_PAYLOAD = 56;
+constexpr uint32_t MAP_KEY_BITS = 0;
+constexpr uint32_t MAP_KEY_STR = 1;
+constexpr uint32_t MAP_KEY_F64 = 2;
+constexpr uint32_t MAP_VALUE_SCAN = 1u;
 constexpr uint32_t MARK_STACK = 1u << 20;
 constexpr uint64_t DEFAULT_HEAP = 64ull << 30;
 constexpr uint64_t MIN_HEAP = 16ull << 20;
@@ -2718,6 +2733,341 @@ uint64_t haze_hash_str(const char* text) {
         }
     }
     return hash;
+}
+
+static uint32_t map_u32(const void* map, uint32_t offset) {
+    return *reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(map) + offset);
+}
+
+static void map_store_u32(void* map, uint32_t offset, uint32_t value) {
+    *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(map) + offset) = value;
+}
+
+static void* map_ptr(const void* map, uint32_t offset) {
+    void* value = nullptr;
+    std::memcpy(&value, static_cast<const uint8_t*>(map) + offset, sizeof(value));
+    return value;
+}
+
+static void map_store_ptr(void* map, uint32_t offset, void* value) {
+    std::memcpy(static_cast<uint8_t*>(map) + offset, &value, sizeof(value));
+}
+
+static uint64_t* map_slots(void* array) {
+    return reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(array) + 16);
+}
+
+static int32_t* map_table(void* table) {
+    return reinterpret_cast<int32_t*>(static_cast<uint8_t*>(table) + 16);
+}
+
+static uint64_t map_hash_key(uint64_t key, uint32_t kind) {
+    if (kind == MAP_KEY_STR)
+        return haze_hash_str(reinterpret_cast<const char*>(key));
+    if (kind == MAP_KEY_F64) {
+        double number = 0.0;
+        std::memcpy(&number, &key, sizeof(number));
+        if (number == 0.0)
+            key = 0;
+        return haze_hash_u64(key);
+    }
+    return haze_hash_u64(key);
+}
+
+static bool map_key_equal(uint64_t a, uint64_t b, uint32_t kind) {
+    if (kind == MAP_KEY_STR) {
+        const char* left = reinterpret_cast<const char*>(a);
+        const char* right = reinterpret_cast<const char*>(b);
+        if (!left || !right)
+            return left == right;
+        return std::strcmp(left, right) == 0;
+    }
+    if (kind == MAP_KEY_F64) {
+        double left = 0.0;
+        double right = 0.0;
+        std::memcpy(&left, &a, sizeof(left));
+        std::memcpy(&right, &b, sizeof(right));
+        return left == right;
+    }
+    return a == b;
+}
+
+static void* map_alloc_slots(uint32_t capacity, uint32_t slot_size, bool scan) {
+    uint64_t payload = 8ull + static_cast<uint64_t>(capacity) * slot_size;
+    if (payload > 0xffffffffull)
+        std::abort();
+    uint8_t* object = static_cast<uint8_t*>(haze_alloc_slow(static_cast<uint32_t>(payload), 0));
+    if (scan)
+        reinterpret_cast<Header*>(object)->flags |= LIST_PTR;
+    *reinterpret_cast<uint32_t*>(object + 8) = capacity;
+    return object;
+}
+
+static uint32_t map_trim(void* map) {
+    uint32_t used = map_u32(map, MAP_USED_OFF);
+    uint64_t* hashes = map_slots(map_ptr(map, MAP_HASHES_OFF));
+    if (hashes) {
+        while (used > 0 && hashes[used - 1] == 0)
+            used--;
+    }
+    map_store_u32(map, MAP_USED_OFF, used);
+    return used;
+}
+
+static int32_t map_lookup(void* map, uint64_t key, uint32_t kind, uint64_t* hash_out) {
+    uint64_t hash = map_hash_key(key, kind);
+    if (hash == 0)
+        hash = 1;
+    if (hash_out)
+        *hash_out = hash;
+    uint32_t capacity = map_u32(map, MAP_TABLE_CAP_OFF);
+    uint8_t* table = static_cast<uint8_t*>(map_ptr(map, MAP_TABLE_OFF));
+    if (!table || capacity == 0)
+        return -1;
+    uint32_t mask = capacity - 1;
+    uint32_t pos = static_cast<uint32_t>(hash) & mask;
+    int32_t* slots = map_table(table);
+    uint32_t used = map_u32(map, MAP_USED_OFF);
+    uint64_t* keys = map_slots(map_ptr(map, MAP_KEYS_OFF));
+    uint64_t* hashes = map_slots(map_ptr(map, MAP_HASHES_OFF));
+    for (uint32_t probe = 0; probe < capacity; probe++) {
+        int32_t slot = slots[pos];
+        if (slot == 0)
+            return -1;
+        if (slot > 0) {
+            uint32_t index = static_cast<uint32_t>(slot - 1);
+            if (index < used && hashes[index] == hash && map_key_equal(keys[index], key, kind))
+                return static_cast<int32_t>(index);
+        }
+        pos = (pos + 1) & mask;
+    }
+    return -1;
+}
+
+static void map_grow_entries(void* map, uint32_t needed) {
+    uint32_t old_capacity = map_u32(map, MAP_ENTRY_CAP_OFF);
+    uint32_t used = map_u32(map, MAP_USED_OFF);
+    uint32_t capacity = old_capacity ? old_capacity : 4;
+    while (capacity < needed) {
+        if (capacity > 0x3fffffffu)
+            std::abort();
+        capacity *= 2;
+    }
+    if (capacity <= old_capacity)
+        return;
+
+    uint8_t* old_keys = static_cast<uint8_t*>(map_ptr(map, MAP_KEYS_OFF));
+    uint8_t* new_keys = static_cast<uint8_t*>(map_alloc_slots(capacity, 8, false));
+    if (old_keys && used)
+        std::memcpy(new_keys + 16, old_keys + 16, static_cast<size_t>(used) * 8);
+    map_store_ptr(map, MAP_KEYS_OFF, new_keys);
+
+    uint8_t* old_values = static_cast<uint8_t*>(map_ptr(map, MAP_VALUES_OFF));
+    bool scan = (map_u32(map, MAP_FLAGS_OFF) & MAP_VALUE_SCAN) != 0;
+    uint8_t* new_values = static_cast<uint8_t*>(map_alloc_slots(capacity, 8, scan));
+    if (old_values && used)
+        std::memcpy(new_values + 16, old_values + 16, static_cast<size_t>(used) * 8);
+    map_store_ptr(map, MAP_VALUES_OFF, new_values);
+
+    uint8_t* old_hashes = static_cast<uint8_t*>(map_ptr(map, MAP_HASHES_OFF));
+    uint8_t* new_hashes = static_cast<uint8_t*>(map_alloc_slots(capacity, 8, false));
+    if (old_hashes && used)
+        std::memcpy(new_hashes + 16, old_hashes + 16, static_cast<size_t>(used) * 8);
+    map_store_ptr(map, MAP_HASHES_OFF, new_hashes);
+
+    map_store_u32(map, MAP_ENTRY_CAP_OFF, capacity);
+}
+
+static void map_rehash(void* map, uint32_t capacity) {
+    if (capacity < 8)
+        capacity = 8;
+    uint32_t rounded = 8;
+    while (rounded < capacity) {
+        if (rounded > 0x3fffffffu)
+            std::abort();
+        rounded *= 2;
+    }
+    capacity = rounded;
+
+    uint8_t* table = static_cast<uint8_t*>(map_alloc_slots(capacity, 4, false));
+    int32_t* slots = map_table(table);
+    uint32_t used = map_u32(map, MAP_USED_OFF);
+    uint64_t* hashes = map_slots(map_ptr(map, MAP_HASHES_OFF));
+    uint32_t mask = capacity - 1;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < used; i++) {
+        uint64_t hash = hashes[i];
+        if (!hash)
+            continue;
+        uint32_t pos = static_cast<uint32_t>(hash) & mask;
+        while (slots[pos] != 0)
+            pos = (pos + 1) & mask;
+        slots[pos] = static_cast<int32_t>(i + 1);
+        count++;
+    }
+    map_store_ptr(map, MAP_TABLE_OFF, table);
+    map_store_u32(map, MAP_TABLE_CAP_OFF, capacity);
+    map_store_u32(map, MAP_TABLE_USED_OFF, count);
+}
+
+static void map_ensure_table(void* map, uint32_t extra) {
+    uint32_t capacity = map_u32(map, MAP_TABLE_CAP_OFF);
+    uint32_t used = map_u32(map, MAP_TABLE_USED_OFF);
+    if (capacity == 0) {
+        map_rehash(map, 8);
+        return;
+    }
+    uint64_t need = static_cast<uint64_t>(used + extra) * 4;
+    if (need < static_cast<uint64_t>(capacity) * 3)
+        return;
+    uint32_t next = capacity;
+    while (need >= static_cast<uint64_t>(next) * 3) {
+        if (next > 0x3fffffffu)
+            std::abort();
+        next *= 2;
+    }
+    map_rehash(map, next);
+}
+
+void* haze_map_new(uint32_t value_scan) {
+    static const uint32_t offsets[] = {MAP_KEYS_OFF, MAP_VALUES_OFF, MAP_HASHES_OFF, MAP_TABLE_OFF};
+    uint8_t* map = static_cast<uint8_t*>(haze_alloc_typed(MAP_PAYLOAD, 4, offsets));
+    map_store_u32(map, MAP_FLAGS_OFF, value_scan ? MAP_VALUE_SCAN : 0);
+    return map;
+}
+
+void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t kind) {
+    if (!map)
+        return;
+    uint32_t used = map_trim(map);
+    uint64_t hash = 0;
+    int32_t existing = map_lookup(map, key, kind, &hash);
+    uint64_t* values = map_slots(map_ptr(map, MAP_VALUES_OFF));
+    if (existing >= 0) {
+        values[existing] = value;
+        return;
+    }
+
+    uint32_t entry_capacity = map_u32(map, MAP_ENTRY_CAP_OFF);
+    if (used >= entry_capacity) {
+        map_grow_entries(map, used + 1);
+        used = map_u32(map, MAP_USED_OFF);
+    }
+    map_ensure_table(map, 1);
+
+    uint64_t* keys = map_slots(map_ptr(map, MAP_KEYS_OFF));
+    values = map_slots(map_ptr(map, MAP_VALUES_OFF));
+    uint64_t* hashes = map_slots(map_ptr(map, MAP_HASHES_OFF));
+    keys[used] = key;
+    values[used] = value;
+    hashes[used] = hash;
+    map_store_u32(map, MAP_USED_OFF, used + 1);
+    map_store_u32(map, MAP_LEN_OFF, map_u32(map, MAP_LEN_OFF) + 1);
+
+    uint32_t capacity = map_u32(map, MAP_TABLE_CAP_OFF);
+    int32_t* slots = map_table(map_ptr(map, MAP_TABLE_OFF));
+    uint32_t mask = capacity - 1;
+    uint32_t pos = static_cast<uint32_t>(hash) & mask;
+    int32_t tombstone = -1;
+    for (uint32_t probe = 0; probe < capacity; probe++) {
+        int32_t slot = slots[pos];
+        if (slot == 0) {
+            if (tombstone >= 0) {
+                slots[tombstone] = static_cast<int32_t>(used + 1);
+            } else {
+                slots[pos] = static_cast<int32_t>(used + 1);
+                map_store_u32(map, MAP_TABLE_USED_OFF,
+                              map_u32(map, MAP_TABLE_USED_OFF) + 1);
+            }
+            return;
+        }
+        if (slot < 0 && tombstone < 0)
+            tombstone = static_cast<int32_t>(pos);
+        pos = (pos + 1) & mask;
+    }
+    std::abort();
+}
+
+uint64_t haze_map_get(void* map, uint64_t key, uint32_t kind, int32_t* found) {
+    if (found)
+        *found = 0;
+    int32_t index = map_lookup(map, key, kind, nullptr);
+    if (index < 0)
+        return 0;
+    uint64_t* values = map_slots(map_ptr(map, MAP_VALUES_OFF));
+    if (found)
+        *found = 1;
+    return values[index];
+}
+
+int32_t haze_map_has(void* map, uint64_t key, uint32_t kind) {
+    return map_lookup(map, key, kind, nullptr) >= 0 ? 1 : 0;
+}
+
+uint64_t haze_map_remove(void* map, uint64_t key, uint32_t kind, int32_t* found) {
+    if (found)
+        *found = 0;
+    uint64_t hash = 0;
+    int32_t index = map_lookup(map, key, kind, &hash);
+    if (index < 0)
+        return 0;
+
+    uint64_t* values = map_slots(map_ptr(map, MAP_VALUES_OFF));
+    uint64_t value = values[index];
+    uint64_t* hashes = map_slots(map_ptr(map, MAP_HASHES_OFF));
+    hashes[index] = 0;
+    map_store_u32(map, MAP_LEN_OFF, map_u32(map, MAP_LEN_OFF) - 1);
+
+    uint32_t capacity = map_u32(map, MAP_TABLE_CAP_OFF);
+    int32_t* slots = map_table(map_ptr(map, MAP_TABLE_OFF));
+    uint32_t mask = capacity - 1;
+    uint32_t pos = static_cast<uint32_t>(hash) & mask;
+    for (uint32_t probe = 0; probe < capacity; probe++) {
+        int32_t slot = slots[pos];
+        if (slot == 0)
+            break;
+        if (slot > 0 && static_cast<uint32_t>(slot - 1) == static_cast<uint32_t>(index)) {
+            slots[pos] = -1;
+            break;
+        }
+        pos = (pos + 1) & mask;
+    }
+
+    map_trim(map);
+    if (found)
+        *found = 1;
+    return value;
+}
+
+static void* map_collect(void* map, uint32_t stride, int32_t scan, bool keys) {
+    uint32_t length = map_u32(map, MAP_LEN_OFF);
+    uint8_t* list = static_cast<uint8_t*>(haze_list_alloc(length, stride, scan));
+    uint32_t used = map_u32(map, MAP_USED_OFF);
+    uint64_t* hashes = map_slots(map_ptr(map, MAP_HASHES_OFF));
+    uint64_t* source = map_slots(map_ptr(map, keys ? MAP_KEYS_OFF : MAP_VALUES_OFF));
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < used; i++) {
+        if (!hashes[i])
+            continue;
+        uint8_t* slot = list + 16 + static_cast<size_t>(count) * stride;
+        if (stride == 4) {
+            uint32_t bits = static_cast<uint32_t>(source[i]);
+            std::memcpy(slot, &bits, sizeof(bits));
+        } else {
+            std::memcpy(slot, &source[i], sizeof(uint64_t));
+        }
+        count++;
+    }
+    *reinterpret_cast<uint32_t*>(list + 8) = count;
+    return list;
+}
+
+void* haze_map_keys(void* map, uint32_t stride, int32_t scan) {
+    return map_collect(map, stride, scan, true);
+}
+
+void* haze_map_values(void* map, uint32_t stride, int32_t scan) {
+    return map_collect(map, stride, scan, false);
 }
 
 int64_t haze_process_spawn(const char* command) {

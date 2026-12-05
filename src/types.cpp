@@ -98,6 +98,13 @@ TypePtr t_list(TypePtr elem) {
     return t;
 }
 
+TypePtr t_map(TypePtr key, TypePtr value) {
+    auto t = make(Type::Kind::Map);
+    t->key = std::move(key);
+    t->value = std::move(value);
+    return t;
+}
+
 TypePtr t_record(const std::string& name) {
     auto t = make(Type::Kind::Record);
     t->name = name;
@@ -151,6 +158,8 @@ bool contains_type_param(const TypePtr& t) {
     case Type::Kind::List:
     case Type::Kind::Option:
         return contains_type_param(t->elem);
+    case Type::Kind::Map:
+        return contains_type_param(t->key) || contains_type_param(t->value);
     case Type::Kind::Result:
         return contains_type_param(t->elem) || contains_type_param(t->err);
     case Type::Kind::GenericRef:
@@ -241,6 +250,9 @@ TypePtr substitute_generic_type(const TypePtr& t, const GenericSubst& subst,
     }
     case Type::Kind::List:
         return t_list(substitute_generic_type(t->elem, subst, cache));
+    case Type::Kind::Map:
+        return t_map(substitute_generic_type(t->key, subst, cache),
+                     substitute_generic_type(t->value, subst, cache));
     case Type::Kind::Option:
         return t_option(substitute_generic_type(t->elem, subst, cache));
     case Type::Kind::Result:
@@ -308,6 +320,8 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
         return false;
     if (a->kind == Type::Kind::List)
         return same_type(a->elem, b->elem);
+    if (a->kind == Type::Kind::Map)
+        return same_type(a->key, b->key) && same_type(a->value, b->value);
     if (a->kind == Type::Kind::Option)
         return same_type(a->elem, b->elem);
     if (a->kind == Type::Kind::Result)
@@ -445,9 +459,10 @@ bool int_constant_fits(long long v, const TypePtr& t) {
 
 bool is_managed(const TypePtr& t) {
     return t && (t->kind == Type::Kind::Ptr || t->kind == Type::Kind::List ||
-                 t->kind == Type::Kind::Bytes || t->kind == Type::Kind::Record ||
-                 t->kind == Type::Kind::Sum || t->kind == Type::Kind::Option ||
-                 t->kind == Type::Kind::Result || t->kind == Type::Kind::Function);
+                 t->kind == Type::Kind::Map || t->kind == Type::Kind::Bytes ||
+                 t->kind == Type::Kind::Record || t->kind == Type::Kind::Sum ||
+                 t->kind == Type::Kind::Option || t->kind == Type::Kind::Result ||
+                 t->kind == Type::Kind::Function);
 }
 
 std::string type_name(const TypePtr& t) {
@@ -488,6 +503,8 @@ std::string type_name(const TypePtr& t) {
         return t->name.empty() ? "bytes" : t->name;
     case Type::Kind::List:
         return "List[" + type_name(t->elem) + "]";
+    case Type::Kind::Map:
+        return "Map[" + type_name(t->key) + ", " + type_name(t->value) + "]";
     case Type::Kind::Option:
         return "Option[" + type_name(t->elem) + "]";
     case Type::Kind::Result:
@@ -535,6 +552,7 @@ std::string qbe_type(const TypePtr& t) {
     case Type::Kind::Ptr:
     case Type::Kind::Bytes:
     case Type::Kind::List:
+    case Type::Kind::Map:
     case Type::Kind::Record:
     case Type::Kind::ExternRecord:
     case Type::Kind::Sum:

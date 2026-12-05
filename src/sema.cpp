@@ -134,6 +134,8 @@ TypePtr substitute_type(const TypePtr& t, const TypeSubst& subst) {
     }
     case Type::Kind::List:
         return t_list(substitute_type(t->elem, subst));
+    case Type::Kind::Map:
+        return t_map(substitute_type(t->key, subst), substitute_type(t->value, subst));
     case Type::Kind::Option:
         return t_option(substitute_type(t->elem, subst));
     case Type::Kind::Result:
@@ -329,6 +331,12 @@ private:
     std::vector<std::unordered_map<std::string, VarInfo>> scopes_;
 };
 
+bool hashable_key(const TypePtr& t) {
+    return t && (is_int(t) || is_float(t) || is_rune(t) ||
+                 t->kind == Type::Kind::Bool || t->kind == Type::Kind::Str ||
+                 t->kind == Type::Kind::Enum);
+}
+
 class Checker {
 public:
     explicit Checker(Program& p) : program_(p) {}
@@ -464,8 +472,8 @@ public:
         current_ret_ = t_void();
         for (auto& g : program_.globals) {
             TypePtr t;
-            if (g.type && g.type->kind == Type::Kind::List && g.expr->kind == Expr::Kind::List &&
-                g.expr->args.empty()) {
+            if (g.type && (g.type->kind == Type::Kind::List || g.type->kind == Type::Kind::Map) &&
+                g.expr->kind == Expr::Kind::List && g.expr->args.empty()) {
                 g.expr->ty = g.type;
                 t = g.type;
             } else {
@@ -1426,6 +1434,17 @@ private:
                 throw Error(p, "extern values are not allowed inside lists");
             validate_type(t->elem, p);
         }
+        if (t->kind == Type::Kind::Map) {
+            validate_type(t->key, p);
+            validate_type(t->value, p);
+            if (!hashable_key(t->key) && t->key->kind != Type::Kind::Param &&
+                !contains_type_param(t->key))
+                throw Error(p, "map keys must be scalar, str, or enum, got " + type_name(t->key));
+            if (t->value->kind == Type::Kind::Void)
+                throw Error(p, "map values cannot have type void");
+            if (t->value->kind == Type::Kind::ExternRecord)
+                throw Error(p, "extern values are not allowed inside maps");
+        }
         if (t->kind == Type::Kind::Option)
             validate_type(t->elem, p);
         if (t->kind == Type::Kind::Result) {
@@ -1895,15 +1914,16 @@ private:
         if (fn.arrow) {
             if (fn.ret->kind == Type::Kind::Void)
                 throw Error(fn.pos, "expression-bodied function must return a value");
-            if (fn.ret->kind == Type::Kind::List && fn.arrow->kind == Expr::Kind::List &&
-                fn.arrow->args.empty())
+            if ((fn.ret->kind == Type::Kind::List || fn.ret->kind == Type::Kind::Map) &&
+                fn.arrow->kind == Expr::Kind::List && fn.arrow->args.empty())
                 fn.arrow->ty = fn.ret;
             TypePtr t = check_expr(*fn.arrow);
             if (!value_assignable(fn.ret, t, *fn.arrow))
                 throw Error(fn.arrow->pos,
                             "function returns " + type_name(t) + ", expected " + type_name(fn.ret));
         } else if (fn.body) {
-            if (fn.ret->kind == Type::Kind::List && !fn.body->stmts.empty()) {
+            if ((fn.ret->kind == Type::Kind::List || fn.ret->kind == Type::Kind::Map) &&
+                !fn.body->stmts.empty()) {
                 Stmt* last_stmt = fn.body->stmts.back().get();
                 if (last_stmt->kind == Stmt::Kind::Expr && last_stmt->expr &&
                     last_stmt->expr->kind == Expr::Kind::List && last_stmt->expr->args.empty())
@@ -2003,6 +2023,9 @@ private:
                 s.expr->ty = s.decl_type;
                 init = s.decl_type;
             } else {
+                if (s.decl_type && s.decl_type->kind == Type::Kind::Map &&
+                    s.expr->kind == Expr::Kind::List && s.expr->map_literal)
+                    s.expr->ty = s.decl_type;
                 init = check_expr(*s.expr);
             }
             TypePtr t = s.decl_type ? s.decl_type : init;
@@ -2059,6 +2082,11 @@ private:
                 } else if (target->kind == Type::Kind::Str && s.op == "+=" &&
                            rhs->kind == Type::Kind::Str) {
                     /* string concatenation */
+                } else if (s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
+                           s.expr->lhs->ty->kind == Type::Kind::Map) {
+                    throw Error(s.pos,
+                                "compound assignment on a map element is not supported; "
+                                "read, update, and assign explicitly");
                 } else {
                     if (!is_int(target) || !is_int(rhs))
                         throw Error(s.pos, "compound assignment requires integers");
@@ -2112,8 +2140,9 @@ private:
             if (defer_depth_ > 0)
                 throw Error(s.pos, "cannot return from inside a defer body");
             if (s.expr) {
-                if (current_ret_->kind == Type::Kind::List && s.expr->kind == Expr::Kind::List &&
-                    s.expr->args.empty())
+                if ((current_ret_->kind == Type::Kind::List ||
+                     current_ret_->kind == Type::Kind::Map) &&
+                    s.expr->kind == Expr::Kind::List && s.expr->args.empty())
                     s.expr->ty = current_ret_;
                 TypePtr t = check_expr(*s.expr);
                 if (current_ret_->kind == Type::Kind::Void)
@@ -2153,10 +2182,11 @@ private:
         }
         case Stmt::Kind::ForIn: {
             TypePtr it = check_expr(*s.expr);
-            if (it->kind != Type::Kind::List)
-                throw Error(s.pos, "for-in requires a list");
+            if (it->kind != Type::Kind::List && it->kind != Type::Kind::Map)
+                throw Error(s.pos, "for-in requires a list or map");
             scope_->push();
-            scope_->declare(s.name, it->elem, false, s.pos);
+            scope_->declare(s.name, it->kind == Type::Kind::Map ? it->key : it->elem, false,
+                            s.pos);
             loop_depth_++;
             for (auto& inv : s.invariants) {
                 TypePtr t = check_expr(*inv);
@@ -2428,6 +2458,40 @@ private:
                                 "cannot fill " + type_name(recv) + " with " + type_name(fill));
                 e.builtin_list_resize = true;
                 return t_result(t_void(), t_str());
+            }
+            if (recv->kind == Type::Kind::Map) {
+                if (method_name == "get" || method_name == "remove" ||
+                    method_name == "has" || method_name == "contains") {
+                    if (e.args.size() != 2)
+                        throw Error(e.pos, method_name + " expects 1 argument");
+                    TypePtr key_type = check_expr(*e.args[1]);
+                    if (!value_assignable(recv->key, key_type, *e.args[1]))
+                        throw Error(e.args[1]->pos, "map key has type " + type_name(key_type) +
+                                                        ", expected " + type_name(recv->key));
+                    if (method_name == "get") {
+                        e.builtin_map_get = true;
+                        return t_option(recv->value);
+                    }
+                    if (method_name == "remove") {
+                        if (!mutable_receiver(*e.args[0]))
+                            throw Error(e.pos, "remove requires a mutable map receiver");
+                        e.builtin_map_remove = true;
+                        return t_option(recv->value);
+                    }
+                    e.builtin_map_has = true;
+                    return t_bool();
+                }
+                if (method_name == "keys" || method_name == "values") {
+                    if (e.args.size() != 1)
+                        throw Error(e.pos, method_name + " expects no arguments");
+                    if (method_name == "keys") {
+                        e.builtin_map_keys = true;
+                        return t_list(recv->key);
+                    }
+                    e.builtin_map_values = true;
+                    return t_list(recv->value);
+                }
+                throw Error(e.pos, "unknown map method '" + method_name + "'");
             }
             std::string key = type_name(recv) + "." + method_name;
             auto method = methods_.find(key);
@@ -2923,6 +2987,12 @@ private:
             throw Error(e.pos, "function '" + name + "' expects " +
                                    std::to_string(sig.params.size()) + " arguments");
         for (size_t i = 0; i < e.args.size(); i++) {
+            TypePtr expected = sig.params[i];
+            if (expected && (expected->kind == Type::Kind::List ||
+                             expected->kind == Type::Kind::Map) &&
+                e.args[i]->kind == Expr::Kind::List && e.args[i]->args.empty() &&
+                e.args[i]->map_literal == (expected->kind == Type::Kind::Map))
+                e.args[i]->ty = expected;
             TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
                              ? check_lambda(*e.args[i], sig.params[i])
                              : check_expr(*e.args[i]);
@@ -2933,6 +3003,35 @@ private:
         }
         e.lhs->ty = function_type(sig);
         return sig.ret;
+    }
+
+    void validate_pattern_literals(const Pattern& pat) {
+        if (pat.literals.empty())
+            return;
+        if (pat.literals.size() != pat.binder_types.size())
+            throw Error(pat.pos, "malformed pattern literal");
+        for (size_t i = 0; i < pat.literals.size(); i++) {
+            const PatternLiteral& literal = pat.literals[i];
+            if (literal.kind == 0)
+                continue;
+            TypePtr actual;
+            if (literal.kind == 1)
+                actual = t_i32();
+            else if (literal.kind == 2)
+                actual = t_bool();
+            else if (literal.kind == 3)
+                actual = t_str();
+            else
+                actual = t_f64();
+            TypePtr expected = pat.binder_types[i];
+            bool ok = assignable(expected, actual);
+            if (!ok && literal.kind == 1 && is_int(expected) &&
+                int_constant_fits(literal.integer, expected))
+                ok = true;
+            if (!ok)
+                throw Error(pat.pos, "pattern literal of type " + type_name(actual) +
+                                         " cannot match " + type_name(expected));
+        }
     }
 
     void bind_pattern(const TypePtr& s, Pattern& pat) {
@@ -2948,6 +3047,7 @@ private:
             } else {
                 throw Error(pat.pos, "Option pattern must be Some or None");
             }
+            validate_pattern_literals(pat);
             return;
         }
         if (s->kind == Type::Kind::Result) {
@@ -2958,6 +3058,7 @@ private:
             } else {
                 throw Error(pat.pos, "Result pattern must be Success or Error");
             }
+            validate_pattern_literals(pat);
             return;
         }
         if (s->kind == Type::Kind::Enum) {
@@ -2996,6 +3097,7 @@ private:
                                      std::to_string(variant->fields.size()) + " bindings");
         for (auto& f : variant->fields)
             pat.binder_types.push_back(f.type);
+        validate_pattern_literals(pat);
     }
 
     void check_match_exhaustive(const TypePtr& subject, const Expr& e) {
@@ -3398,6 +3500,78 @@ private:
             t = check_block(*e.block);
             break;
         case Expr::Kind::List: {
+            if (e.map_literal) {
+                if (e.args.empty()) {
+                    if (e.ty && e.ty->kind == Type::Kind::Map) {
+                        t = e.ty;
+                        break;
+                    }
+                    throw Error(e.pos, "cannot infer the key and value types of an empty map");
+                }
+                if (e.args.size() % 2 != 0)
+                    throw Error(e.pos, "map literal requires key:value pairs");
+                TypePtr expected_key =
+                    e.ty && e.ty->kind == Type::Kind::Map ? e.ty->key : nullptr;
+                TypePtr expected_value =
+                    e.ty && e.ty->kind == Type::Kind::Map ? e.ty->value : nullptr;
+                auto prepare = [&](Expr& arg, const TypePtr& expected) {
+                    if (expected && expected->kind == Type::Kind::Map &&
+                        arg.kind == Expr::Kind::List && arg.map_literal && arg.args.empty())
+                        arg.ty = expected;
+                };
+                prepare(*e.args[0], expected_key);
+                prepare(*e.args[1], expected_value);
+                TypePtr key = check_expr(*e.args[0]);
+                TypePtr value = check_expr(*e.args[1]);
+                for (size_t i = 2; i + 1 < e.args.size(); i += 2) {
+                    prepare(*e.args[i], expected_key);
+                    prepare(*e.args[i + 1], expected_value);
+                    TypePtr next_key = check_expr(*e.args[i]);
+                    TypePtr next_value = check_expr(*e.args[i + 1]);
+                    if (is_int(key) && is_int(next_key)) {
+                        if (key->kind == Type::Kind::I64 || next_key->kind == Type::Kind::I64)
+                            key = t_i64();
+                        else if (key->kind == Type::Kind::I32 ||
+                                 next_key->kind == Type::Kind::I32)
+                            key = t_i32();
+                        else if (int_rank(next_key) > int_rank(key))
+                            key = next_key;
+                    } else if (assignable(key, next_key)) {
+                        /* keep key */
+                    } else if (assignable(next_key, key)) {
+                        key = next_key;
+                    } else {
+                        throw Error(e.args[i]->pos, "map keys have incompatible types " +
+                                                        type_name(key) + " and " +
+                                                        type_name(next_key));
+                    }
+                    if (is_int(value) && is_int(next_value)) {
+                        if (value->kind == Type::Kind::I64 ||
+                            next_value->kind == Type::Kind::I64)
+                            value = t_i64();
+                        else if (value->kind == Type::Kind::I32 ||
+                                 next_value->kind == Type::Kind::I32)
+                            value = t_i32();
+                        else if (int_rank(next_value) > int_rank(value))
+                            value = next_value;
+                    } else if (assignable(value, next_value)) {
+                        /* keep value */
+                    } else if (assignable(next_value, value)) {
+                        value = next_value;
+                    } else {
+                        throw Error(e.args[i + 1]->pos, "map values have incompatible types " +
+                                                            type_name(value) + " and " +
+                                                            type_name(next_value));
+                    }
+                }
+                if (!hashable_key(key))
+                    throw Error(e.pos, "map keys must be scalar, str, or enum, got " +
+                                           type_name(key));
+                if (value->kind == Type::Kind::ExternRecord)
+                    throw Error(e.pos, "extern values are not allowed inside maps");
+                t = t_map(std::move(key), std::move(value));
+                break;
+            }
             if (e.args.empty()) {
                 if (e.ty && e.ty->kind == Type::Kind::List) {
                     t = e.ty;
@@ -3467,7 +3641,6 @@ private:
             e.text = rt->name;
             std::unordered_set<std::string> seen;
             for (size_t i = 0; i < e.args.size(); i++) {
-                TypePtr at = check_expr(*e.args[i]);
                 const Field* field = nullptr;
                 for (auto& f : rt->fields)
                     if (f.name == e.names[i])
@@ -3475,6 +3648,13 @@ private:
                 if (!field)
                     throw Error(e.args[i]->pos,
                                 "record '" + e.text + "' has no field '" + e.names[i] + "'");
+                if (field->type &&
+                    (field->type->kind == Type::Kind::List ||
+                     field->type->kind == Type::Kind::Map) &&
+                    e.args[i]->kind == Expr::Kind::List && e.args[i]->args.empty() &&
+                    e.args[i]->map_literal == (field->type->kind == Type::Kind::Map))
+                    e.args[i]->ty = field->type;
+                TypePtr at = check_expr(*e.args[i]);
                 if (!seen.insert(e.names[i]).second)
                     throw Error(e.args[i]->pos, "duplicate field '" + e.names[i] + "'");
                 bool ok = value_assignable(field->type, at, *e.args[i]);
@@ -3518,6 +3698,10 @@ private:
                 t = t_i32();
                 break;
             }
+            if (base->kind == Type::Kind::Map && e.text == "len") {
+                t = t_i32();
+                break;
+            }
             if ((base->kind == Type::Kind::Str || base->kind == Type::Kind::Bytes) &&
                 e.text == "len") {
                 t = t_u64();
@@ -3540,6 +3724,13 @@ private:
         case Expr::Kind::Index: {
             TypePtr base = check_expr(*e.lhs);
             TypePtr idx = check_expr(*e.rhs);
+            if (base->kind == Type::Kind::Map) {
+                if (!value_assignable(base->key, idx, *e.rhs))
+                    throw Error(e.rhs->pos, "map key has type " + type_name(idx) + ", expected " +
+                                                type_name(base->key));
+                t = base->value;
+                break;
+            }
             if (!is_int(idx))
                 throw Error(e.rhs->pos, "list index must be an integer");
             if (base->kind == Type::Kind::List) {
@@ -3547,7 +3738,7 @@ private:
             } else if (base->kind == Type::Kind::Str || base->kind == Type::Kind::Bytes) {
                 t = t_u8();
             } else {
-                throw Error(e.pos, "indexing requires a list, str, or bytes");
+                throw Error(e.pos, "indexing requires a list, map, str, or bytes");
             }
             break;
         }

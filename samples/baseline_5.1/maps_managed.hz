@@ -1,0 +1,122 @@
+type Box {
+    text    str
+    numbers List[i32]
+}
+
+fn build(n i32) Map[i32, Box] {
+    var m Map[i32, Box] = [:]
+    for i in 0..n {
+        var numbers List[i32] = []
+        for j in 0.. (i % 5) {
+            numbers += [i + j]
+        }
+        m[i] = Box { text = $"box-{i}", numbers = numbers }
+    }
+    return m
+}
+
+fn main() {
+}
+
+test "nested map literals and managed values" {
+    var nested Map[str, Map[str, List[i32]]] = [
+        "a": ["b": [1, 2, 3], "c": [4]],
+        "d": [:]
+    ]
+    __gc_collect()
+    __gc_verify()
+    assert nested.len == 2
+    if nested.get("a") is Some(inner) {
+        assert inner.len == 2
+        if inner.get("b") is Some(values) {
+            assert values.len == 3
+            assert values[2] == 3
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+    assert nested.get("d") is Some(_)
+}
+
+test "managed map values survive collection" {
+    var m = build(500)
+    __gc_collect()
+    __gc_verify()
+    assert m.len == 500
+    const values = m.values()
+    assert values.len == 500
+    assert values[0].text == "box-0"
+    assert values[499].text == "box-499"
+    assert values[123].numbers.len == 123 % 5
+    const keys = m.keys()
+    assert keys.len == 500
+    assert keys[499] == 499
+}
+
+test "returned maps share mutations through aliases" {
+    var a = build(100)
+    var b = a
+    b[1000] = Box { text = "extra", numbers = [9] }
+    assert a.len == 101
+    assert a.get(1000) is Some(_)
+    assert b.remove(0) is Some(_)
+    assert a.len == 100
+    assert a.get(0) is None
+}
+
+test "direct map iteration follows insertion order" {
+    var m Map[str, i32] = ["first": 1, "second": 2, "third": 3]
+    m.remove("second")
+    m["second"] = 22
+    var seen = ""
+    for key in m {
+        seen += key
+        seen += ","
+    }
+    assert seen == "first,third,second,"
+}
+
+test "float and string-content keys" {
+    var f Map[f64, i32] = [:]
+    f[1.5] = 15
+    f[-0.0] = 0
+    assert f.len == 2
+    assert f.get(1.5) is Some(15)
+    assert f.get(0.0) is Some(0)
+
+    var s Map[str, i32] = [:]
+    var key = "he"
+    key += "llo"
+    s[key] = 7
+    assert s.get("hello") is Some(7)
+    assert s.remove("hello") is Some(7)
+    assert s.len == 0
+}
+
+test "large maps with removals and reinsertions" {
+    var m Map[i32, i32] = [:]
+    for i in 0..20000 {
+        m[i] = i * 2
+    }
+    for i in 0..20000 {
+        if i % 2 == 0 {
+            match m.remove(i) {
+                Some(value) => assert value == i * 2
+                None        => assert false
+            }
+        }
+    }
+    assert m.len == 10000
+    for i in 0..10000 {
+        m[i * 2] = i * 3
+    }
+    __gc_collect()
+    __gc_verify()
+    assert m.len == 20000
+    const keys = m.keys()
+    assert keys.len == 20000
+    assert keys[0] == 1
+    assert keys[19999] == 19998
+}

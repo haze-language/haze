@@ -93,6 +93,7 @@ struct Type {
         Ptr,
         Bytes,
         List,
+        Map,
         Record,
         ExternRecord,
         Sum,
@@ -107,6 +108,8 @@ struct Type {
     Kind kind = Kind::Unknown;
     TypePtr elem;
     TypePtr err;
+    TypePtr key;
+    TypePtr value;
     std::string name;
     TypePtr base;
     std::vector<std::string> type_params;
@@ -144,6 +147,7 @@ TypePtr t_bytes();
 TypePtr t_utf8_error();
 TypePtr t_cstr_error();
 TypePtr t_list(TypePtr elem);
+TypePtr t_map(TypePtr key, TypePtr value);
 TypePtr t_record(const std::string& name);
 TypePtr t_extern_record(const std::string& name);
 TypePtr t_sum(const std::string& name);
@@ -259,10 +263,19 @@ struct Param {
     Pos pos;
 };
 
+struct PatternLiteral {
+    int kind = 0;
+    long long integer = 0;
+    double floating = 0.0;
+    bool boolean = false;
+    std::string string;
+};
+
 struct Pattern {
     bool wildcard = false;
     std::string ctor;
     std::vector<std::string> binders;
+    std::vector<PatternLiteral> literals;
     std::vector<TypePtr> binder_types;
     Pos pos;
 };
@@ -339,6 +352,12 @@ struct Expr {
     bool builtin_list_get = false;
     bool builtin_list_reserve = false;
     bool builtin_list_resize = false;
+    bool builtin_map_get = false;
+    bool builtin_map_remove = false;
+    bool builtin_map_has = false;
+    bool builtin_map_keys = false;
+    bool builtin_map_values = false;
+    bool map_literal = false;
     bool method_call = false;
 };
 

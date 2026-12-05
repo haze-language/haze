@@ -1,0 +1,29 @@
+// map edges. get/remove return Option and iteration is insertion order.
+fn main() {
+    var m Map[str, i32] = ["a": 1, "b": 2]
+    var e Map[str, i32] = [:] // [:] indicates a map, while [] stays an empty list
+
+    m["c"] = 3  // insert
+    m["a"] = 10  // overwrite keeps position
+    print(m.len)  // 3
+    print(m.get("zzz") is None)  // true: missing key is not a crash
+    if m.remove("b") is Some(v) {
+        print(v)
+    }  // 2
+    print(m.remove("b") is None)
+    m["b"] = 4
+    for k in m.keys() {
+        print(k)
+    }  // a c b
+    print(e.len)  // 0
+    print(e.get("a") is None)  // true: empty map
+    print(m.has("a") && !m.has("zzz"))  // true
+}
+
+test "map edges" {
+    var m Map[i32, str] = [:]
+    m[1] = "x"
+    m[1] = "y"
+    assert m.len == 1
+    assert m.get(1) is Some("y")
+}

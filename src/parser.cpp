@@ -386,6 +386,14 @@ private:
             expect(Tok::RBracket, "']' after List element type");
             return t_list(std::move(elem));
         }
+        if (name == "Map") {
+            expect(Tok::LBracket, "'[' after Map");
+            TypePtr key = parse_type();
+            expect(Tok::Comma, "',' between Map key and value types");
+            TypePtr value = parse_type();
+            expect(Tok::RBracket, "']' after Map types");
+            return t_map(std::move(key), std::move(value));
+        }
         if (name == "Option") {
             expect(Tok::LBracket, "'[' after Option");
             TypePtr elem = parse_type();
@@ -1621,7 +1629,36 @@ private:
             pat.ctor += "." + expect_ident("variant name after '.'");
         if (match(Tok::LParen)) {
             while (!at(Tok::RParen)) {
-                pat.binders.push_back(expect_decl_ident("pattern binding"));
+                PatternLiteral literal;
+                if (at(Tok::Str)) {
+                    literal.kind = 3;
+                    literal.string = cur().text;
+                    advance();
+                    pat.binders.push_back("_");
+                } else if (at(Tok::Float)) {
+                    literal.kind = 4;
+                    literal.floating = cur().fval;
+                    advance();
+                    pat.binders.push_back("_");
+                } else if (at(Tok::Int) || (at(Tok::Minus) && at(1).kind == Tok::Int)) {
+                    bool negative = false;
+                    if (at(Tok::Minus)) {
+                        negative = true;
+                        advance();
+                    }
+                    literal.kind = 1;
+                    literal.integer = negative ? -cur().ival : cur().ival;
+                    advance();
+                    pat.binders.push_back("_");
+                } else if (is_ident("true") || is_ident("false")) {
+                    literal.kind = 2;
+                    literal.boolean = is_ident("true");
+                    advance();
+                    pat.binders.push_back("_");
+                } else {
+                    pat.binders.push_back(expect_decl_ident("pattern binding"));
+                }
+                pat.literals.push_back(std::move(literal));
                 if (!match(Tok::Comma))
                     break;
             }
@@ -2039,10 +2076,32 @@ private:
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Kind::List;
             e->pos = p;
-            while (!at(Tok::RBracket)) {
+            if (match(Tok::RBracket))
+                return e;
+            if (match(Tok::Colon)) {
+                e->map_literal = true;
+                expect(Tok::RBracket, "']' after empty map literal");
+                return e;
+            }
+            ExprPtr first = parse_expr();
+            if (match(Tok::Colon)) {
+                e->map_literal = true;
+                e->args.push_back(std::move(first));
                 e->args.push_back(parse_expr());
-                if (!match(Tok::Comma))
-                    break;
+                while (match(Tok::Comma)) {
+                    if (at(Tok::RBracket))
+                        break;
+                    e->args.push_back(parse_expr());
+                    expect(Tok::Colon, "':' after map key");
+                    e->args.push_back(parse_expr());
+                }
+            } else {
+                e->args.push_back(std::move(first));
+                while (match(Tok::Comma)) {
+                    if (at(Tok::RBracket))
+                        break;
+                    e->args.push_back(parse_expr());
+                }
             }
             expect(Tok::RBracket, "']' after list literal");
             return e;
