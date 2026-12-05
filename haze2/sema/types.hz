@@ -19,6 +19,7 @@ pub type Type =
     | TRecord(name str)
     | TSum(name str)
     | TEnum(name str)
+    | TFunction(params List[Type], ret Type, captures List[Type])
     | TUnknown
 
 pub type FieldInfo {
@@ -106,6 +107,17 @@ pub fn t_sum(name str) Type => TSum(name)
 
 pub fn t_enum(name str) Type => TEnum(name)
 
+fn join_types(values List[Type]) str {
+    if values.len == 0 {
+        return ""
+    }
+    var out = type_name(values[0])
+    for i in 1..values.len {
+        out += ", " + type_name(values[i])
+    }
+    return out
+}
+
 pub fn type_name(ty Type) str => match ty {
     TVoid          => "void"
     TI8            => "i8"
@@ -125,6 +137,7 @@ pub fn type_name(ty Type) str => match ty {
     TRecord(name)  => name
     TSum(name)     => name
     TEnum(name)    => name
+    TFunction(params, ret, _) => "fn(" + join_types(params) + ") " + type_name(ret)
     TUnknown       => "?"
 }
 
@@ -160,6 +173,20 @@ pub fn same_type(left Type, right Type) bool => match left {
         TEnum(right_name) => left_name == right_name
         _                 => false
     }
+    TFunction(left_params, left_ret, _) => match right {
+        TFunction(right_params, right_ret, _) => {
+            if left_params.len != right_params.len {
+                return false
+            }
+            for i in 0..left_params.len {
+                if !same_type(left_params[i], right_params[i]) {
+                    return false
+                }
+            }
+            same_type(left_ret, right_ret)
+        }
+        _ => false
+    }
 }
 
 pub fn is_managed(ty Type) bool => match ty {
@@ -167,6 +194,7 @@ pub fn is_managed(ty Type) bool => match ty {
     TRecord(_) => true
     TSum(_)    => true
     TBytes     => true
+    TFunction(_, _, _) => true
     _          => false
 }
 

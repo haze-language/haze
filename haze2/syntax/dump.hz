@@ -74,9 +74,21 @@ fn paint(text str, code str, color bool) str {
     return escape + "[" + code + "m" + text + escape + "[" + ANSI_RESET + "m"
 }
 
+fn join_type_texts(values List[TypeExpr]) str {
+    if values.len == 0 {
+        return ""
+    }
+    var out = type_text(values[0])
+    for i in 1..values.len {
+        out += ", " + type_text(values[i])
+    }
+    return out
+}
+
 fn type_text(value TypeExpr) str => match value.kind {
     TypeName(name)        => name
     TypeApply(name, args) => name + "[" + join_types(args) + "]"
+    TypeFunction(params, ret) => "fn(" + join_type_texts(params) + ") " + type_text(ret)
 }
 
 fn join_types(values List[TypeExpr]) str {
@@ -159,6 +171,30 @@ fn block_node(value Block) Node {
     var node = leaf("Block", if value.statements.len == 0 { "empty" } else { "" }, ANSI_BLUE)
     for statement in value.statements {
         node.children = node.children + [stmt_node(statement)]
+    }
+    return node
+}
+
+fn lambda_node(params List[Param], body FunctionBody) Node {
+    var node = leaf("Expr Lambda", "", ANSI_GREEN)
+    for param in params {
+        node = with_child(node, leaf("param", param.name + " " + type_text(param.ty), ANSI_CYAN))
+    }
+    match body {
+        ExprBody(inner)  => {
+            node = with_child(node, relabel(expr_node(inner), "expr "))
+        }
+        BlockBody(block) => {
+            node = with_child(node, relabel(block_node(block), "body "))
+        }
+    }
+    return node
+}
+
+fn closure_node(name str, captures List[Expr]) Node {
+    var node = leaf("Expr Closure", name, ANSI_GREEN)
+    for capture in captures {
+        node = with_child(node, relabel(expr_node(capture), "capture "))
     }
     return node
 }
@@ -320,6 +356,8 @@ fn expr_node(value Expr) Node {
             node = with_child(node, relabel(block_node(block), "body "))
             node
         }
+        ELambda(params, _, body) => lambda_node(params, body)
+        EClosure(name, captures) => closure_node(name, captures)
     }
 }
 
@@ -387,9 +425,21 @@ fn stmt_node(value Stmt) Node {
         }
         SBreak => leaf("Stmt Break", "", ANSI_BLUE)
         SContinue => leaf("Stmt Continue", "", ANSI_BLUE)
+        SDefer(inner) => {
+            var node = leaf("Stmt Defer", "", ANSI_BLUE)
+            node = with_child(node, relabel(expr_node(inner), "expr "))
+            node
+        }
         SBlock(block) => {
             var node = leaf("Stmt Block", "", ANSI_BLUE)
             node = with_child(node, relabel(block_node(block), "body "))
+            node
+        }
+        SBulk(declarations) => {
+            var node = leaf("Stmt Bulk", "", ANSI_BLUE)
+            for decl in declarations {
+                node = with_child(node, relabel(stmt_node(decl), "decl "))
+            }
             node
         }
     }

@@ -24,6 +24,8 @@ use ../syntax/ast {
     EBool,
     EBinary,
     EBlock,
+    EClosure,
+    ELambda,
     ECall,
     EField,
     EIf,
@@ -48,9 +50,11 @@ use ../syntax/ast {
     PostClause,
     PreClause,
     SAssign,
+    SBulk,
     SBlock,
     SBreak,
     SContinue,
+    SDefer,
     SExpr,
     SFor,
     SLet,
@@ -123,6 +127,7 @@ pub type EvalState {
     expr_types TypeTable
     stack      List[str]
     depth      i32
+    call_targets Map[i32, str]
 }
 
 fn const_get(state EvalState, name str) Option[Value] {
@@ -894,6 +899,8 @@ fn eval_block_flow(
             return Success(flow(None, current, false, true, false))
         } else if kind is SContinue {
             return Success(flow(None, current, false, false, true))
+        } else if kind is SDefer(_) {
+            // Deferred expressions are registered by code generation.
         } else if kind is SBlock(inner_block) {
             const inner = eval_block_flow(state, inner_block, current)?
             current = restore_declared(inner.env, current, block_declared_names(inner_block))
@@ -1167,6 +1174,8 @@ pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, 
             eval_if(state, condition, then_block, else_block, env)
         EMatch(subject, arms) => eval_match(state, subject, arms, env)
         EBlock(block) => eval_block(state, block, env)
+        ELambda(_, _, _) => Error(NotConstant)
+        EClosure(_, _) => Error(NotConstant)
     }
     if result is Success(found) {
         if state.expr_types.entries.get(value.id) is Some(ty) {
@@ -1201,6 +1210,7 @@ pub fn resolve_constants(
                 expr_types = TypeTable { entries = [:] },
                 stack = [],
                 depth = 0,
+                call_targets = [:],
             }
             const result = eval_constant(state, constant.value)
             if result is Success(value) {
@@ -1236,7 +1246,11 @@ pub fn value_to_expr(state ConvertState, value Value) Expr {
     return match value {
         VInt(number)               => Expr { id = fresh(state), span = span, kind = EInt(number) }
         VInt64(number)             =>
-            if number < 0 { Expr { id = fresh(state), span = span, kind = EUInt(cast[u64](number)) } } else { Expr { id = fresh(state), span = span, kind = EInt(number) } }
+            if number < 0 {
+                Expr { id = fresh(state), span = span, kind = EUInt(cast[u64](number)) }
+            } else {
+                Expr { id = fresh(state), span = span, kind = EInt(number) }
+            }
         VFloat(number)             => Expr { id = fresh(state), span = span, kind = EFloat(number) }
         VU8(byte)                  => Expr { id = fresh(state), span = span, kind = EInt(cast[i64](byte)) }
         VBool(flag)                => Expr { id = fresh(state), span = span, kind = EBool(flag) }
@@ -1282,4 +1296,5 @@ pub fn empty_state() EvalState => EvalState {
     expr_types = TypeTable { entries = [:] },
     stack = [],
     depth = 0,
+    call_targets = [:],
 }

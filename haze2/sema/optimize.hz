@@ -12,9 +12,11 @@ use ../syntax/ast {
     FieldInit,
     ForKind,
     MatchArm,
+    Param,
     Pattern,
     Program,
     Stmt,
+    TypeExpr,
     FunctionBody,
     FunctionDecl,
     Stmt,
@@ -23,6 +25,8 @@ use ../syntax/ast {
     EBool,
     EBinary,
     EBlock,
+    EClosure,
+    ELambda,
     ECall,
     EField,
     EIf,
@@ -53,6 +57,8 @@ use ../syntax/ast {
     SBlock,
     SBreak,
     SContinue,
+    SDefer,
+    SBulk,
     SExpr,
     SFor,
     SLet,
@@ -226,6 +232,7 @@ fn stmt_terminates(value Stmt) bool => match value.kind {
     SReturn(_)    => true
     SBreak        => true
     SContinue     => true
+    SDefer(_)     => false
     SBlock(block) => block_terminates(block)
     SExpr(expr)   => expr_terminates(expr)
     _             => false
@@ -278,6 +285,57 @@ fn optimize_block(
         }
     }
     return Block { span = block.span, statements = out }
+}
+
+fn optimize_lambda_expr(
+    state   EvalState,
+    convert ConvertState,
+    value   Expr,
+    env     List[EnvEntry],
+    options OptimizeOptions,
+) Expr {
+    const no_params List[Param] = []
+    const parts = match value.kind {
+        ELambda(params, ret, body) => ELambda(params, ret, body)
+        _                          => ELambda(no_params, None, ExprBody(value))
+    }
+    const new_body = match parts {
+        ELambda(_, _, body) => match body {
+            ExprBody(expr)   => ExprBody(optimize_expr(state, convert, expr, env, options))
+            BlockBody(block) => BlockBody(optimize_block(state, convert, block, env, options))
+        }
+        _ => ExprBody(value)
+    }
+    return match parts {
+        ELambda(params, ret, _) => replace_kind(value, ELambda(params, ret, new_body))
+        _                       => value
+    }
+}
+
+fn optimize_closure_expr(
+    state    EvalState,
+    convert  ConvertState,
+    value    Expr,
+    env      List[EnvEntry],
+    options  OptimizeOptions,
+) Expr {
+    const name = match value.kind {
+        EClosure(found, _) => found
+        _                  => ""
+    }
+    var captures List[Expr] = []
+    match value.kind {
+        EClosure(_, found) => {
+            captures = found
+        }
+        _ => {
+        }
+    }
+    var new_captures List[Expr] = []
+    for capture in captures {
+        new_captures = new_captures + [optimize_expr(state, convert, capture, env, options)]
+    }
+    return replace_kind(value, EClosure(name, new_captures))
 }
 
 fn optimize_stmt(
@@ -341,7 +399,15 @@ fn optimize_stmt(
             })
         SBreak => SBreak
         SContinue => SContinue
+        SDefer(inner) => SDefer(optimize_expr(state, convert, inner, env, options))
         SBlock(inner) => SBlock(optimize_block(state, convert, inner, env, options))
+        SBulk(declarations) => {
+            var new_declarations List[Stmt] = []
+            for declaration in declarations {
+                new_declarations = new_declarations + [optimize_stmt(state, convert, declaration, env, options)]
+            }
+            SBulk(new_declarations)
+        }
     }
     return Stmt { id = value.id, span = value.span, kind = kind }
 }
@@ -500,6 +566,8 @@ fn optimize_expr(
         }
         EBlock(block) =>
             replace_kind(value, EBlock(optimize_block(state, convert, block, env, options)))
+        ELambda(_, _, _) => optimize_lambda_expr(state, convert, value, env, options)
+        EClosure(_, _) => optimize_closure_expr(state, convert, value, env, options)
     }
     if options.fold {
         const folded = eval_expr(state, optimized, env)
@@ -641,6 +709,25 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
             EMatch(subst_expr(state, subject, bindings), new_arms)
         }
         EBlock(block) => EBlock(subst_value_block(state, block, bindings))
+        ELambda(params, ret, body) => {
+            var binders List[str] = []
+            for param in params {
+                binders = binders + [param.name]
+            }
+            const inner_bindings = without_binders(bindings, binders)
+            const new_body = match body {
+                ExprBody(expr)   => ExprBody(subst_expr(state, expr, inner_bindings))
+                BlockBody(block) => BlockBody(subst_value_block(state, block, inner_bindings))
+            }
+            ELambda(params, ret, new_body)
+        }
+        EClosure(name, captures) => {
+            var new_captures List[Expr] = []
+            for capture in captures {
+                new_captures = new_captures + [subst_expr(state, capture, bindings)]
+            }
+            EClosure(name, new_captures)
+        }
     }
     return Expr { id = fresh_inline(state), span = value.span, kind = kind }
 }
@@ -754,6 +841,16 @@ fn inlineable_expr(value Expr) bool => match value.kind {
         ok
     }
     EBlock(_) => false
+    ELambda(_, _, _) => false
+    EClosure(_, captures) => {
+        var ok = true
+        for capture in captures {
+            if !inlineable_expr(capture) {
+                ok = false
+            }
+        }
+        ok
+    }
 }
 
 fn expr_size(value Expr) i32 => match value.kind {
@@ -817,6 +914,17 @@ fn expr_size(value Expr) i32 => match value.kind {
         total
     }
     EBlock(block) => block_size(block)
+    ELambda(_, _, body) => match body {
+        ExprBody(expr)   => 1 + expr_size(expr)
+        BlockBody(block) => 1 + block_size(block)
+    }
+    EClosure(_, captures) => {
+        var total = 1
+        for capture in captures {
+            total += expr_size(capture)
+        }
+        total
+    }
 }
 
 fn block_size(block Block) i32 {
@@ -907,6 +1015,19 @@ fn calls_name(value Expr, name str) bool => match value.kind {
         found
     }
     EBlock(_) => false
+    ELambda(_, _, body) => match body {
+        ExprBody(expr)   => calls_name(expr, name)
+        BlockBody(block) => block_calls(block, name)
+    }
+    EClosure(_, captures) => {
+        var found = false
+        for capture in captures {
+            if calls_name(capture, name) {
+                found = true
+            }
+        }
+        found
+    }
 }
 
 fn block_calls(block Block, name str) bool {
@@ -981,6 +1102,17 @@ fn count_name(value Expr, name str) i32 => match value.kind {
         total
     }
     EBlock(_) => 0
+    ELambda(_, _, body) => match body {
+        ExprBody(expr)   => count_name(expr, name)
+        BlockBody(block) => block_count(block, name)
+    }
+    EClosure(_, captures) => {
+        var total = 0
+        for capture in captures {
+            total += count_name(capture, name)
+        }
+        total
+    }
 }
 
 fn block_count(block Block, name str) i32 {
@@ -1018,7 +1150,9 @@ fn candidate_of(function FunctionDecl) Option[InlineCandidate] {
         }
     }
     if expression is Some(expr) {
-        if !inlineable_expr(expr) || expr_size(expr) > 40 || calls_name(expr, function.name) {
+        if !inlineable_expr(expr) || expr_size(expr) > 40 || calls_name(expr, function.name) ||
+            calls_name(expr, "Error") || calls_name(expr, "Success") || calls_name(expr, "Some") ||
+            count_name(expr, "None") > 0 {
             return None
         }
         var params List[str] = []
@@ -1166,6 +1300,17 @@ fn inline_expr(
             EMatch(inline_expr(state, subject, candidates, depth), new_arms)
         }
         EBlock(block) => EBlock(inline_block(state, block, candidates, depth))
+        ELambda(params, ret, body) => ELambda(params, ret, match body {
+                ExprBody(expr)   => ExprBody(inline_expr(state, expr, candidates, depth))
+                BlockBody(block) => BlockBody(inline_block(state, block, candidates, depth))
+            })
+        EClosure(name, captures) => {
+            var new_captures List[Expr] = []
+            for capture in captures {
+                new_captures = new_captures + [inline_expr(state, capture, candidates, depth)]
+            }
+            EClosure(name, new_captures)
+        }
     }
     return Expr { id = value.id, span = value.span, kind = kind }
 }
@@ -1221,6 +1366,7 @@ fn inline_program(program Program) Program {
                 is_pure = function.is_pure,
                 is_pub = function.is_pub,
                 type_params = function.type_params,
+                bounds = function.bounds,
                 params = function.params,
                 return_type = function.return_type,
                 clauses = function.clauses,
@@ -1234,6 +1380,9 @@ fn inline_program(program Program) Program {
         types = program.types,
         contracts = program.contracts,
         constants = program.constants,
+        traits = program.traits,
+        impls = program.impls,
+        span = program.span,
     }
 }
 
@@ -1267,6 +1416,7 @@ fn optimize_function(
         is_pure = function.is_pure,
         is_pub = function.is_pub,
         type_params = function.type_params,
+        bounds = function.bounds,
         params = function.params,
         return_type = function.return_type,
         clauses = clauses,
@@ -1292,6 +1442,7 @@ fn build_eval_state(checked CheckedProgram) EvalState {
         expr_types = checked.expr_types,
         stack = [],
         depth = 0,
+        call_targets = checked.call_targets.entries,
     }
 }
 
@@ -1309,5 +1460,8 @@ pub fn optimize(checked CheckedProgram, options OptimizeOptions) Program {
         types = inlined.types,
         contracts = inlined.contracts,
         constants = inlined.constants,
+        traits = inlined.traits,
+        impls = inlined.impls,
+        span = inlined.span,
     }
 }

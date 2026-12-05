@@ -13,6 +13,8 @@ use ../syntax/ast {
     EBool,
     EBinary,
     EBlock,
+    EClosure,
+    ELambda,
     ECall,
     EField,
     EIf,
@@ -39,9 +41,11 @@ use ../syntax/ast {
     PostClause,
     PreClause,
     SAssign,
+    SBulk,
     SBlock,
     SBreak,
     SContinue,
+    SDefer,
     SExpr,
     SFor,
     SLet,
@@ -115,6 +119,7 @@ fn build_eval_state(checked CheckedProgram) Result[EvalState, Diagnostic] {
             expr_types = checked.expr_types,
             stack = [],
             depth = 0,
+            call_targets = checked.call_targets.entries,
         })
 }
 
@@ -329,6 +334,19 @@ fn mentions_name(value Expr, names List[str]) bool => match value.kind {
         found
     }
     EBlock(block) => block_mentions(block, names)
+    ELambda(_, _, body) => match body {
+        ExprBody(expr)   => mentions_name(expr, names)
+        BlockBody(block) => block_mentions(block, names)
+    }
+    EClosure(_, captures) => {
+        var found = false
+        for capture in captures {
+            if mentions_name(capture, names) {
+                found = true
+            }
+        }
+        found
+    }
 }
 
 fn block_mentions(value Block, names List[str]) bool {
@@ -365,7 +383,17 @@ fn statement_mentions(value Stmt, names List[str]) bool => match value.kind {
     }
     SBreak                       => false
     SContinue                    => false
+    SDefer(inner)                => mentions_name(inner, names)
     SBlock(inner)                => block_mentions(inner, names)
+    SBulk(declarations)          => {
+        var found = false
+        for declaration in declarations {
+            if statement_mentions(declaration, names) {
+                found = true
+            }
+        }
+        found
+    }
 }
 
 fn parameter_names(function FunctionDecl) List[str] {
@@ -459,74 +487,88 @@ fn check_call_site(
     at     Span,
     env    List[EnvEntry],
 ) Result[bool, Diagnostic] {
-    if callee.kind is EName(name) {
-        const function = find_function(state.functions, name)
-        if function is Some(found) {
-            if args.len != found.params.len {
-                return Success(true)
-            }
-            var values List[Value] = []
-            var all_known = true
+    var name = ""
+    var call_args = args
+    if callee.kind is EName(value) {
+        name = value
+    } else if callee.kind is EField(object, method) {
+        if state.call_targets.get(callee.id) is Some(target) {
+            name = target
+            var expanded List[Expr] = [object]
             for arg in args {
-                const value = eval_expr(state, arg, env)
-                if value is Success(inner) {
-                    values = values + [inner]
-                } else {
-                    all_known = false
-                }
+                expanded = expanded + [arg]
             }
-            if !all_known {
-                return Success(true)
+            call_args = expanded
+        } else {
+            return Success(true)
+        }
+    }
+    const function = find_function(state.functions, name)
+    if function is Some(found) {
+        if call_args.len != found.params.len {
+            return Success(true)
+        }
+        var values List[Value] = []
+        var all_known = true
+        for arg in call_args {
+            const value = eval_expr(state, arg, env)
+            if value is Success(inner) {
+                values = values + [inner]
+            } else {
+                all_known = false
             }
-            var call_env List[EnvEntry] = []
-            for i in 0..values.len {
-                call_env = call_env + [EnvEntry {
-                        name = found.params[i].name,
-                        value = values[i],
-                    }]
-            }
-            for clause in found.clauses {
-                if clause is PreClause(expr) {
-                    const evaluated = eval_expr(state, expr, call_env)
-                    if evaluated is Error(err) {
-                        if err is DivisionByZero {
+        }
+        if !all_known {
+            return Success(true)
+        }
+        var call_env List[EnvEntry] = []
+        for i in 0..values.len {
+            call_env = call_env + [EnvEntry {
+                    name = found.params[i].name,
+                    value = values[i],
+                }]
+        }
+        for clause in found.clauses {
+            if clause is PreClause(expr) {
+                const evaluated = eval_expr(state, expr, call_env)
+                if evaluated is Error(err) {
+                    if err is DivisionByZero {
+                        return Error(contract_error(
+                                "division by zero in precondition",
+                                expr.span,
+                        ))
+                    }
+                } else if evaluated is Success(value) {
+                    if value is VBool(flag) {
+                        if !flag {
                             return Error(contract_error(
-                                    "division by zero in precondition",
-                                    expr.span,
+                                    "precondition of '" + found.name + "' is not satisfied at this call",
+                                    at,
                             ))
-                        }
-                    } else if evaluated is Success(value) {
-                        if value is VBool(flag) {
-                            if !flag {
-                                return Error(contract_error(
-                                        "precondition of '" + found.name + "' is not satisfied at this call",
-                                        at,
-                                ))
-                            }
                         }
                     }
                 }
             }
-            const result = eval_function(state, found, values)
-            if result is Error(err) {
-                if err is PreconditionFailed(_) {
-                    return Error(contract_error(
-                            "precondition of '" + found.name + "' is not satisfied at this call",
-                            at,
-                    ))
-                }
-                if err is PostconditionFailed(span) {
-                    return Error(contract_error(
-                            "postcondition of '" + found.name + "' failed at compile time",
-                            span,
-                    ))
-                }
-                if err is LoopInvariantFailed(span) {
-                    return Error(contract_error(
-                            "loop invariant failed at compile time",
-                            span,
-                    ))
-                }
+        }
+        const result = eval_function(state, found, values)
+        if result is Error(err) {
+            if err is PreconditionFailed(_) {
+                return Error(contract_error(
+                        "precondition of '" + found.name + "' is not satisfied at this call",
+                        at,
+                ))
+            }
+            if err is PostconditionFailed(span) {
+                return Error(contract_error(
+                        "postcondition of '" + found.name + "' failed at compile time",
+                        span,
+                ))
+            }
+            if err is LoopInvariantFailed(span) {
+                return Error(contract_error(
+                        "loop invariant failed at compile time",
+                        span,
+                ))
             }
         }
     }

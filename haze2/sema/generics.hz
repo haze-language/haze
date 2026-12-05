@@ -18,6 +18,8 @@ use ../syntax/ast {
     EBool,
     EBinary,
     EBlock,
+    EClosure,
+    ELambda,
     ECall,
     EField,
     EIf,
@@ -47,14 +49,17 @@ use ../syntax/ast {
     PostClause,
     PreClause,
     SAssign,
+    SBulk,
     SBlock,
     SBreak,
     SContinue,
+    SDefer,
     SExpr,
     SFor,
     SLet,
     SReturn,
     TypeApply,
+    TypeFunction,
     TypeName,
 }
 use ./check {CheckedProgram}
@@ -73,6 +78,14 @@ use ./types {
     TypeArgsTable,
     same_type,
     type_name,
+    TBytes,
+    TF64,
+    TI8,
+    TI16,
+    TRune,
+    TU16,
+    TU32,
+    TU64,
 }
 
 type TypeArg {
@@ -91,6 +104,7 @@ type MonoState {
     building  List[str]
     type_args TypeArgsTable
     next_id   i32
+    param_env List[TypeArg]
 }
 
 fn fresh_id(state MonoState) i32 {
@@ -215,9 +229,16 @@ fn infer_type_args(
         if i >= generic.params.len {
             break
         }
-        const actual = match checked.expr_types.entries.get(args[i].id) {
+        var actual = match checked.expr_types.entries.get(args[i].id) {
             Some(found) => found
             None        => TUnknown
+        }
+        if actual is TUnknown {
+            if args[i].kind is EName(argument_name) {
+                if type_arg_get(state.param_env, argument_name) is Some(found) {
+                    actual = found
+                }
+            }
         }
         bindings = bind_type(generic, generic.params[i].ty, actual, bindings, state.type_args, at)?
     }
@@ -265,6 +286,63 @@ fn type_to_expr(at Span, ty Type) TypeExpr => match ty {
     _              => TypeExpr { span = at, kind = TypeName(type_name(ty)) }
 }
 
+fn type_from_expr(value TypeExpr, bindings List[TypeArg]) Type {
+    if value.kind is TypeName(name) {
+        if type_arg_get(bindings, name) is Some(found) {
+            return found
+        }
+        if name == "i8" {
+            return TI8
+        }
+        if name == "i16" {
+            return TI16
+        }
+        if name == "i32" {
+            return TI32
+        }
+        if name == "i64" {
+            return TI64
+        }
+        if name == "u8" {
+            return TU8
+        }
+        if name == "u16" {
+            return TU16
+        }
+        if name == "u32" {
+            return TU32
+        }
+        if name == "u64" {
+            return TU64
+        }
+        if name == "f64" {
+            return TF64
+        }
+        if name == "bool" {
+            return TBool
+        }
+        if name == "str" {
+            return TStr
+        }
+        if name == "bytes" {
+            return TBytes
+        }
+        if name == "rune" {
+            return TRune
+        }
+        if name == "void" {
+            return TVoid
+        }
+        return TRecord(name)
+    }
+    if value.kind is TypeApply(name, args) {
+        if name == "List" && args.len == 1 {
+            return TList(type_from_expr(args[0], bindings))
+        }
+    }
+    return TUnknown
+}
+
 fn subst_type(value TypeExpr, bindings List[TypeArg]) TypeExpr {
     if value.kind is TypeName(name) {
         if type_arg_get(bindings, name) is Some(ty) {
@@ -278,6 +356,13 @@ fn subst_type(value TypeExpr, bindings List[TypeArg]) TypeExpr {
             new_args = new_args + [subst_type(arg, bindings)]
         }
         return TypeExpr { span = value.span, kind = TypeApply(name, new_args) }
+    }
+    if value.kind is TypeFunction(params, ret) {
+        var new_params List[TypeExpr] = []
+        for param in params {
+            new_params = new_params + [subst_type(param, bindings)]
+        }
+        return TypeExpr { span = value.span, kind = TypeFunction(new_params, subst_type(ret, bindings)) }
     }
     return value
 }
@@ -297,6 +382,8 @@ fn subst_block(value Block, bindings List[TypeArg]) Block {
     }
     return Block { span = value.span, statements = statements }
 }
+
+fn subst_expr(value Expr, bindings List[TypeArg]) Expr => value
 
 fn subst_stmt(value Stmt, bindings List[TypeArg]) Stmt {
     const kind = match value.kind {
@@ -320,7 +407,15 @@ fn subst_stmt(value Stmt, bindings List[TypeArg]) Stmt {
         SReturn(result) => SReturn(result)
         SBreak => SBreak
         SContinue => SContinue
+        SDefer(inner) => SDefer(subst_expr(inner, bindings))
         SBlock(block) => SBlock(subst_block(block, bindings))
+        SBulk(declarations) => {
+            var new_declarations List[Stmt] = []
+            for declaration in declarations {
+                new_declarations = new_declarations + [subst_stmt(declaration, bindings)]
+            }
+            SBulk(new_declarations)
+        }
     }
     return Stmt { id = value.id, span = value.span, kind = kind }
 }
@@ -399,6 +494,17 @@ fn clone_expr(state MonoState, value Expr) Expr {
             EMatch(clone_expr(state, subject), new_arms)
         }
         EBlock(block) => EBlock(clone_block(state, block))
+        ELambda(params, ret, body) => ELambda(params, ret, match body {
+                ExprBody(expr)   => ExprBody(clone_expr(state, expr))
+                BlockBody(block) => BlockBody(clone_block(state, block))
+            })
+        EClosure(name, captures) => {
+            var new_captures List[Expr] = []
+            for capture in captures {
+                new_captures = new_captures + [clone_expr(state, capture)]
+            }
+            EClosure(name, new_captures)
+        }
     }
     return Expr { id = fresh_id(state), span = value.span, kind = kind }
 }
@@ -430,7 +536,15 @@ fn clone_stmt(state MonoState, value Stmt) Stmt {
             })
         SBreak => SBreak
         SContinue => SContinue
+        SDefer(inner) => SDefer(clone_expr(state, inner))
         SBlock(block) => SBlock(clone_block(state, block))
+        SBulk(declarations) => {
+            var new_declarations List[Stmt] = []
+            for declaration in declarations {
+                new_declarations = new_declarations + [clone_stmt(state, declaration)]
+            }
+            SBulk(new_declarations)
+        }
     }
     return Stmt { id = fresh_id(state), span = value.span, kind = kind }
 }
@@ -482,6 +596,7 @@ fn substitute_function(
         is_pure = generic.is_pure,
         is_pub = generic.is_pub,
         type_params = [],
+        bounds = [],
         params = params,
         return_type = subst_annotation(generic.return_type, args),
         clauses = clauses,
@@ -543,7 +658,15 @@ fn rewrite_stmt(
             })
         SBreak => SBreak
         SContinue => SContinue
+        SDefer(inner) => SDefer(rewrite_expr(state, checked, inner)?)
         SBlock(block) => SBlock(rewrite_block(state, checked, block)?)
+        SBulk(declarations) => {
+            var new_declarations List[Stmt] = []
+            for declaration in declarations {
+                new_declarations = new_declarations + [rewrite_stmt(state, checked, declaration)?]
+            }
+            SBulk(new_declarations)
+        }
     }
     return Success(Stmt { id = fresh_id(state), span = statement.span, kind = kind })
 }
@@ -646,6 +769,17 @@ fn rewrite_expr(
             EMatch(rewrite_expr(state, checked, subject)?, new_arms)
         }
         EBlock(block) => EBlock(rewrite_block(state, checked, block)?)
+        ELambda(params, ret, body) => ELambda(params, ret, match body {
+                ExprBody(expr)   => ExprBody(rewrite_expr(state, checked, expr)?)
+                BlockBody(block) => BlockBody(rewrite_block(state, checked, block)?)
+            })
+        EClosure(name, captures) => {
+            var new_captures List[Expr] = []
+            for capture in captures {
+                new_captures = new_captures + [rewrite_expr(state, checked, capture)?]
+            }
+            EClosure(name, new_captures)
+        }
     }
     return Success(Expr { id = fresh_id(state), span = value.span, kind = kind })
 }
@@ -664,6 +798,7 @@ fn rewrite_function(
             is_pure = function.is_pure,
             is_pub = function.is_pub,
             type_params = function.type_params,
+            bounds = function.bounds,
             params = function.params,
             return_type = function.return_type,
             clauses = function.clauses,
@@ -688,7 +823,16 @@ fn specialize(
     }
     state.building = state.building + [name]
     const concrete = substitute_function(state, generic, name, args)
+    const saved_env = state.param_env
+    state.param_env = []
+    for param in concrete.params {
+        state.param_env = state.param_env + [TypeArg {
+                name = param.name,
+                ty = type_from_expr(param.ty, args),
+            }]
+    }
     const rewritten = rewrite_function(state, checked, concrete)?
+    state.param_env = saved_env
     state.building = remove_name(state.building, name)
     state.instances = state.instances + [Instance { key = name, function = rewritten }]
     return Success(name)
@@ -710,6 +854,7 @@ pub fn monomorphize(checked CheckedProgram) Result[Program, Diagnostic] {
         building = [],
         type_args = checked.type_args,
         next_id = 10000000,
+        param_env = [],
     }
     var functions List[FunctionDecl] = []
     for function in concrete {
@@ -734,5 +879,8 @@ pub fn monomorphize(checked CheckedProgram) Result[Program, Diagnostic] {
             types = checked.program.types,
             contracts = checked.program.contracts,
             constants = constants,
+            traits = checked.program.traits,
+            impls = checked.program.impls,
+            span = checked.program.span,
         })
 }

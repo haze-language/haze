@@ -129,3 +129,30 @@ test "baseline 3.4 postcondition blocks" {
     assert !version_accepts("baseline_3.4", "post_two_result_names_error.hz")
     assert !version_accepts("baseline_3.4", "pre_division_by_zero_error.hz")
 }
+
+test "baseline 3.5 defer statements" {
+    assert check_versioned("baseline_3.5", "defer_block_basic.hz", options())
+    assert check_versioned("baseline_3.5", "defer_call_basic.hz", options())
+    assert !version_accepts("baseline_3.5", "defer_break_error.hz")
+    assert !version_accepts("baseline_3.5", "defer_continue_error.hz")
+}
+
+test "baseline 3.6 traits" {
+    assert check_versioned("baseline_3.6", "traits_basic.hz", options())
+    assert !version_accepts("baseline_3.6", "traits_unknown_method_error.hz")
+}
+
+test "baseline 3.7 bulk declarations" {
+    assert check_versioned("baseline_3.7", "bulk_declarations.hz", options())
+    assert !version_accepts("baseline_3.7", "bulk_duplicate_error.hz")
+}
+
+test "baseline 3.8 list reserve/resize" {
+    assert check_versioned("baseline_3.8", "reserve_resize.hz", options())
+    assert !version_accepts("baseline_3.8", "reserve_resize_const_error.hz")
+}
+
+test "baseline 3.9 string append" {
+    assert check_versioned("baseline_3.9", "string_append.hz", options())
+    assert !version_accepts("baseline_3.9", "string_append_const_error.hz")
+}

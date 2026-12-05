@@ -25,6 +25,8 @@ use ../syntax/ast {
     EBool,
     EBinary,
     EBlock,
+    EClosure,
+    ELambda,
     ECall,
     EField,
     EIf,
@@ -53,9 +55,11 @@ use ../syntax/ast {
     PostClause,
     PreClause,
     SAssign,
+    SBulk,
     SBlock,
     SBreak,
     SContinue,
+    SDefer,
     SExpr,
     SFor,
     SLet,
@@ -116,6 +120,17 @@ type Local {
 
 type Scope {
     names Map[str, Local]
+    order List[str]
+}
+
+type DeferLocal {
+    name  str
+    local Local
+}
+
+type DeferEntry {
+    expr   Expr
+    locals List[DeferLocal]
 }
 
 type QVal {
@@ -140,6 +155,7 @@ type CgState {
     next_temp        i32
     next_label       i32
     next_slot        i32
+    next_descriptor  i32
     next_root        i32
     next_rootmap     i32
     string_ids       Map[str, i32]
@@ -150,8 +166,11 @@ type CgState {
     rootmap_sym      str
     rootoffs_sym     str
     current_return   Type
+    defer_values     List[DeferEntry]
+    defer_scopes     List[List[DeferEntry]]
     break_labels     List[str]
     continue_labels  List[str]
+    loop_defer_depths List[i32]
     current_function str
     const_values     List[ConstValue]
 }
@@ -233,7 +252,7 @@ fn type_at(checked CheckedProgram, id i32) Type => match checked.expr_types.entr
 fn expr_type(state CgState, value Expr) Type => type_at(state.checked, value.id)
 
 fn push_scope(state CgState) {
-    state.scopes = state.scopes + [Scope { names = [:] }]
+    state.scopes = state.scopes + [Scope { names = [:] , order = [] }]
 }
 
 fn pop_scope(state CgState) {
@@ -252,7 +271,11 @@ fn declare(state CgState, name str, local Local) {
     if state.scopes.len == 0 {
         push_scope(state)
     }
-    state.scopes[state.scopes.len - 1].names[name] = local
+    var scope = state.scopes[state.scopes.len - 1]
+    if scope.names.get(name) is None {
+        scope.order = scope.order + [name]
+    }
+    scope.names[name] = local
 }
 
 fn lookup(state CgState, name str) Option[Local] {
@@ -302,6 +325,13 @@ fn first_field_type(state CgState, sum_name str, variant_name str) Type {
         }
     }
     return TUnknown
+}
+
+fn normalize_void_result(state CgState, value QVal, sum_name str) QVal {
+    if first_field_type(state, sum_name, "Success") is TVoid {
+        return qval(value.text, TSum(sum_name))
+    }
+    return value
 }
 
 fn find_variant_in_sum_type(
@@ -572,6 +602,13 @@ fn emit_return(state CgState, value Option[QVal]) Result[bool, Diagnostic] {
             }
         }
     }
+    const ignored_defers = emit_defers_from(state, 0)?
+    var deferred = state.defer_values
+    for i in 0..deferred.len {
+        const entry = deferred[deferred.len - 1 - i]
+        const ignored = emit_defer_entry(state, entry)?
+    }
+    state.defer_values = []
     match value {
         Some(inner) => {
             if inner.ty is TVoid {
@@ -613,6 +650,7 @@ fn stmt_terminates(value Stmt) bool => match value.kind {
     SContinue     => true
     SBlock(block) => block_terminates(block)
     SExpr(expr)   => expr_terminates(expr)
+    SBulk(_)      => false
     _             => false
 }
 
@@ -645,8 +683,85 @@ fn drop_last(values List[str]) List[str] {
     return out
 }
 
+fn drop_last_i32(values List[i32]) List[i32] {
+    var out List[i32] = []
+    if values.len == 0 {
+        return out
+    }
+    for i in 0..values.len - 1 {
+        out = out + [values[i]]
+    }
+    return out
+}
+
+fn drop_last_defer_scope(values List[List[DeferEntry]]) List[List[DeferEntry]] {
+    var out List[List[DeferEntry]] = []
+    if values.len == 0 {
+        return out
+    }
+    for i in 0..values.len - 1 {
+        out = out + [values[i]]
+    }
+    return out
+}
+
+fn capture_locals(state CgState) List[DeferLocal] {
+    var out List[DeferLocal] = []
+    for scope in state.scopes {
+        for name in scope.order {
+            if scope.names.get(name) is Some(local) {
+                var kept List[DeferLocal] = []
+                for existing in out {
+                    if existing.name != name {
+                        kept = kept + [existing]
+                    }
+                }
+                out = kept + [DeferLocal { name = name, local = local }]
+            }
+        }
+    }
+    return out
+}
+
+fn scope_from_locals(locals List[DeferLocal]) Scope {
+    var names Map[str, Local] = [:]
+    var order List[str] = []
+    for entry in locals {
+        names[entry.name] = entry.local
+        order = order + [entry.name]
+    }
+    return Scope { names = names, order = order }
+}
+
+fn emit_defer_entry(state CgState, entry DeferEntry) Result[bool, Diagnostic] {
+    const saved = state.scopes
+    state.scopes = [scope_from_locals(entry.locals)]
+    const ignored = emit_expr(state, entry.expr)?
+    state.scopes = saved
+    return Success(true)
+}
+
+fn emit_defers_from(state CgState, depth i32) Result[bool, Diagnostic] {
+    if state.defer_scopes.len == 0 || depth >= state.defer_scopes.len {
+        return Success(true)
+    }
+    var index = state.defer_scopes.len - 1
+    for index >= depth {
+        const entries = state.defer_scopes[index]
+        var i = entries.len - 1
+        for i >= 0 {
+            const ignored = emit_defer_entry(state, entries[i])?
+            i -= 1
+        }
+        index -= 1
+    }
+    return Success(true)
+}
+
 fn emit_block(state CgState, block Block) Result[Option[QVal], Diagnostic] {
     push_scope(state)
+    const empty_defer List[DeferEntry] = []
+    state.defer_scopes = state.defer_scopes + [empty_defer]
     var last Option[QVal] = None
     var terminated = false
     for i in 0..block.statements.len {
@@ -664,6 +779,17 @@ fn emit_block(state CgState, block Block) Result[Option[QVal], Diagnostic] {
         } else {
             terminated = emit_stmt(state, statement)?
         }
+    }
+    if !terminated && state.defer_scopes.len > 0 {
+        const current = state.defer_scopes[state.defer_scopes.len - 1]
+        var i = current.len - 1
+        for i >= 0 {
+            const ignored = emit_defer_entry(state, current[i])?
+            i -= 1
+        }
+        state.defer_scopes = drop_last_defer_scope(state.defer_scopes)
+    } else if terminated && state.defer_scopes.len > 0 {
+        state.defer_scopes = drop_last_defer_scope(state.defer_scopes)
     }
     pop_scope(state)
     return Success(last)
@@ -695,6 +821,14 @@ fn store_at_address(
     var right = emit_expr(state, operand)?
     right = cast_qval(state, right, ty, at)?
     if op != AssignOp.Assign {
+        if op == AssignOp.Add && ty is TStr {
+            const current = fresh_temp(state)
+            emit(state, current + " =l loadl " + address)
+            const joined = fresh_temp(state)
+            emit(state, joined + " =l call $haze_str_concat(l " + current + ", l " + right.text + ")")
+            emit(state, "storel " + joined + ", " + address)
+            return Success(true)
+        }
         if op == AssignOp.Add && ty is TList(_) {
             const element = match ty {
                 TList(inner) => inner
@@ -830,6 +964,11 @@ fn emit_assign(
                     ", l " + right.text + ", w " + $"{stride}" + ", w " + $"{scan}" + ")",
                 )
                 store_local(state, local, root_value(state, qval(extended, local.ty)))
+            } else if op == AssignOp.Add && local.ty is TStr {
+                const current = load_local(state, local)
+                const joined = fresh_temp(state)
+                emit(state, joined + " =l call $haze_str_concat(l " + current.text + ", l " + right.text + ")")
+                store_local(state, local, qval(joined, TStr))
             } else {
                 const current = load_local(state, local)
                 const temp = fresh_temp(state)
@@ -939,19 +1078,41 @@ fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
         }
         SBreak => {
             if state.break_labels.len > 0 {
+                if state.loop_defer_depths.len > 0 {
+                    const ignored = emit_defers_from(state, state.loop_defer_depths[state.loop_defer_depths.len - 1])?
+                }
                 emit(state, "jmp " + state.break_labels[state.break_labels.len - 1])
             }
             Success(true)
         }
         SContinue => {
             if state.continue_labels.len > 0 {
+                if state.loop_defer_depths.len > 0 {
+                    const ignored = emit_defers_from(state, state.loop_defer_depths[state.loop_defer_depths.len - 1])?
+                }
                 emit(state, "jmp " + state.continue_labels[state.continue_labels.len - 1])
             }
             Success(true)
         }
+        SDefer(inner) => {
+            const entry = DeferEntry { expr = inner, locals = capture_locals(state) }
+            if state.defer_scopes.len > 0 {
+                const last = state.defer_scopes.len - 1
+                state.defer_scopes[last] = state.defer_scopes[last] + [entry]
+            } else {
+                state.defer_values = state.defer_values + [entry]
+            }
+            Success(false)
+        }
         SBlock(inner) => {
             const ignored = emit_block(state, inner)?
             Success(block_terminates(inner))
+        }
+        SBulk(declarations) => {
+            for decl in declarations {
+                const ignored = emit_stmt(state, decl)?
+            }
+            Success(false)
         }
     }
 }
@@ -990,6 +1151,7 @@ fn emit_for(
             declare(state, name, var_local)
             state.break_labels = state.break_labels + [end_label]
             state.continue_labels = state.continue_labels + [continue_label]
+            state.loop_defer_depths = state.loop_defer_depths + [state.defer_scopes.len]
             emit(state, "jmp " + condition_label)
             emit(state, condition_label)
             const index_value = fresh_temp(state)
@@ -1015,6 +1177,7 @@ fn emit_for(
             emit(state, end_label)
             state.break_labels = drop_last(state.break_labels)
             state.continue_labels = drop_last(state.continue_labels)
+            state.loop_defer_depths = drop_last_i32(state.loop_defer_depths)
             pop_scope(state)
         }
         ForEach(name, iterable)      => {
@@ -1030,6 +1193,7 @@ fn emit_for(
             declare(state, name, var_local)
             state.break_labels = state.break_labels + [end_label]
             state.continue_labels = state.continue_labels + [continue_label]
+            state.loop_defer_depths = state.loop_defer_depths + [state.defer_scopes.len]
             emit(state, "jmp " + condition_label)
             emit(state, condition_label)
             const index_value = fresh_temp(state)
@@ -1073,11 +1237,13 @@ fn emit_for(
             emit(state, end_label)
             state.break_labels = drop_last(state.break_labels)
             state.continue_labels = drop_last(state.continue_labels)
+            state.loop_defer_depths = drop_last_i32(state.loop_defer_depths)
             pop_scope(state)
         }
         ForWhile(condition)          => {
             state.break_labels = state.break_labels + [end_label]
             state.continue_labels = state.continue_labels + [continue_label]
+            state.loop_defer_depths = state.loop_defer_depths + [state.defer_scopes.len]
             emit(state, "jmp " + condition_label)
             emit(state, condition_label)
             const checked_invariants = emit_loop_invariants(state, invariants)?
@@ -1093,10 +1259,12 @@ fn emit_for(
             emit(state, end_label)
             state.break_labels = drop_last(state.break_labels)
             state.continue_labels = drop_last(state.continue_labels)
+            state.loop_defer_depths = drop_last_i32(state.loop_defer_depths)
         }
         ForEver                      => {
             state.break_labels = state.break_labels + [end_label]
             state.continue_labels = state.continue_labels + [continue_label]
+            state.loop_defer_depths = state.loop_defer_depths + [state.defer_scopes.len]
             emit(state, "jmp " + body_label)
             emit(state, body_label)
             const checked_invariants = emit_loop_invariants(state, invariants)?
@@ -1106,6 +1274,7 @@ fn emit_for(
             emit(state, end_label)
             state.break_labels = drop_last(state.break_labels)
             state.continue_labels = drop_last(state.continue_labels)
+            state.loop_defer_depths = drop_last_i32(state.loop_defer_depths)
         }
     }
     return Success(true)
@@ -1124,6 +1293,50 @@ fn contains_text(text str, needle str) bool {
         }
     }
     return false
+}
+
+fn emit_closure(state CgState, name str, captures List[Expr], whole Expr) Result[QVal, Diagnostic] {
+            var capture_values List[QVal] = []
+            for capture in captures {
+                capture_values = capture_values + [emit_expr(state, capture)?]
+            }
+            const payload = 8 + capture_values.len * 8
+            const object = fresh_temp(state)
+            var offsets List[i32] = []
+            for i in 0..capture_values.len {
+                if is_managed(capture_values[i].ty) {
+                    offsets = offsets + [16 + i * 8]
+                }
+            }
+            if offsets.len == 0 {
+                emit(state, object + " =l call $haze_alloc_slow(w " + $"{payload}" + ", w 0)")
+            } else {
+                const symbol = "haze_closure_offsets_" + $"{state.next_descriptor}"
+                state.next_descriptor += 1
+                var descriptor = "data $" + symbol + " = { w"
+                for offset in offsets {
+                    descriptor += " " + $"{offset}"
+                }
+                descriptor += " }"
+                state.data = state.data + [descriptor]
+                emit(state, object + " =l call $haze_alloc_typed(w " + $"{payload}" + ", w " + $"{offsets.len}" + ", l $" + symbol + ")")
+            }
+            const function_address = fresh_temp(state)
+            emit(state, function_address + " =l add " + object + ", 8")
+            emit(state, "storel $haze_" + name + ", " + function_address)
+            for i in 0..capture_values.len {
+                const address = fresh_temp(state)
+                emit(state, address + " =l add " + object + ", " + $"{16 + i * 8}")
+                const value = capture_values[i]
+                if qbe_type(value.ty) == "d" {
+                    emit(state, "stored " + value.text + ", " + address)
+                } else if qbe_type(value.ty) == "l" {
+                    emit(state, "storel " + value.text + ", " + address)
+                } else {
+                    emit(state, "storew " + value.text + ", " + address)
+                }
+            }
+            return Success(root_value(state, qval(object, expr_type(state, whole))))
 }
 
 fn emit_expr(state CgState, value Expr) Result[QVal, Diagnostic] {
@@ -1181,6 +1394,8 @@ fn emit_expr(state CgState, value Expr) Result[QVal, Diagnostic] {
                 None         => Success(qval("", TVoid))
             }
         }
+        ELambda(_, _, _) => Error(cg_error("lambda was not lowered", value.span))
+        EClosure(name, captures) => emit_closure(state, name, captures, value)
     }
 }
 
@@ -1505,7 +1720,7 @@ fn emit_checked_construction(
     emit(state, "jmp " + success_label)
     emit(state, error_label)
     if find_variant_in_sum_type(state, return_name, "Error") is Some(error_variant) {
-        const error_message = add_string(state, "type invariant failed")
+        const error_message = add_string(state, "invariant failed for '" + name + "'")
         const error_value = emit_sum(
             state,
             error_variant,
@@ -1697,6 +1912,9 @@ fn emit_try(state CgState, inner Expr, whole Expr) Result[QVal, Diagnostic] {
     const ignored = emit_return(state, Some(value))?
     emit(state, ok_label)
     const ok_ty = first_field_type(state, sum_name, "Success")
+    if ok_ty is TVoid {
+        return Success(qval(value.text, TSum(sum_name)))
+    }
     const address = fresh_temp(state)
     emit(state, address + " =l add " + value.text + ", 16")
     const temp = fresh_temp(state)
@@ -1877,12 +2095,270 @@ fn emit_as_uint64(state CgState, value Expr, at Span) Result[QVal, Diagnostic] {
     return cast_qval(state, emitted, TU64, at)
 }
 
+fn emit_result_variant(
+    state        CgState,
+    sum_name     str,
+    variant_name str,
+    args         List[QVal],
+    at           Span,
+) Result[QVal, Diagnostic] {
+    match find_variant_in_sum_type(state, sum_name, variant_name) {
+        Some(variant) => {
+            return emit_sum(state, variant, args, at)
+        }
+        None          => {
+            return Error(cg_error("missing result variant '" + variant_name + "'", at))
+        }
+    }
+    return Error(cg_error("missing result variant '" + variant_name + "'", at))
+}
+
+fn store_target_qval(
+    state  CgState,
+    target Expr,
+    value  QVal,
+    at     Span,
+) Result[bool, Diagnostic] {
+    if target.kind is EName(name) {
+        if lookup(state, name) is Some(local) {
+            store_local(state, local, value)
+            return Success(true)
+        }
+    }
+    const target_ty = expr_type(state, target)
+    if target.kind is EField(object, field_name) {
+        const base = emit_expr(state, object)?
+        if base.ty is TRecord(record_name) {
+            if field_offset(state, record_name, field_name) is Some(offset) {
+                const address = fresh_temp(state)
+                emit(state, address + " =l add " + base.text + ", " + $"{8 + offset}")
+                emit(state, "store" + qbe_type(target_ty) + " " + value.text + ", " + address)
+                return Success(true)
+            }
+        }
+    }
+    if target.kind is EIndex(object, index) {
+        const base = emit_expr(state, object)?
+        const offset = emit_expr(state, index)?
+        if base.ty is TList(element) {
+            const offset64 = cast_qval(state, offset, TU64, at)?
+            const stride = slot_size(element)
+            const scaled = fresh_temp(state)
+            emit(state, scaled + " =l mul " + offset64.text + ", " + $"{stride}")
+            const data = fresh_temp(state)
+            emit(state, data + " =l add " + base.text + ", 16")
+            const address = fresh_temp(state)
+            emit(state, address + " =l add " + data + ", " + scaled)
+            emit(state, "store" + qbe_type(target_ty) + " " + value.text + ", " + address)
+            return Success(true)
+        }
+    }
+    return Error(cg_error("reserve/resize requires a variable, field, or list element", at))
+}
+
+fn emit_closure_call(
+    state  CgState,
+    callee Expr,
+    args   List[Expr],
+    whole  Expr,
+) Result[QVal, Diagnostic] {
+    const fn_ty = expr_type(state, callee)
+    var params List[Type] = []
+    var ret = TVoid
+    var captures List[Type] = []
+    match fn_ty {
+        TFunction(found_params, found_ret, found_captures) => {
+            params = found_params
+            ret = found_ret
+            captures = found_captures
+        }
+        _ => {
+            return Error(cg_error("called expression is not a function", whole.span))
+        }
+    }
+    const closure = emit_expr(state, callee)?
+    const function_address = fresh_temp(state)
+    emit(state, function_address + " =l add " + closure.text + ", 8")
+    const fnptr = fresh_temp(state)
+    emit(state, fnptr + " =l loadl " + function_address)
+    var call_text = "call " + fnptr + "("
+    var first_arg = true
+    for i in 0..captures.len {
+        const address = fresh_temp(state)
+        emit(state, address + " =l add " + closure.text + ", " + $"{16 + i * 8}")
+        const ty = captures[i]
+        const width = qbe_type(ty)
+        const loaded = fresh_temp(state)
+        if width == "d" {
+            emit(state, loaded + " =d loadd " + address)
+        } else if width == "l" || width == "" {
+            emit(state, loaded + " =l loadl " + address)
+        } else {
+            emit(state, loaded + " =w loadw " + address)
+        }
+        if !first_arg {
+            call_text += ", "
+        }
+        first_arg = false
+        call_text += width + " " + loaded
+    }
+    for i in 0..args.len {
+        const value = cast_qval(state, emit_expr(state, args[i])?, params[i], whole.span)?
+        if !first_arg {
+            call_text += ", "
+        }
+        first_arg = false
+        call_text += qbe_type(params[i]) + " " + value.text
+    }
+    call_text += ")"
+    if qbe_type(ret) == "" {
+        emit(state, call_text)
+        return Success(qval("", TVoid))
+    }
+    const temp = fresh_temp(state)
+    emit(state, temp + " =" + qbe_type(ret) + " " + call_text)
+    return Success(root_value(state, qval(temp, ret)))
+}
+
 fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVal, Diagnostic] {
+    if callee.kind is EField(object, method) {
+        const receiver = emit_expr(state, object)?
+        if state.checked.call_targets.entries.get(callee.id) is Some(target_name) {
+            if find_signature(state, target_name) is Some(sig) {
+                var values List[QVal] = [receiver]
+                for arg in args {
+                    values = values + [emit_expr(state, arg)?]
+                }
+                var call_text = "call $haze_" + target_name + "("
+                for i in 0..values.len {
+                    if i > 0 {
+                        call_text += ", "
+                    }
+                    call_text += qbe_type(sig.params[i]) + " " + values[i].text
+                }
+                call_text += ")"
+                if qbe_type(sig.ret) == "" {
+                    emit(state, call_text)
+                    return Success(qval("", TVoid))
+                }
+                const temp = fresh_temp(state)
+                emit(state, temp + " =" + qbe_type(sig.ret) + " " + call_text)
+                return Success(root_value(state, qval(temp, sig.ret)))
+            }
+        }
+        const sum_ty = expr_type(state, whole)
+        const sum_name = match sum_ty {
+            TSum(found) => found
+            _           => ""
+        }
+        if receiver.ty is TList(_) {
+            const element = match receiver.ty {
+                TList(inner) => inner
+                _            => TUnknown
+            }
+            if sum_name.len > 0 {
+            const stride = if slot_size(element) == 4 {
+                4
+            } else {
+                8
+            }
+            const scan = if is_managed(element) {
+                1
+            } else {
+                0
+            }
+            if (method == "reserve" && args.len == 1) || (method == "resize" && args.len == 2) {
+                const amount = emit_as_uint64(state, args[0], whole.span)?
+                var fill_bits = ""
+                if method == "resize" {
+                    const fill = emit_expr(state, args[1])?
+                    fill_bits = if qbe_type(fill.ty) == "d" {
+                        const slot = alloc_slot(state, TF64)
+                        emit(state, "stored " + fill.text + ", " + slot)
+                        const casted = fresh_temp(state)
+                        emit(state, casted + " =l loadl " + slot)
+                        casted
+                    } else if qbe_type(fill.ty) == "l" {
+                        fill.text
+                    } else {
+                        const casted = fresh_temp(state)
+                        emit(state, casted + " =l extsw " + fill.text)
+                        casted
+                    }
+                }
+                const grown = fresh_temp(state)
+                if method == "reserve" {
+                    emit(state, grown + " =l call $haze_list_reserve(l " + receiver.text + ", l " + amount.text + ", w " + $"{stride}" + ", w " + $"{scan}" + ")")
+                } else {
+                    emit(state, grown + " =l call $haze_list_resize(l " + receiver.text + ", l " + amount.text + ", l " + fill_bits + ", w " + $"{stride}" + ", w " + $"{scan}" + ")")
+                }
+                const result_slot = alloc_slot(state, sum_ty)
+                const failed = fresh_label(state)
+                const stored = fresh_label(state)
+                const done = fresh_label(state)
+                const is_null = fresh_temp(state)
+                emit(state, is_null + " =w ceql " + grown + ", 0")
+                emit(state, "jnz " + is_null + ", " + failed + ", " + stored)
+                emit(state, stored)
+                const ignored_store = store_target_qval(state, object, qval(grown, receiver.ty), whole.span)?
+                const success = emit_result_variant(state, sum_name, "Success", [], whole.span)?
+                emit(state, "storel " + success.text + ", " + result_slot)
+                emit(state, "jmp " + done)
+                emit(state, failed)
+                const message = add_string(state, if method == "reserve" {
+                    "list reserve failed"
+                } else {
+                    "list resize failed"
+                })
+                const error_value = emit_result_variant(state, sum_name, "Error", [qval(message, TStr)], whole.span)?
+                emit(state, "storel " + error_value.text + ", " + result_slot)
+                emit(state, done)
+                const result = fresh_temp(state)
+                emit(state, result + " =l loadl " + result_slot)
+                return Success(qval(result, TSum(sum_name)))
+            }
+            }
+        }
+        if find_signature(state, method) is Some(sig) {
+            var values List[QVal] = [receiver]
+            for arg in args {
+                values = values + [emit_expr(state, arg)?]
+            }
+            var call_text = "call $haze_" + method + "("
+            for i in 0..values.len {
+                if i > 0 {
+                    call_text += ", "
+                }
+                call_text += qbe_type(sig.params[i]) + " " + values[i].text
+            }
+            call_text += ")"
+            if qbe_type(sig.ret) == "" {
+                emit(state, call_text)
+                return Success(qval("", TVoid))
+            }
+            const temp = fresh_temp(state)
+            emit(state, temp + " =" + qbe_type(sig.ret) + " " + call_text)
+            return Success(root_value(state, qval(temp, sig.ret)))
+        }
+    }
+    if expr_type(state, callee) is TFunction(_, _, _) {
+        return emit_closure_call(state, callee, args, whole)
+    }
     var name = ""
     if callee.kind is EName(value) {
         name = value
     } else {
         return Error(cg_error("callee must be a function name", callee.span))
+    }
+    if name == "__assert" {
+        const condition = emit_expr(state, args[0])?
+        const ok = fresh_label(state)
+        const bad = fresh_label(state)
+        emit(state, "jnz " + condition.text + ", " + ok + ", " + bad)
+        emit(state, bad)
+        panic_block(state, "assertion failed")
+        emit(state, ok)
+        return Success(qval("", TVoid))
     }
     if name == "__interpolate" {
         return emit_interpolation(state, args, whole.span)
@@ -2114,6 +2590,13 @@ fn emit_field(state CgState, object Expr, field_name str, whole Expr) Result[QVa
         if field_name == "len" {
             const address = fresh_temp(state)
             emit(state, address + " =l add " + base.text + ", 8")
+            const temp = fresh_temp(state)
+            emit(state, temp + " =w loadw " + address)
+            return Success(qval(temp, TI32))
+        }
+        if field_name == "capacity" {
+            const address = fresh_temp(state)
+            emit(state, address + " =l add " + base.text + ", 12")
             const temp = fresh_temp(state)
             emit(state, temp + " =w loadw " + address)
             return Success(qval(temp, TI32))
@@ -2478,6 +2961,9 @@ fn reset_function(state CgState, function FunctionDecl) {
     state.continue_labels = []
     state.current_function = function.name
     state.current_return = TVoid
+    state.defer_values = []
+    state.defer_scopes = []
+    state.loop_defer_depths = []
     if find_signature(state, function.name) is Some(signature) {
         state.current_return = signature.ret
     }
@@ -2616,6 +3102,7 @@ pub fn generate(
         next_temp = 0,
         next_label = 0,
         next_slot = 0,
+        next_descriptor = 0,
         next_root = 0,
         next_rootmap = 0,
         string_ids = [:],
@@ -2626,6 +3113,9 @@ pub fn generate(
         rootmap_sym = "",
         rootoffs_sym = "",
         current_return = TVoid,
+        defer_values = [],
+        defer_scopes = [],
+        loop_defer_depths = [],
         break_labels = [],
         continue_labels = [],
         current_function = "",

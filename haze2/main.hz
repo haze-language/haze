@@ -12,6 +12,7 @@ use ./driver/pipeline {
     link_executable,
     make_object,
     run_program,
+    run_test_path,
 }
 use ./syntax/dump {format_ast}
 use ./syntax/lexer {lex}
@@ -659,7 +660,20 @@ fn main() i32 {
         return unsupported("fmt")
     }
     if command == "test" {
-        return unsupported("test")
+        if arg_count != 1 {
+            const ignored = eprint("haze: test expects a file or directory")
+            return 2
+        }
+        const flags = CompileOptions { optimize = opts.optimize, release = opts.release }
+        match run_test_path(positional[start], flags) {
+            Success(_) => {
+                return 0
+            }
+            Error(err) => {
+                report(err, positional[start], "")
+                return 1
+            }
+        }
     }
     if command == "version" {
         print_version()
