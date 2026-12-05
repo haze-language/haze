@@ -15,6 +15,7 @@ use ../syntax/ast {Program}
 use ../syntax/parser {parse_program}
 use ../sema/contracts {expand_contracts}
 use ../sema/check {check, CheckedProgram}
+use ../sema/generics {monomorphize}
 use ../sema/verify {verify}
 use ../sema/optimize {optimize, default_options}
 use std/fs {exists, read_file}
@@ -84,6 +85,12 @@ fn check_str(program Program) Result[CheckedProgram, str] => match check(program
     Error(err)     => Error(err.message)
 }
 
+fn specialize_str(checked CheckedProgram) Result[Program, str] =>
+    match monomorphize(checked) {
+        Success(value) => Success(value)
+        Error(err)     => Error(err.message)
+    }
+
 fn verify_str(checked CheckedProgram) Result[bool, str] => match verify(checked) {
     Success(value) => Success(value)
     Error(err)     => Error(err.message)
@@ -93,7 +100,9 @@ pub fn check_source(source str, name str) Result[bool, str] {
     const tokens = lex_str(source)?
     const program = parse_str(tokens)?
     const expanded = expand_str(program)?
-    const checked = check_str(expanded)?
+    const discovered = check_str(expanded)?
+    const specialized = specialize_str(discovered)?
+    const checked = check_str(specialized)?
     return verify_str(checked)
 }
 
@@ -101,7 +110,9 @@ pub fn optimized_checked(source str, name str) Result[CheckedProgram, str] {
     const tokens = lex_str(source)?
     const program = parse_str(tokens)?
     const expanded = expand_str(program)?
-    const checked = check_str(expanded)?
+    const discovered = check_str(expanded)?
+    const specialized = specialize_str(discovered)?
+    const checked = check_str(specialized)?
     const optimized = optimize(checked, default_options())
     return check_str(optimized)
 }
@@ -206,6 +217,98 @@ pub fn expected_2_1(name str) str {
     }
     return ""
 }
+
+pub fn expected_2_2(name str) str {
+    if name == "generic_pure_postcondition.hz" {
+        return "10\n20\n"
+    }
+    if name == "invariant_boundary_success.hz" {
+        return "10\n"
+    }
+    if name == "nested_pure_contracts.hz" {
+        return "6\n"
+    }
+    if name == "shadowed_const_contract.hz" {
+        return "9\n3\n6\n0\n1\n2\n3\n"
+    }
+    if name == "short_circuit_zero_division.hz" {
+        return "0\n2\n"
+    }
+    return ""
+}
+
+pub fn expected_2_3(name str) str {
+    if name == "ml_strings.hz" {
+        return "Hello\n world this is a test\n of the multiline strings\n in the Haze programming language\n :)\n :D\n some other chars\n"
+    }
+    if name == "reg_strings.hz" {
+        return "hello\n"
+    }
+    return ""
+}
+
+pub fn expected_2_4(name str) str {
+    if name == "dead_division_edges.hz" {
+        return "false\ntrue\n2\n"
+    }
+    if name == "generic_multi_instantiation.hz" {
+        return "2\ntrue\nright\n"
+    }
+    if name == "global_forward_reference.hz" {
+        return "9\n8\n"
+    }
+    if name == "invariant_break_boundary.hz" {
+        return "2\n"
+    }
+    if name == "multiline_gauntlet.hz" {
+        return "quotes: \"hello\" and 'bye'\nbackslashes: \\ and \\\\ stay literal\n  two leading spaces\ntrailing punctuation!?\n"
+    }
+    if name == "shadowing_gauntlet.hz" {
+        return "9\n3\n7\n0\n1\n2\n5\n"
+    }
+    return ""
+}
+
+pub fn expected_versioned(version str, name str) str {
+    if version == "baseline_2.1" {
+        return expected_2_1(name)
+    }
+    if version == "baseline_2.2" {
+        return expected_2_2(name)
+    }
+    if version == "baseline_2.3" {
+        return expected_2_3(name)
+    }
+    if version == "baseline_2.4" {
+        return expected_2_4(name)
+    }
+    return ""
+}
+
+pub fn version_failure(version str, name str) str {
+    const source = versioned_source(version, name)
+    if source is Success(text) {
+        const checked = check_source(text, name)
+        if checked is Success(_) {
+            return ""
+        }
+        if checked is Error(message) {
+            return message
+        }
+    }
+    if source is Error(message) {
+        return message
+    }
+    return ""
+}
+
+pub fn version_accepts(version str, name str) bool => version_failure(version, name) == ""
+
+pub fn version_runs(version str, name str, flags CompileOptions) bool =>
+    match run_versioned(version, name, flags) {
+        Success(output) => output.code == 0 && output.stdout == expected_versioned(version, name)
+        Error(_)        => false
+    }
 
 pub fn contains(text str, needle str) bool {
     if needle.len == 0 {

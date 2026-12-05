@@ -1,0 +1,551 @@
+// Monomorphizes generic function declarations into concrete instances.
+
+use ../support/source {Diagnostic, DiagnosticKind, Span, diagnostic}
+use ../syntax/ast {
+    Block,
+    ConstDecl,
+    Expr,
+    FieldInit,
+    FunctionBody,
+    FunctionDecl,
+    MatchArm,
+    Param,
+    Program,
+    Stmt,
+    TypeExpr,
+    EBool,
+    EBinary,
+    EBlock,
+    ECall,
+    EField,
+    EIf,
+    EIndex,
+    EInt,
+    EList,
+    EMatch,
+    EName,
+    ERecord,
+    EString,
+    EUnary,
+    ExprBody,
+    BlockBody,
+    ForEver,
+    ForEach,
+    ForRange,
+    ForWhile,
+    PatternCtor,
+    PatternWild,
+    SAssign,
+    SBlock,
+    SBreak,
+    SContinue,
+    SExpr,
+    SFor,
+    SLet,
+    SReturn,
+    TypeApply,
+    TypeName,
+}
+use ./check {CheckedProgram}
+use ./types {
+    TBool,
+    TI32,
+    TI64,
+    TList,
+    TRecord,
+    TStr,
+    TSum,
+    TU8,
+    TVoid,
+    TUnknown,
+    Type,
+    same_type,
+    type_name,
+}
+
+type TypeArg {
+    name str
+    ty   Type
+}
+
+type Instance {
+    key      str
+    function FunctionDecl
+}
+
+type MonoState {
+    generics  List[FunctionDecl]
+    instances List[Instance]
+    building  List[str]
+    next_id   i32
+}
+
+fn fresh_id(state MonoState) i32 {
+    state.next_id += 1
+    return state.next_id
+}
+
+fn enum_has(values List[str], name str) bool {
+    for value in values {
+        if value == name {
+            return true
+        }
+    }
+    return false
+}
+
+fn find_generic(state MonoState, name str) Option[FunctionDecl] {
+    for function in state.generics {
+        if function.name == name {
+            return Some(function)
+        }
+    }
+    return None
+}
+
+fn find_instance(state MonoState, key str) Option[FunctionDecl] {
+    for instance in state.instances {
+        if instance.key == key {
+            return Some(instance.function)
+        }
+    }
+    return None
+}
+
+fn type_arg_get(values List[TypeArg], name str) Option[Type] {
+    for value in values {
+        if value.name == name {
+            return Some(value.ty)
+        }
+    }
+    return None
+}
+
+fn remove_name(values List[str], name str) List[str] {
+    var out List[str] = []
+    for value in values {
+        if value != name {
+            out = out + [value]
+        }
+    }
+    return out
+}
+
+fn infer_error(message str, at Span) Diagnostic =>
+    diagnostic(DiagnosticKind.Type, message, at)
+
+fn bind_type(
+    generic  FunctionDecl,
+    pattern  TypeExpr,
+    actual   Type,
+    bindings List[TypeArg],
+    at       Span,
+) Result[List[TypeArg], Diagnostic] {
+    if pattern.kind is TypeName(name) {
+        if enum_has(generic.type_params, name) {
+            if actual is TUnknown {
+                return Error(infer_error("cannot infer type parameter '" + name + "'", at))
+            }
+            if type_arg_get(bindings, name) is Some(existing) {
+                if same_type(existing, actual) {
+                    return Success(bindings)
+                }
+                return Error(infer_error(
+                        "conflicting types for '" + name + "'",
+                        at,
+                ))
+            }
+            return Success(bindings + [TypeArg { name = name, ty = actual }])
+        }
+        return Success(bindings)
+    }
+    if pattern.kind is TypeApply(name, args) {
+        if name == "List" && args.len == 1 {
+            if actual is TList(element) {
+                return bind_type(generic, args[0], element, bindings, at)
+            }
+        }
+        return Success(bindings)
+    }
+    return Success(bindings)
+}
+
+fn infer_type_args(
+    state   MonoState,
+    checked CheckedProgram,
+    generic FunctionDecl,
+    args    List[Expr],
+    at      Span,
+) Result[List[TypeArg], Diagnostic] {
+    var bindings List[TypeArg] = []
+    for i in 0..args.len {
+        if i >= generic.params.len {
+            break
+        }
+        const actual = match checked.expr_types.entries.get(args[i].id) {
+            Some(found) => found
+            None        => TUnknown
+        }
+        bindings = bind_type(generic, generic.params[i].ty, actual, bindings, at)?
+    }
+    var ordered List[TypeArg] = []
+    for name in generic.type_params {
+        const found = type_arg_get(bindings, name)
+        if found is Some(ty) {
+            ordered = ordered + [TypeArg { name = name, ty = ty }]
+        } else {
+            return Error(infer_error(
+                    "cannot infer type parameter '" + name + "'",
+                    at,
+            ))
+        }
+    }
+    return Success(ordered)
+}
+
+fn sanitize(text str) str {
+    var out = ""
+    for i in 0..text.len {
+        const byte = text[i]
+        if (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 {
+            out += str::slice(text, i, i + 1)
+        } else {
+            out += "_"
+        }
+    }
+    return out
+}
+
+fn instance_name(generic FunctionDecl, args List[TypeArg]) str {
+    var name = generic.name
+    for arg in args {
+        name += "__" + sanitize(type_name(arg.ty))
+    }
+    return name
+}
+
+fn type_to_expr(at Span, ty Type) TypeExpr => match ty {
+    TList(element) => TypeExpr {
+        span = at,
+        kind = TypeApply("List", [type_to_expr(at, element)]),
+    }
+    _              => TypeExpr { span = at, kind = TypeName(type_name(ty)) }
+}
+
+fn subst_type(value TypeExpr, bindings List[TypeArg]) TypeExpr {
+    if value.kind is TypeName(name) {
+        if type_arg_get(bindings, name) is Some(ty) {
+            return type_to_expr(value.span, ty)
+        }
+        return value
+    }
+    if value.kind is TypeApply(name, args) {
+        var new_args List[TypeExpr] = []
+        for arg in args {
+            new_args = new_args + [subst_type(arg, bindings)]
+        }
+        return TypeExpr { span = value.span, kind = TypeApply(name, new_args) }
+    }
+    return value
+}
+
+fn subst_annotation(
+    value    Option[TypeExpr],
+    bindings List[TypeArg],
+) Option[TypeExpr] => match value {
+    Some(found) => Some(subst_type(found, bindings))
+    None        => None
+}
+
+fn subst_block(value Block, bindings List[TypeArg]) Block {
+    var statements List[Stmt] = []
+    for statement in value.statements {
+        statements = statements + [subst_stmt(statement, bindings)]
+    }
+    return Block { span = value.span, statements = statements }
+}
+
+fn subst_stmt(value Stmt, bindings List[TypeArg]) Stmt {
+    const kind = match value.kind {
+        SLet(is_const, name, annotation, initial) => SLet(
+            is_const,
+            name,
+            subst_annotation(annotation, bindings),
+            initial,
+        )
+        SAssign(target, op, operand) => SAssign(target, op, operand)
+        SExpr(expr) => SExpr(expr)
+        SFor(kind, invariants, body) => {
+            const for_kind = match kind {
+                ForRange(name, lower, upper) => ForRange(name, lower, upper)
+                ForEach(name, iterable)      => ForEach(name, iterable)
+                ForWhile(condition)          => ForWhile(condition)
+                ForEver                      => ForEver
+            }
+            SFor(for_kind, invariants, subst_block(body, bindings))
+        }
+        SReturn(result) => SReturn(result)
+        SBreak => SBreak
+        SContinue => SContinue
+        SBlock(block) => SBlock(subst_block(block, bindings))
+    }
+    return Stmt { id = value.id, span = value.span, kind = kind }
+}
+
+fn substitute_function(
+    generic FunctionDecl,
+    name    str,
+    args    List[TypeArg],
+) FunctionDecl {
+    var params List[Param] = []
+    for param in generic.params {
+        params = params + [Param {
+                name = param.name,
+                ty = subst_type(param.ty, args),
+                span = param.span,
+            }]
+    }
+    const body = match generic.body {
+        ExprBody(expr)   => ExprBody(expr)
+        BlockBody(block) => BlockBody(subst_block(block, args))
+    }
+    return FunctionDecl {
+        name = name,
+        is_pure = generic.is_pure,
+        is_pub = generic.is_pub,
+        type_params = [],
+        params = params,
+        return_type = subst_annotation(generic.return_type, args),
+        clauses = generic.clauses,
+        body = body,
+        span = generic.span,
+    }
+}
+
+fn rewrite_block(
+    state   MonoState,
+    checked CheckedProgram,
+    value   Block,
+) Result[Block, Diagnostic] {
+    var statements List[Stmt] = []
+    for statement in value.statements {
+        statements = statements + [rewrite_stmt(state, checked, statement)?]
+    }
+    return Success(Block { span = value.span, statements = statements })
+}
+
+fn rewrite_stmt(
+    state     MonoState,
+    checked   CheckedProgram,
+    statement Stmt,
+) Result[Stmt, Diagnostic] {
+    const kind = match statement.kind {
+        SLet(is_const, name, annotation, initial) => SLet(
+            is_const,
+            name,
+            annotation,
+            rewrite_expr(state, checked, initial)?,
+        )
+        SAssign(target, op, operand) => SAssign(
+            rewrite_expr(state, checked, target)?,
+            op,
+            rewrite_expr(state, checked, operand)?,
+        )
+        SExpr(expr) => SExpr(rewrite_expr(state, checked, expr)?)
+        SFor(for_kind, invariants, body) => {
+            const new_kind = match for_kind {
+                ForRange(name, lower, upper) => ForRange(
+                    name,
+                    rewrite_expr(state, checked, lower)?,
+                    rewrite_expr(state, checked, upper)?,
+                )
+                ForEach(name, iterable)      => ForEach(name, rewrite_expr(state, checked, iterable)?)
+                ForWhile(condition)          => ForWhile(rewrite_expr(state, checked, condition)?)
+                ForEver                      => ForEver
+            }
+            var new_invariants List[Expr] = []
+            for invariant in invariants {
+                new_invariants = new_invariants + [rewrite_expr(state, checked, invariant)?]
+            }
+            SFor(new_kind, new_invariants, rewrite_block(state, checked, body)?)
+        }
+        SReturn(value) => SReturn(match value {
+                Some(expr) => Some(rewrite_expr(state, checked, expr)?)
+                None       => None
+            })
+        SBreak => SBreak
+        SContinue => SContinue
+        SBlock(block) => SBlock(rewrite_block(state, checked, block)?)
+    }
+    return Success(Stmt { id = fresh_id(state), span = statement.span, kind = kind })
+}
+
+fn rewrite_expr(
+    state   MonoState,
+    checked CheckedProgram,
+    value   Expr,
+) Result[Expr, Diagnostic] {
+    const kind = match value.kind {
+        EInt(number) => EInt(number)
+        EString(text) => EString(text)
+        EBool(flag) => EBool(flag)
+        EName(name) => EName(name)
+        EUnary(op, operand) => EUnary(op, rewrite_expr(state, checked, operand)?)
+        EBinary(op, left, right) => EBinary(
+            op,
+            rewrite_expr(state, checked, left)?,
+            rewrite_expr(state, checked, right)?,
+        )
+        ECall(callee, args) => {
+            var new_args List[Expr] = []
+            for arg in args {
+                new_args = new_args + [rewrite_expr(state, checked, arg)?]
+            }
+            if callee.kind is EName(name) {
+                if find_generic(state, name) is Some(generic) {
+                    const type_args = infer_type_args(state, checked, generic, args, value.span)?
+                    const instance = specialize(state, checked, generic, type_args, value.span)?
+                    const target = Expr {
+                        id = fresh_id(state),
+                        span = callee.span,
+                        kind = EName(instance),
+                    }
+                    ECall(target, new_args)
+                } else {
+                    ECall(rewrite_expr(state, checked, callee)?, new_args)
+                }
+            } else {
+                ECall(rewrite_expr(state, checked, callee)?, new_args)
+            }
+        }
+        EField(object, field) => EField(rewrite_expr(state, checked, object)?, field)
+        EIndex(object, index) => EIndex(
+            rewrite_expr(state, checked, object)?,
+            rewrite_expr(state, checked, index)?,
+        )
+        EList(items) => {
+            var new_items List[Expr] = []
+            for item in items {
+                new_items = new_items + [rewrite_expr(state, checked, item)?]
+            }
+            EList(new_items)
+        }
+        ERecord(type_name_value, fields) => {
+            var new_fields List[FieldInit] = []
+            for field in fields {
+                new_fields = new_fields + [FieldInit {
+                        name = field.name,
+                        value = rewrite_expr(state, checked, field.value)?,
+                        span = field.span,
+                    }]
+            }
+            ERecord(type_name_value, new_fields)
+        }
+        EIf(condition, then_block, else_block) => EIf(
+            rewrite_expr(state, checked, condition)?,
+            rewrite_block(state, checked, then_block)?,
+            match else_block {
+                Some(other) => Some(rewrite_block(state, checked, other)?)
+                None        => None
+            },
+        )
+        EMatch(subject, arms) => {
+            var new_arms List[MatchArm] = []
+            for arm in arms {
+                new_arms = new_arms + [MatchArm {
+                        id = fresh_id(state),
+                        pattern = arm.pattern,
+                        body = rewrite_expr(state, checked, arm.body)?,
+                    }]
+            }
+            EMatch(rewrite_expr(state, checked, subject)?, new_arms)
+        }
+        EBlock(block) => EBlock(rewrite_block(state, checked, block)?)
+    }
+    return Success(Expr { id = fresh_id(state), span = value.span, kind = kind })
+}
+
+fn rewrite_function(
+    state    MonoState,
+    checked  CheckedProgram,
+    function FunctionDecl,
+) Result[FunctionDecl, Diagnostic] {
+    const body = match function.body {
+        ExprBody(expr)   => ExprBody(rewrite_expr(state, checked, expr)?)
+        BlockBody(block) => BlockBody(rewrite_block(state, checked, block)?)
+    }
+    return Success(FunctionDecl {
+            name = function.name,
+            is_pure = function.is_pure,
+            is_pub = function.is_pub,
+            type_params = function.type_params,
+            params = function.params,
+            return_type = function.return_type,
+            clauses = function.clauses,
+            body = body,
+            span = function.span,
+        })
+}
+
+fn specialize(
+    state   MonoState,
+    checked CheckedProgram,
+    generic FunctionDecl,
+    args    List[TypeArg],
+    at      Span,
+) Result[str, Diagnostic] {
+    const name = instance_name(generic, args)
+    if find_instance(state, name) is Some(_) {
+        return Success(name)
+    }
+    if enum_has(state.building, name) {
+        return Success(name)
+    }
+    state.building = state.building + [name]
+    const concrete = substitute_function(generic, name, args)
+    const rewritten = rewrite_function(state, checked, concrete)?
+    state.building = remove_name(state.building, name)
+    state.instances = state.instances + [Instance { key = name, function = rewritten }]
+    return Success(name)
+}
+
+pub fn monomorphize(checked CheckedProgram) Result[Program, Diagnostic] {
+    var generics List[FunctionDecl] = []
+    var concrete List[FunctionDecl] = []
+    for function in checked.program.functions {
+        if function.type_params.len > 0 {
+            generics = generics + [function]
+        } else {
+            concrete = concrete + [function]
+        }
+    }
+    var state = MonoState {
+        generics = generics,
+        instances = [],
+        building = [],
+        next_id = 10000000,
+    }
+    var functions List[FunctionDecl] = []
+    for function in concrete {
+        functions = functions + [rewrite_function(state, checked, function)?]
+    }
+    var constants List[ConstDecl] = []
+    for constant in checked.program.constants {
+        constants = constants + [ConstDecl {
+                name = constant.name,
+                is_pub = constant.is_pub,
+                annotation = constant.annotation,
+                value = rewrite_expr(state, checked, constant.value)?,
+                span = constant.span,
+            }]
+    }
+    for instance in state.instances {
+        functions = functions + [instance.function]
+    }
+    return Success(Program {
+            functions = functions,
+            types = checked.program.types,
+            contracts = checked.program.contracts,
+            constants = constants,
+        })
+}

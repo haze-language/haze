@@ -133,6 +133,7 @@ type CheckState {
     const_types    NamedTypes
     scopes         List[Scope]
     current_return Type
+    type_params    List[str]
     in_loop        bool
 }
 
@@ -280,6 +281,11 @@ fn resolve_type_name(state CheckState, name str, at Span) Result[Type, Diagnosti
     if name == "void" {
         return Success(TVoid)
     }
+    for type_param in state.type_params {
+        if name == type_param {
+            return Success(TUnknown)
+        }
+    }
     if type_info_for(state, name) is Some(info) {
         return Success(match info {
                 RecordInfo(_)           => TRecord(name)
@@ -394,13 +400,16 @@ fn fill_type_names(state CheckState, declarations List[TypeDecl]) Result[bool, D
     return Success(true)
 }
 
-fn return_type_of(state CheckState, function FunctionDecl) Result[Type, Diagnostic] =>
-    match function.return_type {
+fn return_type_of(state CheckState, function FunctionDecl) Result[Type, Diagnostic] {
+    state.type_params = function.type_params
+    return match function.return_type {
         Some(value) => resolve_type_expr(state, value)
         None        => Success(TVoid)
     }
+}
 
 fn param_types_of(state CheckState, function FunctionDecl) Result[List[Type], Diagnostic] {
+    state.type_params = function.type_params
     var out List[Type] = []
     for param in function.params {
         out = out + [resolve_type_expr(state, param.ty)?]
@@ -1221,6 +1230,7 @@ fn check_clauses(
 }
 
 fn check_function(state CheckState, function FunctionDecl) Result[FunctionBinding, Diagnostic] {
+    state.type_params = function.type_params
     const signature = signature_of(state, function)?
     push_scope(state)
     var seen List[str] = []
@@ -1294,6 +1304,12 @@ fn register_constants(state CheckState, constants List[ConstDecl]) Result[bool, 
 
 fn check_constants(state CheckState) Result[bool, Diagnostic] {
     for constant in state.constants {
+        if constant.annotation is Some(value) {
+            const resolved = resolve_type_expr(state, value)?
+            state.const_types.entries[constant.name] = resolved
+        }
+    }
+    for constant in state.constants {
         const annotation = match constant.annotation {
             Some(value) => Some(resolve_type_expr(state, value)?)
             None        => None
@@ -1345,6 +1361,7 @@ pub fn check(program Program) Result[CheckedProgram, Diagnostic] {
         const_types = NamedTypes { entries = [:] },
         scopes = [],
         current_return = TVoid,
+        type_params = [],
         in_loop = false,
     }
     register_type_names(state, program.types)?

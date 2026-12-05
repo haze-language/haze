@@ -5,6 +5,7 @@ use ../syntax/lexer {lex}
 use ../syntax/parser {parse_program}
 use ../sema/contracts {expand_contracts}
 use ../sema/check {check}
+use ../sema/generics {monomorphize}
 use ../sema/verify {verify}
 use ../sema/optimize {optimize, default_options}
 use ../codegen/qbe {CodegenOptions, generate, default_codegen_options}
@@ -31,7 +32,9 @@ pub fn compile_source(source str, file_name str, flags CompileOptions) Result[st
     const tokens = lex(source)?
     const program = parse_program(tokens)?
     const expanded = expand_contracts(program)?
-    const checked = check(expanded)?
+    const discovered = check(expanded)?
+    const specialized = monomorphize(discovered)?
+    const checked = check(specialized)?
     const verified = verify(checked)?
     if !verified {
         return Error(diagnostic(DiagnosticKind.Contract, "contract verification failed", zero_span()))

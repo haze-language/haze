@@ -5,6 +5,7 @@ use ../syntax/ast {
     AssignOp,
     BinaryOp,
     Block,
+    ConstDecl,
     ContractClause,
     Expr,
     FieldInit,
@@ -66,6 +67,7 @@ pub type EvalError =
     | PreconditionFailed(span Span)
     | PostconditionFailed(span Span)
     | LoopInvariantFailed(span Span)
+    | UnresolvedConstant(name str, span Span)
 
 pub type NamedValue {
     name  str
@@ -81,6 +83,7 @@ pub type Value =
     | VList(items List[Value])
     | VRecord(type_name str, fields List[NamedValue])
     | VSum(variant str, sum_name str, fields List[Value])
+    | VUnknown
 
 pub type EnvEntry {
     name  str
@@ -687,6 +690,49 @@ fn eval_for(
     }
 }
 
+fn block_declared_names(block Block) List[str] {
+    var names List[str] = []
+    for statement in block.statements {
+        if statement.kind is SLet(_, name, _, _) {
+            names = names + [name]
+        }
+    }
+    return names
+}
+
+fn restore_declared(
+    entries List[EnvEntry],
+    before  List[EnvEntry],
+    names   List[str],
+) List[EnvEntry] {
+    var out = entries
+    for name in names {
+        const previous = env_get(before, name)
+        if previous is Some(value) {
+            out = env_set(out, name, value)
+        } else {
+            out = env_remove(out, name)
+        }
+    }
+    return out
+}
+
+fn eval_if_flow(
+    state      EvalState,
+    condition  Expr,
+    then_block Block,
+    else_block Option[Block],
+    env        List[EnvEntry],
+) Result[Flow, EvalError] {
+    if as_bool(eval_expr(state, condition, env)?)? {
+        return eval_block_flow(state, then_block, env)
+    }
+    match else_block {
+        Some(other) => eval_block_flow(state, other, env)
+        None        => Success(flow(None, env, false, false, false))
+    }
+}
+
 fn eval_block_flow(
     state EvalState,
     block Block,
@@ -715,10 +761,23 @@ fn eval_block_flow(
                 return Error(NotConstant)
             }
         } else if kind is SExpr(expr) {
-            if !is_last {
-                return Error(NotConstant)
+            if expr.kind is EIf(condition, then_block, else_block) {
+                const inner = eval_if_flow(state, condition, then_block, else_block, current)?
+                current = inner.env
+                if is_last {
+                    if inner.value is Some(value) {
+                        last = Some(value)
+                    }
+                }
+                if inner.returned || inner.broke || inner.continued {
+                    return Success(inner)
+                }
+            } else {
+                if !is_last {
+                    return Error(NotConstant)
+                }
+                last = Some(eval_expr(state, expr, current)?)
             }
-            last = Some(eval_expr(state, expr, current)?)
         } else if kind is SReturn(value) {
             const result = match value {
                 Some(expr) => Some(eval_expr(state, expr, current)?)
@@ -740,7 +799,7 @@ fn eval_block_flow(
             return Success(flow(None, current, false, false, true))
         } else if kind is SBlock(inner_block) {
             const inner = eval_block_flow(state, inner_block, current)?
-            current = inner.env
+            current = restore_declared(inner.env, current, block_declared_names(inner_block))
             if inner.value is Some(value) {
                 last = Some(value)
             }
@@ -880,7 +939,11 @@ pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, 
         EBool(flag) => Success(VBool(flag))
         EName(name) => {
             if env_get(env, name) is Some(found) {
-                Success(found)
+                if found is VUnknown {
+                    Error(NotConstant)
+                } else {
+                    Success(found)
+                }
             } else if const_get(state, name) is Some(found) {
                 Success(found)
             } else if find_variant(state.variants, name) is Some(variant) {
@@ -919,6 +982,48 @@ pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, 
 
 pub fn eval_constant(state EvalState, value Expr) Result[Value, EvalError] =>
     eval_expr(state, value, no_env())
+
+pub fn resolve_constants(
+    constants List[ConstDecl],
+    functions List[FunctionDecl],
+    variants  List[VariantInfo],
+) Result[List[ConstValue], EvalError] {
+    var values List[ConstValue] = []
+    var remaining = constants
+    var pass = 0
+    for pass <= constants.len {
+        if remaining.len == 0 {
+            break
+        }
+        var next List[ConstDecl] = []
+        var progress = false
+        for constant in remaining {
+            const state = EvalState {
+                functions = functions,
+                constants = values,
+                variants = variants,
+                stack = [],
+                depth = 0,
+            }
+            const result = eval_constant(state, constant.value)
+            if result is Success(value) {
+                values = values + [ConstValue { name = constant.name, value = value }]
+                progress = true
+            } else {
+                next = next + [constant]
+            }
+        }
+        remaining = next
+        if !progress {
+            break
+        }
+        pass += 1
+    }
+    if remaining.len > 0 {
+        return Error(UnresolvedConstant(remaining[0].name, remaining[0].span))
+    }
+    return Success(values)
+}
 
 pub type ConvertState {
     next_id i32
@@ -967,6 +1072,7 @@ pub fn value_to_expr(state ConvertState, value Value) Expr {
                 Expr { id = fresh(state), span = span, kind = ECall(callee, args) }
             }
         }
+        VUnknown                   => Expr { id = fresh(state), span = span, kind = EBool(false) }
     }
 }
 

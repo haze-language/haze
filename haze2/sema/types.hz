@@ -164,12 +164,13 @@ pub fn is_numeric(ty Type) bool => match ty {
 pub fn is_integer(ty Type) bool => is_numeric(ty)
 
 pub fn is_printable(ty Type) bool => match ty {
-    TI32  => true
-    TI64  => true
-    TU8   => true
-    TBool => true
-    TStr  => true
-    _     => false
+    TI32     => true
+    TI64     => true
+    TU8      => true
+    TBool    => true
+    TStr     => true
+    TUnknown => true
+    _        => false
 }
 
 pub fn is_assignable(to Type, from Type) bool {

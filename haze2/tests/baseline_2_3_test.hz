@@ -1,0 +1,20 @@
+// Baseline 2.3: multiline string literals.
+
+use ../driver/pipeline {CompileOptions, options, unoptimized_options}
+use ./harness {
+    version_accepts,
+    version_runs,
+}
+
+fn check_both(name str) bool =>
+    version_accepts("baseline_2.3", name)
+    && version_runs("baseline_2.3", name, options())
+    && version_runs("baseline_2.3", name, unoptimized_options())
+
+test "2.3 multiline strings" {
+    assert check_both("ml_strings.hz")
+}
+
+test "2.3 regular strings" {
+    assert check_both("reg_strings.hz")
+}

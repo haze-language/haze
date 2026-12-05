@@ -1,0 +1,54 @@
+// Baseline 2.4: generic instances, globals, break conditions, and shadowing.
+
+use ../driver/pipeline {CompileOptions, options, unoptimized_options}
+use ./harness {
+    contains,
+    version_accepts,
+    version_failure,
+    version_runs,
+}
+
+fn check_both(name str) bool =>
+    version_accepts("baseline_2.4", name)
+    && version_runs("baseline_2.4", name, options())
+    && version_runs("baseline_2.4", name, unoptimized_options())
+
+test "2.4 dead division edges" {
+    assert check_both("dead_division_edges.hz")
+}
+
+test "2.4 generic multi instantiation" {
+    assert check_both("generic_multi_instantiation.hz")
+}
+
+test "2.4 global cycle error" {
+    assert contains(version_failure("baseline_2.4", "global_cycle_error.hz"), "cannot evaluate constant")
+}
+
+test "2.4 global forward reference" {
+    assert check_both("global_forward_reference.hz")
+}
+
+test "2.4 invariant break boundary" {
+    assert check_both("invariant_break_boundary.hz")
+}
+
+test "2.4 invariant break error" {
+    assert contains(version_failure("baseline_2.4", "invariant_break_error.hz"), "loop invariant failed")
+}
+
+test "2.4 multiline gauntlet" {
+    assert check_both("multiline_gauntlet.hz")
+}
+
+test "2.4 parameter shadowing global error" {
+    assert contains(version_failure("baseline_2.4", "param_shadow_global_error.hz"), "precondition")
+}
+
+test "2.4 reachable division error" {
+    assert contains(version_failure("baseline_2.4", "reachable_division_error.hz"), "division by zero")
+}
+
+test "2.4 shadowing gauntlet" {
+    assert check_both("shadowing_gauntlet.hz")
+}

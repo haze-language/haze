@@ -134,6 +134,21 @@ fn parse_params(state ParserState) Result[List[Param], Diagnostic] {
     return Success(params)
 }
 
+fn parse_type_params(state ParserState) Result[List[str], Diagnostic] {
+    var names List[str] = []
+    if !match_token(state, TokenKind.LBracket) {
+        return Success(names)
+    }
+    for !check(state, TokenKind.RBracket) && !at_end(state) {
+        names = names + [expect(state, TokenKind.Ident, "expected a type parameter")?.text]
+        if !match_token(state, TokenKind.Comma) {
+            break
+        }
+    }
+    expect(state, TokenKind.RBracket, "expected ']' after type parameters")?
+    return Success(names)
+}
+
 fn parse_function(
     state   ParserState,
     is_pub  bool,
@@ -141,6 +156,7 @@ fn parse_function(
 ) Result[FunctionDecl, Diagnostic] {
     const start = expect(state, TokenKind.KwFn, "expected 'fn'")?.span
     const name_token = expect(state, TokenKind.Ident, "expected a function name")?
+    const type_params = parse_type_params(state)?
     const params = parse_params(state)?
     var return_type Option[TypeExpr] = None
     if check(state, TokenKind.KwVoid) || check(state, TokenKind.Ident) {
@@ -156,6 +172,7 @@ fn parse_function(
             name = name_token.text,
             is_pure = is_pure,
             is_pub = is_pub,
+            type_params = type_params,
             params = params,
             return_type = return_type,
             clauses = clauses,
@@ -425,6 +442,8 @@ fn parse_const_decl(state ParserState, is_pub bool) Result[ConstDecl, Diagnostic
     const name_token = expect(state, TokenKind.Ident, "expected a constant name")?
     var annotation Option[TypeExpr] = None
     if match_token(state, TokenKind.Colon) {
+        annotation = Some(parse_type_expr(state)?)
+    } else if check(state, TokenKind.KwVoid) || check(state, TokenKind.Ident) {
         annotation = Some(parse_type_expr(state)?)
     }
     expect(state, TokenKind.Eq, "expected '=' in constant declaration")?
