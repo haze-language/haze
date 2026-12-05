@@ -44,12 +44,13 @@ pub fn compile_source(source str, file_name str, flags CompileOptions) Result[st
     return generate(checked, file_name, codegen_options(flags))
 }
 
-fn codegen_options(flags CompileOptions) CodegenOptions => CodegenOptions { release = flags.release }
+fn codegen_options(flags CompileOptions) CodegenOptions =>
+    CodegenOptions { release = flags.release }
 
 pub fn compile_file(path str, flags CompileOptions) Result[str, Diagnostic] {
     const source = match read_file(path) {
         Success(text) => text
-        Error(err) => ""
+        Error(err)    => ""
     }
     return compile_source(source, path, flags)
 }
@@ -92,12 +93,12 @@ fn run_tool(command str, log_path str) Result[bool, Diagnostic] {
     const status = run(command + " > " + quote(log_path) + " 2>&1")
     const code = match status {
         Success(value) => value
-        Error(_) => 255
+        Error(_)       => 255
     }
     if code != 0 {
         const text = match read_file(log_path) {
             Success(value) => value
-            Error(_) => ""
+            Error(_)       => ""
         }
         return Error(io_error("tool failed (" + $"{code}" + "): " + text))
     }
@@ -126,15 +127,15 @@ pub fn run_il(il str, label str) Result[RunOutput, Diagnostic] {
     const status = run(execute)
     const code = match status {
         Success(value) => value
-        Error(_) => 255
+        Error(_)       => 255
     }
     const stdout = match read_file(out) {
         Success(value) => value
-        Error(_) => ""
+        Error(_)       => ""
     }
     const stderr = match read_file(err) {
         Success(value) => value
-        Error(_) => ""
+        Error(_)       => ""
     }
     return Success(RunOutput { code = code, stdout = stdout, stderr = stderr })
 }

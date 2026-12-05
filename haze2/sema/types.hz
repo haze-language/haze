@@ -104,61 +104,61 @@ pub fn type_name(ty Type) str => match ty {
 }
 
 pub fn same_type(left Type, right Type) bool => match left {
-    TVoid => match right {
+    TVoid               => match right {
         TVoid => true
         _     => false
     }
-    TI32 => match right {
+    TI32                => match right {
         TI32 => true
         _    => false
     }
-    TI64 => match right {
+    TI64                => match right {
         TI64 => true
         _    => false
     }
-    TU8 => match right {
+    TU8                 => match right {
         TU8 => true
         _   => false
     }
-    TBool => match right {
+    TBool               => match right {
         TBool => true
         _     => false
     }
-    TStr => match right {
+    TStr                => match right {
         TStr => true
         _    => false
     }
-    TUnknown => true
+    TUnknown            => true
     TList(left_element) => match right {
         TList(right_element) => same_type(left_element, right_element)
         _                    => false
     }
-    TRecord(left_name) => match right {
+    TRecord(left_name)  => match right {
         TRecord(right_name) => left_name == right_name
         _                   => false
     }
-    TSum(left_name) => match right {
+    TSum(left_name)     => match right {
         TSum(right_name) => left_name == right_name
         _                => false
     }
-    TEnum(left_name) => match right {
+    TEnum(left_name)    => match right {
         TEnum(right_name) => left_name == right_name
         _                 => false
     }
 }
 
 pub fn is_managed(ty Type) bool => match ty {
-    TList(_)    => true
-    TRecord(_)  => true
-    TSum(_)     => true
-    _           => false
+    TList(_)   => true
+    TRecord(_) => true
+    TSum(_)    => true
+    _          => false
 }
 
 pub fn is_numeric(ty Type) bool => match ty {
-    TI32  => true
-    TI64  => true
-    TU8   => true
-    _     => false
+    TI32 => true
+    TI64 => true
+    TU8  => true
+    _    => false
 }
 
 pub fn is_integer(ty Type) bool => is_numeric(ty)
@@ -189,9 +189,8 @@ pub fn is_assignable(to Type, from Type) bool {
 }
 
 pub fn type_info_name(info TypeInfo) str => match info {
-    RecordInfo(_)          => "record"
-    SumInfo(name, _)       => name
-    EnumInfo(name, _)      => name
+    RecordInfo(_)           => "record"
+    SumInfo(name, _)        => name
+    EnumInfo(name, _)       => name
     RefinementInfo(name, _) => name
 }
-

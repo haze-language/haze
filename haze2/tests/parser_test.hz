@@ -6,29 +6,29 @@ use ./harness {baseline_source, contains}
 
 fn lex_str(source str) Result[List[Token], str] => match lex(source) {
     Success(value) => Success(value)
-    Error(err) => Error(err.message)
+    Error(err)     => Error(err.message)
 }
 
 fn parse(source str) Result[Program, str] {
     const tokens = lex_str(source)?
     return match parse_program(tokens) {
         Success(value) => Success(value)
-        Error(err) => Error(err.message)
+        Error(err)     => Error(err.message)
     }
 }
 
 fn program_of(source str) Program => match parse(source) {
     Success(value) => value
-    Error(_) => Program { functions = [], types = [], contracts = [], constants = [] }
+    Error(_)       => Program { functions = [], types = [], contracts = [], constants = [] }
 }
 
 fn source_of(name str) str => match baseline_source(name) {
     Success(value) => value
-    Error(_) => ""
+    Error(_)       => ""
 }
 
 fn error_of(result Result[Program, str]) str => match result {
-    Success(_) => ""
+    Success(_)     => ""
     Error(message) => message
 }
 

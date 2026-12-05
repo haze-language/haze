@@ -149,15 +149,15 @@ fn parse_function(state ParserState, is_pub bool, is_pure bool) Result[FunctionD
     }
     const body = parse_function_body(state)?
     return Success(FunctionDecl {
-        name = name_token.text,
-        is_pure = is_pure,
-        is_pub = is_pub,
-        params = params,
-        return_type = return_type,
-        clauses = clauses,
-        body = body,
-        span = from_start(state, start),
-    })
+            name = name_token.text,
+            is_pure = is_pure,
+            is_pub = is_pub,
+            params = params,
+            return_type = return_type,
+            clauses = clauses,
+            body = body,
+            span = from_start(state, start),
+        })
 }
 
 fn parse_function_body(state ParserState) Result[FunctionBody, Diagnostic] {
@@ -290,11 +290,11 @@ fn parse_type_decl(state ParserState, is_pub bool) Result[TypeDecl, Diagnostic] 
                 return Error(parse_error("expected a sum variant", current(state)))
             }
             return Success(TypeDecl {
-                name = name_token.text,
-                is_pub = is_pub,
-                span = from_start(state, start),
-                kind = SumDecl(variants),
-            })
+                    name = name_token.text,
+                    is_pub = is_pub,
+                    span = from_start(state, start),
+                    kind = SumDecl(variants),
+                })
         }
         const base = parse_type_expr(state)?
         for check(state, TokenKind.Colon) {
@@ -303,11 +303,11 @@ fn parse_type_decl(state ParserState, is_pub bool) Result[TypeDecl, Diagnostic] 
             invariants = invariants + [parse_expression(state)?]
         }
         return Success(TypeDecl {
-            name = name_token.text,
-            is_pub = is_pub,
-            span = from_start(state, start),
-            kind = RefinementDecl(base, invariants),
-        })
+                name = name_token.text,
+                is_pub = is_pub,
+                span = from_start(state, start),
+                kind = RefinementDecl(base, invariants),
+            })
     }
     if match_token(state, TokenKind.KwEnum) {
         expect(state, TokenKind.LBrace, "expected '{' after 'enum'")?
@@ -318,20 +318,20 @@ fn parse_type_decl(state ParserState, is_pub bool) Result[TypeDecl, Diagnostic] 
         }
         expect(state, TokenKind.RBrace, "expected '}' after enum variants")?
         return Success(TypeDecl {
-            name = name_token.text,
-            is_pub = is_pub,
-            span = from_start(state, start),
-            kind = EnumDecl(variants),
-        })
+                name = name_token.text,
+                is_pub = is_pub,
+                span = from_start(state, start),
+                kind = EnumDecl(variants),
+            })
     }
     if check(state, TokenKind.LBrace) {
         const fields = parse_record_fields(state)?
         return Success(TypeDecl {
-            name = name_token.text,
-            is_pub = is_pub,
-            span = from_start(state, start),
-            kind = RecordDecl(fields),
-        })
+                name = name_token.text,
+                is_pub = is_pub,
+                span = from_start(state, start),
+                kind = RecordDecl(fields),
+            })
     }
     return Error(parse_error("expected '=', 'enum', or '{' after type name", current(state)))
 }
@@ -343,10 +343,10 @@ fn parse_record_fields(state ParserState) Result[List[FieldDecl], Diagnostic] {
         const name_token = expect(state, TokenKind.Ident, "expected a field name")?
         const ty = parse_type_expr(state)?
         fields = fields + [FieldDecl {
-            name = name_token.text,
-            ty = ty,
-            span = join(name_token.span, ty.span),
-        }]
+                name = name_token.text,
+                ty = ty,
+                span = join(name_token.span, ty.span),
+            }]
         match_token(state, TokenKind.Comma)
     }
     expect(state, TokenKind.RBrace, "expected '}' after record fields")?
@@ -361,10 +361,10 @@ fn parse_variant(state ParserState) Result[VariantDecl, Diagnostic] {
             const field_name = expect(state, TokenKind.Ident, "expected a field name")?
             const ty = parse_type_expr(state)?
             fields = fields + [FieldDecl {
-                name = field_name.text,
-                ty = ty,
-                span = join(field_name.span, ty.span),
-            }]
+                    name = field_name.text,
+                    ty = ty,
+                    span = join(field_name.span, ty.span),
+                }]
             if !match_token(state, TokenKind.Comma) {
                 break
             }
@@ -372,10 +372,10 @@ fn parse_variant(state ParserState) Result[VariantDecl, Diagnostic] {
         expect(state, TokenKind.RParen, "expected ')' after variant fields")?
     }
     return Success(VariantDecl {
-        name = name_token.text,
-        fields = fields,
-        span = from_start(state, name_token.span),
-    })
+            name = name_token.text,
+            fields = fields,
+            span = from_start(state, name_token.span),
+        })
 }
 
 fn parse_contract_decl(state ParserState, is_pub bool) Result[ContractDecl, Diagnostic] {
@@ -408,12 +408,12 @@ fn parse_contract_decl(state ParserState, is_pub bool) Result[ContractDecl, Diag
     }
     expect(state, TokenKind.RBrace, "expected '}' after contract")?
     return Success(ContractDecl {
-        name = name_token.text,
-        is_pub = is_pub,
-        params = params,
-        clauses = clauses,
-        span = from_start(state, start),
-    })
+            name = name_token.text,
+            is_pub = is_pub,
+            params = params,
+            clauses = clauses,
+            span = from_start(state, start),
+        })
 }
 
 fn parse_const_decl(state ParserState, is_pub bool) Result[ConstDecl, Diagnostic] {
@@ -426,12 +426,12 @@ fn parse_const_decl(state ParserState, is_pub bool) Result[ConstDecl, Diagnostic
     expect(state, TokenKind.Eq, "expected '=' in constant declaration")?
     const value = parse_expression(state)?
     return Success(ConstDecl {
-        name = name_token.text,
-        is_pub = is_pub,
-        annotation = annotation,
-        value = value,
-        span = from_start(state, start),
-    })
+            name = name_token.text,
+            is_pub = is_pub,
+            annotation = annotation,
+            value = value,
+            span = from_start(state, start),
+        })
 }
 
 fn parse_block(state ParserState) Result[Block, Diagnostic] {
@@ -488,14 +488,19 @@ fn parse_statement(state ParserState) Result[Stmt, Diagnostic] {
     }
     if check(state, TokenKind.PlusPlus) || check(state, TokenKind.MinusMinus) {
         const op_token = advance(state)
-        const op = if op_token.kind == TokenKind.PlusPlus { AssignOp.Add } else { AssignOp.Sub }
+        const op = if op_token.kind == TokenKind.PlusPlus {
+            AssignOp.Add
+        } else {
+            AssignOp.Sub
+        }
         const one = int_literal(1, fresh(state), op_token.span)
         return Success(stmt(fresh(state), join(value.span, op_token.span), SAssign(value, op, one)))
     }
     return Success(stmt(fresh(state), value.span, SExpr(value)))
 }
 
-fn is_assign_kind(kind TokenKind) bool => kind == TokenKind.Eq || kind == TokenKind.PlusEq || kind == TokenKind.MinusEq || kind == TokenKind.StarEq || kind == TokenKind.SlashEq || kind == TokenKind.PercentEq
+fn is_assign_kind(kind TokenKind) bool =>
+    kind == TokenKind.Eq || kind == TokenKind.PlusEq || kind == TokenKind.MinusEq || kind == TokenKind.StarEq || kind == TokenKind.SlashEq || kind == TokenKind.PercentEq
 
 fn assign_op(kind TokenKind) AssignOp => match kind {
     TokenKind.Eq        => AssignOp.Assign
@@ -504,7 +509,7 @@ fn assign_op(kind TokenKind) AssignOp => match kind {
     TokenKind.StarEq    => AssignOp.Mul
     TokenKind.SlashEq   => AssignOp.Div
     TokenKind.PercentEq => AssignOp.Rem
-    _                    => AssignOp.Assign
+    _                   => AssignOp.Assign
 }
 
 fn parse_let(state ParserState) Result[Stmt, Diagnostic] {
@@ -524,10 +529,10 @@ fn parse_let(state ParserState) Result[Stmt, Diagnostic] {
     expect(state, TokenKind.Eq, "expected '=' in declaration")?
     const value = parse_expression(state)?
     return Success(stmt(fresh(state), from_start(state, start), SLet(
-        is_const,
-        name_token.text,
-        annotation,
-        value,
+                is_const,
+                name_token.text,
+                annotation,
+                value,
     )))
 }
 
@@ -606,7 +611,11 @@ fn parse_equality(state ParserState) Result[Expr, Diagnostic] {
     for check(state, TokenKind.EqEq) || check(state, TokenKind.NotEq) {
         const op_token = advance(state)
         const right = parse_comparison(state)?
-        const op = if op_token.kind == TokenKind.EqEq { BinaryOp.Eq } else { BinaryOp.Ne }
+        const op = if op_token.kind == TokenKind.EqEq {
+            BinaryOp.Eq
+        } else {
+            BinaryOp.Ne
+        }
         left = binary(op, left, right, fresh(state), join(left.span, right.span))
     }
     return Success(left)
@@ -636,7 +645,11 @@ fn parse_shift(state ParserState) Result[Expr, Diagnostic] {
     for check(state, TokenKind.Shl) || check(state, TokenKind.Shr) {
         const op_token = advance(state)
         const right = parse_additive(state)?
-        const op = if op_token.kind == TokenKind.Shl { BinaryOp.Shl } else { BinaryOp.Shr }
+        const op = if op_token.kind == TokenKind.Shl {
+            BinaryOp.Shl
+        } else {
+            BinaryOp.Shr
+        }
         left = binary(op, left, right, fresh(state), join(left.span, right.span))
     }
     return Success(left)
@@ -647,7 +660,11 @@ fn parse_additive(state ParserState) Result[Expr, Diagnostic] {
     for check(state, TokenKind.Plus) || check(state, TokenKind.Minus) {
         const op_token = advance(state)
         const right = parse_multiplicative(state)?
-        const op = if op_token.kind == TokenKind.Plus { BinaryOp.Add } else { BinaryOp.Sub }
+        const op = if op_token.kind == TokenKind.Plus {
+            BinaryOp.Add
+        } else {
+            BinaryOp.Sub
+        }
         left = binary(op, left, right, fresh(state), join(left.span, right.span))
     }
     return Success(left)
@@ -718,7 +735,8 @@ fn parse_postfix(state ParserState) Result[Expr, Diagnostic] {
     return Success(value)
 }
 
-fn looks_like_record_literal(state ParserState) bool => check(state, TokenKind.LBrace) && peek(state, 1).kind == TokenKind.Ident && peek(state, 2).kind == TokenKind.Eq
+fn looks_like_record_literal(state ParserState) bool =>
+    check(state, TokenKind.LBrace) && peek(state, 1).kind == TokenKind.Ident && peek(state, 2).kind == TokenKind.Eq
 
 fn parse_primary(state ParserState) Result[Expr, Diagnostic] {
     const value = current(state)
@@ -780,10 +798,10 @@ fn parse_record_fields_literal(state ParserState) Result[List[FieldInit], Diagno
         expect(state, TokenKind.Eq, "expected '=' in record literal")?
         const value = parse_expression(state)?
         fields = fields + [FieldInit {
-            name = name_token.text,
-            value = value,
-            span = join(name_token.span, value.span),
-        }]
+                name = name_token.text,
+                value = value,
+                span = join(name_token.span, value.span),
+            }]
         if !match_token(state, TokenKind.Comma) {
             break
         }

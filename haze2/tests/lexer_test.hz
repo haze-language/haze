@@ -5,7 +5,7 @@ use std/fmt {join}
 
 fn lex_str(source str) Result[List[Token], str] => match lex(source) {
     Success(value) => Success(value)
-    Error(err) => Error(err.message)
+    Error(err)     => Error(err.message)
 }
 
 fn text_of(result Result[str, str]) str => match result {
@@ -15,7 +15,7 @@ fn text_of(result Result[str, str]) str => match result {
 
 fn tokens_of(source str) List[Token] => match lex_str(source) {
     Success(value) => value
-    Error(_) => {
+    Error(_)       => {
         const empty List[Token] = []
         empty
     }

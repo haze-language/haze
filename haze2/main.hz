@@ -79,7 +79,7 @@ fn main() i32 {
     }
     const source = match read_file(path) {
         Success(text) => text
-        Error(_) => ""
+        Error(_)      => ""
     }
     if command == "emit" {
         match compile_source(source, path, flags) {
@@ -94,7 +94,7 @@ fn main() i32 {
                 const ignored = write_str(1, il)
                 return 0
             }
-            Error(err) => {
+            Error(err)  => {
                 report(err, path, source)
                 return 1
             }
@@ -118,7 +118,7 @@ fn main() i32 {
             const ignored_err = write_str(2, result.stderr)
             return result.code
         }
-        Error(err) => {
+        Error(err)      => {
             report(err, path, source)
             return 1
         }
