@@ -1022,8 +1022,15 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
 }
 
 int run_tool_capture(const std::vector<std::string>& argv, const fs::path& out_path,
-                     const fs::path& err_path, bool verbose) {
+                     const fs::path& err_path, bool verbose, bool test_color) {
     std::ostringstream cmd;
+#if defined(_WIN32)
+    if (test_color)
+        cmd << "set \"HAZE_TEST_COLOR=1\" && ";
+#else
+    if (test_color)
+        cmd << "HAZE_TEST_COLOR=1 ";
+#endif
     for (size_t i = 0; i < argv.size(); i++) {
         if (i)
             cmd << ' ';
@@ -1069,6 +1076,7 @@ std::string filter_test_output(const std::string& text, size_t& tests, size_t& t
 
 int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
                        const std::string& path, const char* argv0) {
+    bool test_color = haze::color_enabled(stdout);
     std::string self = argv0;
     std::error_code ec;
     fs::path self_path(argv0);
@@ -1124,7 +1132,7 @@ int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
                 args.push_back("-L" + dir);
             for (auto& lib : opt.link_libs)
                 args.push_back("-l" + lib);
-            result.rc = run_tool_capture(args, result.out, result.err, opt.verbose);
+            result.rc = run_tool_capture(args, result.out, result.err, opt.verbose, test_color);
         }
     };
 
