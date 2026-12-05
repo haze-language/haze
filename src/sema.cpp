@@ -699,7 +699,7 @@ private:
         case Expr::Kind::Call:
             if (e.lhs && e.lhs->kind == Expr::Kind::Var) {
                 const std::string& name = e.lhs->text;
-                if (name == "print" || name.rfind("__gc_", 0) == 0)
+                if (name == "print" || name.rfind("immix::", 0) == 0)
                     throw Error(e.pos, "pure function '" + owner + "' calls impure builtin '" +
                                            name + "'");
                 if (e.builtin_list_reserve || e.builtin_list_resize)
@@ -2950,9 +2950,9 @@ private:
             return t_ptr();
         }
 
-        if (name == "print" || name == "__gc_alloc" || name == "__gc_store" ||
-            name == "__gc_load" || name == "__gc_alive" || name == "__gc_collect" ||
-            name == "__gc_verify" || name == "__gc_pin" || name == "__gc_unpin") {
+        if (name == "print" || name == "immix::alloc" || name == "immix::store" ||
+            name == "immix::load" || name == "immix::alive" || name == "immix::collect" ||
+            name == "immix::verify" || name == "immix::pin" || name == "immix::unpin") {
             for (auto& a : e.args)
                 check_expr(*a);
             if (name == "print") {
@@ -2962,29 +2962,29 @@ private:
                     throw Error(e.pos, "cannot print " + type_name(e.args[0]->ty));
                 return t_void();
             }
-            if (name == "__gc_alloc") {
+            if (name == "immix::alloc") {
                 if (e.args.size() != 1 || !is_int(e.args[0]->ty))
-                    throw Error(e.pos, "__gc_alloc takes one integer");
+                    throw Error(e.pos, "immix::alloc takes one integer");
                 return t_ptr();
             }
-            if (name == "__gc_store") {
+            if (name == "immix::store") {
                 if (e.args.size() != 3 || e.args[0]->ty->kind != Type::Kind::Ptr ||
                     !is_int(e.args[1]->ty) || e.args[2]->ty->kind != Type::Kind::Ptr)
-                    throw Error(e.pos, "__gc_store takes (ptr, i32, ptr)");
+                    throw Error(e.pos, "immix::store takes (ptr, i32, ptr)");
                 return t_void();
             }
-            if (name == "__gc_load") {
+            if (name == "immix::load") {
                 if (e.args.size() != 2 || e.args[0]->ty->kind != Type::Kind::Ptr ||
                     !is_int(e.args[1]->ty))
-                    throw Error(e.pos, "__gc_load takes (ptr, i32)");
+                    throw Error(e.pos, "immix::load takes (ptr, i32)");
                 return t_ptr();
             }
-            if (name == "__gc_alive") {
+            if (name == "immix::alive") {
                 if (e.args.size() != 1 || e.args[0]->ty->kind != Type::Kind::Ptr)
-                    throw Error(e.pos, "__gc_alive takes a ptr");
+                    throw Error(e.pos, "immix::alive takes a ptr");
                 return t_bool();
             }
-            if (name == "__gc_collect" || name == "__gc_verify") {
+            if (name == "immix::collect" || name == "immix::verify") {
                 if (!e.args.empty())
                     throw Error(e.pos, name + " takes no arguments");
                 return t_void();

@@ -51,15 +51,15 @@ test "list values survive collection and removal" {
         }
         m[i] = values
     }
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert m.len == 300
     assert m[299].len == 299 % 9
     assert m[299][298 % 9] == 299 + (298 % 9)
 
     const removed = m.remove(299)
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     if removed is Some(values) {
         assert values.len == 299 % 9
         assert values[0] == 299
@@ -80,7 +80,7 @@ test "lists of maps and maps of lists nest safely" {
     inner["y"] = 2
     assert outer["a"][0].get("y") is Some(2)
 
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert outer["a"][0].len == 2
 }

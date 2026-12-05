@@ -4789,12 +4789,12 @@ private:
             return call("haze_print_str", {t_str()}, t_void());
         }
 
-        if (name == "__gc_alloc") {
+        if (name == "immix::alloc") {
             args.push_back(Value{t_i32(), "0", true});
             return call("haze_alloc_slow", {t_i32(), t_i32()}, t_ptr());
         }
 
-        if (name == "__gc_store") {
+        if (name == "immix::store") {
             Value p = coerce(args[0], t_ptr());
             Value off = coerce(args[1], t_i64());
             Value val = coerce(args[2], t_ptr());
@@ -4804,7 +4804,7 @@ private:
             return Value{};
         }
 
-        if (name == "__gc_load") {
+        if (name == "immix::load") {
             Value p = coerce(args[0], t_ptr());
             Value off = coerce(args[1], t_i64());
             std::string addr = new_temp();
@@ -4814,19 +4814,19 @@ private:
             return Value{t_ptr(), v, true};
         }
 
-        if (name == "__gc_alive")
+        if (name == "immix::alive")
             return call("haze_gc_object_alive", {t_ptr()}, t_bool());
 
-        if (name == "__gc_collect")
+        if (name == "immix::collect")
             return call("haze_gc_collect", {}, t_void());
 
-        if (name == "__gc_verify")
+        if (name == "immix::verify")
             return call("haze_gc_verify", {}, t_void());
 
-        if (name == "__gc_pin")
+        if (name == "immix::pin")
             return call("haze_pin", {t_ptr()}, t_void());
 
-        if (name == "__gc_unpin")
+        if (name == "immix::unpin")
             return call("haze_unpin", {t_ptr()}, t_void());
 
         if (!memoized_ && inline_depth_ == 0 && name == fn_->name && can_inline_self(*fn_))

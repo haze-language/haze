@@ -23,8 +23,8 @@ test "nested map literals and managed values" {
         "a": ["b": [1, 2, 3], "c": [4]],
         "d": [:]
     ]
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert nested.len == 2
     if nested.get("a") is Some(inner) {
         assert inner.len == 2
@@ -42,8 +42,8 @@ test "nested map literals and managed values" {
 
 test "managed map values survive collection" {
     var m = build(500)
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert m.len == 500
     const values = m.values()
     assert values.len == 500
@@ -112,8 +112,8 @@ test "large maps with removals and reinsertions" {
     for i in 0..10000 {
         m[i * 2] = i * 3
     }
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert m.len == 20000
     const keys = m.keys()
     assert keys.len == 20000

@@ -2,35 +2,35 @@ fn main() {
 }
 
 test "raw ordinary objects survive while rooted" {
-    const object = __gc_alloc(64)
-    __gc_store(object, 8, object)
-    __gc_collect()
-    __gc_verify()
-    assert __gc_alive(object)
-    assert __gc_load(object, 8) == object
+    const object = immix::alloc(64)
+    immix::store(object, 8, object)
+    immix::collect()
+    immix::verify()
+    assert immix::alive(object)
+    assert immix::load(object, 8) == object
 }
 
 test "pinned raw objects stay alive while parked" {
-    const object = __gc_alloc(48)
-    __gc_store(object, 8, object)
-    __gc_pin(object)
+    const object = immix::alloc(48)
+    immix::store(object, 8, object)
+    immix::pin(object)
     for i in 0..25 {
-        __gc_collect()
+        immix::collect()
     }
-    __gc_verify()
-    assert __gc_alive(object)
-    assert __gc_load(object, 8) == object
-    __gc_unpin(object)
-    __gc_collect()
-    __gc_verify()
-    assert __gc_alive(object)
+    immix::verify()
+    assert immix::alive(object)
+    assert immix::load(object, 8) == object
+    immix::unpin(object)
+    immix::collect()
+    immix::verify()
+    assert immix::alive(object)
 }
 
 test "raw large objects survive while rooted" {
-    const object = __gc_alloc(10000)
-    __gc_store(object, 8, object)
-    __gc_collect()
-    __gc_verify()
-    assert __gc_alive(object)
-    assert __gc_load(object, 8) == object
+    const object = immix::alloc(10000)
+    immix::store(object, 8, object)
+    immix::collect()
+    immix::verify()
+    assert immix::alive(object)
+    assert immix::load(object, 8) == object
 }

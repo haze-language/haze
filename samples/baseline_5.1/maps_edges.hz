@@ -166,8 +166,8 @@ test "managed values are replaced and collected safely" {
     for i in 1..200 {
         m[0] = Box { value = i }
         if i % 20 == 0 {
-            __gc_collect()
-            __gc_verify()
+            immix::collect()
+            immix::verify()
         }
     }
     assert m.len == 1
