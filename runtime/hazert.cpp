@@ -2213,6 +2213,78 @@ void* haze_list_push(void* dest, uint64_t bits, uint32_t stride) {
     return haze_list_push_scan(dest, bits, stride, 0);
 }
 
+static void haze_list_fill(uint8_t* list, uint32_t from, uint32_t to, uint64_t bits,
+                           uint32_t stride) {
+    uint8_t* slot = list + 16 + static_cast<size_t>(from) * stride;
+    if (stride == 4) {
+        uint32_t value = static_cast<uint32_t>(bits);
+        for (uint32_t i = from; i < to; i++) {
+            std::memcpy(slot, &value, sizeof(value));
+            slot += 4;
+        }
+    } else if (stride == 8) {
+        for (uint32_t i = from; i < to; i++) {
+            std::memcpy(slot, &bits, sizeof(bits));
+            slot += 8;
+        }
+    } else {
+        for (uint32_t i = from; i < to; i++) {
+            std::memcpy(slot, &bits, stride);
+            slot += stride;
+        }
+    }
+}
+
+void* haze_list_reserve(void* dest, uint64_t capacity, uint32_t stride, int32_t scan) {
+    uint8_t* d = static_cast<uint8_t*>(dest);
+    if (!d)
+        return nullptr;
+    uint32_t len = *reinterpret_cast<uint32_t*>(d + 8);
+    uint32_t current = *reinterpret_cast<uint32_t*>(d + 12);
+    if (capacity <= current)
+        return dest;
+    uint64_t max_capacity = (0xffffffffull - 8) / (stride ? stride : 1);
+    if (capacity > max_capacity || capacity > 0x7fffffffu)
+        return nullptr;
+
+    uint8_t* grown = static_cast<uint8_t*>(
+        haze_list_alloc(static_cast<uint32_t>(capacity), stride, scan ? 1 : 0));
+    if (len)
+        std::memcpy(grown + 16, d + 16, static_cast<size_t>(len) * stride);
+    *reinterpret_cast<uint32_t*>(grown + 8) = len;
+    return grown;
+}
+
+void* haze_list_resize(void* dest, uint64_t length, uint64_t bits, uint32_t stride,
+                       int32_t scan) {
+    uint8_t* d = static_cast<uint8_t*>(dest);
+    if (!d || length > 0x7fffffffu)
+        return nullptr;
+    uint32_t len = *reinterpret_cast<uint32_t*>(d + 8);
+    uint32_t capacity = *reinterpret_cast<uint32_t*>(d + 12);
+    uint32_t wanted = static_cast<uint32_t>(length);
+    if (wanted <= capacity) {
+        if (wanted > len)
+            haze_list_fill(d, len, wanted, bits, stride);
+        *reinterpret_cast<uint32_t*>(d + 8) = wanted;
+        if (scan)
+            reinterpret_cast<Header*>(d)->flags |= LIST_PTR;
+        return d;
+    }
+
+    uint32_t next_capacity = haze_list_growth(capacity, wanted);
+    uint64_t max_capacity = (0xffffffffull - 8) / (stride ? stride : 1);
+    if (next_capacity > max_capacity || next_capacity > 0x7fffffffu)
+        return nullptr;
+    uint8_t* grown = static_cast<uint8_t*>(haze_list_alloc(next_capacity, stride, scan ? 1 : 0));
+    if (len)
+        std::memcpy(grown + 16, d + 16, static_cast<size_t>(len) * stride);
+    if (wanted > len)
+        haze_list_fill(grown, len, wanted, bits, stride);
+    *reinterpret_cast<uint32_t*>(grown + 8) = wanted;
+    return grown;
+}
+
 void* haze_bytes_slice(void* object, uint64_t start, uint64_t end) {
     uint8_t* bytes = static_cast<uint8_t*>(object);
     uint64_t len = *reinterpret_cast<uint64_t*>(bytes + 8);

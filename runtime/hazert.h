@@ -33,6 +33,8 @@ void* haze_list_extend(void* dest, void* src, uint32_t stride);
 void* haze_list_push(void* dest, uint64_t bits, uint32_t stride);
 void* haze_list_extend_scan(void* dest, void* src, uint32_t stride, int32_t scan);
 void* haze_list_push_scan(void* dest, uint64_t bits, uint32_t stride, int32_t scan);
+void* haze_list_reserve(void* dest, uint64_t capacity, uint32_t stride, int32_t scan);
+void* haze_list_resize(void* dest, uint64_t length, uint64_t bits, uint32_t stride, int32_t scan);
 void haze_list_set_scan(void* list, int32_t scan);
 
 void haze_gc_poll(void);

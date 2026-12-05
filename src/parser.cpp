@@ -1644,7 +1644,15 @@ private:
             MatchArm arm;
             arm.pat = parse_pattern();
             expect(Tok::Arrow, "'=>' in match arm");
-            arm.body = parse_expr();
+            if (test_depth_ > 0 && is_ident("assert")) {
+                auto body = std::make_unique<Block>();
+                body->pos = cur().pos;
+                body->stmts.push_back(parse_stmt());
+                body->end = body->stmts.back()->end;
+                arm.body = make_block_expr(std::move(body), arm.pat.pos);
+            } else {
+                arm.body = parse_expr();
+            }
             e->arms.push_back(std::move(arm));
         }
         expect(Tok::RBrace, "'}' after match arms");

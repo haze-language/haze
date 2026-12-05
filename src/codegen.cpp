@@ -202,6 +202,7 @@ private:
     std::ostringstream type_defs_;
     std::unordered_map<std::string, std::string> string_syms_;
     std::unordered_map<std::string, std::string> descriptor_syms_;
+    std::string unit_success_sym_;
     int string_counter_ = 0;
     int descriptor_counter_ = 0;
     int rootmap_counter_ = 0;
@@ -2575,6 +2576,8 @@ private:
         Value base = gen_expr(*e.lhs);
         if (base.ty->kind == Type::Kind::List && e.text == "len")
             return load_at(base, kObjectHeader, t_i32());
+        if (base.ty->kind == Type::Kind::List && e.text == "capacity")
+            return load_at(base, kObjectHeader + 4, t_i32());
         if (base.ty->kind == Type::Kind::Bytes && e.text == "len")
             return load_at(base, kObjectHeader, t_u64());
         if (base.ty->kind == Type::Kind::Str && e.text == "len") {
@@ -3862,6 +3865,187 @@ private:
         return load_slot(slot, opt);
     }
 
+    Value unit_success(const TypePtr& ty) {
+        if (unit_success_sym_.empty()) {
+            unit_success_sym_ = "haze_unit_ok";
+            data_ << "data $" << unit_success_sym_ << " = { w 0, w 0, w 0, w 0, w 0 }\n\n";
+        }
+        return Value{ty, "$" + unit_success_sym_, true};
+    }
+
+    std::string list_value_bits(Value v, const TypePtr& elem) {
+        if (qbe_type(elem) == "d") {
+            std::string casted = new_temp();
+            emit(casted + " =l cast " + v.s);
+            return casted;
+        }
+        if (qbe_type(elem) != "l") {
+            std::string widened = new_temp();
+            emit(widened + " =l extuw " + v.s);
+            return widened;
+        }
+        return v.s;
+    }
+
+    Value gen_list_reserve(Expr& e) {
+        TypePtr list_ty = e.args[0]->ty;
+        TypePtr elem = list_ty->elem;
+        size_t stride = slot_size(elem);
+        bool scan = trace_slot(elem);
+        std::string result_slot = alloc_slot(e.ty);
+        Local result{e.ty, result_slot, -1};
+
+        Value target = gen_lvalue(*e.args[0]);
+        Value list = load_at(target, 0, list_ty);
+        Value req = index_to_long(gen_expr(*e.args[1]));
+
+        Value cap32 = load_at(list, kObjectHeader + 4, t_i32());
+        std::string cap = new_temp();
+        emit(cap + " =l extsw " + cap32.s);
+        std::string fits = new_temp();
+        emit(fits + " =w cslel " + req.s + ", " + cap);
+        std::string nonneg = new_temp();
+        emit(nonneg + " =w csgel " + req.s + ", 0");
+        std::string inplace = new_temp();
+        emit(inplace + " =w and " + fits + ", " + nonneg);
+
+        std::string fast = new_label("reserve.fast");
+        std::string grow = new_label("reserve.grow");
+        std::string grown_ok = new_label("reserve.grown");
+        std::string failed = new_label("reserve.fail");
+        std::string done = new_label("reserve.done");
+        branch(Value{t_bool(), inplace, true}, fast, grow);
+
+        start_block(grow);
+        std::string grown = new_temp();
+        emit(grown + " =l call $haze_list_reserve(l " + list.s + ", l " + req.s + ", w " +
+             std::to_string(stride) + ", w " + std::to_string(scan ? 1 : 0) + ")");
+        Value new_list = root_temp(Value{list_ty, grown, true});
+        std::string is_null = new_temp();
+        emit(is_null + " =w ceql " + new_list.s + ", 0");
+        branch(Value{t_bool(), is_null, true}, failed, grown_ok);
+
+        start_block(grown_ok);
+        if (e.args[0]->kind == Expr::Kind::Var) {
+            Local* l = lookup_local(e.args[0]->text);
+            store_local(*l, new_list);
+        } else {
+            store_at(target, 0, new_list, list_ty);
+        }
+        jump(fast);
+
+        start_block(failed);
+        store_local(result, make_error("list reserve failed"));
+        jump(done);
+
+        start_block(fast);
+        store_local(result, unit_success(e.ty));
+        jump(done);
+
+        start_block(done);
+        return load_slot(result_slot, e.ty);
+    }
+
+    Value gen_list_resize(Expr& e) {
+        TypePtr list_ty = e.args[0]->ty;
+        TypePtr elem = list_ty->elem;
+        size_t stride = slot_size(elem);
+        bool scan = trace_slot(elem);
+        std::string result_slot = alloc_slot(e.ty);
+        Local result{e.ty, result_slot, -1};
+
+        Value target = gen_lvalue(*e.args[0]);
+        Value list = load_at(target, 0, list_ty);
+        Value req = index_to_long(gen_expr(*e.args[1]));
+        Value fill = coerce(gen_expr(*e.args[2]), elem);
+        std::string bits = list_value_bits(fill, elem);
+
+        Value cap32 = load_at(list, kObjectHeader + 4, t_i32());
+        std::string cap = new_temp();
+        emit(cap + " =l extsw " + cap32.s);
+        std::string fits = new_temp();
+        emit(fits + " =w cslel " + req.s + ", " + cap);
+        std::string nonneg = new_temp();
+        emit(nonneg + " =w csgel " + req.s + ", 0");
+        std::string inplace = new_temp();
+        emit(inplace + " =w and " + fits + ", " + nonneg);
+
+        std::string fit = new_label("resize.fit");
+        std::string grow = new_label("resize.grow");
+        std::string grown_ok = new_label("resize.grown");
+        std::string filled_ok = new_label("resize.filled");
+        std::string failed = new_label("resize.fail");
+        std::string do_fill = new_label("resize.fill");
+        std::string truncate = new_label("resize.truncate");
+        std::string fill_done = new_label("resize.fill.done");
+        std::string done = new_label("resize.done");
+        branch(Value{t_bool(), inplace, true}, fit, grow);
+
+        start_block(grow);
+        std::string grown = new_temp();
+        emit(grown + " =l call $haze_list_resize(l " + list.s + ", l " + req.s + ", l " + bits +
+             ", w " + std::to_string(stride) + ", w " + std::to_string(scan ? 1 : 0) + ")");
+        Value new_list = root_temp(Value{list_ty, grown, true});
+        std::string is_null = new_temp();
+        emit(is_null + " =w ceql " + new_list.s + ", 0");
+        branch(Value{t_bool(), is_null, true}, failed, grown_ok);
+
+        start_block(grown_ok);
+        if (e.args[0]->kind == Expr::Kind::Var) {
+            Local* l = lookup_local(e.args[0]->text);
+            store_local(*l, new_list);
+        } else {
+            store_at(target, 0, new_list, list_ty);
+        }
+        jump(fit);
+
+        start_block(fit);
+        Value current = load_at(target, 0, list_ty);
+        Value current_len32 = load_at(current, kObjectHeader, t_i32());
+        std::string current_len = new_temp();
+        emit(current_len + " =l extsw " + current_len32.s);
+        std::string need_fill = new_temp();
+        emit(need_fill + " =w csltl " + current_len + ", " + req.s);
+        branch(Value{t_bool(), need_fill, true}, do_fill, truncate);
+
+        start_block(do_fill);
+        std::string filled = new_temp();
+        emit(filled + " =l call $haze_list_resize(l " + current.s + ", l " + req.s + ", l " +
+             bits + ", w " + std::to_string(stride) + ", w " +
+             std::to_string(scan ? 1 : 0) + ")");
+        Value filled_list = root_temp(Value{list_ty, filled, true});
+        std::string fill_null = new_temp();
+        emit(fill_null + " =w ceql " + filled_list.s + ", 0");
+        branch(Value{t_bool(), fill_null, true}, failed, filled_ok);
+
+        start_block(filled_ok);
+        if (e.args[0]->kind == Expr::Kind::Var) {
+            Local* l = lookup_local(e.args[0]->text);
+            store_local(*l, filled_list);
+        } else {
+            store_at(target, 0, filled_list, list_ty);
+        }
+        jump(fill_done);
+
+        start_block(truncate);
+        jump(fill_done);
+
+        start_block(fill_done);
+        Value final_list = load_at(target, 0, list_ty);
+        std::string len_addr = new_temp();
+        emit(len_addr + " =l add " + final_list.s + ", " + std::to_string(kObjectHeader));
+        emit("storew " + req.s + ", " + len_addr);
+        store_local(result, unit_success(e.ty));
+        jump(done);
+
+        start_block(failed);
+        store_local(result, make_error("list resize failed"));
+        jump(done);
+
+        start_block(done);
+        return load_slot(result_slot, e.ty);
+    }
+
     Value gen_call(Expr& e) {
         struct IndexCacheClear {
             std::unordered_map<std::string, Value>* cache;
@@ -3884,6 +4068,11 @@ private:
             return gen_indirect_call(e, global_value(*global->second));
 
         const std::string& name = e.lhs->text;
+
+        if (e.builtin_list_reserve)
+            return gen_list_reserve(e);
+        if (e.builtin_list_resize)
+            return gen_list_resize(e);
 
         std::vector<Value> args;
         for (auto& a : e.args)

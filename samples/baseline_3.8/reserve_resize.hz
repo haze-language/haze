@@ -1,0 +1,118 @@
+// reserve_resize_demo
+//
+// reserve(n)    sets capacity to at least n. Length and contents don't change.
+//               A performance hint for when you will append n elements.
+// resize(n, v)  sets length to n. New slots hold v, so indexing works at once.
+//
+// Assumptions:
+//   - Both return Result[(), str], and on Error the list is unchanged.
+//   - reserve(n) counts total capacity, and is a successful no-op if n is
+//     below the current capacity.
+//   - resize(n, v) truncates when n < len, and v is unused in that case.
+//   - `xs.capacity` is a readable property.
+//   - `()` is the unit type.
+
+// reserve: the values aren't known up front, so we append, but we tell the
+// list how many are coming so it allocates once instead of growing repeatedly.
+fn squares(n i32) Result[List[i32], str] {
+    var out List[i32] = []
+    out.reserve(n)?
+    for i in 0..n {
+        out += [i * i]
+    }
+    return Success(out)
+}
+
+// resize: the sieve writes out of order, so it needs a list that is already
+// n + 1 long and indexable before any element is "appended".
+fn primes_up_to(n i32) Result[List[i32], str] {
+    var flags List[bool] = []
+    flags.resize(n + 1, true)?
+    flags[0] = false
+    flags[1] = false
+
+    for i in 2..n + 1 {
+        if i * i > n {
+            break
+        }
+        if flags[i] {
+            var j = i * i
+            for j <= n {
+                flags[j] = false
+                j += i
+            }
+        }
+    }
+
+    var found List[i32] = []
+    for i in 2..n + 1 {
+        if flags[i] {
+            found += [i]
+        }
+    }
+    return Success(found)
+}
+
+fn main() {
+    // reserve changes capacity, not length.
+    var xs List[i32] = []
+    match xs.reserve(100) {
+        Success(_) => {
+            print(xs.len)  // 0
+            print(xs.capacity >= 100)  // true
+        }
+        Error(msg) => print(msg)
+    }
+
+    // resize changes length, and every new slot holds the fill value.
+    var ys List[i32] = []
+    match ys.resize(5, 7) {
+        Success(_) => {
+            print(ys.len)  // 5
+            print(ys[4])  // 7
+        }
+        Error(msg) => print(msg)
+    }
+
+    // resize can also truncate.
+    match ys.resize(2, 0) {
+        Success(_) => print(ys.len)  // 2
+        Error(msg) => print(msg)
+    }
+
+    // reserve in a real use.
+    match squares(10) {
+        Success(s) => print(s[9])  // 81
+        Error(msg) => print(msg)
+    }
+
+    // resize in a real use.
+    match primes_up_to(50) {
+        Success(p) => {
+            print(p.len)  // 15
+            print(p[14])  // 47
+        }
+        Error(msg) => print(msg)
+    }
+}
+
+test "reserve leaves length alone" {
+    var xs List[i32] = []
+    assert xs.reserve(10) is Success(_)
+    assert xs.len == 0
+    assert xs.capacity >= 10
+}
+
+test "resize sets length and fills" {
+    var xs List[i32] = []
+    assert xs.resize(3, 9) is Success(_)
+    assert xs.len == 3
+    assert xs[0] == 9 && xs[2] == 9
+}
+
+test "sieve" {
+    match primes_up_to(30) {
+        Success(p) => assert p.len == 10
+        Error(_)   => assert false
+    }
+}

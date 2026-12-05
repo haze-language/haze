@@ -559,6 +559,8 @@ private:
     void check_pure_invariant(const Expr& e) {
         switch (e.kind) {
         case Expr::Kind::Call:
+            if (e.builtin_list_reserve || e.builtin_list_resize)
+                throw Error(e.pos, "invariant calls impure builtin '" + e.lhs->text + "'");
             if (e.lhs && e.lhs->kind == Expr::Kind::Var) {
                 auto it = functions_by_name_.find(e.lhs->text);
                 if (it != functions_by_name_.end() && !it->second->pure)
@@ -629,6 +631,9 @@ private:
             if (e.lhs && e.lhs->kind == Expr::Kind::Var) {
                 const std::string& name = e.lhs->text;
                 if (name == "print" || name.rfind("__gc_", 0) == 0)
+                    throw Error(e.pos, "pure function '" + owner + "' calls impure builtin '" +
+                                           name + "'");
+                if (e.builtin_list_reserve || e.builtin_list_resize)
                     throw Error(e.pos, "pure function '" + owner + "' calls impure builtin '" +
                                            name + "'");
                 auto it = functions_by_name_.find(name);
@@ -2370,10 +2375,51 @@ private:
         return e.ty;
     }
 
+    bool mutable_receiver(const Expr& e) {
+        const Expr* root = &e;
+        while (root->kind == Expr::Kind::Field || root->kind == Expr::Kind::Index)
+            root = root->lhs.get();
+        if (root->kind != Expr::Kind::Var)
+            return false;
+        const VarInfo* v = scope_->lookup(root->text);
+        return v && !v->is_const;
+    }
+
     TypePtr check_call(Expr& e) {
         if (e.method_call && e.lhs->kind == Expr::Kind::Var && !e.args.empty()) {
             const std::string& method_name = e.lhs->text;
             TypePtr recv = check_expr(*e.args[0]);
+            if (recv->kind == Type::Kind::List &&
+                (method_name == "reserve" || method_name == "resize")) {
+                if (!mutable_receiver(*e.args[0]))
+                    throw Error(e.pos, method_name + " requires a mutable list receiver");
+                if (e.args[0]->kind == Expr::Kind::Field && e.args[0]->lhs->ty &&
+                    e.args[0]->lhs->ty->kind == Type::Kind::Record &&
+                    e.args[0]->lhs->ty->has_invariants())
+                    throw Error(e.pos, "cannot mutate a field of '" +
+                                           type_name(e.args[0]->lhs->ty) +
+                                           "' because it has invariants; replace the whole value");
+                if (method_name == "reserve") {
+                    if (e.args.size() != 2)
+                        throw Error(e.pos, "reserve expects 1 argument");
+                    TypePtr amount = check_expr(*e.args[1]);
+                    if (!is_int(amount))
+                        throw Error(e.args[1]->pos, "reserve expects an integer capacity");
+                    e.builtin_list_reserve = true;
+                    return t_result(t_void(), t_str());
+                }
+                if (e.args.size() != 3)
+                    throw Error(e.pos, "resize expects 2 arguments");
+                TypePtr amount = check_expr(*e.args[1]);
+                if (!is_int(amount))
+                    throw Error(e.args[1]->pos, "resize expects an integer length");
+                TypePtr fill = check_expr(*e.args[2]);
+                if (!value_assignable(recv->elem, fill, *e.args[2]))
+                    throw Error(e.args[2]->pos,
+                                "cannot fill " + type_name(recv) + " with " + type_name(fill));
+                e.builtin_list_resize = true;
+                return t_result(t_void(), t_str());
+            }
             std::string key = type_name(recv) + "." + method_name;
             auto method = methods_.find(key);
             if (method == methods_.end() && recv && recv->base)
@@ -3456,6 +3502,10 @@ private:
             }
             TypePtr base = check_expr(*e.lhs);
             if (base->kind == Type::Kind::List && e.text == "len") {
+                t = t_i32();
+                break;
+            }
+            if (base->kind == Type::Kind::List && e.text == "capacity") {
                 t = t_i32();
                 break;
             }
