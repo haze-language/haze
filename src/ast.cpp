@@ -186,6 +186,8 @@ std::string expr_kind_name(Expr::Kind kind) {
         return "Lambda";
     case Expr::Kind::Cast:
         return "Cast";
+    case Expr::Kind::Embed:
+        return "Embed";
     case Expr::Kind::Is:
         return "Is";
     case Expr::Kind::Try:
@@ -276,6 +278,9 @@ Node expr_node(const Expr& e) {
         break;
     case Expr::Kind::Cast:
         node.detail = e.op + (e.ty ? " to " + type_name(e.ty) : "");
+        break;
+    case Expr::Kind::Embed:
+        node.detail = e.text;
         break;
     case Expr::Kind::Is:
         node.detail = pattern_text(e.pattern);
@@ -745,6 +750,8 @@ std::string expr_to_string(const Expr& e) {
     case Expr::Kind::Cast:
         return e.op + (e.ty ? "[" + type_name(e.ty) + "]" : "") + "(" +
                (e.lhs ? expr_to_string(*e.lhs) : "?") + ")";
+    case Expr::Kind::Embed:
+        return "embed(" + escape_string(e.text) + ")";
     case Expr::Kind::Is:
         return (e.lhs ? expr_to_string(*e.lhs) : "?") + " is " + pattern_text(e.pattern);
     case Expr::Kind::Try:

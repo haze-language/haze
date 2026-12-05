@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cctype>
 #include <climits>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace haze {
 
@@ -75,6 +78,8 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
     e->ival = src.ival;
     e->bval = src.bval;
     e->text = src.text;
+    e->embedded = src.embedded;
+    e->embed_loaded = src.embed_loaded;
     e->op = src.op;
     e->names = src.names;
     if (src.lhs)
@@ -337,6 +342,61 @@ bool hashable_key(const TypePtr& t) {
                  t->kind == Type::Kind::Enum);
 }
 
+bool text_embed_path(const std::string& path) {
+    std::string ext;
+    size_t dot = path.find_last_of('.');
+    size_t slash = path.find_last_of("/\\");
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash))
+        ext = path.substr(dot + 1);
+    for (char& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static const std::unordered_set<std::string> text_exts = {
+        "adoc", "asciidoc", "c",   "cc",  "cfg",  "cmake", "conf", "cpp", "css",
+        "csv",  "h",        "hpp", "htm", "html", "hz",    "ini",  "js",  "json",
+        "log",  "lua",      "md",  "mk",  "py",   "rs",    "sh",   "sql", "toml",
+        "ts",   "tsv",      "txt", "xml", "yaml", "yml"};
+    return ext.empty() || text_exts.count(ext);
+}
+
+bool valid_utf8(const std::string& text) {
+    size_t i = 0;
+    while (i < text.size()) {
+        unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        int extra = 0;
+        unsigned int cp = 0;
+        if ((c & 0xe0) == 0xc0) {
+            extra = 1;
+            cp = c & 0x1f;
+        } else if ((c & 0xf0) == 0xe0) {
+            extra = 2;
+            cp = c & 0x0f;
+        } else if ((c & 0xf8) == 0xf0) {
+            extra = 3;
+            cp = c & 0x07;
+        } else {
+            return false;
+        }
+        if (i + static_cast<size_t>(extra) >= text.size())
+            return false;
+        for (int k = 1; k <= extra; k++) {
+            unsigned char next = static_cast<unsigned char>(text[i + static_cast<size_t>(k)]);
+            if ((next & 0xc0) != 0x80)
+                return false;
+            cp = (cp << 6) | (next & 0x3f);
+        }
+        if ((extra == 1 && cp < 0x80) || (extra == 2 && cp < 0x800) ||
+            (extra == 3 && cp < 0x10000) || cp > 0x10ffff ||
+            (cp >= 0xd800 && cp <= 0xdfff))
+            return false;
+        i += static_cast<size_t>(extra) + 1;
+    }
+    return true;
+}
+
 class Checker {
 public:
     explicit Checker(Program& p) : program_(p) {}
@@ -472,6 +532,8 @@ public:
         current_ret_ = t_void();
         for (auto& g : program_.globals) {
             TypePtr t;
+            if (g.type && g.expr->kind == Expr::Kind::Embed && !g.expr->ty)
+                g.expr->ty = g.type;
             if (g.type && g.expr->kind == Expr::Kind::List &&
                 ((g.type->kind == Type::Kind::List && !g.expr->map_literal &&
                   g.expr->args.empty()) ||
@@ -1916,6 +1978,8 @@ private:
         if (fn.arrow) {
             if (fn.ret->kind == Type::Kind::Void)
                 throw Error(fn.pos, "expression-bodied function must return a value");
+            if (fn.arrow->kind == Expr::Kind::Embed && !fn.arrow->ty)
+                fn.arrow->ty = fn.ret;
             if (fn.arrow->kind == Expr::Kind::List &&
                 ((fn.ret->kind == Type::Kind::List && !fn.arrow->map_literal &&
                   fn.arrow->args.empty()) ||
@@ -2025,6 +2089,8 @@ private:
         case Stmt::Kind::Let:
         case Stmt::Kind::Var: {
             TypePtr init;
+            if (s.decl_type && s.expr->kind == Expr::Kind::Embed && !s.expr->ty)
+                s.expr->ty = s.decl_type;
             if (s.decl_type && s.expr->kind == Expr::Kind::List && s.expr->args.empty()) {
                 s.expr->ty = s.decl_type;
                 init = s.decl_type;
@@ -2174,6 +2240,8 @@ private:
             if (defer_depth_ > 0)
                 throw Error(s.pos, "cannot return from inside a defer body");
             if (s.expr) {
+                if (s.expr->kind == Expr::Kind::Embed && !s.expr->ty)
+                    s.expr->ty = current_ret_;
                 if (s.expr->kind == Expr::Kind::List &&
                     ((current_ret_->kind == Type::Kind::List && !s.expr->map_literal &&
                       s.expr->args.empty()) ||
@@ -3444,6 +3512,32 @@ private:
             if (!trunc && is_int(src) && is_int(e.ty) && int_rank(e.ty) < int_rank(src))
                 throw Error(e.pos, "narrowing cast from " + type_name(src) + " to " +
                                        type_name(e.ty) + " requires trunc");
+            t = e.ty;
+            break;
+        }
+        case Expr::Kind::Embed: {
+            if (!e.ty || e.ty->kind == Type::Kind::Unknown) {
+                e.ty = text_embed_path(e.text) ? t_str() : t_bytes();
+            }
+            if (e.ty->kind != Type::Kind::Str && e.ty->kind != Type::Kind::Bytes)
+                throw Error(e.pos, "embed target must be str or bytes, got " + type_name(e.ty));
+            if (!e.embed_loaded) {
+                std::ifstream in(e.text, std::ios::binary);
+                if (!in)
+                    throw Error(e.pos, "cannot read embedded file '" + e.text + "'");
+                std::ostringstream ss;
+                ss << in.rdbuf();
+                if (!in.good() && !in.eof())
+                    throw Error(e.pos, "cannot read embedded file '" + e.text + "'");
+                e.embedded = ss.str();
+                e.embed_loaded = true;
+            }
+            if (e.ty->kind == Type::Kind::Str) {
+                if (e.embedded.find('\0') != std::string::npos)
+                    throw Error(e.pos, "embedded str file contains a NUL byte; embed it as bytes");
+                if (!valid_utf8(e.embedded))
+                    throw Error(e.pos, "embedded str file is not valid UTF-8; embed it as bytes");
+            }
             t = e.ty;
             break;
         }

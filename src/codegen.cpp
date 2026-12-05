@@ -204,9 +204,11 @@ private:
     std::ostringstream funcs_;
     std::ostringstream type_defs_;
     std::unordered_map<std::string, std::string> string_syms_;
+    std::unordered_map<std::string, std::string> bytes_syms_;
     std::unordered_map<std::string, std::string> descriptor_syms_;
     std::string unit_success_sym_;
     int string_counter_ = 0;
+    int bytes_counter_ = 0;
     int descriptor_counter_ = 0;
     int rootmap_counter_ = 0;
 
@@ -468,6 +470,10 @@ private:
             return Value{ty, e.bval ? "1" : "0", true};
         if (e.kind == Expr::Kind::String)
             return Value{ty, "$" + intern_string(e.text), true};
+        if (e.kind == Expr::Kind::Embed)
+            return Value{ty, "$" + (ty->kind == Type::Kind::Bytes ? intern_bytes(e.embedded)
+                                                                  : intern_string(e.embedded)),
+                         true};
         if (e.kind == Expr::Kind::Unary && e.op == "-" && e.lhs && e.lhs->kind == Expr::Kind::Int)
             return Value{ty, std::to_string(-e.lhs->ival), true};
         throw Error(g.pos, "unsupported global initializer for '" + g.name + "'");
@@ -578,6 +584,7 @@ private:
         case Expr::Kind::Int:
         case Expr::Kind::Bool:
         case Expr::Kind::String:
+        case Expr::Kind::Embed:
         case Expr::Kind::Assign:
             break;
         }
@@ -886,6 +893,19 @@ private:
         }
         data_ << " }\n\n";
         string_syms_[s] = sym;
+        return sym;
+    }
+
+    std::string intern_bytes(const std::string& s) {
+        auto it = bytes_syms_.find(s);
+        if (it != bytes_syms_.end())
+            return it->second;
+        std::string sym = "haze_bytes_" + std::to_string(bytes_counter_++);
+        data_ << "data $" << sym << " = { l 0, l " << s.size() << ", l " << s.size();
+        for (unsigned char c : s)
+            data_ << ", b " << static_cast<unsigned>(c);
+        data_ << " }\n\n";
+        bytes_syms_[s] = sym;
         return sym;
     }
 
@@ -2331,6 +2351,11 @@ private:
         case Expr::Kind::String: {
             std::string sym = intern_string(e.text);
             return Value{e.ty, "$" + sym, true};
+        }
+        case Expr::Kind::Embed: {
+            if (e.ty && e.ty->kind == Type::Kind::Bytes)
+                return Value{e.ty, "$" + intern_bytes(e.embedded), true};
+            return Value{e.ty, "$" + intern_string(e.embedded), true};
         }
         case Expr::Kind::Var: {
             if (e.ctor_type)

@@ -1766,6 +1766,7 @@ private:
             return last;
         }
         case Expr::Kind::Cast:
+        case Expr::Kind::Embed:
             return expr.ty;
         case Expr::Kind::Is:
             return t_bool();

@@ -1973,6 +1973,25 @@ private:
         return e;
     }
 
+    ExprPtr parse_embed() {
+        Pos p = cur().pos;
+        advance();
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::Embed;
+        e->pos = p;
+        if (match(Tok::LBracket)) {
+            e->ty = parse_type();
+            expect(Tok::RBracket, "']' after embed target type");
+        }
+        expect(Tok::LParen, "'(' after embed");
+        if (!at(Tok::Str))
+            throw Error(cur().pos, "embed requires a string literal path");
+        e->text = cur().text;
+        advance();
+        expect(Tok::RParen, "')' after embed path");
+        return e;
+    }
+
     bool record_lit_ahead() const {
         if (cur().kind != Tok::Ident)
             return false;
@@ -2031,6 +2050,8 @@ private:
             if ((is_ident("cast") || is_ident("trunc") || is_ident("truncate")) &&
                 at(1).kind == Tok::LBracket)
                 return parse_cast();
+            if (is_ident("embed") && (at(1).kind == Tok::LParen || at(1).kind == Tok::LBracket))
+                return parse_embed();
             if (is_ident("true") || is_ident("false")) {
                 auto e = std::make_unique<Expr>();
                 e->kind = Expr::Kind::Bool;

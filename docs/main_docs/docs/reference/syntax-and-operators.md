@@ -29,7 +29,7 @@ Whitespace and newlines separate tokens. There are no semicolons. A control body
 | Top level               | `fn`, `type`, `const`, `contract`, `trait`, `impl`, `use`, `test`, `extern`, `pub`, `pure`                          |
 | Contracts               | `pre`, `post`, `invariant`                                                                                          |
 | Statements              | `const`, `var`, `if`, `else`, `for`, `in`, `break`, `continue`, `return`, `defer`, `assert`                         |
-| Expressions             | `if`, `else`, `match`, `fn`, `is`, `true`, `false`, `None`, `Some`, `Success`, `Error`, `cast`, `trunc`, `truncate` |
+| Expressions             | `if`, `else`, `match`, `fn`, `is`, `true`, `false`, `None`, `Some`, `Success`, `Error`, `cast`, `trunc`, `truncate`, `embed` |
 | Types                   | `enum`, `extern`, `of`                                                                                              |
 | Conditional compilation | `@cfg`, `all`, `any`, `not`                                                                                         |
 
@@ -119,6 +119,7 @@ Whitespace and newlines separate tokens. There are no semicolons. A control body
 | Checked construction     | `Type { ... }?`                                      |
 | Cast                     | `cast[Type](expr)`                                   |
 | Truncation               | `trunc[Type](expr)` or `truncate[Type](expr)`        |
+| Embedded file            | `embed("path")` or `embed[str](path)`                |
 | Pattern test             | `expr is Pattern`                                    |
 | Result propagation       | `expr?`                                              |
 | Conditional              | `if cond { ... } else { ... }`                       |

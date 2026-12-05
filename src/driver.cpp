@@ -26,6 +26,8 @@
 
 extern "C" const unsigned char haze_embedded_runtime_archive[];
 extern "C" const unsigned long long haze_embedded_runtime_archive_size;
+extern "C" const char haze_embedded_hlr[];
+extern "C" const unsigned long long haze_embedded_hlr_size;
 
 namespace fs = std::filesystem;
 
@@ -70,6 +72,7 @@ void usage(FILE* f) {
                     "             <path>\n"
                     "                         run tests in a file or directory\n"
                     "  haze lsp               run the language server on stdio\n"
+                    "  haze ref               write HAZE_LANGUAGE_REFERENCE.adoc here\n"
                     "  haze version           print version\n"
                     "  haze about             print more information about haze\n"
                     "  haze uqbe              emit UQBE IL\n"
@@ -1497,6 +1500,21 @@ int main(int argc, char** argv) {
                 std::printf(" %s", HAZE_VEINS_HASH);
             std::printf(" (uqbe target %s)\n", qbe_default_target());
             return 0;
+        }
+        if (first == "ref") {
+            if (positional.size() != 1) {
+                std::fprintf(stderr, "haze: ref takes no arguments\n");
+                return 2;
+            }
+            try {
+                write_file("HAZE_LANGUAGE_REFERENCE.adoc",
+                           std::string(haze_embedded_hlr, haze_embedded_hlr_size));
+                std::puts("generated HLR in current directory");
+                return 0;
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "haze: %s\n", e.what());
+                return 1;
+            }
         }
         if (first == "build" || first == "check" || first == "run" || first == "uqbe" ||
             first == "asm" || first == "compile") {

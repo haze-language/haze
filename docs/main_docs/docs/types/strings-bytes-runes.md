@@ -90,6 +90,17 @@ print(bytes::to_str(bytes::slice(copy, 1, 4)))
 
 `bytes` is a managed value. Mutation through one binding is visible through any binding referring to the same buffer.
 
+## Embedded Files
+
+`embed(path)` reads a file at compile time and places its contents directly in the program. A `str` result is validated as UTF-8 and must not contain NUL bytes; use `bytes` for arbitrary binary data. The path is a string literal resolved relative to the source file and must stay inside the project root.
+
+```haze
+const banner str = embed("banner.txt")
+const logo bytes = embed("assets/logo.png")
+```
+
+The target is taken from the declaration type. `embed[str](path)` and `embed[bytes](path)` may be used when there is no contextual type; otherwise a common text extension selects `str` and any other extension selects `bytes`. Embedding has no runtime cost: the bytes are emitted as static data by the compiler, and the file is never opened by the generated program.
+
 ## C Strings
 
 A `cstr` is a pointer to a null-terminated byte sequence in unmanaged memory. It exists for C calls and operating system boundaries. It is not traced by the collector.
