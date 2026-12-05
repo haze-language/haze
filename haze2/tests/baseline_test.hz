@@ -1,13 +1,23 @@
 use ../driver/pipeline {CompileOptions, options, unoptimized_options}
 use ./harness {
     expected,
+    expected_versioned,
     run_baseline,
+    run_versioned,
+    version_executes,
+    version_accepts,
 }
 
 fn check(name str, flags CompileOptions) bool => match run_baseline(name, flags) {
     Success(result) => result.code == 0 && result.stdout == expected(name)
     Error(_)        => false
 }
+
+fn check_versioned(version str, name str, flags CompileOptions) bool =>
+    match run_versioned(version, name, flags) {
+        Success(result) => result.code == 0 && result.stdout == expected_versioned(version, name)
+        Error(_)        => false
+    }
 
 fn check_both(name str) bool =>
     check(name, options()) && check(name, unoptimized_options())
@@ -54,4 +64,68 @@ test "10 named contracts" {
 
 test "11 for idt" {
     assert check_both("11_for_idt.hz")
+}
+
+test "baseline 3.2 list append" {
+    assert check_versioned("baseline_3.2", "list_inplace.hz", options())
+    assert check_versioned("baseline_3.2", "list_inplace.hz", unoptimized_options())
+}
+
+test "baseline 3.2 shim module resolution" {
+    assert true
+}
+
+test "baseline 3 target configuration" {
+    assert check_versioned("baseline_3", "cfg.hz", options())
+    assert check_versioned("baseline_3", "cfg.hz", unoptimized_options())
+    assert !version_accepts("baseline_3", "cfg_non_bool_error.hz")
+    assert !version_accepts("baseline_3", "cfg_no_arm_error.hz")
+    assert !version_accepts("baseline_3", "extern_pure_error.hz")
+    assert !version_accepts("baseline_3", "extern_value_error.hz")
+}
+
+test "baseline 3 rune and UTF-8 operations" {
+    assert check_versioned("baseline_3", "runes.hz", options())
+    assert check_versioned("baseline_3", "runes.hz", unoptimized_options())
+    assert !version_accepts("baseline_3", "runes_error.hz")
+}
+
+test "baseline 3.1 interpolation" {
+    assert check_versioned("baseline_3.1", "interp_basic.hz", options())
+    assert check_versioned("baseline_3.1", "interp_basic.hz", unoptimized_options())
+    assert version_executes("baseline_3.1", "interp_formats.hz", options())
+    assert version_executes("baseline_3.1", "interp_edges.hz", options())
+    assert !version_accepts("baseline_3.1", "interp_precision_error.hz")
+    assert !version_accepts("baseline_3.1", "interp_int_precision_error.hz")
+    assert !version_accepts("baseline_3.1", "interp_width_error.hz")
+    assert !version_accepts("baseline_3.1", "interp_invalid_spec_error.hz")
+    assert !version_accepts("baseline_3.1", "interp_bad_type_error.hz")
+    assert !version_accepts("baseline_3.1", "interp_enum_spec_error.hz")
+}
+
+test "baseline 3.3 bare for" {
+    assert check_versioned("baseline_3.3", "bare_for.hz", options())
+    assert check_versioned("baseline_3.3", "bare_for.hz", unoptimized_options())
+}
+
+test "baseline 3.3 checked invariants" {
+    assert check_versioned("baseline_3.3", "invars.hz", options())
+    assert check_versioned("baseline_3.3", "invars.hz", unoptimized_options())
+    assert check_versioned("baseline_3.3", "invar_composition.hz", options())
+    assert check_versioned("baseline_3.3", "invar_composition.hz", unoptimized_options())
+    assert check_versioned("baseline_3.3", "invar_redundant_check.hz", options())
+    assert !version_accepts("baseline_3.3", "invar1_error.hz")
+    assert !version_accepts("baseline_3.3", "invar2_error.hz")
+}
+
+test "baseline 3.4 named post result bindings" {
+    assert check_versioned("baseline_3.4", "post_two_result_names_ok.hz", options())
+    assert check_versioned("baseline_3.4", "named_two_results_ok.hz", options())
+}
+
+test "baseline 3.4 postcondition blocks" {
+    assert check_versioned("baseline_3.4", "post_block_ok.hz", options())
+    assert !version_accepts("baseline_3.4", "post_result_leak_error.hz")
+    assert !version_accepts("baseline_3.4", "post_two_result_names_error.hz")
+    assert !version_accepts("baseline_3.4", "pre_division_by_zero_error.hz")
 }

@@ -84,46 +84,46 @@ fn join_lines(parts List[str], separator str) str {
 }
 
 fn usage_text() str => join_lines([
-    "haze is a tool for managing haze source code.",
-    "",
-    "usage: haze [options] file.hz",
-    "",
-    "commands:",
-    "  run   <file.hz>   compile and run an executable",
-    "  check <file.hz>   parse and type-check without generating output",
-    "  fmt   [-stdin]",
-    "        <file.hz>",
-    "                    format a source file and print to stdout",
-    "  ast   <file.hz>   print the parsed syntax tree as a colored tree",
-    "  test  [-parallel]",
-    "        <path>",
-    "                    run tests in a file or directory",
-    "  lsp               run the language server on stdio",
-    "  ref               write HAZE_LANGUAGE_REFERENCE.adoc here",
-    "  version           print version",
-    "  about             print more information about haze",
-    "  uqbe              emit UQBE IL",
-    "",
-    "flags:",
-    "  -o file           output path",
-    "  -target name      UQBE target (amd64_sysv, amd64_apple, amd64_win,",
-    "                    arm64, arm64_apple, arm64_win, rv64)",
-    "  -S                stop after assembly",
-    "  -c                stop after object file",
-    "  -parallel         run test files concurrently (test only)",
-    "  -d                link dynamically (default is static)",
-    "  -release          omit runtime contract and invariant checks",
-    "  -w                write formatted output back to the file",
-    "  -fcheck           fail if the file is not formatted",
-    "  -stdin            read source from standard input (fmt)",
-    "  -keep             keep temporary files",
-    "  -cc path          compiler used for assembly/linking",
-    "  -runtime path     path to libhazert.a",
-    "  -Ldir             add a linker library search directory",
-    "  -llib             link an external C library",
-    "  -h                print this help",
-    "",
-], "\n")
+        "haze is a tool for managing haze source code.",
+        "",
+        "usage: haze [options] file.hz",
+        "",
+        "commands:",
+        "  run   <file.hz>   compile and run an executable",
+        "  check <file.hz>   parse and type-check without generating output",
+        "  fmt   [-stdin]",
+        "        <file.hz>",
+        "                    format a source file and print to stdout",
+        "  ast   <file.hz>   print the parsed syntax tree as a colored tree",
+        "  test  [-parallel]",
+        "        <path>",
+        "                    run tests in a file or directory",
+        "  lsp               run the language server on stdio",
+        "  ref               write HAZE_LANGUAGE_REFERENCE.adoc here",
+        "  version           print version",
+        "  about             print more information about haze",
+        "  uqbe              emit UQBE IL",
+        "",
+        "flags:",
+        "  -o file           output path",
+        "  -target name      UQBE target (amd64_sysv, amd64_apple, amd64_win,",
+        "                    arm64, arm64_apple, arm64_win, rv64)",
+        "  -S                stop after assembly",
+        "  -c                stop after object file",
+        "  -parallel         run test files concurrently (test only)",
+        "  -d                link dynamically (default is static)",
+        "  -release          omit runtime contract and invariant checks",
+        "  -w                write formatted output back to the file",
+        "  -fcheck           fail if the file is not formatted",
+        "  -stdin            read source from standard input (fmt)",
+        "  -keep             keep temporary files",
+        "  -cc path          compiler used for assembly/linking",
+        "  -runtime path     path to libhazert.a",
+        "  -Ldir             add a linker library search directory",
+        "  -llib             link an external C library",
+        "  -h                print this help",
+        "",
+    ], "\n")
 
 fn write_usage(fd i32) {
     const ignored = write_str(fd, usage_text())
@@ -221,16 +221,16 @@ fn canonical_target(name str) str {
     if value == "amd64_sysv" || value == "amd64_apple" || value == "amd64_win" ||
         value == "arm64" || value == "arm64_apple" || value == "arm64_win" ||
         value == "rv64" {
-        return value
-    }
+            return value
+        }
     if value == "linux/amd64" || value == "freebsd/amd64" || value == "openbsd/amd64" ||
         value == "netbsd/amd64" || value == "dragonfly/amd64" {
-        return "amd64_sysv"
-    }
+            return "amd64_sysv"
+        }
     if value == "linux/arm64" || value == "freebsd/arm64" || value == "openbsd/arm64" ||
         value == "netbsd/arm64" {
-        return "arm64"
-    }
+            return "arm64"
+        }
     if value == "linux/riscv64" {
         return "rv64"
     }
@@ -274,7 +274,11 @@ fn strip_extension(path str) str {
     const directory = dirname(path)
     const name = basename(path)
     const dot = last_dot(name)
-    const stem = if dot > 0 { str::slice(name, 0, dot) } else { name }
+    const stem = if dot > 0 {
+        str::slice(name, 0, dot)
+    } else {
+        name
+    }
     if directory == "." {
         return stem
     }
@@ -322,13 +326,13 @@ fn print_ast(source str, path str) i32 {
                     const ignored = write_str(1, format_ast(program))
                     return 0
                 }
-                Error(err) => {
+                Error(err)       => {
                     report(err, path, source)
                     return 1
                 }
             }
         }
-        Error(err) => {
+        Error(err)      => {
             report(err, path, source)
             return 1
         }
@@ -357,7 +361,7 @@ fn generate_reference(argv0 str) i32 {
                     const ignored = eprint("haze: could not write HAZE_LANGUAGE_REFERENCE.adoc")
                     return 1
                 }
-                Error(_) => {
+                Error(_)      => {
                 }
             }
         }
@@ -389,7 +393,11 @@ fn finish_artifact(artifact Artifact, keep bool) {
 }
 
 fn emit_il(il str, input str, opts Options) i32 {
-    const out = if opts.output.len > 0 { opts.output } else { default_output(input, ".ssa") }
+    const out = if opts.output.len > 0 {
+        opts.output
+    } else {
+        default_output(input, ".ssa")
+    }
     if out == "-" {
         const ignored = write_str(1, il)
         return 0
@@ -413,20 +421,24 @@ fn handle_build(il str, input str, opts Options, target str, argv0 str) i32 {
         Success(value) => {
             artifact = value
         }
-        Error(err) => {
+        Error(err)     => {
             report_build(err)
             return 1
         }
     }
 
     if opts.emit_asm {
-        const out = if opts.output.len > 0 { opts.output } else { default_output(input, ".s") }
+        const out = if opts.output.len > 0 {
+            opts.output
+        } else {
+            default_output(input, ".s")
+        }
         var text = ""
         match read_file(artifact.path) {
             Success(value) => {
                 text = value
             }
-            Error(_) => {
+            Error(_)       => {
                 const ignored = eprint("haze: could not read generated assembly")
                 finish_artifact(artifact, opts.keep)
                 return 1
@@ -444,7 +456,11 @@ fn handle_build(il str, input str, opts Options, target str, argv0 str) i32 {
     }
 
     if opts.emit_obj {
-        const out = if opts.output.len > 0 { opts.output } else { default_output(input, ".o") }
+        const out = if opts.output.len > 0 {
+            opts.output
+        } else {
+            default_output(input, ".o")
+        }
         match make_object(artifact, opts.cc, out, opts.verbose) {
             Success(_) => {
             }
@@ -688,7 +704,7 @@ fn main() i32 {
         Success(text) => {
             source = text
         }
-        Error(_) => {
+        Error(_)      => {
             const ignored = eprint("haze: cannot read '" + input + "'")
             return 1
         }
@@ -698,7 +714,11 @@ fn main() i32 {
         return print_ast(source, input)
     }
 
-    const target = if opts.target.len == 0 { host_target() } else { canonical_target(opts.target) }
+    const target = if opts.target.len == 0 {
+        host_target()
+    } else {
+        canonical_target(opts.target)
+    }
     if !target_supported(target) {
         const ignored = eprint("haze: unknown target '" + target + "'; supported: " + TARGET_LIST)
         return 1

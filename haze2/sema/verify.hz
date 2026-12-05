@@ -4,8 +4,11 @@ use ../support/source {Diagnostic, DiagnosticKind, Span, diagnostic, zero_span}
 use ../syntax/ast {
     BinaryOp,
     Block,
+    ConstDecl,
     Expr,
     FunctionDecl,
+    TypeDecl,
+    TypeExpr,
     Stmt,
     EBool,
     EBinary,
@@ -43,6 +46,9 @@ use ../syntax/ast {
     SFor,
     SLet,
     SReturn,
+    RefinementDecl,
+    RecordInvariantDecl,
+    TypeName,
 }
 use ./check {CheckedProgram}
 use ./fold {
@@ -106,6 +112,7 @@ fn build_eval_state(checked CheckedProgram) Result[EvalState, Diagnostic] {
             functions = checked.program.functions,
             constants = resolved,
             variants = checked.variants,
+            expr_types = checked.expr_types,
             stack = [],
             depth = 0,
         })
@@ -113,6 +120,126 @@ fn build_eval_state(checked CheckedProgram) Result[EvalState, Diagnostic] {
 
 fn contract_error(message str, at Span) Diagnostic =>
     diagnostic(DiagnosticKind.Contract, message, at)
+
+fn find_type_decl(types List[TypeDecl], name str) Option[TypeDecl] {
+    for declaration in types {
+        if declaration.name == name {
+            return Some(declaration)
+        }
+    }
+    return None
+}
+
+fn constant_type_name(constant ConstDecl) str => match constant.annotation {
+    Some(annotation) => match annotation.kind {
+        TypeName(name) => name
+        _              => ""
+    }
+    None             => match constant.value.kind {
+        ERecord(name, _) => name
+        _                => ""
+    }
+}
+
+fn invariant_env(value Value, refinement bool) List[EnvEntry] {
+    if refinement {
+        if value is VRecord(_, fields) {
+            for field in fields {
+                if field.name == "__value" {
+                    return [EnvEntry { name = "self", value = field.value }]
+                }
+            }
+        }
+        return [EnvEntry { name = "self", value = value }]
+    }
+    if value is VRecord(_, fields) {
+        var env List[EnvEntry] = []
+        for field in fields {
+            env = env + [EnvEntry { name = field.name, value = field.value }]
+        }
+        return env
+    }
+    return []
+}
+
+fn verify_value_invariants(
+    state      EvalState,
+    types      List[TypeDecl],
+    name       str,
+    value_expr Expr,
+    env        List[EnvEntry],
+) Result[bool, Diagnostic] {
+    if name.len == 0 {
+        return Success(true)
+    }
+    if find_type_decl(types, name) is Some(declaration) {
+        var invariants List[Expr] = []
+        var refinement = false
+        match declaration.kind {
+            RefinementDecl(_, values) => {
+                invariants = values
+                refinement = true
+            }
+            RecordInvariantDecl(_, values) => {
+                invariants = values
+            }
+            _ => {
+            }
+        }
+        if invariants.len == 0 {
+            return Success(true)
+        }
+        const value = eval_expr(state, value_expr, env)
+        if value is Error(_) {
+            return Success(true)
+        }
+        const actual = match value {
+            Success(found) => found
+            Error(_)       => VUnknown
+        }
+        const invariant_values = invariant_env(actual, refinement)
+        for invariant in invariants {
+            const result = eval_expr(state, invariant, invariant_values)
+            if result is Success(value) {
+                if value is VBool(flag) {
+                    if !flag {
+                        return Error(contract_error(
+                                "type invariant of '" + name + "' fails at compile time",
+                                invariant.span,
+                        ))
+                    }
+                }
+            }
+        }
+        return Success(true)
+    }
+    return Success(true)
+}
+
+fn verify_constant_invariants(
+    state    EvalState,
+    checked  CheckedProgram,
+    constant ConstDecl,
+) Result[bool, Diagnostic] =>
+    verify_value_invariants(
+        state,
+        checked.program.types,
+        constant_type_name(constant),
+        constant.value,
+        no_env(),
+    )
+
+fn local_type_name(annotation Option[TypeExpr], value Expr) str {
+    if annotation is Some(type_expr) {
+        if type_expr.kind is TypeName(name) {
+            return name
+        }
+    }
+    if value.kind is ERecord(name, _) {
+        return name
+    }
+    return ""
+}
 
 fn eval_false(state EvalState, expr Expr, env List[EnvEntry]) bool {
     const result = eval_expr(state, expr, env)
@@ -360,35 +487,45 @@ fn check_call_site(
             }
             for clause in found.clauses {
                 if clause is PreClause(expr) {
-                    if eval_false(state, expr, call_env) {
-                        return Error(contract_error(
-                                "precondition of '" + found.name + "' is not satisfied at this call",
-                                at,
-                        ))
+                    const evaluated = eval_expr(state, expr, call_env)
+                    if evaluated is Error(err) {
+                        if err is DivisionByZero {
+                            return Error(contract_error(
+                                    "division by zero in precondition",
+                                    expr.span,
+                            ))
+                        }
+                    } else if evaluated is Success(value) {
+                        if value is VBool(flag) {
+                            if !flag {
+                                return Error(contract_error(
+                                        "precondition of '" + found.name + "' is not satisfied at this call",
+                                        at,
+                                ))
+                            }
+                        }
                     }
                 }
             }
-            if found.is_pure {
-                const result = eval_function(state, found, values)
-                if result is Error(err) {
-                    if err is PreconditionFailed(_) {
-                        return Error(contract_error(
-                                "precondition of '" + found.name + "' is not satisfied at this call",
-                                at,
-                        ))
-                    }
-                    if err is PostconditionFailed(span) {
-                        return Error(contract_error(
-                                "postcondition of '" + found.name + "' failed at compile time",
-                                span,
-                        ))
-                    }
-                    if err is LoopInvariantFailed(span) {
-                        return Error(contract_error(
-                                "loop invariant failed at compile time",
-                                span,
-                        ))
-                    }
+            const result = eval_function(state, found, values)
+            if result is Error(err) {
+                if err is PreconditionFailed(_) {
+                    return Error(contract_error(
+                            "precondition of '" + found.name + "' is not satisfied at this call",
+                            at,
+                    ))
+                }
+                if err is PostconditionFailed(span) {
+                    return Error(contract_error(
+                            "postcondition of '" + found.name + "' failed at compile time",
+                            span,
+                    ))
+                }
+                if err is LoopInvariantFailed(span) {
+                    return Error(contract_error(
+                            "loop invariant failed at compile time",
+                            span,
+                    ))
                 }
             }
         }
@@ -398,23 +535,32 @@ fn check_call_site(
 
 fn walk_block(
     state EvalState,
+    types List[TypeDecl],
     block Block,
     env   List[EnvEntry],
 ) Result[bool, Diagnostic] {
     var current = env
     for statement in block.statements {
-        current = walk_stmt(state, statement, current)?
+        current = walk_stmt(state, types, statement, current)?
     }
     return Success(true)
 }
 
 fn walk_stmt(
     state     EvalState,
+    types     List[TypeDecl],
     statement Stmt,
     env       List[EnvEntry],
 ) Result[List[EnvEntry], Diagnostic] {
-    if statement.kind is SLet(_, name, _, initial) {
-        const w1 = walk_expr(state, initial, env)?
+    if statement.kind is SLet(_, name, annotation, initial) {
+        const invariant_check = verify_value_invariants(
+            state,
+            types,
+            local_type_name(annotation, initial),
+            initial,
+            env,
+        )?
+        const w1 = walk_expr(state, types, initial, env)?
         if !w1 {
             return Success(env)
         }
@@ -424,11 +570,11 @@ fn walk_stmt(
         }
         return Success(env_remove(env, name))
     } else if statement.kind is SAssign(target, _, operand) {
-        const w1 = walk_expr(state, target, env)?
+        const w1 = walk_expr(state, types, target, env)?
         if !w1 {
             return Success(env)
         }
-        const w2 = walk_expr(state, operand, env)?
+        const w2 = walk_expr(state, types, operand, env)?
         if !w2 {
             return Success(env)
         }
@@ -437,18 +583,18 @@ fn walk_stmt(
         }
         return Success(env)
     } else if statement.kind is SExpr(expr) {
-        const w1 = walk_expr(state, expr, env)?
+        const w1 = walk_expr(state, types, expr, env)?
         if !w1 {
             return Success(env)
         }
         return Success(env)
     } else if statement.kind is SFor(kind, invariants, body) {
         if kind is ForRange(name, lower, upper) {
-            const w1 = walk_expr(state, lower, env)?
+            const w1 = walk_expr(state, types, lower, env)?
             if !w1 {
                 return Success(env)
             }
-            const w2 = walk_expr(state, upper, env)?
+            const w2 = walk_expr(state, types, upper, env)?
             if !w2 {
                 return Success(env)
             }
@@ -472,7 +618,7 @@ fn walk_stmt(
                     if !checked {
                         return Success(env)
                     }
-                    const walked = walk_block(state, body, loop_env)?
+                    const walked = walk_block(state, types, body, loop_env)?
                     if !walked {
                         return Success(env)
                     }
@@ -488,13 +634,13 @@ fn walk_stmt(
                 if !checked {
                     return Success(env)
                 }
-                const walked = walk_block(state, body, env)?
+                const walked = walk_block(state, types, body, env)?
                 if !walked {
                     return Success(env)
                 }
             }
         } else if kind is ForEach(name, iterable) {
-            const w1 = walk_expr(state, iterable, env)?
+            const w1 = walk_expr(state, types, iterable, env)?
             if !w1 {
                 return Success(env)
             }
@@ -514,7 +660,7 @@ fn walk_stmt(
                     if !checked {
                         return Success(env)
                     }
-                    const walked = walk_block(state, body, loop_env)?
+                    const walked = walk_block(state, types, body, loop_env)?
                     if !walked {
                         return Success(env)
                     }
@@ -524,13 +670,13 @@ fn walk_stmt(
                 if !checked {
                     return Success(env)
                 }
-                const walked = walk_block(state, body, env)?
+                const walked = walk_block(state, types, body, env)?
                 if !walked {
                     return Success(env)
                 }
             }
         } else if kind is ForWhile(condition) {
-            const w1 = walk_expr(state, condition, env)?
+            const w1 = walk_expr(state, types, condition, env)?
             if !w1 {
                 return Success(env)
             }
@@ -538,7 +684,7 @@ fn walk_stmt(
             if !checked {
                 return Success(env)
             }
-            const walked = walk_block(state, body, env)?
+            const walked = walk_block(state, types, body, env)?
             if !walked {
                 return Success(env)
             }
@@ -547,7 +693,7 @@ fn walk_stmt(
             if !checked {
                 return Success(env)
             }
-            const walked = walk_block(state, body, env)?
+            const walked = walk_block(state, types, body, env)?
             if !walked {
                 return Success(env)
             }
@@ -555,14 +701,14 @@ fn walk_stmt(
         return Success(env)
     } else if statement.kind is SReturn(value) {
         if value is Some(expr) {
-            const w1 = walk_expr(state, expr, env)?
+            const w1 = walk_expr(state, types, expr, env)?
             if !w1 {
                 return Success(env)
             }
         }
         return Success(env)
     } else if statement.kind is SBlock(inner) {
-        const w1 = walk_block(state, inner, env)?
+        const w1 = walk_block(state, types, inner, env)?
         if !w1 {
             return Success(env)
         }
@@ -571,14 +717,19 @@ fn walk_stmt(
     return Success(env)
 }
 
-fn walk_expr(state EvalState, value Expr, env List[EnvEntry]) Result[bool, Diagnostic] {
+fn walk_expr(
+    state EvalState,
+    types List[TypeDecl],
+    value Expr,
+    env   List[EnvEntry],
+) Result[bool, Diagnostic] {
     if value.kind is EUnary(_, operand) {
-        const w1 = walk_expr(state, operand, env)?
+        const w1 = walk_expr(state, types, operand, env)?
         if !w1 {
             return Success(false)
         }
     } else if value.kind is EBinary(op, left, right) {
-        const w1 = walk_expr(state, left, env)?
+        const w1 = walk_expr(state, types, left, env)?
         if !w1 {
             return Success(false)
         }
@@ -597,7 +748,7 @@ fn walk_expr(state EvalState, value Expr, env List[EnvEntry]) Result[bool, Diagn
             }
         }
         if walk_right {
-            const w2 = walk_expr(state, right, env)?
+            const w2 = walk_expr(state, types, right, env)?
             if !w2 {
                 return Success(false)
             }
@@ -614,7 +765,7 @@ fn walk_expr(state EvalState, value Expr, env List[EnvEntry]) Result[bool, Diagn
         }
     } else if value.kind is ECall(callee, args) {
         for arg in args {
-            const w1 = walk_expr(state, arg, env)?
+            const w1 = walk_expr(state, types, arg, env)?
             if !w1 {
                 return Success(false)
             }
@@ -624,35 +775,35 @@ fn walk_expr(state EvalState, value Expr, env List[EnvEntry]) Result[bool, Diagn
             return Success(false)
         }
     } else if value.kind is EField(object, _) {
-        const w1 = walk_expr(state, object, env)?
+        const w1 = walk_expr(state, types, object, env)?
         if !w1 {
             return Success(false)
         }
     } else if value.kind is EIndex(object, index) {
-        const w1 = walk_expr(state, object, env)?
+        const w1 = walk_expr(state, types, object, env)?
         if !w1 {
             return Success(false)
         }
-        const w2 = walk_expr(state, index, env)?
+        const w2 = walk_expr(state, types, index, env)?
         if !w2 {
             return Success(false)
         }
     } else if value.kind is EList(items) {
         for item in items {
-            const w1 = walk_expr(state, item, env)?
+            const w1 = walk_expr(state, types, item, env)?
             if !w1 {
                 return Success(false)
             }
         }
     } else if value.kind is ERecord(_, fields) {
         for field in fields {
-            const w1 = walk_expr(state, field.value, env)?
+            const w1 = walk_expr(state, types, field.value, env)?
             if !w1 {
                 return Success(false)
             }
         }
     } else if value.kind is EIf(condition, then_block, else_block) {
-        const w1 = walk_expr(state, condition, env)?
+        const w1 = walk_expr(state, types, condition, env)?
         if !w1 {
             return Success(false)
         }
@@ -667,41 +818,41 @@ fn walk_expr(state EvalState, value Expr, env List[EnvEntry]) Result[bool, Diagn
         }
         if known {
             if take_then {
-                const w2 = walk_block(state, then_block, env)?
+                const w2 = walk_block(state, types, then_block, env)?
                 if !w2 {
                     return Success(false)
                 }
             } else if else_block is Some(other) {
-                const w3 = walk_block(state, other, env)?
+                const w3 = walk_block(state, types, other, env)?
                 if !w3 {
                     return Success(false)
                 }
             }
         } else {
-            const w2 = walk_block(state, then_block, env)?
+            const w2 = walk_block(state, types, then_block, env)?
             if !w2 {
                 return Success(false)
             }
             if else_block is Some(other) {
-                const w3 = walk_block(state, other, env)?
+                const w3 = walk_block(state, types, other, env)?
                 if !w3 {
                     return Success(false)
                 }
             }
         }
     } else if value.kind is EMatch(subject, arms) {
-        const w1 = walk_expr(state, subject, env)?
+        const w1 = walk_expr(state, types, subject, env)?
         if !w1 {
             return Success(false)
         }
         for arm in arms {
-            const w2 = walk_expr(state, arm.body, env)?
+            const w2 = walk_expr(state, types, arm.body, env)?
             if !w2 {
                 return Success(false)
             }
         }
     } else if value.kind is EBlock(block) {
-        const w1 = walk_block(state, block, env)?
+        const w1 = walk_block(state, types, block, env)?
         if !w1 {
             return Success(false)
         }
@@ -711,16 +862,19 @@ fn walk_expr(state EvalState, value Expr, env List[EnvEntry]) Result[bool, Diagn
 
 pub fn verify(checked CheckedProgram) Result[bool, Diagnostic] {
     const state = build_eval_state(checked)?
+    for constant in checked.constants {
+        verify_constant_invariants(state, checked, constant)?
+    }
     for function in checked.program.functions {
         check_static_clauses(state, function)?
         const env = parameter_env(function)
         if function.body is ExprBody(expr) {
-            const w1 = walk_expr(state, expr, env)?
+            const w1 = walk_expr(state, checked.program.types, expr, env)?
             if !w1 {
                 return Success(false)
             }
         } else if function.body is BlockBody(block) {
-            const w1 = walk_block(state, block, env)?
+            const w1 = walk_block(state, checked.program.types, block, env)?
             if !w1 {
                 return Success(false)
             }

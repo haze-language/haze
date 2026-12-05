@@ -3,6 +3,7 @@
 use ../support/source {Diagnostic, DiagnosticKind, Span, at}
 use ./ast
 use ./token {Token, TokenKind, token_name}
+use ./lexer {lex}
 
 type ParserState {
     tokens  List[Token]
@@ -268,6 +269,17 @@ fn parse_post_clause(state ParserState) Result[List[ContractClause], Diagnostic]
     if check(state, TokenKind.Ident) && peek(state, 1).kind == TokenKind.Arrow {
         result_name = Some(advance(state).text)
         advance(state)
+        if check(state, TokenKind.LBrace) {
+            const values = parse_contract_block_expressions(state)?
+            if values.len == 0 {
+                return Error(parse_error("empty contract block", current(state)))
+            }
+            var clauses List[ContractClause] = []
+            for value in values {
+                clauses = clauses + [PostClause(result_name, value)]
+            }
+            return Success(clauses)
+        }
         const value = parse_expression(state)?
         return Success([PostClause(result_name, value)])
     }
@@ -392,12 +404,17 @@ fn parse_type_decl(state ParserState, is_pub bool) Result[TypeDecl, Diagnostic] 
     }
     if check(state, TokenKind.LBrace) {
         const fields = parse_record_fields(state)?
+        const kind = if invariants.len > 0 {
+            RecordInvariantDecl(fields, invariants)
+        } else {
+            RecordDecl(fields)
+        }
         return Success(TypeDecl {
                 name = name_token.text,
                 is_pub = is_pub,
                 type_params = type_params,
                 span = from_start(state, start),
-                kind = RecordDecl(fields),
+                kind = kind,
             })
     }
     return Error(parse_error("expected '=', 'enum', or '{' after type name", current(state)))
@@ -662,6 +679,11 @@ fn parse_for(state ParserState) Result[Stmt, Diagnostic] {
         const no_invariants List[Expr] = []
         return Success(stmt(fresh(state), from_start(state, start), SFor(ForEver, no_invariants, body)))
     }
+    if current(state).span.start.line > start.end.line {
+        const no_invariants List[Expr] = []
+        const body = parse_body_block(state)?
+        return Success(stmt(fresh(state), from_start(state, start), SFor(ForEver, no_invariants, body)))
+    }
     if check(state, TokenKind.Colon) {
         const invariants = parse_loop_invariants(state)?
         const body = parse_body_block(state)?
@@ -874,6 +896,26 @@ fn parse_postfix(state ParserState) Result[Expr, Diagnostic] {
 fn looks_like_record_literal(state ParserState) bool =>
     check(state, TokenKind.LBrace) && peek(state, 1).kind == TokenKind.Ident && peek(state, 2).kind == TokenKind.Eq
 
+fn looks_like_positional_literal(state ParserState) bool =>
+    check(state, TokenKind.LBrace) &&
+        !(peek(state, 1).kind == TokenKind.Ident && peek(state, 2).kind == TokenKind.Eq) &&
+    peek(state, 1).kind != TokenKind.RBrace
+
+fn starts_with_uppercase(text str) bool =>
+    text.len > 0 && text[0] >= 65 && text[0] <= 90
+
+fn parse_positional_literal(
+    state           ParserState,
+    type_name_value str,
+    start           Span,
+) Result[Expr, Diagnostic] {
+    expect(state, TokenKind.LBrace, "expected '{'")?
+    const value = parse_expression(state)?
+    const end = expect(state, TokenKind.RBrace, "expected '}' after value")?.span
+    const fields = [FieldInit { name = "__value", value = value, span = value.span }]
+    return Success(record(type_name_value, fields, fresh(state), join(start, end)))
+}
+
 fn looks_like_generic_record(state ParserState) bool {
     if current(state).kind != TokenKind.LBracket {
         return false
@@ -889,8 +931,8 @@ fn looks_like_generic_record(state ParserState) bool {
             if depth == 0 {
                 if index + 3 < state.tokens.len {
                     return state.tokens[index + 1].kind == TokenKind.LBrace &&
-                        state.tokens[index + 2].kind == TokenKind.Ident &&
-                        state.tokens[index + 3].kind == TokenKind.Eq
+                    state.tokens[index + 2].kind == TokenKind.Ident &&
+                    state.tokens[index + 3].kind == TokenKind.Eq
                 }
                 return false
             }
@@ -924,6 +966,213 @@ fn parse_cast(state ParserState, truncate bool, start Span) Result[Expr, Diagnos
     return Success(cast_expr(target, truncate, inner, fresh(state), join(start, end)))
 }
 
+fn decode_interpolation_text(raw str) str {
+    var out = ""
+    var index = 0
+    for index < raw.len {
+        const ch = raw[index]
+        if ch == 123 && index + 1 < raw.len && raw[index + 1] == 123 {
+            out += "{"
+            index += 2
+            continue
+        }
+        if ch == 125 && index + 1 < raw.len && raw[index + 1] == 125 {
+            out += "}"
+            index += 2
+            continue
+        }
+        if ch == 92 && index + 1 < raw.len {
+            const escaped = raw[index + 1]
+            if escaped == 110 {
+                out += "\n"
+            } else if escaped == 116 {
+                out += "\t"
+            } else if escaped == 114 {
+                out += "\r"
+            } else if escaped == 92 {
+                out += "\\"
+            } else if escaped == 34 {
+                out += "\""
+            } else if escaped == 120 && index + 3 < raw.len {
+                const high = hex_digit(raw[index + 2])
+                const low = hex_digit(raw[index + 3])
+                if high >= 0 && low >= 0 {
+                    var one = bytes::new(0)
+                    one = bytes::append(one, trunc[u8](high * 16 + low))
+                    out += bytes::to_str(one)
+                } else {
+                    out += "x"
+                }
+                index += 4
+                continue
+            } else {
+                out += str::slice(raw, index + 1, index + 2)
+            }
+            index += 2
+            continue
+        }
+        out += str::slice(raw, index, index + 1)
+        index += 1
+    }
+    return out
+}
+
+fn hex_digit(ch u8) i32 {
+    if ch >= 48 && ch <= 57 {
+        return cast[i32](ch - 48)
+    }
+    if ch >= 65 && ch <= 70 {
+        return cast[i32](ch - 65) + 10
+    }
+    if ch >= 97 && ch <= 102 {
+        return cast[i32](ch - 97) + 10
+    }
+    return -1
+}
+
+fn trim_interpolation(value str) str {
+    var first = 0
+    var last = trunc[i32](value.len)
+    for first < last && (value[first] == 32 || value[first] == 9 || value[first] == 10 || value[first] == 13) {
+        first += 1
+    }
+    for last > first && (value[last - 1] == 32 || value[last - 1] == 9 || value[last - 1] == 10 || value[last - 1] == 13) {
+        last -= 1
+    }
+    return str::slice(value, first, last)
+}
+
+fn interpolation_end(raw str, start i32) i32 {
+    var depth = 1
+    var quoted = false
+    var escaped = false
+    var index = start
+    for index < raw.len {
+        const ch = raw[index]
+        if quoted {
+            if escaped {
+                escaped = false
+            } else if ch == 92 {
+                escaped = true
+            } else if ch == 34 {
+                quoted = false
+            }
+        } else if ch == 34 {
+            quoted = true
+        } else if ch == 123 {
+            depth += 1
+        } else if ch == 125 {
+            depth -= 1
+            if depth == 0 {
+                return index
+            }
+        }
+        index += 1
+    }
+    return -1
+}
+
+fn format_separator(source str) i32 {
+    var parens = 0
+    var braces = 0
+    var brackets = 0
+    var quoted = false
+    var escaped = false
+    var index = 0
+    for index < source.len {
+        const ch = source[index]
+        if quoted {
+            if escaped {
+                escaped = false
+            } else if ch == 92 {
+                escaped = true
+            } else if ch == 34 {
+                quoted = false
+            }
+        } else if ch == 34 {
+            quoted = true
+        } else if ch == 40 {
+            parens += 1
+        } else if ch == 41 {
+            parens -= 1
+        } else if ch == 123 {
+            braces += 1
+        } else if ch == 125 {
+            braces -= 1
+        } else if ch == 91 {
+            brackets += 1
+        } else if ch == 93 {
+            brackets -= 1
+        } else if ch == 58 && parens == 0 && braces == 0 && brackets == 0 {
+            if (index == 0 || source[index - 1] != 58) &&
+                (index + 1 == source.len || source[index + 1] != 58) {
+                    return index
+                }
+        }
+        index += 1
+    }
+    return -1
+}
+
+fn parse_interpolation_expr(state ParserState, source str, at Span) Result[Expr, Diagnostic] {
+    const tokens = lex(trim_interpolation(source))?
+    var nested = ParserState { tokens = tokens, index = 0, next_id = state.next_id }
+    const value = parse_expression(nested)?
+    if !at_end(nested) {
+        return Error(parse_error("unexpected token in interpolation", current(nested)))
+    }
+    state.next_id = nested.next_id
+    return Success(value)
+}
+
+fn parse_interpolated(state ParserState, token_value Token) Result[Expr, Diagnostic] {
+    const raw = token_value.string_value
+    var args List[Expr] = []
+    var text = ""
+    var index = 0
+    for index < raw.len {
+        if raw[index] == 123 && index + 1 < raw.len && raw[index + 1] == 123 {
+            text += "{{"
+            index += 2
+            continue
+        }
+        if raw[index] == 125 && index + 1 < raw.len && raw[index + 1] == 125 {
+            text += "}}"
+            index += 2
+            continue
+        }
+        if raw[index] == 123 {
+            args = args + [string_literal(decode_interpolation_text(text), fresh(state), token_value.span)]
+            text = ""
+            const end = interpolation_end(raw, index + 1)
+            if end < 0 {
+                return Error(parse_error("unterminated interpolation", token_value))
+            }
+            const inner = str::slice(raw, index + 1, end)
+            const separator = format_separator(inner)
+            const expression_source = if separator < 0 {
+                inner
+            } else {
+                str::slice(inner, 0, separator)
+            }
+            const spec = if separator < 0 {
+                ""
+            } else {
+                trim_interpolation(str::slice(inner, separator + 1, inner.len))
+            }
+            args = args + [parse_interpolation_expr(state, expression_source, token_value.span)?]
+            args = args + [string_literal(spec, fresh(state), token_value.span)]
+            index = end + 1
+            continue
+        }
+        text += str::slice(raw, index, index + 1)
+        index += 1
+    }
+    args = args + [string_literal(decode_interpolation_text(text), fresh(state), token_value.span)]
+    const callee = name("__interpolate", fresh(state), token_value.span)
+    return Success(call(callee, args, fresh(state), token_value.span))
+}
+
 fn parse_primary(state ParserState) Result[Expr, Diagnostic] {
     const value = current(state)
     if value.kind == TokenKind.Int {
@@ -940,6 +1189,10 @@ fn parse_primary(state ParserState) Result[Expr, Diagnostic] {
     if value.kind == TokenKind.Str {
         advance(state)
         return Success(string_literal(value.string_value, fresh(state), value.span))
+    }
+    if value.kind == TokenKind.Interp {
+        advance(state)
+        return parse_interpolated(state, value)
     }
     if match_token(state, TokenKind.KwTrue) {
         return Success(bool_literal(true, fresh(state), value.span))
@@ -966,6 +1219,9 @@ fn parse_primary(state ParserState) Result[Expr, Diagnostic] {
         if looks_like_record_literal(state) {
             const fields = parse_record_fields_literal(state)?
             return Success(record(name_value, fields, fresh(state), from_start(state, value.span)))
+        }
+        if starts_with_uppercase(name_value) && looks_like_positional_literal(state) {
+            return parse_positional_literal(state, name_value, value.span)
         }
         return Success(name(name_value, fresh(state), value.span))
     }
@@ -1038,7 +1294,12 @@ fn parse_match_expr(state ParserState) Result[Expr, Diagnostic] {
     for !check(state, TokenKind.RBrace) && !at_end(state) {
         const pattern_value = parse_pattern(state)?
         expect(state, TokenKind.Arrow, "expected '=>' after match pattern")?
-        const body = parse_expression(state)?
+        const body = if check(state, TokenKind.LBrace) {
+            const block_value = parse_block(state)?
+            block_expr(block_value, fresh(state), block_value.span)
+        } else {
+            parse_expression(state)?
+        }
         arms = arms + [MatchArm { id = fresh(state), pattern = pattern_value, body = body }]
     }
     expect(state, TokenKind.RBrace, "expected '}' after match arms")?
@@ -1070,4 +1331,3 @@ fn parse_pattern(state ParserState) Result[Pattern, Diagnostic] {
     }
     return Error(parse_error("expected a pattern", value))
 }
-

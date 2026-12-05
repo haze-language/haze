@@ -380,11 +380,23 @@ fn optimize_expr(
             simplify_binary(value, op, left_value, right_value)
         }
         ECall(callee, args) => {
-            var new_args List[Expr] = []
-            for arg in args {
-                new_args = new_args + [optimize_expr(state, convert, arg, env, options)]
+            if callee.kind is EName(name) {
+                if name == "__interpolate" {
+                    value
+                } else {
+                    var new_args List[Expr] = []
+                    for arg in args {
+                        new_args = new_args + [optimize_expr(state, convert, arg, env, options)]
+                    }
+                    replace_kind(value, ECall(optimize_expr(state, convert, callee, env, options), new_args))
+                }
+            } else {
+                var new_args List[Expr] = []
+                for arg in args {
+                    new_args = new_args + [optimize_expr(state, convert, arg, env, options)]
+                }
+                replace_kind(value, ECall(optimize_expr(state, convert, callee, env, options), new_args))
             }
-            replace_kind(value, ECall(optimize_expr(state, convert, callee, env, options), new_args))
         }
         EField(object, field_name) => replace_kind(
             value,
@@ -604,7 +616,8 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
             }
             EGenericRecord(type_name, type_args, new_fields)
         }
-        ECast(target, truncate, inner) => ECast(target, truncate, subst_expr(state, inner, bindings))
+        ECast(target, truncate, inner) =>
+            ECast(target, truncate, subst_expr(state, inner, bindings))
         EIs(subject, pattern) => EIs(subst_expr(state, subject, bindings), pattern)
         ETry(inner) => ETry(subst_expr(state, inner, bindings))
         EIf(condition, then_block, else_block) => EIf(
@@ -1129,7 +1142,8 @@ fn inline_expr(
             }
             EGenericRecord(type_name, type_args, new_fields)
         }
-        ECast(target, truncate, inner) => ECast(target, truncate, inline_expr(state, inner, candidates, depth))
+        ECast(target, truncate, inner) =>
+            ECast(target, truncate, inline_expr(state, inner, candidates, depth))
         EIs(subject, pattern) => EIs(inline_expr(state, subject, candidates, depth), pattern)
         ETry(inner) => ETry(inline_expr(state, inner, candidates, depth))
         EIf(condition, then_block, else_block) => EIf(
@@ -1275,6 +1289,7 @@ fn build_eval_state(checked CheckedProgram) EvalState {
         functions = checked.program.functions,
         constants = constants,
         variants = checked.variants,
+        expr_types = checked.expr_types,
         stack = [],
         depth = 0,
     }

@@ -37,6 +37,9 @@ pub fn baseline_dir() str {
 pub fn baseline_path(name str) str => baseline_dir() + "/" + name
 
 pub fn versioned_dir(version str) str {
+    if exists("../" + version) {
+        return "../" + version
+    }
     if exists("samples/" + version) {
         return "samples/" + version
     }
@@ -45,6 +48,9 @@ pub fn versioned_dir(version str) str {
     }
     if exists("../../samples/" + version) {
         return "../../samples/" + version
+    }
+    if exists("../../../samples/" + version) {
+        return "../../../samples/" + version
     }
     return "samples/" + version
 }
@@ -282,6 +288,50 @@ pub fn expected_versioned(version str, name str) str {
     if version == "baseline_2.4" {
         return expected_2_4(name)
     }
+    if version == "baseline_3.2" && name == "list_inplace.hz" {
+        return "4950\n"
+    }
+    if version == "baseline_3.2" && name == "module_core_resolution.hz" {
+        return "42\n"
+    }
+    if version == "baseline_3" && name == "cfg.hz" {
+        return "1\n3\n5\n10\n4\n/\n"
+    }
+    if version == "baseline_3" && name == "runes.hz" {
+        var invalid = bytes::new(0)
+        invalid = bytes::append(invalid, 255)
+        return "6\n3\n26085\n3\n97\n65533\n98\n3\n-3\né日\n" +
+        bytes::to_str(invalid) + "b\n-6\n128512\n"
+    }
+    if version == "baseline_3.1" && name == "interp_basic.hz" {
+        return "hello :)\nx=42\nsum=50\nbraces {x} and {}\nnested quoted } text end\nslice=ell\nexpr=big\ncolor=Green\nopt=Some(5)\nnone=None\nres=Success(7)\nempty=\n\t\\\"A\n\n"
+    }
+    if version == "baseline_3.3" && name == "bare_for.hz" {
+        return "3\ndone\n"
+    }
+    if version == "baseline_3.3" && name == "invars.hz" {
+        return "12\nok\ntype invariant failed\ntype invariant failed\nok\ntype invariant failed\ntype invariant failed\n42\n"
+    }
+    if version == "baseline_3.3" && name == "invar_composition.hz" {
+        return "1\n50\n20\nok\ntype invariant failed\nok\ntype invariant failed\ntype invariant failed\nok\n2\n42\nnot positive\n"
+    }
+    if version == "baseline_3.3" && name == "invar_redundant_check.hz" {
+        return "5\n50\n7\n"
+    }
+    if version == "baseline_3.4" && name == "named_basic_ok.hz" {
+        return "0\n9\n"
+    }
+    if version == "baseline_3.4" && name == "post_block_ok.hz" {
+        return "6\n"
+    }
+    if version == "baseline_3.4" &&
+        (name == "post_two_result_names_ok.hz" || name == "named_two_results_ok.hz") {
+            return if name == "post_two_result_names_ok.hz" {
+                "6\n"
+            } else {
+                "5\n"
+            }
+        }
     return ""
 }
 
@@ -307,6 +357,12 @@ pub fn version_accepts(version str, name str) bool => version_failure(version, n
 pub fn version_runs(version str, name str, flags CompileOptions) bool =>
     match run_versioned(version, name, flags) {
         Success(output) => output.code == 0 && output.stdout == expected_versioned(version, name)
+        Error(_)        => false
+    }
+
+pub fn version_executes(version str, name str, flags CompileOptions) bool =>
+    match run_versioned(version, name, flags) {
+        Success(output) => output.code == 0
         Error(_)        => false
     }
 

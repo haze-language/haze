@@ -405,12 +405,15 @@ fn clone_expr(state MonoState, value Expr) Expr {
 
 fn clone_stmt(state MonoState, value Stmt) Stmt {
     const kind = match value.kind {
-        SLet(is_const, name, annotation, initial) => SLet(is_const, name, annotation, clone_expr(state, initial))
-        SAssign(target, op, operand) => SAssign(clone_expr(state, target), op, clone_expr(state, operand))
+        SLet(is_const, name, annotation, initial) =>
+            SLet(is_const, name, annotation, clone_expr(state, initial))
+        SAssign(target, op, operand) =>
+            SAssign(clone_expr(state, target), op, clone_expr(state, operand))
         SExpr(expr) => SExpr(clone_expr(state, expr))
         SFor(kind, invariants, body) => {
             const new_kind = match kind {
-                ForRange(name, lower, upper) => ForRange(name, clone_expr(state, lower), clone_expr(state, upper))
+                ForRange(name, lower, upper) =>
+                    ForRange(name, clone_expr(state, lower), clone_expr(state, upper))
                 ForEach(name, iterable)      => ForEach(name, clone_expr(state, iterable))
                 ForWhile(condition)          => ForWhile(clone_expr(state, condition))
                 ForEver                      => ForEver
@@ -441,7 +444,7 @@ fn clone_block(state MonoState, value Block) Block {
 }
 
 fn clone_clause(state MonoState, value ContractClause) ContractClause => match value {
-    PreClause(expr) => PreClause(clone_expr(state, expr))
+    PreClause(expr)               => PreClause(clone_expr(state, expr))
     PostClause(result_name, expr) => PostClause(result_name, clone_expr(state, expr))
     NamedClause(name, args, span) => {
         var new_args List[Expr] = []
@@ -619,7 +622,8 @@ fn rewrite_expr(
             }
             EGenericRecord(type_name_value, type_args, new_fields)
         }
-        ECast(target, truncate, inner) => ECast(target, truncate, rewrite_expr(state, checked, inner)?)
+        ECast(target, truncate, inner) =>
+            ECast(target, truncate, rewrite_expr(state, checked, inner)?)
         EIs(subject, pattern) => EIs(rewrite_expr(state, checked, subject)?, pattern)
         ETry(inner) => ETry(rewrite_expr(state, checked, inner)?)
         EIf(condition, then_block, else_block) => EIf(
