@@ -1325,8 +1325,8 @@ private:
                                 bool tail_escape, bool force_escape = false) {
         env.emplace_back();
         for (size_t i = 0; i < b.stmts.size(); i++)
-            scan_str_builder_stmt(*b.stmts[i], env, states,
-                                  tail_escape && i + 1 == b.stmts.size(), force_escape);
+            scan_str_builder_stmt(*b.stmts[i], env, states, tail_escape && i + 1 == b.stmts.size(),
+                                  force_escape);
         env.pop_back();
     }
 
@@ -1661,7 +1661,7 @@ private:
             !f.contracts.empty() || function_has_managed(f) || !f.body ||
             block_has_defer(*f.body) || block_may_alloc(*f.body, f.name))
             return false;
-        int budget = 128;
+        int budget = 32;
         return block_fits(*f.body, budget);
     }
 
@@ -1769,6 +1769,8 @@ private:
     }
 
     bool expr_has_managed(const Expr& e) {
+        if (e.kind == Expr::Kind::Var && e.ty && e.ty->kind == Type::Kind::Function)
+            return false;
         if (is_managed(e.ty))
             return true;
         // Managed values can hide in a scalar or void expression: a call may
@@ -1805,8 +1807,8 @@ private:
 
     bool block_has_managed(const Block& b) {
         for (auto& s : b.stmts) {
-            if ((s->kind == Stmt::Kind::Let || s->kind == Stmt::Kind::Var) &&
-                s->decl_type && is_managed(s->decl_type))
+            if ((s->kind == Stmt::Kind::Let || s->kind == Stmt::Kind::Var) && s->decl_type &&
+                is_managed(s->decl_type))
                 return true;
             if (s->expr && expr_has_managed(*s->expr))
                 return true;
@@ -2634,8 +2636,7 @@ private:
         std::string cmp = new_temp();
         emit(cmp + " =w ceqw " + tag.s + ", " +
              std::to_string(builtin_pattern_tag(subject.ty, e.pattern)));
-        return gen_pattern_literal_test(subject, subject.ty, e.pattern,
-                                        Value{t_bool(), cmp, true});
+        return gen_pattern_literal_test(subject, subject.ty, e.pattern, Value{t_bool(), cmp, true});
     }
 
     Value gen_try(Expr& e) {
@@ -3590,8 +3591,7 @@ private:
             std::string cmp = new_temp();
             emit(cmp + " =w ceqw " + tag.s + ", " + std::to_string(index));
             Value condition = Value{t_bool(), cmp, true};
-            condition =
-                gen_pattern_literal_test(scrutinee, e.lhs->ty, e.arms[i].pat, condition);
+            condition = gen_pattern_literal_test(scrutinee, e.lhs->ty, e.arms[i].pat, condition);
             std::string next = new_label("match.next");
             emit("jnz " + condition.s + ", " + labels[i] + ", " + next);
             blocks_[cur_].terminated = true;
@@ -4342,9 +4342,8 @@ private:
 
         start_block(do_fill);
         std::string filled = new_temp();
-        emit(filled + " =l call $haze_list_resize(l " + current.s + ", l " + req.s + ", l " +
-             bits + ", w " + std::to_string(stride) + ", w " +
-             std::to_string(scan ? 1 : 0) + ")");
+        emit(filled + " =l call $haze_list_resize(l " + current.s + ", l " + req.s + ", l " + bits +
+             ", w " + std::to_string(stride) + ", w " + std::to_string(scan ? 1 : 0) + ")");
         Value filled_list = root_temp(Value{list_ty, filled, true});
         std::string fill_null = new_temp();
         emit(fill_null + " =w ceql " + filled_list.s + ", 0");
@@ -4553,8 +4552,7 @@ private:
                 bool scan = trace_slot(value_type->elem);
                 std::string grown = new_temp();
                 emit(grown + " =l call $haze_list_extend_scan(l " + old.s + ", l " + rhs.s +
-                     ", w " + std::to_string(stride) + ", w " + std::to_string(scan ? 1 : 0) +
-                     ")");
+                     ", w " + std::to_string(stride) + ", w " + std::to_string(scan ? 1 : 0) + ")");
                 value = root_temp(Value{value_type, grown, true});
             } else if (value_type->kind == Type::Kind::Str && s.op == "+=") {
                 std::string joined = new_temp();
@@ -4567,8 +4565,7 @@ private:
                                   : s.op == "/=" ? "div"
                                                  : "rem";
                 std::string result = new_temp();
-                emit(result + " =" + qbe_type(value_type) + " " + ins + " " + old.s + ", " +
-                     rhs.s);
+                emit(result + " =" + qbe_type(value_type) + " " + ins + " " + old.s + ", " + rhs.s);
                 value = Value{value_type, result, true};
             }
         }
@@ -4980,8 +4977,7 @@ private:
                     Value v = gen_expr(*s.rhs);
                     v = coerce(v, s.expr->ty);
                     emit(store + " " + v.s + ", " + addr.s);
-                } else if (s.op == "+=" && s.expr->ty &&
-                           s.expr->ty->kind == Type::Kind::Str) {
+                } else if (s.op == "+=" && s.expr->ty && s.expr->ty->kind == Type::Kind::Str) {
                     Value old = load_at(addr, 0, s.expr->ty);
                     Value rhs = coerce(gen_expr(*s.rhs), s.expr->ty);
                     std::string t = new_temp();
@@ -5485,8 +5481,8 @@ private:
             size_t key_stride = slot_size(key_type);
             bool key_scan = trace_slot(key_type);
             std::string keys = new_temp();
-            emit(keys + " =l call $haze_map_keys(l " + map.s + ", w " +
-                 std::to_string(key_stride) + ", w " + std::to_string(key_scan ? 1 : 0) + ")");
+            emit(keys + " =l call $haze_map_keys(l " + map.s + ", w " + std::to_string(key_stride) +
+                 ", w " + std::to_string(key_scan ? 1 : 0) + ")");
             listv = root_temp(Value{t_list(key_type), keys, true});
         }
         TypePtr lt = listv.ty;
