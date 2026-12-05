@@ -1,5 +1,5 @@
 ---
-title: Memory and Garbage Collection
+title: Memory Management
 description: Managed values, roots, allocation, reclamation, aliasing, and unmanaged memory.
 ---
 
@@ -7,12 +7,12 @@ The compiler identifies values that need tracing, emits root maps at collection 
 
 ## Managed and Unmanaged Values
 
-| Category           | Types                                                                       | Management                                                                 |
-| ------------------ | --------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Category           | Types                                                                                    | Management                                                                 |
+| ------------------ | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
 | Managed            | `List[T]`, `Map[K, V]`, `bytes`, records, sum types, `Option`, `Result`, closures, `ptr` | Traced by the collector; `ptr` is traced as a root but its pointee is not  |
-| Runtime-owned text | `str`                                                                       | Immutable; storage is owned by the runtime; not reclaimed by the collector |
-| Unmanaged scalar   | Integers, `f64`, `bool`, `rune`, enums                                      | Copied by value                                                            |
-| Foreign            | `cstr`, extern records                                                      | C representation; not traced; lifetime is the program's responsibility     |
+| Runtime-owned text | `str`                                                                                    | Immutable; storage is owned by the runtime; not reclaimed by the collector |
+| Unmanaged scalar   | Integers, `f64`, `bool`, `rune`, enums                                                   | Copied by value                                                            |
+| Foreign            | `cstr`, extern records                                                                   | C representation; not traced; lifetime is the program's responsibility     |
 
 A managed record cannot be stored in an extern record or passed as an opaque pointer and expected to remain valid.
 
