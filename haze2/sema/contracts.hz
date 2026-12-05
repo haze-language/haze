@@ -399,7 +399,8 @@ fn highest_stmt(value Stmt, highest i32) i32 {
         SContinue                    => result
         SDefer(inner)                => highest_expr(inner, result)
         SBlock(block)                => highest_block(block, result)
-        SBulk(declarations)          => highest_block(Block { span = value.span, statements = declarations }, result)
+        SBulk(declarations)          =>
+            highest_block(Block { span = value.span, statements = declarations }, result)
     }
 }
 
@@ -554,6 +555,8 @@ fn expand_function(
             name = function.name,
             is_pure = function.is_pure,
             is_pub = function.is_pub,
+            is_test = function.is_test,
+            test_name = function.test_name,
             type_params = function.type_params,
             bounds = function.bounds,
             params = function.params,
@@ -584,6 +587,7 @@ pub fn expand_contracts(program Program) Result[Program, Diagnostic] {
     return Success(Program {
             imports = program.imports,
             functions = functions,
+            tests = program.tests,
             types = program.types,
             contracts = program.contracts,
             constants = program.constants,

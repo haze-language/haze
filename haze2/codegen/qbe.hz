@@ -144,35 +144,37 @@ type Layout {
 }
 
 type CgState {
-    checked          CheckedProgram
-    file_name        str
-    release          bool
-    data             List[str]
-    functions        List[str]
-    body             List[str]
-    allocs           List[str]
-    entry            List[str]
-    next_temp        i32
-    next_label       i32
-    next_slot        i32
-    next_descriptor  i32
-    next_root        i32
-    next_rootmap     i32
-    string_ids       Map[str, i32]
-    string_count     i32
-    scopes           List[Scope]
-    roots_var        str
-    frame_var        str
-    rootmap_sym      str
-    rootoffs_sym     str
-    current_return   Type
-    defer_values     List[DeferEntry]
-    defer_scopes     List[List[DeferEntry]]
-    break_labels     List[str]
-    continue_labels  List[str]
+    checked           CheckedProgram
+    file_name         str
+    release           bool
+    data              List[str]
+    functions         List[str]
+    body              List[str]
+    allocs            List[str]
+    entry             List[str]
+    next_temp         i32
+    next_label        i32
+    next_slot         i32
+    next_descriptor   i32
+    next_root         i32
+    next_rootmap      i32
+    string_ids        Map[str, i32]
+    string_count      i32
+    scopes            List[Scope]
+    roots_var         str
+    frame_var         str
+    rootmap_sym       str
+    rootoffs_sym      str
+    current_return    Type
+    defer_values      List[DeferEntry]
+    defer_scopes      List[List[DeferEntry]]
+    break_labels      List[str]
+    continue_labels   List[str]
     loop_defer_depths List[i32]
-    current_function str
-    const_values     List[ConstValue]
+    current_function  str
+    current_is_test   bool
+    current_test_name str
+    const_values      List[ConstValue]
 }
 
 fn cg_error(message str, at Span) Diagnostic =>
@@ -252,7 +254,7 @@ fn type_at(checked CheckedProgram, id i32) Type => match checked.expr_types.entr
 fn expr_type(state CgState, value Expr) Type => type_at(state.checked, value.id)
 
 fn push_scope(state CgState) {
-    state.scopes = state.scopes + [Scope { names = [:] , order = [] }]
+    state.scopes = state.scopes + [Scope { names = [:], order = [] }]
 }
 
 fn pop_scope(state CgState) {
@@ -496,6 +498,16 @@ fn is_true(value Expr) bool => match value.kind {
 fn is_false(value Expr) bool => match value.kind {
     EBool(flag) => !flag
     _           => false
+}
+
+fn base_name(path str) str {
+    var start u64 = 0
+    for i in 0..path.len {
+        if path[i] == 47 || path[i] == 92 {
+            start = i + 1
+        }
+    }
+    return str::slice(path, start, path.len)
 }
 
 fn panic_block(state CgState, message str) {
@@ -1295,48 +1307,53 @@ fn contains_text(text str, needle str) bool {
     return false
 }
 
-fn emit_closure(state CgState, name str, captures List[Expr], whole Expr) Result[QVal, Diagnostic] {
-            var capture_values List[QVal] = []
-            for capture in captures {
-                capture_values = capture_values + [emit_expr(state, capture)?]
-            }
-            const payload = 8 + capture_values.len * 8
-            const object = fresh_temp(state)
-            var offsets List[i32] = []
-            for i in 0..capture_values.len {
-                if is_managed(capture_values[i].ty) {
-                    offsets = offsets + [16 + i * 8]
-                }
-            }
-            if offsets.len == 0 {
-                emit(state, object + " =l call $haze_alloc_slow(w " + $"{payload}" + ", w 0)")
-            } else {
-                const symbol = "haze_closure_offsets_" + $"{state.next_descriptor}"
-                state.next_descriptor += 1
-                var descriptor = "data $" + symbol + " = { w"
-                for offset in offsets {
-                    descriptor += " " + $"{offset}"
-                }
-                descriptor += " }"
-                state.data = state.data + [descriptor]
-                emit(state, object + " =l call $haze_alloc_typed(w " + $"{payload}" + ", w " + $"{offsets.len}" + ", l $" + symbol + ")")
-            }
-            const function_address = fresh_temp(state)
-            emit(state, function_address + " =l add " + object + ", 8")
-            emit(state, "storel $haze_" + name + ", " + function_address)
-            for i in 0..capture_values.len {
-                const address = fresh_temp(state)
-                emit(state, address + " =l add " + object + ", " + $"{16 + i * 8}")
-                const value = capture_values[i]
-                if qbe_type(value.ty) == "d" {
-                    emit(state, "stored " + value.text + ", " + address)
-                } else if qbe_type(value.ty) == "l" {
-                    emit(state, "storel " + value.text + ", " + address)
-                } else {
-                    emit(state, "storew " + value.text + ", " + address)
-                }
-            }
-            return Success(root_value(state, qval(object, expr_type(state, whole))))
+fn emit_closure(
+    state    CgState,
+    name     str,
+    captures List[Expr],
+    whole    Expr,
+) Result[QVal, Diagnostic] {
+    var capture_values List[QVal] = []
+    for capture in captures {
+        capture_values = capture_values + [emit_expr(state, capture)?]
+    }
+    const payload = 8 + capture_values.len * 8
+    const object = fresh_temp(state)
+    var offsets List[i32] = []
+    for i in 0..capture_values.len {
+        if is_managed(capture_values[i].ty) {
+            offsets = offsets + [16 + i * 8]
+        }
+    }
+    if offsets.len == 0 {
+        emit(state, object + " =l call $haze_alloc_slow(w " + $"{payload}" + ", w 0)")
+    } else {
+        const symbol = "haze_closure_offsets_" + $"{state.next_descriptor}"
+        state.next_descriptor += 1
+        var descriptor = "data $" + symbol + " = { w"
+        for offset in offsets {
+            descriptor += " " + $"{offset}"
+        }
+        descriptor += " }"
+        state.data = state.data + [descriptor]
+        emit(state, object + " =l call $haze_alloc_typed(w " + $"{payload}" + ", w " + $"{offsets.len}" + ", l $" + symbol + ")")
+    }
+    const function_address = fresh_temp(state)
+    emit(state, function_address + " =l add " + object + ", 8")
+    emit(state, "storel $haze_" + name + ", " + function_address)
+    for i in 0..capture_values.len {
+        const address = fresh_temp(state)
+        emit(state, address + " =l add " + object + ", " + $"{16 + i * 8}")
+        const value = capture_values[i]
+        if qbe_type(value.ty) == "d" {
+            emit(state, "stored " + value.text + ", " + address)
+        } else if qbe_type(value.ty) == "l" {
+            emit(state, "storel " + value.text + ", " + address)
+        } else {
+            emit(state, "storew " + value.text + ", " + address)
+        }
+    }
+    return Success(root_value(state, qval(object, expr_type(state, whole))))
 }
 
 fn emit_expr(state CgState, value Expr) Result[QVal, Diagnostic] {
@@ -1963,6 +1980,28 @@ fn emit_binary(
         emit(state, temp + " =l call $haze_str_concat(l " + left_value.text + ", l " + right_value.text + ")")
         return Success(qval(temp, TStr))
     }
+    if op == BinaryOp.Add && ty is TList(_) {
+        const element = match ty {
+            TList(inner) => inner
+            _            => TUnknown
+        }
+        const stride = if slot_size(element) == 4 {
+            4
+        } else {
+            8
+        }
+        const scan = if is_managed(element) {
+            1
+        } else {
+            0
+        }
+        emit(
+            state,
+            temp + " =l call $haze_list_extend_scan(l " + left_value.text +
+            ", l " + right_value.text + ", w " + $"{stride}" + ", w " + $"{scan}" + ")",
+        )
+        return Success(root_value(state, qval(temp, ty)))
+    }
     if op == BinaryOp.Eq || op == BinaryOp.Ne {
         var operand_ty = expr_type(state, left)
         const right_ty = expr_type(state, right)
@@ -2022,6 +2061,8 @@ fn emit_binary(
         } else {
             prefix + "ge"
         }
+        left_value = cast_qval(state, left_value, operand_ty, whole.span)?
+        right_value = cast_qval(state, right_value, operand_ty, whole.span)?
         emit(state, temp + " =w " + ins + qbe_type(operand_ty) + " " + left_value.text + ", " + right_value.text)
         return Success(qval(temp, TBool))
     }
@@ -2257,66 +2298,66 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
                 _            => TUnknown
             }
             if sum_name.len > 0 {
-            const stride = if slot_size(element) == 4 {
-                4
-            } else {
-                8
-            }
-            const scan = if is_managed(element) {
-                1
-            } else {
-                0
-            }
-            if (method == "reserve" && args.len == 1) || (method == "resize" && args.len == 2) {
-                const amount = emit_as_uint64(state, args[0], whole.span)?
-                var fill_bits = ""
-                if method == "resize" {
-                    const fill = emit_expr(state, args[1])?
-                    fill_bits = if qbe_type(fill.ty) == "d" {
-                        const slot = alloc_slot(state, TF64)
-                        emit(state, "stored " + fill.text + ", " + slot)
-                        const casted = fresh_temp(state)
-                        emit(state, casted + " =l loadl " + slot)
-                        casted
-                    } else if qbe_type(fill.ty) == "l" {
-                        fill.text
-                    } else {
-                        const casted = fresh_temp(state)
-                        emit(state, casted + " =l extsw " + fill.text)
-                        casted
+                const stride = if slot_size(element) == 4 {
+                    4
+                } else {
+                    8
+                }
+                const scan = if is_managed(element) {
+                    1
+                } else {
+                    0
+                }
+                if (method == "reserve" && args.len == 1) || (method == "resize" && args.len == 2) {
+                    const amount = emit_as_uint64(state, args[0], whole.span)?
+                    var fill_bits = ""
+                    if method == "resize" {
+                        const fill = emit_expr(state, args[1])?
+                        fill_bits = if qbe_type(fill.ty) == "d" {
+                            const slot = alloc_slot(state, TF64)
+                            emit(state, "stored " + fill.text + ", " + slot)
+                            const casted = fresh_temp(state)
+                            emit(state, casted + " =l loadl " + slot)
+                            casted
+                        } else if qbe_type(fill.ty) == "l" {
+                            fill.text
+                        } else {
+                            const casted = fresh_temp(state)
+                            emit(state, casted + " =l extsw " + fill.text)
+                            casted
+                        }
                     }
+                    const grown = fresh_temp(state)
+                    if method == "reserve" {
+                        emit(state, grown + " =l call $haze_list_reserve(l " + receiver.text + ", l " + amount.text + ", w " + $"{stride}" + ", w " + $"{scan}" + ")")
+                    } else {
+                        emit(state, grown + " =l call $haze_list_resize(l " + receiver.text + ", l " + amount.text + ", l " + fill_bits + ", w " + $"{stride}" + ", w " + $"{scan}" + ")")
+                    }
+                    const result_slot = alloc_slot(state, sum_ty)
+                    const failed = fresh_label(state)
+                    const stored = fresh_label(state)
+                    const done = fresh_label(state)
+                    const is_null = fresh_temp(state)
+                    emit(state, is_null + " =w ceql " + grown + ", 0")
+                    emit(state, "jnz " + is_null + ", " + failed + ", " + stored)
+                    emit(state, stored)
+                    const ignored_store = store_target_qval(state, object, qval(grown, receiver.ty), whole.span)?
+                    const success = emit_result_variant(state, sum_name, "Success", [], whole.span)?
+                    emit(state, "storel " + success.text + ", " + result_slot)
+                    emit(state, "jmp " + done)
+                    emit(state, failed)
+                    const message = add_string(state, if method == "reserve" {
+                            "list reserve failed"
+                        } else {
+                            "list resize failed"
+                        })
+                    const error_value = emit_result_variant(state, sum_name, "Error", [qval(message, TStr)], whole.span)?
+                    emit(state, "storel " + error_value.text + ", " + result_slot)
+                    emit(state, done)
+                    const result = fresh_temp(state)
+                    emit(state, result + " =l loadl " + result_slot)
+                    return Success(qval(result, TSum(sum_name)))
                 }
-                const grown = fresh_temp(state)
-                if method == "reserve" {
-                    emit(state, grown + " =l call $haze_list_reserve(l " + receiver.text + ", l " + amount.text + ", w " + $"{stride}" + ", w " + $"{scan}" + ")")
-                } else {
-                    emit(state, grown + " =l call $haze_list_resize(l " + receiver.text + ", l " + amount.text + ", l " + fill_bits + ", w " + $"{stride}" + ", w " + $"{scan}" + ")")
-                }
-                const result_slot = alloc_slot(state, sum_ty)
-                const failed = fresh_label(state)
-                const stored = fresh_label(state)
-                const done = fresh_label(state)
-                const is_null = fresh_temp(state)
-                emit(state, is_null + " =w ceql " + grown + ", 0")
-                emit(state, "jnz " + is_null + ", " + failed + ", " + stored)
-                emit(state, stored)
-                const ignored_store = store_target_qval(state, object, qval(grown, receiver.ty), whole.span)?
-                const success = emit_result_variant(state, sum_name, "Success", [], whole.span)?
-                emit(state, "storel " + success.text + ", " + result_slot)
-                emit(state, "jmp " + done)
-                emit(state, failed)
-                const message = add_string(state, if method == "reserve" {
-                    "list reserve failed"
-                } else {
-                    "list resize failed"
-                })
-                const error_value = emit_result_variant(state, sum_name, "Error", [qval(message, TStr)], whole.span)?
-                emit(state, "storel " + error_value.text + ", " + result_slot)
-                emit(state, done)
-                const result = fresh_temp(state)
-                emit(state, result + " =l loadl " + result_slot)
-                return Success(qval(result, TSum(sum_name)))
-            }
             }
         }
         if find_signature(state, method) is Some(sig) {
@@ -2356,8 +2397,20 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         const bad = fresh_label(state)
         emit(state, "jnz " + condition.text + ", " + ok + ", " + bad)
         emit(state, bad)
-        panic_block(state, "assertion failed")
+        var message = "assertion failed"
+        if state.current_is_test {
+            message += " in test \"" + state.current_test_name + "\""
+            const test_name = add_string(state, state.current_test_name)
+            emit(state, "call $haze_test_fail(l " + test_name + ")")
+        }
+        message += " (" + base_name(state.file_name) + ":" + $"{whole.span.start.line}" + ")"
+        panic_block(state, message)
         emit(state, ok)
+        return Success(qval("", TVoid))
+    }
+    if name == "__haze_test_ok" {
+        const test_name = emit_expr(state, args[0])?
+        emit(state, "call $haze_test_ok(l " + test_name.text + ")")
         return Success(qval("", TVoid))
     }
     if name == "__interpolate" {
@@ -2960,6 +3013,8 @@ fn reset_function(state CgState, function FunctionDecl) {
     state.break_labels = []
     state.continue_labels = []
     state.current_function = function.name
+    state.current_is_test = function.is_test
+    state.current_test_name = function.test_name
     state.current_return = TVoid
     state.defer_values = []
     state.defer_scopes = []
@@ -3119,6 +3174,8 @@ pub fn generate(
         break_labels = [],
         continue_labels = [],
         current_function = "",
+        current_is_test = false,
+        current_test_name = "",
         const_values = constants,
     }
     for function in checked.program.functions {

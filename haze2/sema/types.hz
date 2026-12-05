@@ -119,57 +119,57 @@ fn join_types(values List[Type]) str {
 }
 
 pub fn type_name(ty Type) str => match ty {
-    TVoid          => "void"
-    TI8            => "i8"
-    TI16           => "i16"
-    TI32           => "i32"
-    TI64           => "i64"
-    TU8            => "u8"
-    TU16           => "u16"
-    TU32           => "u32"
-    TU64           => "u64"
-    TF64           => "f64"
-    TBool          => "bool"
-    TStr           => "str"
-    TBytes         => "bytes"
-    TRune          => "rune"
-    TList(element) => "List[" + type_name(element) + "]"
-    TRecord(name)  => name
-    TSum(name)     => name
-    TEnum(name)    => name
+    TVoid                     => "void"
+    TI8                       => "i8"
+    TI16                      => "i16"
+    TI32                      => "i32"
+    TI64                      => "i64"
+    TU8                       => "u8"
+    TU16                      => "u16"
+    TU32                      => "u32"
+    TU64                      => "u64"
+    TF64                      => "f64"
+    TBool                     => "bool"
+    TStr                      => "str"
+    TBytes                    => "bytes"
+    TRune                     => "rune"
+    TList(element)            => "List[" + type_name(element) + "]"
+    TRecord(name)             => name
+    TSum(name)                => name
+    TEnum(name)               => name
     TFunction(params, ret, _) => "fn(" + join_types(params) + ") " + type_name(ret)
-    TUnknown       => "?"
+    TUnknown                  => "?"
 }
 
 pub fn same_type(left Type, right Type) bool => match left {
-    TVoid               => right is TVoid
-    TI8                 => right is TI8
-    TI16                => right is TI16
-    TI32                => right is TI32
-    TI64                => right is TI64
-    TU8                 => right is TU8
-    TU16                => right is TU16
-    TU32                => right is TU32
-    TU64                => right is TU64
-    TF64                => right is TF64
-    TBool               => right is TBool
-    TStr                => right is TStr
-    TBytes              => right is TBytes
-    TRune               => right is TRune
-    TUnknown            => true
+    TVoid => right is TVoid
+    TI8 => right is TI8
+    TI16 => right is TI16
+    TI32 => right is TI32
+    TI64 => right is TI64
+    TU8 => right is TU8
+    TU16 => right is TU16
+    TU32 => right is TU32
+    TU64 => right is TU64
+    TF64 => right is TF64
+    TBool => right is TBool
+    TStr => right is TStr
+    TBytes => right is TBytes
+    TRune => right is TRune
+    TUnknown => true
     TList(left_element) => match right {
         TList(right_element) => same_type(left_element, right_element)
         _                    => false
     }
-    TRecord(left_name)  => match right {
+    TRecord(left_name) => match right {
         TRecord(right_name) => left_name == right_name
         _                   => false
     }
-    TSum(left_name)     => match right {
+    TSum(left_name) => match right {
         TSum(right_name) => left_name == right_name
         _                => false
     }
-    TEnum(left_name)    => match right {
+    TEnum(left_name) => match right {
         TEnum(right_name) => left_name == right_name
         _                 => false
     }
@@ -190,12 +190,12 @@ pub fn same_type(left Type, right Type) bool => match left {
 }
 
 pub fn is_managed(ty Type) bool => match ty {
-    TList(_)   => true
-    TRecord(_) => true
-    TSum(_)    => true
-    TBytes     => true
+    TList(_)           => true
+    TRecord(_)         => true
+    TSum(_)            => true
+    TBytes             => true
     TFunction(_, _, _) => true
-    _          => false
+    _                  => false
 }
 
 pub fn is_float(ty Type) bool => ty is TF64

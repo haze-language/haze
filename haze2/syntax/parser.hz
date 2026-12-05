@@ -6,10 +6,10 @@ use ./token {Token, TokenKind, token_name}
 use ./lexer {lex}
 
 type ParserState {
-    tokens       List[Token]
-    index        i32
-    next_id      i32
-    allow_assert bool
+    tokens     List[Token]
+    index      i32
+    next_id    i32
+    test_depth i32
 }
 
 type ParsedTypeParams {
@@ -83,10 +83,11 @@ fn from_start(state ParserState, start Span) Span => join(start, previous(state)
 fn token_span(value Token) Span => value.span
 
 fn parse(tokens List[Token]) Result[Program, Diagnostic] {
-    var state = ParserState { tokens = tokens, index = 0, next_id = 0, allow_assert = false }
+    var state = ParserState { tokens = tokens, index = 0, next_id = 0, test_depth = 0 }
     const start = current(state).span
     var imports List[ImportDecl] = []
     var functions List[FunctionDecl] = []
+    var tests List[TestDecl] = []
     var types List[TypeDecl] = []
     var contracts List[ContractDecl] = []
     var constants List[ConstDecl] = []
@@ -95,6 +96,10 @@ fn parse(tokens List[Token]) Result[Program, Diagnostic] {
     for !at_end(state) {
         if check(state, TokenKind.Ident) && current(state).text == "use" {
             imports = imports + [parse_use(state)?]
+            continue
+        }
+        if check(state, TokenKind.Ident) && current(state).text == "test" {
+            tests = tests + [parse_test(state)?]
             continue
         }
         var is_pub = false
@@ -141,10 +146,23 @@ fn parse(tokens List[Token]) Result[Program, Diagnostic] {
         }
         return Error(parse_error("expected a declaration", current(state)))
     }
-    return Success(program(imports, functions, types, contracts, constants, traits, impls, from_start(state, start)))
+    return Success(program(imports, functions, tests, types, contracts, constants, traits, impls, from_start(state, start)))
 }
 
 pub fn parse_program(tokens List[Token]) Result[Program, Diagnostic] => parse(tokens)
+
+fn parse_test(state ParserState) Result[TestDecl, Diagnostic] {
+    const start = advance(state).span
+    const name_token = expect(state, TokenKind.Str, "expected test name string")?
+    state.test_depth += 1
+    const body = parse_block(state)?
+    state.test_depth -= 1
+    return Success(TestDecl {
+            name = name_token.string_value,
+            body = body,
+            span = from_start(state, start),
+        })
+}
 
 fn parse_use(state ParserState) Result[ImportDecl, Diagnostic] {
     const start = advance(state).span
@@ -287,14 +305,13 @@ fn parse_function(
         advance(state)
         clauses = clauses + parse_clause(state)?
     }
-    const saved_assert = state.allow_assert
-    state.allow_assert = starts_with(name_token.text, "__haze_test_")
     const body = parse_function_body(state)?
-    state.allow_assert = saved_assert
     return Success(FunctionDecl {
             name = name_token.text,
             is_pure = is_pure,
             is_pub = is_pub,
+            is_test = false,
+            test_name = "",
             type_params = type_params,
             bounds = parsed_params.bounds,
             params = params,
@@ -332,8 +349,8 @@ fn parse_type_expr(state ParserState) Result[TypeExpr, Diagnostic] {
         expect(state, TokenKind.RParen, "expected ')' after function type parameters")?
         var result = type_name(previous(state).span, "void")
         if !check(state, TokenKind.Arrow) && !check(state, TokenKind.LBrace) &&
-            !check(state, TokenKind.Comma) && !check(state, TokenKind.RParen) &&
-            !check(state, TokenKind.RBracket) && !at_end(state) {
+                !check(state, TokenKind.Comma) && !check(state, TokenKind.RParen) &&
+                !check(state, TokenKind.RBracket) && !at_end(state) {
                 result = parse_type_expr(state)?
             }
         return Success(type_function(join(start, result.span), params, result))
@@ -695,6 +712,9 @@ fn parse_body_block(state ParserState) Result[Block, Diagnostic] {
 
 fn parse_statement(state ParserState) Result[Stmt, Diagnostic] {
     const start = current(state).span
+    if check(state, TokenKind.Ident) && current(state).text == "assert" && state.test_depth == 0 {
+        return Error(parse_error("'assert' is only allowed inside test blocks", current(state)))
+    }
     if check(state, TokenKind.KwVar) || check(state, TokenKind.KwConst) {
         return parse_let(state)
     }
@@ -1309,7 +1329,7 @@ fn format_separator(source str) i32 {
 
 fn parse_interpolation_expr(state ParserState, source str, at Span) Result[Expr, Diagnostic] {
     const tokens = lex(trim_interpolation(source))?
-    var nested = ParserState { tokens = tokens, index = 0, next_id = state.next_id, allow_assert = state.allow_assert }
+    var nested = ParserState { tokens = tokens, index = 0, next_id = state.next_id, test_depth = state.test_depth }
     const value = parse_expression(nested)?
     if !at_end(nested) {
         return Error(parse_error("unexpected token in interpolation", current(nested)))
@@ -1428,7 +1448,7 @@ fn parse_primary(state ParserState) Result[Expr, Diagnostic] {
     if value.kind == TokenKind.KwFn {
         return parse_lambda(state)
     }
-    if value.kind == TokenKind.Ident && value.text == "assert" && state.allow_assert {
+    if value.kind == TokenKind.Ident && value.text == "assert" && state.test_depth > 0 {
         advance(state)
         const condition = parse_expression(state)?
         const callee = name("__assert", fresh(state), value.span)
@@ -1446,7 +1466,7 @@ fn parse_primary(state ParserState) Result[Expr, Diagnostic] {
         if looks_like_generic_record(state) {
             return parse_generic_record(state, name_value, value.span)
         }
-        if looks_like_record_literal(state) {
+        if starts_with_uppercase(name_value) && looks_like_record_literal(state) {
             const fields = parse_record_fields_literal(state)?
             return Success(record(name_value, fields, fresh(state), from_start(state, value.span)))
         }
@@ -1566,7 +1586,11 @@ fn parse_pattern(state ParserState) Result[Pattern, Diagnostic] {
     return Error(parse_error("expected a pattern", value))
 }
 
-fn parse_trait_method(state ParserState, is_pub bool, is_pure bool) Result[FunctionDecl, Diagnostic] {
+fn parse_trait_method(
+    state   ParserState,
+    is_pub  bool,
+    is_pure bool,
+) Result[FunctionDecl, Diagnostic] {
     const start = expect(state, TokenKind.KwFn, "expected 'fn' in trait declaration")?.span
     const name_token = expect(state, TokenKind.Ident, "expected trait method name")?
     const parsed_params = parse_function_type_params(state)?
@@ -1574,9 +1598,9 @@ fn parse_trait_method(state ParserState, is_pub bool, is_pure bool) Result[Funct
     const params = parse_method_params(state)?
     var return_type Option[TypeExpr] = None
     if !check(state, TokenKind.Arrow) && !check(state, TokenKind.LBrace) &&
-        !check(state, TokenKind.Colon) && !check(state, TokenKind.RBrace) &&
-        !check(state, TokenKind.KwPub) && !check(state, TokenKind.KwPure) &&
-        !check(state, TokenKind.KwFn) && !at_end(state) {
+            !check(state, TokenKind.Colon) && !check(state, TokenKind.RBrace) &&
+            !check(state, TokenKind.KwPub) && !check(state, TokenKind.KwPure) &&
+            !check(state, TokenKind.KwFn) && !at_end(state) {
             return_type = Some(parse_type_expr(state)?)
         }
     var clauses List[ContractClause] = []
@@ -1594,6 +1618,8 @@ fn parse_trait_method(state ParserState, is_pub bool, is_pure bool) Result[Funct
             name = name_token.text,
             is_pure = is_pure,
             is_pub = is_pub,
+            is_test = false,
+            test_name = "",
             type_params = type_params,
             bounds = parsed_params.bounds,
             params = params,
@@ -1637,7 +1663,7 @@ fn parse_trait_decl(state ParserState) Result[TraitDecl, Diagnostic] {
     for !check(state, TokenKind.RBrace) && !at_end(state) {
         var is_pub = false
         var is_pure = false
-        for true {
+        for {
             if match_token(state, TokenKind.KwPub) {
                 is_pub = true
                 continue
@@ -1680,7 +1706,7 @@ fn parse_impl_decl(state ParserState) Result[ImplDecl, Diagnostic] {
     for !check(state, TokenKind.RBrace) && !at_end(state) {
         var is_pub = false
         var is_pure = false
-        for true {
+        for {
             if match_token(state, TokenKind.KwPub) {
                 is_pub = true
                 continue
@@ -1702,4 +1728,36 @@ fn parse_impl_decl(state ParserState) Result[ImplDecl, Diagnostic] {
             methods = methods,
             span = from_start(state, start),
         })
+}
+
+test "recognizes test declarations" {
+    const tokens = match lex("test \"sample\" { assert true }\n") {
+        Success(value) => value
+        Error(_)       => {
+            const empty List[Token] = []
+            empty
+        }
+    }
+    match parse_program(tokens) {
+        Success(program) => {
+            assert program.tests.len == 1
+            assert program.tests[0].name == "sample"
+            assert program.tests[0].body.statements.len == 1
+        }
+        Error(_)         => assert false
+    }
+}
+
+test "rejects asserts outside test blocks" {
+    const tokens = match lex("fn main() { assert true }\n") {
+        Success(value) => value
+        Error(_)       => {
+            const empty List[Token] = []
+            empty
+        }
+    }
+    match parse_program(tokens) {
+        Success(_) => assert false
+        Error(err) => assert err.message == "'assert' is only allowed inside test blocks"
+    }
 }

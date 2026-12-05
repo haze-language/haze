@@ -1,6 +1,6 @@
 // Lexical tokens and their spelling.
 
-use ../support/source {Span}
+use ../support/source {Span, pos, span}
 
 pub type TokenKind enum {
     End
@@ -223,4 +223,20 @@ pub fn token_name(kind TokenKind) str => match kind {
     TokenKind.KwTrait     => "trait"
     TokenKind.KwImpl      => "impl"
     TokenKind.KwOf        => "of"
+}
+
+test "names token kinds" {
+    assert token_name(TokenKind.KwFn) == "fn"
+    assert token_name(TokenKind.Arrow) == "=>"
+    assert token_name(TokenKind.End) == "end of file"
+}
+
+test "builds literal tokens" {
+    const at = span(pos(0, 1, 1), pos(1, 1, 2))
+    const number = int_token(42, "42", at)
+    assert number.text == "42"
+    assert number.int_value == 42
+    const text = string_token("hi", "\"hi\"", at)
+    assert text.text == "\"hi\""
+    assert text.string_value == "hi"
 }

@@ -297,14 +297,14 @@ fn optimize_lambda_expr(
     const no_params List[Param] = []
     const parts = match value.kind {
         ELambda(params, ret, body) => ELambda(params, ret, body)
-        _                          => ELambda(no_params, None, ExprBody(value))
+        _ => ELambda(no_params, None, ExprBody(value))
     }
     const new_body = match parts {
         ELambda(_, _, body) => match body {
             ExprBody(expr)   => ExprBody(optimize_expr(state, convert, expr, env, options))
             BlockBody(block) => BlockBody(optimize_block(state, convert, block, env, options))
         }
-        _ => ExprBody(value)
+        _                   => ExprBody(value)
     }
     return match parts {
         ELambda(params, ret, _) => replace_kind(value, ELambda(params, ret, new_body))
@@ -313,11 +313,11 @@ fn optimize_lambda_expr(
 }
 
 fn optimize_closure_expr(
-    state    EvalState,
-    convert  ConvertState,
-    value    Expr,
-    env      List[EnvEntry],
-    options  OptimizeOptions,
+    state   EvalState,
+    convert ConvertState,
+    value   Expr,
+    env     List[EnvEntry],
+    options OptimizeOptions,
 ) Expr {
     const name = match value.kind {
         EClosure(found, _) => found
@@ -328,7 +328,7 @@ fn optimize_closure_expr(
         EClosure(_, found) => {
             captures = found
         }
-        _ => {
+        _                  => {
         }
     }
     var new_captures List[Expr] = []
@@ -1153,8 +1153,8 @@ fn candidate_of(function FunctionDecl) Option[InlineCandidate] {
         if !inlineable_expr(expr) || expr_size(expr) > 40 || calls_name(expr, function.name) ||
             calls_name(expr, "Error") || calls_name(expr, "Success") || calls_name(expr, "Some") ||
             count_name(expr, "None") > 0 {
-            return None
-        }
+                return None
+            }
         var params List[str] = []
         for param in function.params {
             params = params + [param.name]
@@ -1365,6 +1365,8 @@ fn inline_program(program Program) Program {
                 name = function.name,
                 is_pure = function.is_pure,
                 is_pub = function.is_pub,
+                is_test = function.is_test,
+                test_name = function.test_name,
                 type_params = function.type_params,
                 bounds = function.bounds,
                 params = function.params,
@@ -1377,6 +1379,7 @@ fn inline_program(program Program) Program {
     return Program {
         imports = program.imports,
         functions = functions,
+        tests = program.tests,
         types = program.types,
         contracts = program.contracts,
         constants = program.constants,
@@ -1415,6 +1418,8 @@ fn optimize_function(
         name = function.name,
         is_pure = function.is_pure,
         is_pub = function.is_pub,
+        is_test = function.is_test,
+        test_name = function.test_name,
         type_params = function.type_params,
         bounds = function.bounds,
         params = function.params,
@@ -1457,6 +1462,7 @@ pub fn optimize(checked CheckedProgram, options OptimizeOptions) Program {
     return Program {
         imports = inlined.imports,
         functions = functions,
+        tests = inlined.tests,
         types = inlined.types,
         contracts = inlined.contracts,
         constants = inlined.constants,

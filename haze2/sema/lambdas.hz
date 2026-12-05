@@ -110,7 +110,7 @@ fn find_lambda(values List[LambdaInfo], id i32) Option[LambdaInfo] {
 fn expr(id i32, span Span, kind ExprKind) Expr => Expr { id = id, span = span, kind = kind }
 
 fn type_expr(at Span, ty Type) TypeExpr => match ty {
-    TList(element) => TypeExpr { span = at, kind = TypeApply("List", [type_expr(at, element)]) }
+    TList(element)            => TypeExpr { span = at, kind = TypeApply("List", [type_expr(at, element)]) }
     TFunction(params, ret, _) => {
         var args List[TypeExpr] = []
         for param in params {
@@ -118,24 +118,24 @@ fn type_expr(at Span, ty Type) TypeExpr => match ty {
         }
         TypeExpr { span = at, kind = TypeFunction(args, type_expr(at, ret)) }
     }
-    TVoid    => TypeExpr { span = at, kind = TypeName("void") }
-    TI8      => TypeExpr { span = at, kind = TypeName("i8") }
-    TI16     => TypeExpr { span = at, kind = TypeName("i16") }
-    TI32     => TypeExpr { span = at, kind = TypeName("i32") }
-    TI64     => TypeExpr { span = at, kind = TypeName("i64") }
-    TU8      => TypeExpr { span = at, kind = TypeName("u8") }
-    TU16     => TypeExpr { span = at, kind = TypeName("u16") }
-    TU32     => TypeExpr { span = at, kind = TypeName("u32") }
-    TU64     => TypeExpr { span = at, kind = TypeName("u64") }
-    TF64     => TypeExpr { span = at, kind = TypeName("f64") }
-    TBool    => TypeExpr { span = at, kind = TypeName("bool") }
-    TStr     => TypeExpr { span = at, kind = TypeName("str") }
-    TBytes   => TypeExpr { span = at, kind = TypeName("bytes") }
-    TRune    => TypeExpr { span = at, kind = TypeName("rune") }
-    TUnknown => TypeExpr { span = at, kind = TypeName("i64") }
-    TRecord(name) => TypeExpr { span = at, kind = TypeName(name) }
-    TSum(name)    => TypeExpr { span = at, kind = TypeName(name) }
-    TEnum(name)   => TypeExpr { span = at, kind = TypeName(name) }
+    TVoid                     => TypeExpr { span = at, kind = TypeName("void") }
+    TI8                       => TypeExpr { span = at, kind = TypeName("i8") }
+    TI16                      => TypeExpr { span = at, kind = TypeName("i16") }
+    TI32                      => TypeExpr { span = at, kind = TypeName("i32") }
+    TI64                      => TypeExpr { span = at, kind = TypeName("i64") }
+    TU8                       => TypeExpr { span = at, kind = TypeName("u8") }
+    TU16                      => TypeExpr { span = at, kind = TypeName("u16") }
+    TU32                      => TypeExpr { span = at, kind = TypeName("u32") }
+    TU64                      => TypeExpr { span = at, kind = TypeName("u64") }
+    TF64                      => TypeExpr { span = at, kind = TypeName("f64") }
+    TBool                     => TypeExpr { span = at, kind = TypeName("bool") }
+    TStr                      => TypeExpr { span = at, kind = TypeName("str") }
+    TBytes                    => TypeExpr { span = at, kind = TypeName("bytes") }
+    TRune                     => TypeExpr { span = at, kind = TypeName("rune") }
+    TUnknown                  => TypeExpr { span = at, kind = TypeName("i64") }
+    TRecord(name)             => TypeExpr { span = at, kind = TypeName(name) }
+    TSum(name)                => TypeExpr { span = at, kind = TypeName(name) }
+    TEnum(name)               => TypeExpr { span = at, kind = TypeName(name) }
 }
 
 fn capture_exprs(state LowerState, info LambdaInfo, at Span) List[Expr] {
@@ -148,13 +148,15 @@ fn capture_exprs(state LowerState, info LambdaInfo, at Span) List[Expr] {
 
 fn lower_function(state LowerState, function FunctionDecl, checked CheckedProgram) FunctionDecl {
     const body = match function.body {
-        ExprBody(inner)   => ExprBody(lower_expr(state, inner, checked))
-        BlockBody(inner)  => BlockBody(lower_block(state, inner, checked))
+        ExprBody(inner)  => ExprBody(lower_expr(state, inner, checked))
+        BlockBody(inner) => BlockBody(lower_block(state, inner, checked))
     }
     return FunctionDecl {
         name = function.name,
         is_pure = function.is_pure,
         is_pub = function.is_pub,
+        is_test = function.is_test,
+        test_name = function.test_name,
         type_params = function.type_params,
         bounds = function.bounds,
         params = function.params,
@@ -194,9 +196,9 @@ fn lower_stmt(state LowerState, value Stmt, checked CheckedProgram) Stmt {
                     lower_expr(state, lower, checked),
                     lower_expr(state, upper, checked),
                 )
-                ForEach(name, iterable) => ForEach(name, lower_expr(state, iterable, checked))
-                ForWhile(condition)     => ForWhile(lower_expr(state, condition, checked))
-                ForEver                 => ForEver
+                ForEach(name, iterable)      => ForEach(name, lower_expr(state, iterable, checked))
+                ForWhile(condition)          => ForWhile(lower_expr(state, condition, checked))
+                ForEver                      => ForEver
             }
             var new_invariants List[Expr] = []
             for invariant in invariants {
@@ -217,7 +219,7 @@ fn lower_stmt(state LowerState, value Stmt, checked CheckedProgram) Stmt {
             }
             SBulk(new_declarations)
         }
-        SBreak    => SBreak
+        SBreak => SBreak
         SContinue => SContinue
     }
     return Stmt { id = value.id, span = value.span, kind = kind }
@@ -231,7 +233,7 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
                     ExprBody(inner)  => ExprBody(lower_expr(state, inner, checked))
                     BlockBody(inner) => BlockBody(lower_block(state, inner, checked))
                 }
-                _ => ExprBody(value)
+                _                   => ExprBody(value)
             }
             var params List[Param] = []
             var capture_params List[Param] = []
@@ -265,6 +267,8 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
                 name = info.name,
                 is_pure = false,
                 is_pub = false,
+                is_test = false,
+                test_name = "",
                 type_params = [],
                 bounds = [],
                 params = capture_params + params,
@@ -279,12 +283,12 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
         }
     }
     const kind = match value.kind {
-        EInt(number)       => EInt(number)
-        EUInt(number)      => EUInt(number)
-        EFloat(number)     => EFloat(number)
-        EString(text)      => EString(text)
-        EBool(flag)        => EBool(flag)
-        EName(name)        => EName(name)
+        EInt(number) => EInt(number)
+        EUInt(number) => EUInt(number)
+        EFloat(number) => EFloat(number)
+        EString(text) => EString(text)
+        EBool(flag) => EBool(flag)
+        EName(name) => EName(name)
         EUnary(op, operand) => EUnary(op, lower_expr(state, operand, checked))
         EBinary(op, left, right) => EBinary(
             op,
@@ -375,7 +379,8 @@ fn lambda_param_count(value Expr) i32 => match value.kind {
 
 fn lambda_param_at(value Expr, index i32) Param => match value.kind {
     ELambda(params, _, _) => params[index]
-    _                     => Param { name = "", ty = TypeExpr { span = value.span, kind = TypeName("") }, span = value.span }
+    _                     =>
+        Param { name = "", ty = TypeExpr { span = value.span, kind = TypeName("") }, span = value.span }
 }
 
 pub fn lower_lambdas(checked CheckedProgram) Result[Program, Diagnostic] {
@@ -401,6 +406,7 @@ pub fn lower_lambdas(checked CheckedProgram) Result[Program, Diagnostic] {
     return Success(Program {
             imports = checked.program.imports,
             functions = functions + state.functions,
+            tests = checked.program.tests,
             types = checked.program.types,
             contracts = checked.program.contracts,
             constants = constants,

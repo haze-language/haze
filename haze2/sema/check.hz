@@ -162,15 +162,15 @@ pub type CallTargets {
 }
 
 pub type CheckedProgram {
-    program     Program
-    expr_types  TypeTable
-    type_names  TypeNameTable
-    variants    List[VariantInfo]
-    functions   List[FunctionBinding]
-    constants   List[ConstDecl]
-    const_types NamedTypes
-    type_args   TypeArgsTable
-    lambdas     List[LambdaInfo]
+    program      Program
+    expr_types   TypeTable
+    type_names   TypeNameTable
+    variants     List[VariantInfo]
+    functions    List[FunctionBinding]
+    constants    List[ConstDecl]
+    const_types  NamedTypes
+    type_args    TypeArgsTable
+    lambdas      List[LambdaInfo]
     call_targets CallTargets
 }
 
@@ -485,7 +485,7 @@ fn resolve_type_name(state CheckState, name str, at Span) Result[Type, Diagnosti
 
 fn resolve_type_expr(state CheckState, value TypeExpr) Result[Type, Diagnostic] =>
     match value.kind {
-        TypeName(name)        => resolve_type_name(state, name, value.span)
+        TypeName(name)            => resolve_type_name(state, name, value.span)
         TypeFunction(params, ret) => {
             var resolved_params List[Type] = []
             for param in params {
@@ -495,7 +495,7 @@ fn resolve_type_expr(state CheckState, value TypeExpr) Result[Type, Diagnostic] 
             const no_captures List[Type] = []
             Success(TFunction(resolved_params, resolved_ret, no_captures))
         }
-        TypeApply(name, args) => {
+        TypeApply(name, args)     => {
             if name == "List" && args.len == 1 {
                 const element = resolve_type_expr(state, args[0])?
                 Success(TList(element))
@@ -648,7 +648,7 @@ fn return_type_of(state CheckState, function FunctionDecl) Result[Type, Diagnost
     }
     if declared is TFunction(_, _, _) {
         match function.body {
-            ExprBody(expr) => {
+            ExprBody(expr)   => {
                 if state.expr_types.entries.get(expr.id) is Some(actual) {
                     if actual is TFunction(_, _, _) {
                         return Success(actual)
@@ -667,7 +667,7 @@ fn return_type_of(state CheckState, function FunctionDecl) Result[Type, Diagnost
                                     }
                                 }
                             }
-                            None => {
+                            None       => {
                             }
                         }
                     }
@@ -1497,6 +1497,16 @@ fn check_call(
         }
         return Success(TVoid)
     }
+    if callee_name == "__haze_test_ok" {
+        if args.len != 1 {
+            return Error(type_error("__haze_test_ok expects one argument", at))
+        }
+        const name_ty = check_expr(state, args[0], Some(TStr))?
+        if !is_assignable(TStr, name_ty) {
+            return Error(type_error("test name must be a string", args[0].span))
+        }
+        return Success(TVoid)
+    }
     if callee_name == "print" {
         if state.current_pure {
             return Error(type_error("pure code cannot call impure function 'print'", at))
@@ -2138,13 +2148,13 @@ fn collect_declared_stmt(value Stmt, collector NameCollector) {
             }
             collect_declared_block(body, collector)
         }
-        SBlock(block) => collect_declared_block(block, collector)
+        SBlock(block)       => collect_declared_block(block, collector)
         SBulk(declarations) => {
             for declaration in declarations {
                 collect_declared_stmt(declaration, collector)
             }
         }
-        _ => {
+        _                   => {
         }
     }
 }
@@ -2157,12 +2167,12 @@ fn collect_used_block(value Block, collector NameCollector) {
 
 fn collect_used_stmt(value Stmt, collector NameCollector) {
     match value.kind {
-        SLet(_, _, _, initial)      => collect_used_expr(initial, collector)
+        SLet(_, _, _, initial) => collect_used_expr(initial, collector)
         SAssign(target, _, operand) => {
             collect_used_expr(target, collector)
             collect_used_expr(operand, collector)
         }
-        SExpr(expr)                 => collect_used_expr(expr, collector)
+        SExpr(expr) => collect_used_expr(expr, collector)
         SFor(kind, invariants, body) => {
             match kind {
                 ForRange(_, lower, upper) => {
@@ -2343,7 +2353,7 @@ fn check_lambda(
     state.current_return = ret_ty
     var body_ty = TUnknown
     match body {
-        ExprBody(expr) => {
+        ExprBody(expr)   => {
             body_ty = check_expr(state, expr, if same_type(ret_ty, TUnknown) { None } else { Some(ret_ty) })?
         }
         BlockBody(block) => {
@@ -2513,7 +2523,8 @@ fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, 
         }
         EMatch(subject, arms) => check_match(state, subject, arms, expected, value.span)
         EBlock(inner) => check_block(state, inner, expected)
-        ELambda(params, ret_ann, body) => check_lambda(state, value, params, ret_ann, body, expected)
+        ELambda(params, ret_ann, body) =>
+            check_lambda(state, value, params, ret_ann, body, expected)
         EClosure(name, captures) => check_closure(state, name, captures, value.span)
     }
     return match result {
@@ -3293,6 +3304,7 @@ pub fn check(program Program) Result[CheckedProgram, Diagnostic] {
     const all_program = Program {
         imports = program.imports,
         functions = program.functions,
+        tests = program.tests,
         types = all_types,
         contracts = program.contracts,
         constants = program.constants,

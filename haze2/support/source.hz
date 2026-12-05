@@ -103,3 +103,21 @@ pub fn render(value Diagnostic, file_name str, source str) str {
     }
     return out
 }
+
+test "creates source positions" {
+    const start = pos(4, 2, 3)
+    const end = pos(9, 2, 8)
+    const value = span(start, end)
+    assert value.start.offset == 4
+    assert value.end.col == 8
+    assert zero_pos().line == 1
+}
+
+test "formats diagnostics" {
+    const value = diagnostic(DiagnosticKind.Parse, "bad token", zero_span())
+    const first = note(value, "look here")
+    assert kind_name(DiagnosticKind.Parse) == "parse error"
+    assert first.message == "bad token"
+    assert first.notes.len == 1
+    assert first.notes[0] == "look here"
+}
