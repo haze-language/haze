@@ -416,6 +416,35 @@ bool line_starts_named_function(const FmtLine& line) {
     return i < line.tokens.size() && line.tokens[i].kind == FmtToken::Kind::Word;
 }
 
+bool line_starts_function_decl(const FmtLine& line) {
+    size_t i = 0;
+    while (i < line.tokens.size() && line.tokens[i].kind == FmtToken::Kind::Word &&
+           (line.tokens[i].text == "pub" || line.tokens[i].text == "pure" ||
+            line.tokens[i].text == "extern"))
+        i++;
+    if (i >= line.tokens.size() || line.tokens[i].kind != FmtToken::Kind::Word ||
+        line.tokens[i].text != "fn")
+        return false;
+    i++;
+    return i < line.tokens.size() && line.tokens[i].kind == FmtToken::Kind::Word;
+}
+
+size_t function_param_open(const FmtLine& line) {
+    size_t fn = line.tokens.size();
+    for (size_t i = 0; i < line.tokens.size(); i++) {
+        if (line.tokens[i].kind == FmtToken::Kind::Word && line.tokens[i].text == "fn") {
+            fn = i;
+            break;
+        }
+    }
+    if (fn == line.tokens.size())
+        return line.tokens.size();
+    for (size_t i = fn + 1; i < line.tokens.size(); i++)
+        if (line.tokens[i].kind != FmtToken::Kind::Comment && line.tokens[i].text == "(")
+            return i;
+    return line.tokens.size();
+}
+
 bool line_has_comment(const FmtLine& line) {
     for (auto& t : line.tokens)
         if (t.kind == FmtToken::Kind::Comment)
@@ -998,6 +1027,181 @@ void wrap_long_arrow_lines(std::vector<FmtLine>& lines) {
     }
 }
 
+void fold_long_function_signatures(std::vector<FmtLine>& lines) {
+    constexpr size_t kMaxSignatureLength = 95;
+
+    int depth = 0;
+    int bracket_depth = 0;
+    for (size_t i = 0; i < lines.size(); i++) {
+        FmtLine& line = lines[i];
+        if (line.removed || line.raw)
+            continue;
+
+        size_t indent_width = static_cast<size_t>(depth + (bracket_depth > 0 ? 1 : 0)) * 4;
+        size_t open = line.tokens.size();
+        size_t close = line.tokens.size();
+        bool long_enough = false;
+
+        if (line_starts_function_decl(line)) {
+            open = function_param_open(line);
+            if (open < line.tokens.size()) {
+                int parens = 0;
+                for (size_t k = open; k < line.tokens.size(); k++) {
+                    const FmtToken& token = line.tokens[k];
+                    if (token.kind == FmtToken::Kind::Comment)
+                        break;
+                    if (token.text == "(") {
+                        parens++;
+                    } else if (token.text == ")") {
+                        parens--;
+                        if (parens == 0) {
+                            close = k;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (close > open + 1) {
+                int parens = 0;
+                int brackets = 0;
+                int braces = 0;
+                size_t signature_end = line.tokens.size();
+                for (size_t k = close + 1; k < line.tokens.size(); k++) {
+                    const FmtToken& token = line.tokens[k];
+                    if (token.kind == FmtToken::Kind::Comment)
+                        break;
+                    if (parens == 0 && brackets == 0 && braces == 0 &&
+                        (token.text == "=>" || token.text == "{" || token.text == ":")) {
+                        signature_end = k;
+                        break;
+                    }
+                    if (token.text == "(")
+                        parens++;
+                    else if (token.text == ")")
+                        parens--;
+                    else if (token.text == "[")
+                        brackets++;
+                    else if (token.text == "]")
+                        brackets--;
+                    else if (token.text == "{")
+                        braces++;
+                    else if (token.text == "}")
+                        braces--;
+                }
+                std::vector<FmtToken> signature(line.tokens.begin(),
+                                                line.tokens.begin() + signature_end);
+                long_enough =
+                    indent_width + format_tokens(signature).size() > kMaxSignatureLength;
+            }
+        }
+
+        if (long_enough) {
+            std::vector<std::vector<FmtToken>> args;
+            std::vector<FmtToken> current;
+            int parens = 0;
+            int brackets = 0;
+            int braces = 0;
+            for (size_t k = open + 1; k < close; k++) {
+                const FmtToken& token = line.tokens[k];
+                bool split = token.text == "," && parens == 0 && brackets == 0 && braces == 0;
+                if (split) {
+                    if (!current.empty())
+                        args.push_back(std::move(current));
+                    current.clear();
+                    continue;
+                }
+                if (token.text == "(")
+                    parens++;
+                else if (token.text == ")")
+                    parens--;
+                else if (token.text == "[")
+                    brackets++;
+                else if (token.text == "]")
+                    brackets--;
+                else if (token.text == "{")
+                    braces++;
+                else if (token.text == "}")
+                    braces--;
+                current.push_back(token);
+            }
+            if (!current.empty())
+                args.push_back(std::move(current));
+
+            bool args_are_typed = !args.empty();
+            for (auto& arg : args) {
+                size_t code_count = 0;
+                for (auto& token : arg)
+                    if (token.kind != FmtToken::Kind::Comment)
+                        code_count++;
+                if (code_count < 2) {
+                    args_are_typed = false;
+                    break;
+                }
+            }
+
+            if (args_are_typed) {
+                for (auto& token : line.tokens) {
+                    if (token.kind == FmtToken::Kind::Comment)
+                        continue;
+                    if (token.text == "{")
+                        depth++;
+                    else if (token.text == "}")
+                        depth--;
+                    else if (token.text == "(" || token.text == "[")
+                        bracket_depth++;
+                    else if (token.text == ")" || token.text == "]")
+                        bracket_depth--;
+                }
+                if (depth < 0)
+                    depth = 0;
+                if (bracket_depth < 0)
+                    bracket_depth = 0;
+
+                std::vector<FmtToken> head(line.tokens.begin(),
+                                           line.tokens.begin() + open + 1);
+                std::vector<FmtToken> tail(line.tokens.begin() + close, line.tokens.end());
+                line.tokens = std::move(head);
+
+                std::vector<FmtLine> inserted;
+                for (auto& arg : args) {
+                    FmtLine param;
+                    param.orig_col = line.orig_col + 4;
+                    param.tokens = std::move(arg);
+                    inserted.push_back(std::move(param));
+                }
+                FmtLine closing;
+                closing.orig_col = line.orig_col;
+                closing.tokens = std::move(tail);
+                inserted.push_back(std::move(closing));
+
+                size_t insert_at = i + 1;
+                for (auto& entry : inserted)
+                    lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(insert_at++),
+                                 std::move(entry));
+                i = insert_at - 1;
+                continue;
+            }
+        }
+
+        for (auto& token : line.tokens) {
+            if (token.kind == FmtToken::Kind::Comment)
+                continue;
+            if (token.text == "{")
+                depth++;
+            else if (token.text == "}")
+                depth--;
+            else if (token.text == "(" || token.text == "[")
+                bracket_depth++;
+            else if (token.text == ")" || token.text == "]")
+                bracket_depth--;
+        }
+        if (depth < 0)
+            depth = 0;
+        if (bracket_depth < 0)
+            bracket_depth = 0;
+    }
+}
+
 size_t first_code_token(const FmtLine& line) {
     for (size_t i = 0; i < line.tokens.size(); i++)
         if (line.tokens[i].kind != FmtToken::Kind::Comment)
@@ -1107,6 +1311,7 @@ void align_declarations(std::vector<FmtLine>& lines) {
     std::vector<size_t> type_starts;
     std::vector<size_t> match_starts;
     std::vector<size_t> decl_starts;
+    std::vector<size_t> param_starts;
 
     int depth = 0;
     int paren_depth = 0;
@@ -1122,6 +1327,9 @@ void align_declarations(std::vector<FmtLine>& lines) {
                 match_starts.push_back(i);
             else if (line_starts_decl_group(lines[i]))
                 decl_starts.push_back(i);
+            else if (line_starts_function_decl(lines[i]) &&
+                     function_param_open(lines[i]) == last_code_index(lines[i]))
+                param_starts.push_back(i);
             for (auto& token : lines[i].tokens) {
                 if (token.kind == FmtToken::Kind::Comment)
                     continue;
@@ -1188,6 +1396,63 @@ void align_declarations(std::vector<FmtLine>& lines) {
             if (lines[j].removed || lines[j].raw || !has_code(lines[j]))
                 continue;
             if (depth_before[j] != base + 1)
+                continue;
+            size_t first = first_code_token(lines[j]);
+            if (first >= lines[j].tokens.size() ||
+                lines[j].tokens[first].kind != FmtToken::Kind::Word)
+                continue;
+            size_t code_count = 0;
+            for (size_t k = first; k < lines[j].tokens.size(); k++)
+                if (lines[j].tokens[k].kind != FmtToken::Kind::Comment)
+                    code_count++;
+            if (code_count < 2)
+                continue;
+            lines[j].align_pad_after = first;
+            lines[j].align_pad = max_name - lines[j].tokens[first].text.size();
+        }
+    }
+
+    for (size_t start : param_starts) {
+        int base_depth = depth_before[start];
+        int base_paren = paren_before[start];
+        size_t close = lines.size();
+        for (size_t j = start + 1; j < lines.size(); j++) {
+            if (lines[j].removed || lines[j].raw)
+                continue;
+            if (first_code_text(lines[j]) == ")" && paren_before[j] == base_paren + 1) {
+                close = j;
+                break;
+            }
+        }
+        if (close == lines.size())
+            continue;
+
+        size_t max_name = 0;
+        bool any = false;
+        for (size_t j = start + 1; j < close; j++) {
+            if (lines[j].removed || lines[j].raw || !has_code(lines[j]))
+                continue;
+            if (depth_before[j] != base_depth || paren_before[j] != base_paren + 1)
+                continue;
+            size_t first = first_code_token(lines[j]);
+            if (first >= lines[j].tokens.size() ||
+                lines[j].tokens[first].kind != FmtToken::Kind::Word)
+                continue;
+            size_t code_count = 0;
+            for (size_t k = first; k < lines[j].tokens.size(); k++)
+                if (lines[j].tokens[k].kind != FmtToken::Kind::Comment)
+                    code_count++;
+            if (code_count < 2)
+                continue;
+            any = true;
+            max_name = std::max(max_name, lines[j].tokens[first].text.size());
+        }
+        if (!any)
+            continue;
+        for (size_t j = start + 1; j < close; j++) {
+            if (lines[j].removed || lines[j].raw || !has_code(lines[j]))
+                continue;
+            if (depth_before[j] != base_depth || paren_before[j] != base_paren + 1)
                 continue;
             size_t first = first_code_token(lines[j]);
             if (first >= lines[j].tokens.size() ||
@@ -1352,6 +1617,7 @@ std::string format_source(const std::string& source) {
     move_braces_after_chains(lines);
     expand_inline_blocks(lines);
     flatten_single_return_functions(lines);
+    fold_long_function_signatures(lines);
     wrap_long_arrow_lines(lines);
     strip_declaration_colons(lines);
     align_declarations(lines);

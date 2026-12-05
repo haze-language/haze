@@ -447,6 +447,15 @@ add_test(
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
 
 add_test(
+    NAME format_long_signatures
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:haze>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/long_signatures.hz"
+        "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/long_signatures_expected.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-long-signatures-test.hz"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
+
+add_test(
     NAME format_spacing
     COMMAND "${CMAKE_COMMAND}"
         "-DHZ=$<TARGET_FILE:haze>"
