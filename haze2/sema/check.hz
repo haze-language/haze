@@ -247,7 +247,11 @@ fn no_variants() List[VariantInfo] {
     return empty
 }
 
-fn require_variant(value Option[VariantInfo], name str, at Span) Result[VariantInfo, Diagnostic] =>
+fn require_variant(
+    value Option[VariantInfo],
+    name  str,
+    at    Span,
+) Result[VariantInfo, Diagnostic] =>
     match value {
         Some(found) => Success(found)
         None        => Error(type_error("unknown variant '" + name + "'", at))
@@ -318,7 +322,7 @@ fn has_field(values List[FieldInfo], name str) bool {
 }
 
 fn resolve_fields(
-    state CheckState,
+    state  CheckState,
     fields List[FieldDecl],
 ) Result[List[FieldInfo], Diagnostic] {
     var out List[FieldInfo] = []
@@ -434,10 +438,10 @@ fn check_condition(state CheckState, value Expr, at Span) Result[Type, Diagnosti
 
 fn check_binary(
     state CheckState,
-    op BinaryOp,
-    left Expr,
+    op    BinaryOp,
+    left  Expr,
     right Expr,
-    at Span,
+    at    Span,
 ) Result[Type, Diagnostic] {
     if op == BinaryOp.And || op == BinaryOp.Or {
         check_condition(state, left, left.span)?
@@ -501,9 +505,9 @@ fn unify_arms(left Type, right Type, at Span) Result[Type, Diagnostic] {
 }
 
 fn check_match_arm(
-    state CheckState,
+    state   CheckState,
     subject Type,
-    arm MatchArm,
+    arm     MatchArm,
 ) Result[Type, Diagnostic] {
     const kind = arm.pattern.kind
     if kind is PatternWild {
@@ -599,7 +603,12 @@ fn enum_has(values List[str], name str) bool {
     return false
 }
 
-fn match_is_exhaustive(state CheckState, subject Type, arms List[MatchArm], at Span) Result[bool, Diagnostic] {
+fn match_is_exhaustive(
+    state   CheckState,
+    subject Type,
+    arms    List[MatchArm],
+    at      Span,
+) Result[bool, Diagnostic] {
     var has_wildcard = false
     var covered List[str] = []
     for arm in arms {
@@ -643,7 +652,12 @@ fn match_is_exhaustive(state CheckState, subject Type, arms List[MatchArm], at S
     return Success(true)
 }
 
-fn check_match(state CheckState, subject Expr, arms List[MatchArm], at Span) Result[Type, Diagnostic] {
+fn check_match(
+    state   CheckState,
+    subject Expr,
+    arms    List[MatchArm],
+    at      Span,
+) Result[Type, Diagnostic] {
     if arms.len == 0 {
         return Error(type_error("match requires at least one arm", at))
     }
@@ -663,7 +677,12 @@ fn check_match(state CheckState, subject Expr, arms List[MatchArm], at Span) Res
     return Success(result)
 }
 
-fn check_list(state CheckState, items List[Expr], expected Option[Type], at Span) Result[Type, Diagnostic] {
+fn check_list(
+    state    CheckState,
+    items    List[Expr],
+    expected Option[Type],
+    at       Span,
+) Result[Type, Diagnostic] {
     if items.len == 0 {
         if expected is Some(ty) {
             if ty is TList(_) {
@@ -704,10 +723,10 @@ fn check_list(state CheckState, items List[Expr], expected Option[Type], at Span
 }
 
 fn check_call(
-    state CheckState,
+    state  CheckState,
     callee Expr,
-    args List[Expr],
-    at Span,
+    args   List[Expr],
+    at     Span,
 ) Result[Type, Diagnostic] {
     var callee_name = ""
     if callee.kind is EName(name) {
@@ -769,10 +788,10 @@ fn check_call(
 }
 
 fn check_record(
-    state CheckState,
+    state      CheckState,
     type_named str,
-    fields List[FieldInit],
-    at Span,
+    fields     List[FieldInit],
+    at         Span,
 ) Result[Type, Diagnostic] {
     const info = require_type_info(type_info_for(state, type_named), at)?
     if !is_record_info(info) {
@@ -961,7 +980,13 @@ fn check_block(state CheckState, value Block, expected Option[Type]) Result[Type
     return Success(last)
 }
 
-fn check_assign(state CheckState, target Expr, op AssignOp, value Expr, at Span) Result[Type, Diagnostic] {
+fn check_assign(
+    state  CheckState,
+    target Expr,
+    op     AssignOp,
+    value  Expr,
+    at     Span,
+) Result[Type, Diagnostic] {
     var name = ""
     if target.kind is EName(target_name) {
         name = target_name
@@ -1151,7 +1176,11 @@ fn block_terminates(value Block) bool {
     return false
 }
 
-fn check_clauses(state CheckState, function FunctionDecl, return_ty Type) Result[bool, Diagnostic] {
+fn check_clauses(
+    state     CheckState,
+    function  FunctionDecl,
+    return_ty Type,
+) Result[bool, Diagnostic] {
     for clause in function.clauses {
         match clause {
             PreClause(expr)               => {

@@ -233,10 +233,10 @@ fn block_terminates(value Block) bool {
 }
 
 fn optimize_block(
-    state EvalState,
+    state   EvalState,
     convert ConvertState,
-    block Block,
-    env List[EnvEntry],
+    block   Block,
+    env     List[EnvEntry],
     options OptimizeOptions,
 ) Block {
     var current = env
@@ -273,10 +273,10 @@ fn optimize_block(
 }
 
 fn optimize_stmt(
-    state EvalState,
+    state   EvalState,
     convert ConvertState,
-    value Stmt,
-    env List[EnvEntry],
+    value   Stmt,
+    env     List[EnvEntry],
     options OptimizeOptions,
 ) Stmt {
     const kind = match value.kind {
@@ -331,10 +331,10 @@ fn optimize_stmt(
 }
 
 fn optimize_expr(
-    state EvalState,
+    state   EvalState,
     convert ConvertState,
-    value Expr,
-    env List[EnvEntry],
+    value   Expr,
+    env     List[EnvEntry],
     options OptimizeOptions,
 ) Expr {
     const optimized = match value.kind {
@@ -914,10 +914,10 @@ fn find_candidate(candidates List[InlineCandidate], name str) Option[InlineCandi
 }
 
 fn inline_expr(
-    state InlineState,
-    value Expr,
+    state      InlineState,
+    value      Expr,
     candidates List[InlineCandidate],
-    depth i32,
+    depth      i32,
 ) Expr {
     const kind = match value.kind {
         EInt(_) => value.kind
@@ -1028,10 +1028,10 @@ fn inline_expr(
 }
 
 fn inline_block(
-    state InlineState,
-    block Block,
+    state      InlineState,
+    block      Block,
     candidates List[InlineCandidate],
-    depth i32,
+    depth      i32,
 ) Block {
     var statements List[Stmt] = []
     for statement in block.statements {
@@ -1093,9 +1093,9 @@ fn inline_program(program Program) Program {
 }
 
 fn optimize_clause(
-    state EvalState,
+    state   EvalState,
     convert ConvertState,
-    clause ContractClause,
+    clause  ContractClause,
     options OptimizeOptions,
 ) ContractClause => match clause {
     PreClause(expr)               => PreClause(optimize_expr(state, convert, expr, no_env(), options))
@@ -1107,10 +1107,10 @@ fn optimize_clause(
 }
 
 fn optimize_function(
-    state EvalState,
-    convert ConvertState,
+    state    EvalState,
+    convert  ConvertState,
     function FunctionDecl,
-    options OptimizeOptions,
+    options  OptimizeOptions,
 ) FunctionDecl {
     var clauses List[ContractClause] = []
     for clause in function.clauses {

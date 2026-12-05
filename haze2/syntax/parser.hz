@@ -134,7 +134,11 @@ fn parse_params(state ParserState) Result[List[Param], Diagnostic] {
     return Success(params)
 }
 
-fn parse_function(state ParserState, is_pub bool, is_pure bool) Result[FunctionDecl, Diagnostic] {
+fn parse_function(
+    state   ParserState,
+    is_pub  bool,
+    is_pure bool,
+) Result[FunctionDecl, Diagnostic] {
     const start = expect(state, TokenKind.KwFn, "expected 'fn'")?.span
     const name_token = expect(state, TokenKind.Ident, "expected a function name")?
     const params = parse_params(state)?

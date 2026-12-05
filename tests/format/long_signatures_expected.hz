@@ -1,23 +1,23 @@
 fn asdf(
-    hello SomeType
-    wrld  SomeOtherReallyLongType
-    yo    SomeOtherType
-    extra AnotherQuiteLongType
+    hello SomeType,
+    wrld  SomeOtherReallyLongType,
+    yo    SomeOtherType,
+    extra AnotherQuiteLongType,
 ) SomeTypeAgain
 
 fn short(hello SomeType, wrld SomeOtherReallyLongType, yo SomeOtherType) SomeTypeAgain
 
 pub fn generic_signature[K, V](
-    first  Map[K, V]
-    second Map[K, V]
-    third  Map[K, V]
-    fourth Map[K, V]
+    first  Map[K, V],
+    second Map[K, V],
+    third  Map[K, V],
+    fourth Map[K, V],
 ) Map[K, V] => first
 
 fn with_body(
-    first  SomeReallyLongTypeName
-    second AnotherVeryLongTypeName
-    third  SomeThirdTypeName
+    first  SomeReallyLongTypeName,
+    second AnotherVeryLongTypeName,
+    third  SomeThirdTypeName,
 ) SomeReturnType {
     first
 }

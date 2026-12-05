@@ -140,7 +140,12 @@ pub fn run_il(il str, label str) Result[RunOutput, Diagnostic] {
     return Success(RunOutput { code = code, stdout = stdout, stderr = stderr })
 }
 
-pub fn compile_and_run(source str, file_name str, label str, flags CompileOptions) Result[RunOutput, Diagnostic] {
+pub fn compile_and_run(
+    source    str,
+    file_name str,
+    label     str,
+    flags     CompileOptions,
+) Result[RunOutput, Diagnostic] {
     const il = compile_source(source, file_name, flags)?
     return run_il(il, label)
 }

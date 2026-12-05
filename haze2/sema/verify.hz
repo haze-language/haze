@@ -121,10 +121,10 @@ fn check_static_clauses(state EvalState, function FunctionDecl) Result[bool, Dia
 }
 
 fn check_call_site(
-    state EvalState,
+    state  EvalState,
     callee Expr,
-    args List[Expr],
-    at Span,
+    args   List[Expr],
+    at     Span,
 ) Result[bool, Diagnostic] {
     if callee.kind is EName(name) {
         const function = find_function(state.functions, name)

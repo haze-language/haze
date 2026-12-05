@@ -159,7 +159,12 @@ fn as_str(value Value) Result[str, EvalError] => match value {
     _          => Error(NotConstant)
 }
 
-fn eval_unary(state EvalState, op UnaryOp, operand Expr, env List[EnvEntry]) Result[Value, EvalError] {
+fn eval_unary(
+    state   EvalState,
+    op      UnaryOp,
+    operand Expr,
+    env     List[EnvEntry],
+) Result[Value, EvalError] {
     const value = eval_expr(state, operand, env)?
     if op == UnaryOp.Not {
         return Success(VBool(!as_bool(value)?))
@@ -317,7 +322,13 @@ fn eval_arithmetic(op BinaryOp, left Value, right Value) Result[Value, EvalError
     }
 }
 
-fn eval_binary(state EvalState, op BinaryOp, left Expr, right Expr, env List[EnvEntry]) Result[Value, EvalError] {
+fn eval_binary(
+    state EvalState,
+    op    BinaryOp,
+    left  Expr,
+    right Expr,
+    env   List[EnvEntry],
+) Result[Value, EvalError] {
     if op == BinaryOp.And || op == BinaryOp.Or {
         const left_value = eval_expr(state, left, env)?
         const left_bool = as_bool(left_value)?
@@ -337,7 +348,11 @@ fn eval_binary(state EvalState, op BinaryOp, left Expr, right Expr, env List[Env
     return eval_arithmetic(op, left_value, right_value)
 }
 
-fn eval_args(state EvalState, args List[Expr], env List[EnvEntry]) Result[List[Value], EvalError] {
+fn eval_args(
+    state EvalState,
+    args  List[Expr],
+    env   List[EnvEntry],
+) Result[List[Value], EvalError] {
     var out List[Value] = []
     for arg in args {
         out = out + [eval_expr(state, arg, env)?]
@@ -345,7 +360,11 @@ fn eval_args(state EvalState, args List[Expr], env List[EnvEntry]) Result[List[V
     return Success(out)
 }
 
-fn eval_preconditions(state EvalState, function FunctionDecl, env List[EnvEntry]) Result[bool, EvalError] {
+fn eval_preconditions(
+    state    EvalState,
+    function FunctionDecl,
+    env      List[EnvEntry],
+) Result[bool, EvalError] {
     for clause in function.clauses {
         match clause {
             PreClause(expr) => {
@@ -361,10 +380,10 @@ fn eval_preconditions(state EvalState, function FunctionDecl, env List[EnvEntry]
 }
 
 fn eval_postconditions(
-    state EvalState,
+    state    EvalState,
     function FunctionDecl,
-    env List[EnvEntry],
-    result Value,
+    env      List[EnvEntry],
+    result   Value,
 ) Result[bool, EvalError] {
     for clause in function.clauses {
         match clause {
@@ -384,7 +403,11 @@ fn eval_postconditions(
     return Success(true)
 }
 
-fn eval_function_inner(state EvalState, function FunctionDecl, args List[Value]) Result[Value, EvalError] {
+fn eval_function_inner(
+    state    EvalState,
+    function FunctionDecl,
+    args     List[Value],
+) Result[Value, EvalError] {
     if args.len != function.params.len {
         return Error(NotConstant)
     }
@@ -405,7 +428,11 @@ fn eval_function_inner(state EvalState, function FunctionDecl, args List[Value])
     return Success(body)
 }
 
-fn eval_function(state EvalState, function FunctionDecl, args List[Value]) Result[Value, EvalError] {
+fn eval_function(
+    state    EvalState,
+    function FunctionDecl,
+    args     List[Value],
+) Result[Value, EvalError] {
     if has_name(state.stack, function.name) {
         return Error(RecursionLimit)
     }
@@ -420,7 +447,12 @@ fn eval_function(state EvalState, function FunctionDecl, args List[Value]) Resul
     return result
 }
 
-fn eval_call(state EvalState, callee Expr, args List[Expr], env List[EnvEntry]) Result[Value, EvalError] {
+fn eval_call(
+    state  EvalState,
+    callee Expr,
+    args   List[Expr],
+    env    List[EnvEntry],
+) Result[Value, EvalError] {
     var name = ""
     if callee.kind is EName(value) {
         name = value
@@ -466,10 +498,10 @@ fn eval_block(state EvalState, block Block, env List[EnvEntry]) Result[Value, Ev
 }
 
 fn eval_pattern(
-    state EvalState,
-    arm MatchArm,
+    state  EvalState,
+    arm    MatchArm,
     fields List[Value],
-    env List[EnvEntry],
+    env    List[EnvEntry],
 ) Result[Value, EvalError] => match arm.pattern.kind {
     PatternWild             => eval_expr(state, arm.body, env)
     PatternCtor(_, binders) => {
@@ -486,7 +518,12 @@ fn eval_pattern(
     }
 }
 
-fn eval_match(state EvalState, subject Expr, arms List[MatchArm], env List[EnvEntry]) Result[Value, EvalError] {
+fn eval_match(
+    state   EvalState,
+    subject Expr,
+    arms    List[MatchArm],
+    env     List[EnvEntry],
+) Result[Value, EvalError] {
     const subject_value = eval_expr(state, subject, env)?
     if subject_value is VSum(variant, _, fields) {
         for arm in arms {
@@ -502,7 +539,12 @@ fn eval_match(state EvalState, subject Expr, arms List[MatchArm], env List[EnvEn
     return Error(NotConstant)
 }
 
-fn eval_field(state EvalState, object Expr, field_name str, env List[EnvEntry]) Result[Value, EvalError] {
+fn eval_field(
+    state      EvalState,
+    object     Expr,
+    field_name str,
+    env        List[EnvEntry],
+) Result[Value, EvalError] {
     const value = eval_expr(state, object, env)?
     if value is VRecord(_, fields) {
         for field in fields {
@@ -527,7 +569,12 @@ fn eval_field(state EvalState, object Expr, field_name str, env List[EnvEntry]) 
     return Error(NotConstant)
 }
 
-fn eval_index(state EvalState, object Expr, index Expr, env List[EnvEntry]) Result[Value, EvalError] {
+fn eval_index(
+    state  EvalState,
+    object Expr,
+    index  Expr,
+    env    List[EnvEntry],
+) Result[Value, EvalError] {
     const container = eval_expr(state, object, env)?
     const position = as_int(eval_expr(state, index, env)?)?
     if container is VList(items) {
@@ -546,11 +593,11 @@ fn eval_index(state EvalState, object Expr, index Expr, env List[EnvEntry]) Resu
 }
 
 fn eval_if(
-    state EvalState,
-    condition Expr,
+    state      EvalState,
+    condition  Expr,
     then_block Block,
     else_block Option[Block],
-    env List[EnvEntry],
+    env        List[EnvEntry],
 ) Result[Value, EvalError] {
     if as_bool(eval_expr(state, condition, env)?)? {
         return eval_block(state, then_block, env)

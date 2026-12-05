@@ -266,7 +266,10 @@ fn require_type_info(value Option[TypeInfo], at Span) Result[TypeInfo, Diagnosti
     None        => Error(cg_error("unknown type", at))
 }
 
-fn require_signature(value Option[FunctionSignature], at Span) Result[FunctionSignature, Diagnostic] =>
+fn require_signature(
+    value Option[FunctionSignature],
+    at    Span,
+) Result[FunctionSignature, Diagnostic] =>
     match value {
         Some(found) => Success(found)
         None        => Error(cg_error("missing signature", at))
@@ -454,7 +457,11 @@ fn emit_preconditions(state CgState, function FunctionDecl) Result[bool, Diagnos
     return Success(true)
 }
 
-fn emit_postconditions(state CgState, function FunctionDecl, result QVal) Result[bool, Diagnostic] {
+fn emit_postconditions(
+    state    CgState,
+    function FunctionDecl,
+    result   QVal,
+) Result[bool, Diagnostic] {
     if state.release {
         return Success(true)
     }
@@ -842,7 +849,13 @@ fn emit_unary(state CgState, op UnaryOp, operand Expr, whole Expr) Result[QVal, 
     return Success(qval(temp, TI32))
 }
 
-fn emit_binary(state CgState, op BinaryOp, left Expr, right Expr, whole Expr) Result[QVal, Diagnostic] {
+fn emit_binary(
+    state CgState,
+    op    BinaryOp,
+    left  Expr,
+    right Expr,
+    whole Expr,
+) Result[QVal, Diagnostic] {
     if op == BinaryOp.And || op == BinaryOp.Or {
         const result_slot = alloc_slot(state, TBool)
         const left_value = emit_expr(state, left)?
@@ -993,7 +1006,12 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
     return Error(cg_error("unknown function '" + name + "'", whole.span))
 }
 
-fn emit_sum(state CgState, variant VariantInfo, args List[QVal], at Span) Result[QVal, Diagnostic] {
+fn emit_sum(
+    state   CgState,
+    variant VariantInfo,
+    args    List[QVal],
+    at      Span,
+) Result[QVal, Diagnostic] {
     const layout = sum_layout(variant.fields)
     const object = fresh_temp(state)
     emit(state, object + " =l call $haze_alloc_slow(w " + $"{layout.size}" + ", w 0)")
@@ -1120,7 +1138,12 @@ fn emit_list(state CgState, items List[Expr], whole Expr) Result[QVal, Diagnosti
     return Success(rooted)
 }
 
-fn emit_record(state CgState, type_name_value str, fields List[FieldInit], whole Expr) Result[QVal, Diagnostic] {
+fn emit_record(
+    state           CgState,
+    type_name_value str,
+    fields          List[FieldInit],
+    whole           Expr,
+) Result[QVal, Diagnostic] {
     const definition = require_type_info(find_type_info(state, type_name_value), whole.span)?
     if !(definition is RecordInfo(_)) {
         return Error(cg_error("'" + type_name_value + "' is not a record", whole.span))
@@ -1147,11 +1170,11 @@ fn emit_record(state CgState, type_name_value str, fields List[FieldInit], whole
 }
 
 fn emit_if(
-    state CgState,
-    condition Expr,
+    state      CgState,
+    condition  Expr,
     then_block Block,
     else_block Option[Block],
-    whole Expr,
+    whole      Expr,
 ) Result[QVal, Diagnostic] {
     const ty = expr_type(state, whole)
     const wants_value = !(ty is TVoid)
@@ -1199,7 +1222,12 @@ fn emit_if(
     return Success(qval("", TVoid))
 }
 
-fn emit_match(state CgState, subject Expr, arms List[MatchArm], whole Expr) Result[QVal, Diagnostic] {
+fn emit_match(
+    state   CgState,
+    subject Expr,
+    arms    List[MatchArm],
+    whole   Expr,
+) Result[QVal, Diagnostic] {
     const ty = expr_type(state, whole)
     const wants_value = !(ty is TVoid)
     var result_slot = ""
@@ -1409,7 +1437,11 @@ fn gen_function(state CgState, function FunctionDecl) Result[bool, Diagnostic] {
     return Success(true)
 }
 
-pub fn generate(checked CheckedProgram, file_name str, options CodegenOptions) Result[str, Diagnostic] {
+pub fn generate(
+    checked   CheckedProgram,
+    file_name str,
+    options   CodegenOptions,
+) Result[str, Diagnostic] {
     var state = CgState {
         checked = checked,
         file_name = file_name,

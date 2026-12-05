@@ -1,0 +1,14 @@
+fn add(
+    a i32,
+    b i32
+) i32 => a + b
+
+fn add_with_commas(
+    a i32,
+    b i32,
+) i32 => a + b
+
+fn main() {
+    print(add(1, 2))
+    print(add_with_commas(3, 4))
+}
