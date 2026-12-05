@@ -28,6 +28,12 @@ use ../syntax/ast {
     EIf,
     EIndex,
     EInt,
+    EUInt,
+    EFloat,
+    EGenericRecord,
+    ECast,
+    EIs,
+    ETry,
     EList,
     EMatch,
     EName,
@@ -103,7 +109,7 @@ fn env_remove(entries List[EnvEntry], name str) List[EnvEntry] {
 fn env_set(entries List[EnvEntry], name str, value Value) List[EnvEntry] =>
     env_remove(entries, name) + [EnvEntry { name = name, value = value }]
 
-fn int_literal(value Expr) Option[i32] => match value.kind {
+fn int_literal(value Expr) Option[i64] => match value.kind {
     EInt(number) => Some(number)
     _            => None
 }
@@ -116,13 +122,13 @@ fn bool_literal(value Expr) Option[bool] => match value.kind {
 fn replace_kind(value Expr, kind ExprKind) Expr =>
     Expr { id = value.id, span = value.span, kind = kind }
 
-fn int_expr(value Expr, number i32) Expr =>
+fn int_expr(value Expr, number i64) Expr =>
     Expr { id = value.id, span = value.span, kind = EInt(number) }
 
 fn bool_expr(value Expr, flag bool) Expr =>
     Expr { id = value.id, span = value.span, kind = EBool(flag) }
 
-fn is_int(value Expr, wanted i32) bool => match value.kind {
+fn is_int(value Expr, wanted i64) bool => match value.kind {
     EInt(number) => number == wanted
     _            => false
 }
@@ -349,6 +355,8 @@ fn optimize_expr(
 ) Expr {
     const optimized = match value.kind {
         EInt(_) => value
+        EUInt(_) => value
+        EFloat(_) => value
         EString(_) => value
         EBool(_) => value
         EName(name) => {
@@ -407,6 +415,23 @@ fn optimize_expr(
             }
             replace_kind(value, ERecord(type_name, new_fields))
         }
+        EGenericRecord(type_name, type_args, fields) => {
+            var new_fields List[FieldInit] = []
+            for field in fields {
+                new_fields = new_fields + [FieldInit {
+                        name = field.name,
+                        value = optimize_expr(state, convert, field.value, env, options),
+                        span = field.span,
+                    }]
+            }
+            replace_kind(value, EGenericRecord(type_name, type_args, new_fields))
+        }
+        ECast(target, truncate, inner) =>
+            replace_kind(value, ECast(target, truncate, optimize_expr(state, convert, inner, env, options)))
+        EIs(subject, pattern) =>
+            replace_kind(value, EIs(optimize_expr(state, convert, subject, env, options), pattern))
+        ETry(inner) =>
+            replace_kind(value, ETry(optimize_expr(state, convert, inner, env, options)))
         EIf(condition, then_block, else_block) => {
             const new_condition = optimize_expr(state, convert, condition, env, options)
             const condition_value = eval_expr(state, new_condition, env)
@@ -522,6 +547,8 @@ fn without_binders(bindings List[SubstBinding], names List[str]) List[SubstBindi
 fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
     const kind = match value.kind {
         EInt(number) => EInt(number)
+        EUInt(number) => EUInt(number)
+        EFloat(number) => EFloat(number)
         EString(text) => EString(text)
         EBool(flag) => EBool(flag)
         EName(name) => {
@@ -566,6 +593,20 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
             }
             ERecord(type_name, new_fields)
         }
+        EGenericRecord(type_name, type_args, fields) => {
+            var new_fields List[FieldInit] = []
+            for field in fields {
+                new_fields = new_fields + [FieldInit {
+                        name = field.name,
+                        value = subst_expr(state, field.value, bindings),
+                        span = field.span,
+                    }]
+            }
+            EGenericRecord(type_name, type_args, new_fields)
+        }
+        ECast(target, truncate, inner) => ECast(target, truncate, subst_expr(state, inner, bindings))
+        EIs(subject, pattern) => EIs(subst_expr(state, subject, bindings), pattern)
+        ETry(inner) => ETry(subst_expr(state, inner, bindings))
         EIf(condition, then_block, else_block) => EIf(
             subst_expr(state, condition, bindings),
             subst_value_block(state, then_block, bindings),
@@ -629,6 +670,8 @@ fn inlineable_block(block Block) bool {
 
 fn inlineable_expr(value Expr) bool => match value.kind {
     EInt(_) => true
+    EUInt(_) => true
+    EFloat(_) => true
     EString(_) => true
     EBool(_) => true
     EName(_) => true
@@ -663,6 +706,18 @@ fn inlineable_expr(value Expr) bool => match value.kind {
         }
         ok
     }
+    EGenericRecord(_, _, fields) => {
+        var ok = true
+        for field in fields {
+            if !inlineable_expr(field.value) {
+                ok = false
+            }
+        }
+        ok
+    }
+    ECast(_, _, inner) => inlineable_expr(inner)
+    EIs(subject, _) => inlineable_expr(subject)
+    ETry(inner) => inlineable_expr(inner)
     EIf(condition, then_block, else_block) => {
         var ok = inlineable_expr(condition) && inlineable_block(then_block)
         match else_block {
@@ -690,6 +745,8 @@ fn inlineable_expr(value Expr) bool => match value.kind {
 
 fn expr_size(value Expr) i32 => match value.kind {
     EInt(_) => 1
+    EUInt(_) => 1
+    EFloat(_) => 1
     EString(_) => 1
     EBool(_) => 1
     EName(_) => 1
@@ -718,6 +775,16 @@ fn expr_size(value Expr) i32 => match value.kind {
         }
         total
     }
+    EGenericRecord(_, _, fields) => {
+        var total = 1
+        for field in fields {
+            total += expr_size(field.value)
+        }
+        total
+    }
+    ECast(_, _, inner) => 1 + expr_size(inner)
+    EIs(subject, _) => 1 + expr_size(subject)
+    ETry(inner) => 1 + expr_size(inner)
     EIf(condition, then_block, else_block) => {
         var total = 1 + expr_size(condition) + block_size(then_block)
         match else_block {
@@ -751,6 +818,8 @@ fn block_size(block Block) i32 {
 
 fn calls_name(value Expr, name str) bool => match value.kind {
     EInt(_) => false
+    EUInt(_) => false
+    EFloat(_) => false
     EString(_) => false
     EBool(_) => false
     EName(_) => false
@@ -790,6 +859,18 @@ fn calls_name(value Expr, name str) bool => match value.kind {
         }
         found
     }
+    EGenericRecord(_, _, fields) => {
+        var found = false
+        for field in fields {
+            if calls_name(field.value, name) {
+                found = true
+            }
+        }
+        found
+    }
+    ECast(_, _, inner) => calls_name(inner, name)
+    EIs(subject, _) => calls_name(subject, name)
+    ETry(inner) => calls_name(inner, name)
     EIf(condition, then_block, else_block) => {
         var found = calls_name(condition, name) || block_calls(then_block, name)
         match else_block {
@@ -828,6 +909,8 @@ fn block_calls(block Block, name str) bool {
 
 fn count_name(value Expr, name str) i32 => match value.kind {
     EInt(_) => 0
+    EUInt(_) => 0
+    EFloat(_) => 0
     EString(_) => 0
     EBool(_) => 0
     EName(found) => if found == name { 1 } else { 0 }
@@ -856,6 +939,16 @@ fn count_name(value Expr, name str) i32 => match value.kind {
         }
         total
     }
+    EGenericRecord(_, _, fields) => {
+        var total = 0
+        for field in fields {
+            total += count_name(field.value, name)
+        }
+        total
+    }
+    ECast(_, _, inner) => count_name(inner, name)
+    EIs(subject, _) => count_name(subject, name)
+    ETry(inner) => count_name(inner, name)
     EIf(condition, then_block, else_block) => {
         var total = count_name(condition, name) + block_count(then_block, name)
         match else_block {
@@ -941,6 +1034,8 @@ fn inline_expr(
 ) Expr {
     const kind = match value.kind {
         EInt(_) => value.kind
+        EUInt(_) => value.kind
+        EFloat(_) => value.kind
         EString(_) => value.kind
         EBool(_) => value.kind
         EName(_) => value.kind
@@ -1023,6 +1118,20 @@ fn inline_expr(
             }
             ERecord(type_name, new_fields)
         }
+        EGenericRecord(type_name, type_args, fields) => {
+            var new_fields List[FieldInit] = []
+            for field in fields {
+                new_fields = new_fields + [FieldInit {
+                        name = field.name,
+                        value = inline_expr(state, field.value, candidates, depth),
+                        span = field.span,
+                    }]
+            }
+            EGenericRecord(type_name, type_args, new_fields)
+        }
+        ECast(target, truncate, inner) => ECast(target, truncate, inline_expr(state, inner, candidates, depth))
+        EIs(subject, pattern) => EIs(inline_expr(state, subject, candidates, depth), pattern)
+        ETry(inner) => ETry(inline_expr(state, inner, candidates, depth))
         EIf(condition, then_block, else_block) => EIf(
             inline_expr(state, condition, candidates, depth),
             inline_block(state, then_block, candidates, depth),
@@ -1106,6 +1215,7 @@ fn inline_program(program Program) Program {
             }]
     }
     return Program {
+        imports = program.imports,
         functions = functions,
         types = program.types,
         contracts = program.contracts,
@@ -1179,6 +1289,7 @@ pub fn optimize(checked CheckedProgram, options OptimizeOptions) Program {
         functions = functions + [optimize_function(state, convert, function, options)]
     }
     return Program {
+        imports = inlined.imports,
         functions = functions,
         types = inlined.types,
         contracts = inlined.contracts,

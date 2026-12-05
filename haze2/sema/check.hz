@@ -34,6 +34,12 @@ use ../syntax/ast {
     EIf,
     EIndex,
     EInt,
+    EUInt,
+    EFloat,
+    EGenericRecord,
+    ECast,
+    EIs,
+    ETry,
     EList,
     EMatch,
     EName,
@@ -73,15 +79,22 @@ use ./types {
     NamedTypes,
     Scope,
     Type,
+    TypeArgsTable,
+    TypeBindings,
     TypeInfo,
     TypeNameTable,
     TypeTable,
     VariantInfo,
     EnumInfo,
+    GenericTypeInfo,
     RecordInfo,
     RefinementInfo,
     SumInfo,
     TBool,
+    TBytes,
+    TF64,
+    TI8,
+    TI16,
     TI32,
     TI64,
     TList,
@@ -89,9 +102,16 @@ use ./types {
     TStr,
     TSum,
     TU8,
+    TU16,
+    TU32,
+    TU64,
     TVoid,
     TUnknown,
     TEnum,
+    int_rank,
+    is_float,
+    is_signed,
+    is_unsigned,
     is_assignable,
     is_integer,
     is_numeric,
@@ -122,6 +142,7 @@ pub type CheckedProgram {
     functions   List[FunctionBinding]
     constants   List[ConstDecl]
     const_types NamedTypes
+    type_args   TypeArgsTable
 }
 
 type CheckState {
@@ -131,9 +152,12 @@ type CheckState {
     functions      List[FunctionDecl]
     constants      List[ConstDecl]
     const_types    NamedTypes
+    type_args      TypeArgsTable
     scopes         List[Scope]
     current_return Type
     type_params    List[str]
+    type_bindings  TypeBindings
+    type_decls     List[TypeDecl]
     in_loop        bool
 }
 
@@ -203,6 +227,14 @@ fn find_const(state CheckState, name str) Option[ConstDecl] {
 
 fn type_info_for(state CheckState, name str) Option[TypeInfo] => state.type_names.entries.get(name)
 
+fn require_type_decl(
+    value Option[TypeDecl],
+    at    Span,
+) Result[TypeDecl, Diagnostic] => match value {
+    Some(found) => Success(found)
+    None        => Error(type_error("unknown type", at))
+}
+
 fn require_type_info(info Option[TypeInfo], at Span) Result[TypeInfo, Diagnostic] => match info {
     Some(value) => Success(value)
     None        => Error(type_error("unknown type", at))
@@ -262,7 +294,103 @@ fn set_expr_type(state CheckState, id i32, ty Type) {
     state.expr_types.entries[id] = ty
 }
 
+fn find_type_decl(state CheckState, name str) Option[TypeDecl] {
+    for declaration in state.type_decls {
+        if declaration.name == name {
+            return Some(declaration)
+        }
+    }
+    return None
+}
+
+fn sanitize_name(text str) str {
+    var out = ""
+    for i in 0..text.len {
+        const byte = text[i]
+        if (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57) || byte == 95 {
+            out += str::slice(text, i, i + 1)
+        } else {
+            out += "_"
+        }
+    }
+    return out
+}
+
+fn generic_name(base str, args List[Type]) str {
+    var name = base
+    for arg in args {
+        name += "__" + sanitize_name(type_name(arg))
+    }
+    return name
+}
+
+fn type_from_info(name str, info TypeInfo) Type => match info {
+    RecordInfo(_)           => TRecord(name)
+    SumInfo(_, _)           => TSum(name)
+    EnumInfo(_, _)          => TEnum(name)
+    RefinementInfo(_, base) => base
+    GenericTypeInfo(_, _)   => TUnknown
+}
+
+fn instantiate_generic_type(
+    state CheckState,
+    declaration TypeDecl,
+    args  List[Type],
+    at    Span,
+) Result[str, Diagnostic] {
+    const name = generic_name(declaration.name, args)
+    if type_info_for(state, name) is Some(_) {
+        return Success(name)
+    }
+    state.type_args.entries[name] = args
+    const previous = state.type_bindings
+    for i in 0..declaration.type_params.len {
+        state.type_bindings.entries[declaration.type_params[i]] = args[i]
+    }
+    match declaration.kind {
+        RecordDecl(fields) => {
+            state.type_names.entries[name] = RecordInfo(no_fields())
+            const resolved = resolve_fields(state, fields)?
+            state.type_names.entries[name] = RecordInfo(resolved)
+        }
+        SumDecl(variants) => {
+            state.type_names.entries[name] = SumInfo(name, no_variants())
+            var resolved_variants List[VariantInfo] = []
+            for variant in variants {
+                const fields = resolve_fields(state, variant.fields)?
+                const info = VariantInfo {
+                    name = variant.name,
+                    sum_name = name,
+                    fields = fields,
+                }
+                resolved_variants = resolved_variants + [info]
+                state.variants = state.variants + [info]
+            }
+            state.type_names.entries[name] = SumInfo(name, resolved_variants)
+        }
+        EnumDecl(_) => {
+            state.type_bindings = previous
+            return Error(type_error("generic enum types are not supported", at))
+        }
+        RefinementDecl(base, invariants) => {
+            const resolved = resolve_type_expr(state, base)?
+            state.type_names.entries[name] = RefinementInfo(name, resolved)
+        }
+    }
+    state.type_bindings = previous
+    return Success(name)
+}
+
 fn resolve_type_name(state CheckState, name str, at Span) Result[Type, Diagnostic] {
+    if state.type_bindings.entries.get(name) is Some(bound) {
+        return Success(bound)
+    }
+    if name == "i8" {
+        return Success(TI8)
+    }
+    if name == "i16" {
+        return Success(TI16)
+    }
     if name == "i32" {
         return Success(TI32)
     }
@@ -272,11 +400,26 @@ fn resolve_type_name(state CheckState, name str, at Span) Result[Type, Diagnosti
     if name == "u8" {
         return Success(TU8)
     }
+    if name == "u16" {
+        return Success(TU16)
+    }
+    if name == "u32" {
+        return Success(TU32)
+    }
+    if name == "u64" {
+        return Success(TU64)
+    }
+    if name == "f64" {
+        return Success(TF64)
+    }
     if name == "bool" {
         return Success(TBool)
     }
     if name == "str" {
         return Success(TStr)
+    }
+    if name == "bytes" {
+        return Success(TBytes)
     }
     if name == "void" {
         return Success(TVoid)
@@ -287,12 +430,10 @@ fn resolve_type_name(state CheckState, name str, at Span) Result[Type, Diagnosti
         }
     }
     if type_info_for(state, name) is Some(info) {
-        return Success(match info {
-                RecordInfo(_)           => TRecord(name)
-                SumInfo(_, _)           => TSum(name)
-                EnumInfo(_, _)          => TEnum(name)
-                RefinementInfo(_, base) => base
-            })
+        if info is GenericTypeInfo(_, _) {
+            return Error(type_error("generic type '" + name + "' requires type arguments", at))
+        }
+        return Success(type_from_info(name, info))
     }
     return Error(type_error("unknown type '" + name + "'", at))
 }
@@ -304,6 +445,26 @@ fn resolve_type_expr(state CheckState, value TypeExpr) Result[Type, Diagnostic] 
             if name == "List" && args.len == 1 {
                 const element = resolve_type_expr(state, args[0])?
                 Success(TList(element))
+            } else if type_info_for(state, name) is Some(info) {
+                if info is GenericTypeInfo(_, params) {
+                    if args.len != params.len {
+                        Error(type_error(
+                                "generic type '" + name + "' expects " + $"{params.len}" + " type argument(s), got " + $"{args.len}",
+                                value.span,
+                        ))
+                    } else {
+                        var resolved_args List[Type] = []
+                        for arg in args {
+                            resolved_args = resolved_args + [resolve_type_expr(state, arg)?]
+                        }
+                        const declaration = require_type_decl(find_type_decl(state, name), value.span)?
+                        const concrete = instantiate_generic_type(state, declaration, resolved_args, value.span)?
+                        const concrete_info = require_type_info(type_info_for(state, concrete), value.span)?
+                        Success(type_from_info(concrete, concrete_info))
+                    }
+                } else {
+                    Error(type_error("unknown generic type '" + name + "'", value.span))
+                }
             } else {
                 Error(type_error("unknown generic type '" + name + "'", value.span))
             }
@@ -350,6 +511,23 @@ fn register_type_names(state CheckState, declarations List[TypeDecl]) Result[boo
                     declaration.span,
             ))
         }
+        if declaration.type_params.len > 0 {
+            for i in 0..declaration.type_params.len {
+                for j in i + 1..declaration.type_params.len {
+                    if declaration.type_params[i] == declaration.type_params[j] {
+                        return Error(type_error(
+                                "duplicate type parameter '" + declaration.type_params[i] + "'",
+                                declaration.span,
+                        ))
+                    }
+                }
+            }
+            if declaration.kind is EnumDecl(_) {
+                return Error(type_error("generic enum types are not supported", declaration.span))
+            }
+            state.type_names.entries[declaration.name] = GenericTypeInfo(declaration.name, declaration.type_params)
+            continue
+        }
         const info = match declaration.kind {
             RecordDecl(_)        => RecordInfo(no_fields())
             SumDecl(_)           => SumInfo(declaration.name, no_variants())
@@ -363,6 +541,9 @@ fn register_type_names(state CheckState, declarations List[TypeDecl]) Result[boo
 
 fn fill_type_names(state CheckState, declarations List[TypeDecl]) Result[bool, Diagnostic] {
     for declaration in declarations {
+        if declaration.type_params.len > 0 {
+            continue
+        }
         match declaration.kind {
             RecordDecl(fields)      => {
                 const resolved = resolve_fields(state, fields)?
@@ -431,8 +612,20 @@ fn numeric_result(left Type, right Type, at Span) Result[Type, Diagnostic] {
     if !is_numeric(left) || !is_numeric(right) {
         return Error(type_error("numeric operands required", at))
     }
+    if left is TF64 || right is TF64 {
+        return Success(TF64)
+    }
     if left is TI64 || right is TI64 {
         return Success(TI64)
+    }
+    if left is TU64 || right is TU64 {
+        return Success(TU64)
+    }
+    if left is TU32 || right is TU32 {
+        return Success(TU32)
+    }
+    if left is TU16 || right is TU16 || left is TU8 || right is TU8 {
+        return Success(TU32)
     }
     return Success(TI32)
 }
@@ -490,6 +683,9 @@ fn check_binary(
             return numeric_result(left_ty, right_ty, at)
         }
         return Error(type_error("bitwise operands must be integers", at))
+    }
+    if op == BinaryOp.Rem && (is_float(left_ty) || is_float(right_ty)) {
+        return Error(type_error("remainder is not defined for f64", at))
     }
     return numeric_result(left_ty, right_ty, at)
 }
@@ -564,6 +760,9 @@ fn check_match_arm(
         return Success(body)
     }
     if subject is TEnum(enum_name) {
+        if !enum_pattern_matches(enum_name, ctor) {
+            return Error(type_error("enum patterns must be qualified as " + enum_name + ".Variant", arm.pattern.span))
+        }
         if binders.len != 0 {
             return Error(type_error("enum patterns take no bindings", arm.pattern.span))
         }
@@ -571,7 +770,8 @@ fn check_match_arm(
         if !is_enum_info(info) {
             return Error(type_error("unknown enum type '" + enum_name + "'", arm.pattern.span))
         }
-        const found = enum_has(enum_variants(info), ctor)
+        const plain = variant_tail(ctor)
+        const found = enum_has(enum_variants(info), plain)
         if !found {
             return Error(type_error(
                     "'" + ctor + "' is not a variant of " + enum_name,
@@ -587,6 +787,26 @@ fn check_match_arm(
             "match requires a sum or enum value, got " + type_name(subject),
             arm.pattern.span,
     ))
+}
+
+fn enum_pattern_matches(enum_name str, ctor str) bool {
+    if ctor.len <= enum_name.len {
+        return false
+    }
+    if str::slice(ctor, 0, enum_name.len) != enum_name {
+        return false
+    }
+    return ctor[enum_name.len] == 46
+}
+
+fn variant_tail(name str) str {
+    var start = 0
+    for i in 0..name.len {
+        if name[i] == 46 {
+            start = trunc[i32](i) + 1
+        }
+    }
+    return str::slice(name, cast[u64](start), name.len)
 }
 
 fn no_names() List[str] {
@@ -624,7 +844,7 @@ fn match_is_exhaustive(
         if arm.pattern.kind is PatternWild {
             has_wildcard = true
         } else if arm.pattern.kind is PatternCtor(pattern_name, _) {
-            covered = covered + [pattern_name]
+            covered = covered + [variant_tail(pattern_name)]
         }
     }
     if has_wildcard {
@@ -731,11 +951,132 @@ fn check_list(
     return Success(TList(inner))
 }
 
+type GenericVariant {
+    declaration TypeDecl
+    variant     VariantDecl
+}
+
+fn find_generic_variant(state CheckState, name str) Option[GenericVariant] {
+    for declaration in state.type_decls {
+        if declaration.type_params.len > 0 {
+            if declaration.kind is SumDecl(variants) {
+                for variant in variants {
+                    if variant.name == name {
+                        return Some(GenericVariant { declaration = declaration, variant = variant })
+                    }
+                }
+            }
+        }
+    }
+    return None
+}
+
+fn bind_infer(
+    params   List[str],
+    pattern  TypeExpr,
+    actual   Type,
+    bindings TypeBindings,
+) bool {
+    if pattern.kind is TypeName(name) {
+        if enum_has(params, name) && !same_type(actual, TUnknown) {
+            if bindings.entries.get(name) is Some(existing) {
+                return same_type(existing, actual)
+            }
+            bindings.entries[name] = actual
+        }
+    }
+    if pattern.kind is TypeApply(generic_name_value, arguments) {
+        if generic_name_value == "List" && arguments.len == 1 {
+            if actual is TList(element) {
+                return bind_infer(params, arguments[0], element, bindings)
+            }
+        }
+    }
+    return true
+}
+
+fn infer_variant_bindings(
+    state CheckState,
+    generic GenericVariant,
+    args  List[Expr],
+    at    Span,
+) Result[List[Type], Diagnostic] {
+    var bindings = TypeBindings { entries = [:] }
+    for i in 0..args.len {
+        if i >= generic.variant.fields.len {
+            break
+        }
+        const checked = check_expr(state, args[i], None)
+        if checked is Success(actual) {
+            const ok = bind_infer(generic.declaration.type_params, generic.variant.fields[i].ty, actual, bindings)
+            if !ok {
+                return Error(type_error("conflicting type arguments for '" + generic.variant.name + "'", at))
+            }
+        }
+    }
+    var resolved List[Type] = []
+    for param in generic.declaration.type_params {
+        if bindings.entries.get(param) is Some(ty) {
+            resolved = resolved + [ty]
+        } else {
+            return Error(type_error("cannot infer type parameter '" + param + "'", at))
+        }
+    }
+    return Success(resolved)
+}
+
+fn find_variant_in_sum(state CheckState, sum_name str, variant_name str) Option[VariantInfo] {
+    if type_info_for(state, sum_name) is Some(info) {
+        if info is SumInfo(_, variants) {
+            return find_variant_in(variants, variant_name)
+        }
+    }
+    return None
+}
+
+fn concrete_variant_for_expected(
+    state    CheckState,
+    expected Option[Type],
+    name     str,
+) Option[VariantInfo] {
+    if expected is Some(inner) {
+        if inner is TSum(sum_name) {
+            return find_variant_in_sum(state, sum_name, variant_tail(name))
+        }
+    }
+    return None
+}
+
+fn check_variant_args(
+    state   CheckState,
+    variant VariantInfo,
+    args    List[Expr],
+    at      Span,
+) Result[bool, Diagnostic] {
+    if args.len != variant.fields.len {
+        return Error(type_error(
+                "variant '" + variant.name + "' expects " + $"{variant.fields.len}" + " argument(s), got " + $"{args.len}",
+                at,
+        ))
+    }
+    for i in 0..args.len {
+        const arg_ty = check_expr(state, args[i], Some(variant.fields[i].ty))?
+        if !is_assignable(variant.fields[i].ty, arg_ty) {
+            return Error(type_error(
+                    "argument " + $"{i + 1}" + " has type " + type_name(arg_ty) + ", expected " + type_name(variant.fields[i].ty),
+                    args[i].span,
+            ))
+        }
+    }
+    return Success(true)
+}
+
 fn check_call(
-    state  CheckState,
-    callee Expr,
-    args   List[Expr],
-    at     Span,
+    state    CheckState,
+    callee   Expr,
+    args     List[Expr],
+    expected Option[Type],
+    at       Span,
 ) Result[Type, Diagnostic] {
     var callee_name = ""
     if callee.kind is EName(name) {
@@ -753,22 +1094,69 @@ fn check_call(
         }
         return Success(TVoid)
     }
+    if callee_name == "bytes::new" {
+        if args.len != 1 {
+            return Error(type_error("bytes::new expects one argument", at))
+        }
+        check_expr(state, args[0], None)?
+        return Success(TBytes)
+    }
+    if callee_name == "bytes::from_str" {
+        if args.len != 1 {
+            return Error(type_error("bytes::from_str expects one argument", at))
+        }
+        const ty = check_expr(state, args[0], Some(TStr))?
+        if !same_type(ty, TStr) {
+            return Error(type_error("bytes::from_str expects str", args[0].span))
+        }
+        return Success(TBytes)
+    }
+    if callee_name == "bytes::to_str" {
+        if args.len != 1 {
+            return Error(type_error("bytes::to_str expects one argument", at))
+        }
+        check_expr(state, args[0], Some(TBytes))?
+        return Success(TStr)
+    }
+    if callee_name == "bytes::append" {
+        if args.len != 2 {
+            return Error(type_error("bytes::append expects two arguments", at))
+        }
+        check_expr(state, args[0], Some(TBytes))?
+        check_expr(state, args[1], None)?
+        return Success(TBytes)
+    }
+    if callee_name == "bytes::slice" {
+        if args.len != 3 {
+            return Error(type_error("bytes::slice expects three arguments", at))
+        }
+        check_expr(state, args[0], Some(TBytes))?
+        check_expr(state, args[1], None)?
+        check_expr(state, args[2], None)?
+        return Success(TBytes)
+    }
+    if callee_name == "str::slice" {
+        if args.len != 3 {
+            return Error(type_error("str::slice expects three arguments", at))
+        }
+        check_expr(state, args[0], Some(TStr))?
+        check_expr(state, args[1], None)?
+        check_expr(state, args[2], None)?
+        return Success(TStr)
+    }
+    if concrete_variant_for_expected(state, expected, callee_name) is Some(variant) {
+        check_variant_args(state, variant, args, at)?
+        return Success(TSum(variant.sum_name))
+    }
+    if find_generic_variant(state, callee_name) is Some(generic) {
+        const resolved = infer_variant_bindings(state, generic, args, at)?
+        const concrete = instantiate_generic_type(state, generic.declaration, resolved, at)?
+        const variant = require_variant(find_variant_in_sum(state, concrete, generic.variant.name), callee_name, at)?
+        check_variant_args(state, variant, args, at)?
+        return Success(TSum(concrete))
+    }
     if find_variant(state, callee_name) is Some(variant) {
-        if args.len != variant.fields.len {
-            return Error(type_error(
-                    "variant '" + callee_name + "' expects " + $"{variant.fields.len}" + " argument(s), got " + $"{args.len}",
-                    at,
-            ))
-        }
-        for i in 0..args.len {
-            const arg_ty = check_expr(state, args[i], Some(variant.fields[i].ty))?
-            if !is_assignable(variant.fields[i].ty, arg_ty) {
-                return Error(type_error(
-                        "argument " + $"{i + 1}" + " has type " + type_name(arg_ty) + ", expected " + type_name(variant.fields[i].ty),
-                        args[i].span,
-                ))
-            }
-        }
+        check_variant_args(state, variant, args, at)?
         return Success(TSum(variant.sum_name))
     }
     if find_function(state, callee_name) is Some(function) {
@@ -840,6 +1228,15 @@ fn check_record(
 }
 
 fn check_field(state CheckState, object Expr, field_name str, at Span) Result[Type, Diagnostic] {
+    if object.kind is EName(enum_name) {
+        if type_info_for(state, enum_name) is Some(info) {
+            if info is EnumInfo(_, variants) {
+                if enum_has(variants, field_name) {
+                    return Success(TEnum(enum_name))
+                }
+            }
+        }
+    }
     const object_ty = check_expr(state, object, None)?
     if object_ty is TRecord(record_name) {
         if type_info_for(state, record_name) is Some(info) {
@@ -859,6 +1256,9 @@ fn check_field(state CheckState, object Expr, field_name str, at Span) Result[Ty
     if same_type(object_ty, TStr) && field_name == "len" {
         return Success(TI64)
     }
+    if same_type(object_ty, TBytes) && field_name == "len" {
+        return Success(TU64)
+    }
     return Error(type_error(
             "cannot access field '" + field_name + "' on " + type_name(object_ty),
             at,
@@ -877,12 +1277,244 @@ fn check_index(state CheckState, object Expr, index Expr, at Span) Result[Type, 
     if same_type(object_ty, TStr) {
         return Success(TU8)
     }
+    if same_type(object_ty, TBytes) {
+        return Success(TU8)
+    }
     return Error(type_error("cannot index a value of type " + type_name(object_ty), at))
+}
+
+fn unsigned_fits(ty Type, value u64) bool => match ty {
+    TI8  => value <= 127
+    TI16 => value <= 32767
+    TI32 => value <= 2147483647
+    TI64 => value <= 9223372036854775807
+    TU8  => value <= 255
+    TU16 => value <= 65535
+    TU32 => value <= 4294967295
+    TU64 => true
+    _    => false
+}
+
+fn signed_fits(ty Type, value i64) bool => match ty {
+    TI8  => value >= -128 && value <= 127
+    TI16 => value >= -32768 && value <= 32767
+    TI32 => value >= -2147483648 && value <= 2147483647
+    TI64 => true
+    TU8  => value >= 0 && value <= 255
+    TU16 => value >= 0 && value <= 65535
+    TU32 => value >= 0 && value <= 4294967295
+    TU64 => value >= 0
+    _    => false
+}
+
+fn literal_type(
+    value    i64,
+    unsigned bool,
+    expected Option[Type],
+    at       Span,
+) Result[Type, Diagnostic] {
+    if expected is Some(ty) {
+        if is_integer(ty) {
+            const fits = if unsigned {
+                unsigned_fits(ty, cast[u64](value))
+            } else {
+                signed_fits(ty, value)
+            }
+            if !fits {
+                return Error(type_error("integer literal does not fit in " + type_name(ty), at))
+            }
+            return Success(ty)
+        }
+        if ty is TF64 && !unsigned {
+            return Success(TF64)
+        }
+    }
+    if unsigned {
+        return Success(TU64)
+    }
+    if value >= -2147483648 && value <= 2147483647 {
+        return Success(TI32)
+    }
+    return Success(TI64)
+}
+
+fn check_cast(
+    state    CheckState,
+    target_x TypeExpr,
+    truncate bool,
+    inner    Expr,
+    at       Span,
+) Result[Type, Diagnostic] {
+    const target = resolve_type_expr(state, target_x)?
+    if target is TVoid {
+        return Error(type_error("cannot cast to void", at))
+    }
+    if target is TStr || target is TBool || target is TList(_) || target is TRecord(_) ||
+        target is TSum(_) || target is TEnum(_) || target is TBytes {
+        return Error(type_error("cannot cast to " + type_name(target), at))
+    }
+    const source = check_expr(state, inner, None)?
+    if !is_integer(source) && !is_float(source) {
+        return Error(type_error("cannot cast " + type_name(source) + " to " + type_name(target), at))
+    }
+    if is_integer(source) && is_integer(target) {
+        const source_rank = int_rank(source)
+        const target_rank = int_rank(target)
+        if truncate {
+            if target_rank >= source_rank {
+                return Error(type_error("trunc requires a strictly narrower integer type", at))
+            }
+        } else if target_rank < source_rank {
+            return Error(type_error("narrowing cast requires trunc", at))
+        }
+    }
+    return Success(target)
+}
+
+fn bind_is_pattern(
+    state   CheckState,
+    subject Type,
+    pattern Pattern,
+    at      Span,
+) Result[bool, Diagnostic] {
+    if pattern.kind is PatternWild {
+        return Success(true)
+    }
+    const ctor = match pattern.kind {
+        PatternCtor(name, _) => name
+        PatternWild          => ""
+    }
+    const binders = match pattern.kind {
+        PatternCtor(_, names) => names
+        PatternWild           => no_names()
+    }
+    const plain = variant_tail(ctor)
+    if subject is TSum(sum_name) {
+        const variant = require_variant(find_variant_in_sum(state, sum_name, plain), ctor, at)?
+        if binders.len != variant.fields.len {
+            return Error(type_error(
+                    "pattern '" + ctor + "' expects " + $"{variant.fields.len}" + " binding(s), got " + $"{binders.len}",
+                    at,
+            ))
+        }
+        for i in 0..binders.len {
+            if binders[i] != "_" {
+                bind(state, binders[i], variant.fields[i].ty, true)
+            }
+        }
+        return Success(true)
+    }
+    if subject is TEnum(enum_name) {
+        if !enum_pattern_matches(enum_name, ctor) {
+            return Error(type_error("enum patterns must be qualified as " + enum_name + ".Variant", at))
+        }
+        const info = require_type_info(type_info_for(state, enum_name), at)?
+        if !is_enum_info(info) || !enum_has(enum_variants(info), plain) {
+            return Error(type_error("'" + ctor + "' is not a variant of " + enum_name, at))
+        }
+        if binders.len != 0 {
+            return Error(type_error("enum patterns take no bindings", at))
+        }
+        return Success(true)
+    }
+    return Error(type_error("pattern does not match " + type_name(subject), at))
+}
+
+fn check_is(
+    state   CheckState,
+    subject Expr,
+    pattern Pattern,
+    at      Span,
+) Result[Type, Diagnostic] {
+    const subject_ty = check_expr(state, subject, None)?
+    bind_is_pattern(state, subject_ty, pattern, at)?
+    return Success(TBool)
+}
+
+fn first_variant_type(state CheckState, sum_name str, variant_name str) Option[Type] {
+    if find_variant_in_sum(state, sum_name, variant_name) is Some(variant) {
+        if variant.fields.len > 0 {
+            return Some(variant.fields[0].ty)
+        }
+    }
+    return None
+}
+
+fn check_try(state CheckState, inner Expr, at Span) Result[Type, Diagnostic] {
+    const value_ty = check_expr(state, inner, None)?
+    if state.current_return is TSum(return_name) {
+        if value_ty is TSum(value_name) {
+            const return_error = first_variant_type(state, return_name, "Error")
+            const value_error = first_variant_type(state, value_name, "Error")
+            const value_ok = first_variant_type(state, value_name, "Success")
+            if return_error is Some(expected) {
+                if value_error is Some(actual) {
+                    if value_ok is Some(ok_ty) {
+                        if same_type(expected, actual) {
+                            return Success(ok_ty)
+                        }
+                        return Error(type_error(
+                                "propagated error type " + type_name(actual) + " does not match " + type_name(expected),
+                                at,
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    return Error(type_error("'?' requires a Result-returning function", at))
+}
+
+fn check_unary_expr(
+    state    CheckState,
+    op       UnaryOp,
+    operand  Expr,
+    expected Option[Type],
+    at       Span,
+) Result[Type, Diagnostic] {
+    if op == UnaryOp.Neg {
+        if expected is Some(ty) {
+            if is_unsigned(ty) {
+                return Error(type_error("unary '-' cannot be applied to an unsigned value", at))
+            }
+            if is_integer(ty) {
+                if operand.kind is EInt(number) {
+                    if !signed_fits(ty, -number) {
+                        return Error(type_error("integer literal does not fit in " + type_name(ty), operand.span))
+                    }
+                    const ignored = check_expr(state, operand, Some(TI64))
+                    return Success(ty)
+                }
+            }
+        }
+    }
+    const operand_ty = check_expr(state, operand, None)?
+    if op == UnaryOp.Not {
+        if !same_type(operand_ty, TBool) {
+            return Error(type_error("'!' requires bool, got " + type_name(operand_ty), at))
+        }
+        return Success(TBool)
+    }
+    if op == UnaryOp.Neg {
+        if is_unsigned(operand_ty) {
+            return Error(type_error("unary '-' cannot be applied to an unsigned value", at))
+        }
+        if !is_numeric(operand_ty) {
+            return Error(type_error("unary '-' requires a number", at))
+        }
+        return Success(operand_ty)
+    }
+    if !is_integer(operand_ty) {
+        return Error(type_error("'~' requires an integer", at))
+    }
+    return Success(operand_ty)
 }
 
 fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, Diagnostic] {
     const result = match value.kind {
-        EInt(_) => Success(TI32)
+        EInt(number) => literal_type(number, false, expected, value.span)
+        EUInt(number) => literal_type(cast[i64](number), true, expected, value.span)
+        EFloat(_) => Success(TF64)
         EString(_) => Success(TStr)
         EBool(_) => Success(TBool)
         EName(name) => {
@@ -890,6 +1522,17 @@ fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, 
                 Success(found.ty)
             } else if state.const_types.entries.get(name) is Some(ty) {
                 Success(ty)
+            } else if concrete_variant_for_expected(state, expected, name) is Some(variant) {
+                if variant.fields.len == 0 {
+                    Success(TSum(variant.sum_name))
+                } else {
+                    Error(type_error(
+                            "variant '" + name + "' expects " + $"{variant.fields.len}" + " argument(s)",
+                            value.span,
+                    ))
+                }
+            } else if find_generic_variant(state, name) is Some(_) {
+                Error(type_error("cannot infer the type of '" + name + "'", value.span))
             } else if find_variant(state, name) is Some(variant) {
                 if variant.fields.len != 0 {
                     Error(type_error(
@@ -905,38 +1548,30 @@ fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, 
                 Error(type_error("unknown name '" + name + "'", value.span))
             }
         }
-        EUnary(op, operand) => {
-            const operand_ty = check_expr(state, operand, None)?
-            if op == UnaryOp.Not {
-                if !same_type(operand_ty, TBool) {
-                    Error(type_error("'!' requires bool, got " + type_name(operand_ty), value.span))
-                } else {
-                    Success(TBool)
-                }
-            } else if op == UnaryOp.Neg {
-                if !is_numeric(operand_ty) {
-                    Error(type_error("unary '-' requires a number", value.span))
-                } else {
-                    Success(operand_ty)
-                }
-            } else {
-                if !is_integer(operand_ty) {
-                    Error(type_error("'~' requires an integer", value.span))
-                } else {
-                    Success(operand_ty)
-                }
-            }
-        }
+        EUnary(op, operand) => check_unary_expr(state, op, operand, expected, value.span)
         EBinary(op, left, right) => check_binary(state, op, left, right, value.span)
-        ECall(callee, args) => check_call(state, callee, args, value.span)
+        ECall(callee, args) => check_call(state, callee, args, expected, value.span)
         EField(object, field_name) => check_field(state, object, field_name, value.span)
         EIndex(object, index) => check_index(state, object, index, value.span)
         EList(items) => check_list(state, items, expected, value.span)
         ERecord(type_named, fields) => check_record(state, type_named, fields, value.span)
+        EGenericRecord(type_named, args, fields) => {
+            const applied = TypeExpr { span = value.span, kind = TypeApply(type_named, args) }
+            const resolved = resolve_type_expr(state, applied)?
+            if resolved is TRecord(concrete) {
+                check_record(state, concrete, fields, value.span)
+            } else {
+                Error(type_error("'" + type_named + "' is not a generic record", value.span))
+            }
+        }
+        ECast(target, truncate, inner) => check_cast(state, target, truncate, inner, value.span)
+        EIs(subject, pattern) => check_is(state, subject, pattern, value.span)
+        ETry(inner) => check_try(state, inner, value.span)
         EIf(condition, then_block, else_block) => {
+            push_scope(state)
             check_condition(state, condition, condition.span)?
             const then_ty = check_block(state, then_block, expected)?
-            match else_block {
+            const branch = match else_block {
                 Some(other) => {
                     const else_ty = check_block(state, other, expected)?
                     if same_type(then_ty, TVoid) && same_type(else_ty, TVoid) {
@@ -954,6 +1589,8 @@ fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, 
                 }
                 None        => Success(TVoid)
             }
+            pop_scope(state)
+            branch
         }
         EMatch(subject, arms) => check_match(state, subject, arms, value.span)
         EBlock(inner) => check_block(state, inner, expected)
@@ -989,6 +1626,22 @@ fn check_block(state CheckState, value Block, expected Option[Type]) Result[Type
     return Success(last)
 }
 
+fn is_mutable_target(state CheckState, target Expr) bool {
+    if target.kind is EName(name) {
+        if lookup_binding(state, name) is Some(found) {
+            return !found.is_const
+        }
+        return false
+    }
+    if target.kind is EField(object, _) {
+        return is_mutable_target(state, object)
+    }
+    if target.kind is EIndex(object, _) {
+        return is_mutable_target(state, object)
+    }
+    return false
+}
+
 fn check_assign(
     state  CheckState,
     target Expr,
@@ -996,33 +1649,78 @@ fn check_assign(
     value  Expr,
     at     Span,
 ) Result[Type, Diagnostic] {
-    var name = ""
-    if target.kind is EName(target_name) {
-        name = target_name
+    if target.kind is EName(const_name) {
+        if lookup_binding(state, const_name) is Some(found) {
+            if found.is_const {
+                return Error(type_error("cannot assign to constant '" + const_name + "'", target.span))
+            }
+        }
+    }
+    if !is_mutable_target(state, target) {
+        return Error(type_error("cannot assign through an immutable value", target.span))
+    }
+    var target_ty = TUnknown
+    if target.kind is EName(name) {
+        if lookup_binding(state, name) is Some(found) {
+            target_ty = found.ty
+        } else {
+            return Error(type_error("unknown variable '" + name + "'", target.span))
+        }
+    } else if target.kind is EField(object, field_name) {
+        const object_ty = check_expr(state, object, None)?
+        if object_ty is TRecord(record_name) {
+            var found = false
+            if type_info_for(state, record_name) is Some(info) {
+                if info is RecordInfo(fields) {
+                    for field in fields {
+                        if field.name == field_name {
+                            target_ty = field.ty
+                            found = true
+                        }
+                    }
+                }
+            }
+            if !found {
+                return Error(type_error("record '" + record_name + "' has no field '" + field_name + "'", target.span))
+            }
+        } else {
+            return Error(type_error("cannot assign field '" + field_name + "' on " + type_name(object_ty), target.span))
+        }
+    } else if target.kind is EIndex(object, index) {
+        const object_ty = check_expr(state, object, None)?
+        const index_ty = check_expr(state, index, None)?
+        if !is_integer(index_ty) {
+            return Error(type_error("index must be an integer", index.span))
+        }
+        if object_ty is TList(element) {
+            target_ty = element
+        } else if object_ty is TBytes {
+            target_ty = TU8
+        } else if object_ty is TStr {
+            return Error(type_error("strings are immutable", target.span))
+        } else {
+            return Error(type_error("cannot assign an index of " + type_name(object_ty), target.span))
+        }
     } else {
-        return Error(type_error("assignment target must be a variable", target.span))
+        return Error(type_error("invalid assignment target", target.span))
     }
-    if lookup_binding(state, name) is None {
-        return Error(type_error("unknown variable '" + name + "'", target.span))
-    }
-    var found = Binding { ty = TUnknown, is_const = true }
-    if lookup_binding(state, name) is Some(binding_value) {
-        found = binding_value
-    }
-    if found.is_const {
-        return Error(type_error("cannot assign to constant '" + name + "'", target.span))
-    }
-    const value_ty = check_expr(state, value, Some(found.ty))?
-    if !is_assignable(found.ty, value_ty) {
+    const value_ty = check_expr(state, value, Some(target_ty))?
+    if !is_assignable(target_ty, value_ty) {
         return Error(type_error(
-                "cannot assign " + type_name(value_ty) + " to " + type_name(found.ty),
+                "cannot assign " + type_name(value_ty) + " to " + type_name(target_ty),
                 at,
         ))
     }
-    if op != AssignOp.Assign && !is_numeric(found.ty) {
-        return Error(type_error("compound assignment requires a numeric target", target.span))
+    if op != AssignOp.Assign {
+        if !is_numeric(target_ty) {
+            return Error(type_error("compound assignment requires a numeric target", target.span))
+        }
+        if is_integer(target_ty) && int_rank(target_ty) < 3 {
+            return Error(type_error("compound assignment would truncate a narrow integer", target.span))
+        }
     }
-    return Success(found.ty)
+    set_expr_type(state, target.id, target_ty)
+    return Success(target_ty)
 }
 
 fn check_loop_invariants(
@@ -1351,7 +2049,63 @@ fn check_main(state CheckState, functions List[FunctionDecl]) Result[bool, Diagn
     return Success(true)
 }
 
+fn no_fields_decl() List[FieldDecl] {
+    const empty List[FieldDecl] = []
+    return empty
+}
+
+fn builtin_type_expr(name str) TypeExpr => TypeExpr { span = zero_span(), kind = TypeName(name) }
+
+fn builtin_field(name str, ty str) FieldDecl => FieldDecl {
+    name = name,
+    ty = builtin_type_expr(ty),
+    span = zero_span(),
+}
+
+fn builtin_variant(name str, fields List[FieldDecl]) VariantDecl => VariantDecl {
+    name = name,
+    fields = fields,
+    span = zero_span(),
+}
+
+fn builtin_types() List[TypeDecl] {
+    const option_params List[str] = ["T"]
+    const result_params List[str] = ["T", "E"]
+    const option_variants List[VariantDecl] = [
+        builtin_variant("Some", [builtin_field("value", "T")]),
+        builtin_variant("None", no_fields_decl()),
+    ]
+    const result_variants List[VariantDecl] = [
+        builtin_variant("Success", [builtin_field("value", "T")]),
+        builtin_variant("Error", [builtin_field("error", "E")]),
+    ]
+    return [
+        TypeDecl {
+            name = "Option",
+            is_pub = true,
+            type_params = option_params,
+            span = zero_span(),
+            kind = SumDecl(option_variants),
+        },
+        TypeDecl {
+            name = "Result",
+            is_pub = true,
+            type_params = result_params,
+            span = zero_span(),
+            kind = SumDecl(result_variants),
+        },
+    ]
+}
+
 pub fn check(program Program) Result[CheckedProgram, Diagnostic] {
+    const all_types = builtin_types() + program.types
+    const all_program = Program {
+        imports = program.imports,
+        functions = program.functions,
+        types = all_types,
+        contracts = program.contracts,
+        constants = program.constants,
+    }
     var state = CheckState {
         expr_types = type_table(),
         type_names = type_name_table(),
@@ -1359,21 +2113,24 @@ pub fn check(program Program) Result[CheckedProgram, Diagnostic] {
         functions = [],
         constants = [],
         const_types = NamedTypes { entries = [:] },
+        type_args = TypeArgsTable { entries = [:] },
         scopes = [],
         current_return = TVoid,
         type_params = [],
+        type_bindings = TypeBindings { entries = [:] },
+        type_decls = all_types,
         in_loop = false,
     }
-    register_type_names(state, program.types)?
-    fill_type_names(state, program.types)?
-    register_functions(state, program.functions)?
-    register_constants(state, program.constants)?
+    register_type_names(state, all_program.types)?
+    fill_type_names(state, all_program.types)?
+    register_functions(state, all_program.functions)?
+    register_constants(state, all_program.constants)?
     check_constants(state)?
     var bindings List[FunctionBinding] = []
-    for function in program.functions {
+    for function in all_program.functions {
         bindings = bindings + [check_function(state, function)?]
     }
-    check_main(state, program.functions)?
+    check_main(state, all_program.functions)?
     return Success(CheckedProgram {
             program = program,
             expr_types = state.expr_types,
@@ -1382,5 +2139,6 @@ pub fn check(program Program) Result[CheckedProgram, Diagnostic] {
             functions = bindings,
             constants = state.constants,
             const_types = state.const_types,
+            type_args = state.type_args,
         })
 }

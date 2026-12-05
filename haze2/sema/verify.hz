@@ -15,6 +15,12 @@ use ../syntax/ast {
     EIf,
     EIndex,
     EInt,
+    EUInt,
+    EFloat,
+    EGenericRecord,
+    ECast,
+    EIs,
+    ETry,
     EList,
     EMatch,
     EName,
@@ -129,6 +135,8 @@ fn list_has(values List[str], name str) bool {
 
 fn mentions_name(value Expr, names List[str]) bool => match value.kind {
     EInt(_) => false
+    EUInt(_) => false
+    EFloat(_) => false
     EString(_) => false
     EBool(_) => false
     EName(name) => list_has(names, name)
@@ -163,6 +171,18 @@ fn mentions_name(value Expr, names List[str]) bool => match value.kind {
         }
         found
     }
+    EGenericRecord(_, _, fields) => {
+        var found = false
+        for field in fields {
+            if mentions_name(field.value, names) {
+                found = true
+            }
+        }
+        found
+    }
+    ECast(_, _, inner) => mentions_name(inner, names)
+    EIs(subject, _) => mentions_name(subject, names)
+    ETry(inner) => mentions_name(inner, names)
     EIf(condition, then_block, else_block) => {
         var found = mentions_name(condition, names) || block_mentions(then_block, names)
         if else_block is Some(other) {
@@ -274,7 +294,7 @@ fn env_remove(entries List[EnvEntry], name str) List[EnvEntry] {
     return out
 }
 
-fn eval_int(state EvalState, expr Expr, env List[EnvEntry]) Option[i32] {
+fn eval_int(state EvalState, expr Expr, env List[EnvEntry]) Option[i64] {
     const result = eval_expr(state, expr, env)
     if result is Success(value) {
         if value is VInt(number) {
@@ -435,8 +455,8 @@ fn walk_stmt(
             const low = eval_int(state, lower, env)
             const high = eval_int(state, upper, env)
             var known_bounds = false
-            var first = 0
-            var last = 0
+            var first i64 = 0
+            var last i64 = 0
             if low is Some(value) {
                 first = value
                 if high is Some(other) {

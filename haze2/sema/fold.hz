@@ -27,6 +27,12 @@ use ../syntax/ast {
     EIf,
     EIndex,
     EInt,
+    EUInt,
+    EFloat,
+    EGenericRecord,
+    ECast,
+    EIs,
+    ETry,
     EList,
     EMatch,
     EName,
@@ -75,7 +81,7 @@ pub type NamedValue {
 }
 
 pub type Value =
-    | VInt(value i32)
+    | VInt(value i64)
     | VInt64(value i64)
     | VU8(value u8)
     | VBool(value bool)
@@ -161,7 +167,7 @@ fn find_function(values List[FunctionDecl], name str) Option[FunctionDecl] {
     return None
 }
 
-fn as_int(value Value) Result[i32, EvalError] => match value {
+fn as_int(value Value) Result[i64, EvalError] => match value {
     VInt(number) => Success(number)
     _            => Error(NotConstant)
 }
@@ -880,13 +886,13 @@ fn eval_field(
     }
     if value is VList(items) {
         if field_name == "len" {
-            return Success(VInt(items.len))
+            return Success(VInt(cast[i64](items.len)))
         }
         return Error(NotConstant)
     }
     if value is VStr(text) {
         if field_name == "len" {
-            return Success(VInt(trunc[i32](text.len)))
+            return Success(VInt(cast[i64](text.len)))
         }
         return Error(NotConstant)
     }
@@ -935,6 +941,8 @@ fn eval_if(
 pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, EvalError] =>
     match value.kind {
         EInt(number) => Success(VInt(number))
+        EUInt(number) => Success(VInt64(cast[i64](number)))
+        EFloat(_) => Error(NotConstant)
         EString(text) => Success(VStr(text))
         EBool(flag) => Success(VBool(flag))
         EName(name) => {
@@ -975,6 +983,10 @@ pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, 
             }
             Success(VRecord(type_name, values))
         }
+        EGenericRecord(_, _, _) => Error(NotConstant)
+        ECast(_, _, _) => Error(NotConstant)
+        EIs(_, _) => Error(NotConstant)
+        ETry(_) => Error(NotConstant)
         EIf(condition, then_block, else_block) => eval_if(state, condition, then_block, else_block, env)
         EMatch(subject, arms) => eval_match(state, subject, arms, env)
         EBlock(block) => eval_block(state, block, env)
@@ -1038,8 +1050,8 @@ pub fn value_to_expr(state ConvertState, value Value) Expr {
     const span = zero_span()
     return match value {
         VInt(number)               => Expr { id = fresh(state), span = span, kind = EInt(number) }
-        VInt64(number)             => Expr { id = fresh(state), span = span, kind = EInt(trunc[i32](number)) }
-        VU8(byte)                  => Expr { id = fresh(state), span = span, kind = EInt(cast[i32](byte)) }
+        VInt64(number)             => if number < 0 { Expr { id = fresh(state), span = span, kind = EUInt(cast[u64](number)) } } else { Expr { id = fresh(state), span = span, kind = EInt(number) } }
+        VU8(byte)                  => Expr { id = fresh(state), span = span, kind = EInt(cast[i64](byte)) }
         VBool(flag)                => Expr { id = fresh(state), span = span, kind = EBool(flag) }
         VStr(text)                 => Expr { id = fresh(state), span = span, kind = EString(text) }
         VList(items)               => {

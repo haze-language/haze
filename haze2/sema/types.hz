@@ -1,12 +1,19 @@
-// Semantic types for the baseline subset.
+// Semantic types for the language subset.
 
 pub type Type =
     | TVoid
+    | TI8
+    | TI16
     | TI32
     | TI64
     | TU8
+    | TU16
+    | TU32
+    | TU64
+    | TF64
     | TBool
     | TStr
+    | TBytes
     | TList(element Type)
     | TRecord(name str)
     | TSum(name str)
@@ -29,6 +36,7 @@ pub type TypeInfo =
     | SumInfo(name str, variants List[VariantInfo])
     | EnumInfo(name str, variants List[str])
     | RefinementInfo(name str, base Type)
+    | GenericTypeInfo(name str, params List[str])
 
 pub type TypeTable {
     entries Map[i32, Type]
@@ -36,6 +44,14 @@ pub type TypeTable {
 
 pub type TypeNameTable {
     entries Map[str, TypeInfo]
+}
+
+pub type TypeBindings {
+    entries Map[str, Type]
+}
+
+pub type TypeArgsTable {
+    entries Map[str, List[Type]]
 }
 
 pub type NamedTypes {
@@ -91,11 +107,18 @@ pub fn t_enum(name str) Type => TEnum(name)
 
 pub fn type_name(ty Type) str => match ty {
     TVoid          => "void"
+    TI8            => "i8"
+    TI16           => "i16"
     TI32           => "i32"
     TI64           => "i64"
     TU8            => "u8"
+    TU16           => "u16"
+    TU32           => "u32"
+    TU64           => "u64"
+    TF64           => "f64"
     TBool          => "bool"
     TStr           => "str"
+    TBytes         => "bytes"
     TList(element) => "List[" + type_name(element) + "]"
     TRecord(name)  => name
     TSum(name)     => name
@@ -104,30 +127,19 @@ pub fn type_name(ty Type) str => match ty {
 }
 
 pub fn same_type(left Type, right Type) bool => match left {
-    TVoid               => match right {
-        TVoid => true
-        _     => false
-    }
-    TI32                => match right {
-        TI32 => true
-        _    => false
-    }
-    TI64                => match right {
-        TI64 => true
-        _    => false
-    }
-    TU8                 => match right {
-        TU8 => true
-        _   => false
-    }
-    TBool               => match right {
-        TBool => true
-        _     => false
-    }
-    TStr                => match right {
-        TStr => true
-        _    => false
-    }
+    TVoid               => right is TVoid
+    TI8                 => right is TI8
+    TI16                => right is TI16
+    TI32                => right is TI32
+    TI64                => right is TI64
+    TU8                 => right is TU8
+    TU16                => right is TU16
+    TU32                => right is TU32
+    TU64                => right is TU64
+    TF64                => right is TF64
+    TBool               => right is TBool
+    TStr                => right is TStr
+    TBytes              => right is TBytes
     TUnknown            => true
     TList(left_element) => match right {
         TList(right_element) => same_type(left_element, right_element)
@@ -151,22 +163,75 @@ pub fn is_managed(ty Type) bool => match ty {
     TList(_)   => true
     TRecord(_) => true
     TSum(_)    => true
+    TBytes     => true
     _          => false
 }
 
+pub fn is_float(ty Type) bool => ty is TF64
+
 pub fn is_numeric(ty Type) bool => match ty {
+    TI8    => true
+    TI16   => true
+    TI32   => true
+    TI64   => true
+    TU8    => true
+    TU16   => true
+    TU32   => true
+    TU64   => true
+    TF64   => true
+    _      => false
+}
+
+pub fn is_integer(ty Type) bool => match ty {
+    TI8  => true
+    TI16 => true
     TI32 => true
     TI64 => true
     TU8  => true
+    TU16 => true
+    TU32 => true
+    TU64 => true
     _    => false
 }
 
-pub fn is_integer(ty Type) bool => is_numeric(ty)
+pub fn is_signed(ty Type) bool => match ty {
+    TI8  => true
+    TI16 => true
+    TI32 => true
+    TI64 => true
+    _    => false
+}
+
+pub fn is_unsigned(ty Type) bool => match ty {
+    TU8  => true
+    TU16 => true
+    TU32 => true
+    TU64 => true
+    _    => false
+}
+
+pub fn int_rank(ty Type) i32 => match ty {
+    TI8  => 1
+    TU8  => 1
+    TI16 => 2
+    TU16 => 2
+    TI32 => 3
+    TU32 => 3
+    TI64 => 4
+    TU64 => 4
+    _    => 0
+}
 
 pub fn is_printable(ty Type) bool => match ty {
+    TI8      => true
+    TI16     => true
     TI32     => true
     TI64     => true
     TU8      => true
+    TU16     => true
+    TU32     => true
+    TU64     => true
+    TF64     => true
     TBool    => true
     TStr     => true
     TUnknown => true
@@ -177,21 +242,35 @@ pub fn is_assignable(to Type, from Type) bool {
     if same_type(to, from) {
         return true
     }
-    if to is TI32 && from is TU8 {
-        return true
-    }
-    if to is TI64 && (from is TI32 || from is TU8) {
-        return true
-    }
     if to is TUnknown || from is TUnknown {
+        return true
+    }
+    if to is TI16 && (from is TI8) {
+        return true
+    }
+    if to is TI32 && (from is TI8 || from is TI16 || from is TU8 || from is TU16) {
+        return true
+    }
+    if to is TI64 && (from is TI8 || from is TI16 || from is TI32 || from is TU8 ||
+        from is TU16 || from is TU32) {
+        return true
+    }
+    if to is TU16 && from is TU8 {
+        return true
+    }
+    if to is TU32 && (from is TU8 || from is TU16) {
+        return true
+    }
+    if to is TU64 && (from is TU8 || from is TU16 || from is TU32) {
         return true
     }
     return false
 }
 
 pub fn type_info_name(info TypeInfo) str => match info {
-    RecordInfo(_)           => "record"
-    SumInfo(name, _)        => name
-    EnumInfo(name, _)       => name
-    RefinementInfo(name, _) => name
+    RecordInfo(_)              => "record"
+    SumInfo(name, _)           => name
+    EnumInfo(name, _)          => name
+    RefinementInfo(name, _)    => name
+    GenericTypeInfo(name, _)   => name
 }

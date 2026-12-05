@@ -254,7 +254,7 @@ private:
     int root_count_ = 0;
 
     static constexpr int kLocalRootSlots = 64;
-    static constexpr int kTempRootSlots = 256;
+    static constexpr int kTempRootSlots = 1024;
     static constexpr int kRootSlots = kLocalRootSlots + kTempRootSlots;
     int temp_root_high_ = 0;
     bool word_return_ = false;

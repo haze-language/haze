@@ -3,6 +3,7 @@
 use ../support/source {Diagnostic, DiagnosticKind, diagnostic, zero_span}
 use ../syntax/lexer {lex}
 use ../syntax/parser {parse_program}
+use ../syntax/ast {Program}
 use ../sema/contracts {expand_contracts}
 use ../sema/check {check}
 use ../sema/generics {monomorphize}
@@ -68,9 +69,141 @@ pub fn build_options() BuildOptions => BuildOptions {
     link_libs = [],
 }
 
-pub fn compile_source(source str, file_name str, flags CompileOptions) Result[str, Diagnostic] {
+type LoadState {
+    visited List[str]
+}
+
+fn has_hz_suffix(path str) bool {
+    if path.len < 3 {
+        return false
+    }
+    return str::slice(path, path.len - 3, path.len) == ".hz"
+}
+
+fn join_parts(values List[str], separator str) str {
+    if values.len == 0 {
+        return ""
+    }
+    var out = values[0]
+    for i in 1..values.len {
+        out = out + separator + values[i]
+    }
+    return out
+}
+
+fn drop_last_segment(values List[str]) List[str] {
+    var out List[str] = []
+    if values.len == 0 {
+        return out
+    }
+    for i in 0..values.len - 1 {
+        out = out + [values[i]]
+    }
+    return out
+}
+
+fn normalize_path(path str) str {
+    var parts List[str] = []
+    var current = ""
+    for i in 0..path.len {
+        const byte = path[i]
+        if byte == 47 {
+            if current.len > 0 {
+                parts = parts + [current]
+            }
+            current = ""
+        } else {
+            current += str::slice(path, i, i + 1)
+        }
+    }
+    if current.len > 0 {
+        parts = parts + [current]
+    }
+    var out List[str] = []
+    for part in parts {
+        if part == "." {
+            continue
+        }
+        if part == ".." {
+            if out.len > 0 {
+                out = drop_last_segment(out)
+            } else {
+                out = out + [part]
+            }
+        } else {
+            out = out + [part]
+        }
+    }
+    return join_parts(out, "/")
+}
+
+fn module_path(current str, requested str) str {
+    const base = dirname(current)
+    var joined = join(base, requested)
+    if !has_hz_suffix(joined) {
+        joined += ".hz"
+    }
+    return normalize_path(joined)
+}
+
+fn list_has(values List[str], wanted str) bool {
+    for value in values {
+        if value == wanted {
+            return true
+        }
+    }
+    return false
+}
+
+fn merge_module(
+    root     Program,
+    imported Program,
+) Program {
+    return Program {
+        imports = root.imports,
+        functions = root.functions + imported.functions,
+        types = root.types + imported.types,
+        contracts = root.contracts + imported.contracts,
+        constants = root.constants + imported.constants,
+    }
+}
+
+fn load_module(path str, state LoadState) Result[Program, Diagnostic] {
+    const text = match read_file(path) {
+        Success(value) => value
+        Error(_)       => ""
+    }
+    if text.len == 0 && !exists(path) {
+        return Error(io_error("module not found: " + path))
+    }
+    const tokens = lex(text)?
+    const program = parse_program(tokens)?
+    return load_imports(program, path, state)
+}
+
+fn load_imports(program Program, current str, state LoadState) Result[Program, Diagnostic] {
+    var merged = program
+    for declaration in program.imports {
+        const candidate = module_path(current, declaration.path)
+        if list_has(state.visited, candidate) {
+            continue
+        }
+        state.visited = state.visited + [candidate]
+        const imported = load_module(candidate, state)?
+        merged = merge_module(merged, imported)
+    }
+    return Success(merged)
+}
+
+pub fn load_program(source str, path str) Result[Program, Diagnostic] {
     const tokens = lex(source)?
     const program = parse_program(tokens)?
+    var state = LoadState { visited = [normalize_path(path)] }
+    return load_imports(program, path, state)
+}
+
+pub fn compile_source(source str, file_name str, flags CompileOptions) Result[str, Diagnostic] {
+    const program = load_program(source, file_name)?
     const expanded = expand_contracts(program)?
     const discovered = check(expanded)?
     const specialized = monomorphize(discovered)?
@@ -99,8 +232,7 @@ pub fn compile_file(path str, flags CompileOptions) Result[str, Diagnostic] {
 }
 
 pub fn check_source(source str, file_name str) Result[bool, Diagnostic] {
-    const tokens = lex(source)?
-    const program = parse_program(tokens)?
+    const program = load_program(source, file_name)?
     const expanded = expand_contracts(program)?
     const discovered = check(expanded)?
     const specialized = monomorphize(discovered)?
