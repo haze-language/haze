@@ -1837,6 +1837,10 @@ bool stdout_color_enabled() {
         if (*no)
             return false;
     }
+    if (const char* test = std::getenv("HAZE_TEST_COLOR")) {
+        if (*test && std::strcmp(test, "0") != 0)
+            return true;
+    }
     if (const char* force = std::getenv("CLICOLOR_FORCE")) {
         if (*force && std::strcmp(force, "0") != 0)
             return true;
