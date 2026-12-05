@@ -5107,8 +5107,11 @@ private:
             branch(v, ok, fail);
             start_block(fail);
             std::string message = "assertion failed";
-            if (!fn_->test_name.empty())
+            if (!fn_->test_name.empty()) {
                 message += " in test \"" + fn_->test_name + "\"";
+                std::string name_sym = intern_string(fn_->test_name);
+                emit("call $haze_test_fail(l $" + name_sym + ")");
+            }
             message += " (" + source_name_ + ":" + std::to_string(s.pos.line) + ")";
             panic_block(message);
             start_block(ok);

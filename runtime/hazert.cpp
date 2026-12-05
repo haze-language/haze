@@ -19,6 +19,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <io.h>
 #include <windows.h>
 #else
 #include <pthread.h>
@@ -1831,6 +1832,43 @@ MemoTable* memo_table(void** slot) {
     return table;
 }
 
+bool stdout_color_enabled() {
+    if (const char* no = std::getenv("NO_COLOR")) {
+        if (*no)
+            return false;
+    }
+    if (const char* force = std::getenv("CLICOLOR_FORCE")) {
+        if (*force && std::strcmp(force, "0") != 0)
+            return true;
+    }
+    if (const char* cli = std::getenv("CLICOLOR")) {
+        if (*cli && std::strcmp(cli, "0") == 0)
+            return false;
+    }
+#if defined(_WIN32)
+    return _isatty(_fileno(stdout)) != 0;
+#else
+    return isatty(fileno(stdout)) != 0;
+#endif
+}
+
+void print_test_line(const char* name, bool ok) {
+    bool color = stdout_color_enabled();
+    const char* status = ok ? " OK " : "FAIL";
+    const char* code = ok ? "\x1b[32m" : "\x1b[31m";
+
+    std::fputs("[", stdout);
+    if (color)
+        std::fputs(code, stdout);
+    std::fputs(status, stdout);
+    if (color)
+        std::fputs("\x1b[0m", stdout);
+    std::fputs("] ", stdout);
+    std::fputs(name ? name : "", stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
+}
+
 } // namespace
 
 extern "C" {
@@ -3408,6 +3446,14 @@ void haze_print_bool(int32_t value) {
 void haze_print_str(const char* value) {
     std::fputs(value ? value : "", stdout);
     std::fputc('\n', stdout);
+}
+
+void haze_test_ok(const char* name) {
+    print_test_line(name, true);
+}
+
+void haze_test_fail(const char* name) {
+    print_test_line(name, false);
 }
 
 void haze_panic(const char* message) {
