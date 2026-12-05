@@ -1,0 +1,105 @@
+// Source locations and diagnostics shared by every compiler phase.
+
+use std/fmt {repeat}
+
+pub type Pos {
+    offset i32
+    line   i32
+    col    i32
+}
+
+pub type Span {
+    start Pos
+    end   Pos
+}
+
+pub type DiagnosticKind enum {
+    Lex
+    Parse
+    Type
+    Contract
+    Codegen
+    Io
+}
+
+pub type Diagnostic {
+    kind    DiagnosticKind
+    message str
+    span    Span
+    notes   List[str]
+}
+
+pub fn pos(offset i32, line i32, col i32) Pos => Pos { offset = offset, line = line, col = col }
+
+pub fn span(start Pos, end Pos) Span => Span { start = start, end = end }
+
+pub fn point(value Pos) Span => Span { start = value, end = value }
+
+pub fn zero_pos() Pos => Pos { offset = 0, line = 1, col = 1 }
+
+pub fn zero_span() Span => Span { start = zero_pos(), end = zero_pos() }
+
+pub fn kind_name(kind DiagnosticKind) str => match kind {
+    DiagnosticKind.Lex     => "lex error"
+    DiagnosticKind.Parse   => "parse error"
+    DiagnosticKind.Type    => "type error"
+    DiagnosticKind.Contract => "contract error"
+    DiagnosticKind.Codegen => "codegen error"
+    DiagnosticKind.Io      => "io error"
+}
+
+pub fn diagnostic(kind DiagnosticKind, message str, at Span) Diagnostic =>
+    Diagnostic { kind = kind, message = message, span = at, notes = [] }
+
+pub fn at(kind DiagnosticKind, message str, value Pos) Diagnostic =>
+    diagnostic(kind, message, point(value))
+
+pub fn note(value Diagnostic, text str) Diagnostic =>
+    Diagnostic {
+        kind = value.kind,
+        message = value.message,
+        span = value.span,
+        notes = value.notes + [text],
+    }
+
+fn line_text(source str, wanted i32) str {
+    var line = 1
+    var start = 0
+    var i = 0
+    for i <= source.len {
+        if i == source.len || source[i] == 10 {
+            if line == wanted {
+                return str::slice(source, start, i)
+            }
+            line += 1
+            start = i + 1
+        }
+        i += 1
+    }
+    return ""
+}
+
+pub fn render(value Diagnostic, file_name str, source str) str {
+    const line = line_text(source, value.span.start.line)
+    var out = file_name
+    out += ":"
+    out += $"{value.span.start.line}"
+    out += ":"
+    out += $"{value.span.start.col}"
+    out += ": "
+    out += kind_name(value.kind)
+    out += ": "
+    out += value.message
+    if line.len > 0 {
+        out += "\n  "
+        out += line
+        out += "\n  "
+        out += repeat(" ", if value.span.start.col > 1 { value.span.start.col - 1 } else { 0 })
+        out += "^"
+    }
+    for note_text in value.notes {
+        out += "\n  note: "
+        out += note_text
+    }
+    return out
+}

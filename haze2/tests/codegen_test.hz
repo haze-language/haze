@@ -1,0 +1,113 @@
+use ../driver/pipeline {CompileOptions, RunOutput, options, unoptimized_options}
+use ./harness {
+    compile_il,
+    contains,
+    run_optimized,
+    run_source,
+    run_unoptimized,
+}
+
+fn out(result Result[RunOutput, str]) str => match result {
+    Success(value) => value.stdout
+    Error(_) => ""
+}
+
+fn code(result Result[RunOutput, str]) i32 => match result {
+    Success(value) => value.code
+    Error(_) => 255
+}
+
+fn err(result Result[RunOutput, str]) str => match result {
+    Success(value) => value.stderr
+    Error(message) => message
+}
+
+fn run_both(source str, name str) bool {
+    const hot = run_optimized(source, name, name + "_hot")
+    const cold = run_unoptimized(source, name, name + "_cold")
+    if hot is Success(optimized) {
+        if cold is Success(unoptimized) {
+            return optimized.code == 0 && unoptimized.code == 0 && optimized.stdout == unoptimized.stdout
+        }
+    }
+    return false
+}
+
+test "emits runtime print and allocation calls" {
+    const source = "fn main() {\n    const xs = [1, 2, 3]\n    print(xs[1])\n}\n"
+    const emitted = match compile_il(source, "calls", unoptimized_options()) {
+        Success(value) => value
+        Error(_) => ""
+    }
+    assert contains(emitted, "call $haze_print_i32")
+    assert contains(emitted, "call $haze_alloc_slow")
+    assert contains(emitted, "call $haze_root_enter")
+}
+
+test "compiles arithmetic and control flow in both modes" {
+    const source = "fn classify(n i32) str => if n < 0 { \"neg\" } else if n == 0 { \"zero\" } else { \"pos\" }\nfn main() {\n    print(classify(-1))\n    print(classify(0))\n    print(classify(2))\n}\n"
+    const result = run_optimized(source, "flow", "flow")
+    assert out(result) == "neg\nzero\npos\n"
+    assert run_both(source, "flow_both")
+}
+
+test "compiles lists and loops" {
+    const source = "fn main() {\n    const xs = [4, 8, 15, 16, 23, 42]\n    var total = 0\n    for x in xs {\n        total += x\n    }\n    print(total)\n    print(xs.len)\n}\n"
+    const result = run_optimized(source, "lists", "lists")
+    assert out(result) == "108\n6\n"
+    assert run_both(source, "lists_both")
+}
+
+test "compiles records and sums" {
+    const source = "type Point {\n    x i32\n    y i32\n}\ntype Shape =\n    | Circle(radius i32)\n    | Empty\nfn area(s Shape) i32 => match s {\n    Circle(radius) => radius * radius * 3\n    Empty => 0\n}\nfn main() {\n    const p = Point { x = 2, y = 3 }\n    print(p.x + p.y)\n    print(area(Circle(4)))\n    print(area(Empty))\n}\n"
+    const result = run_optimized(source, "records_sums", "records_sums")
+    assert out(result) == "5\n48\n0\n"
+    assert run_both(source, "records_sums_both")
+}
+
+test "supports recursion with contracts" {
+    const source = "contract Factorial(n i32) {\n    pre n >= 0\n    pre n <= 12\n}\nfn factorial(n i32) i32 : Factorial(n) {\n    if n <= 1 {\n        return 1\n    }\n    return n * factorial(n - 1)\n}\nfn main() {\n    print(factorial(0))\n    print(factorial(5))\n    print(factorial(12))\n}\n"
+    const result = run_optimized(source, "factorial", "factorial")
+    assert out(result) == "1\n120\n479001600\n"
+}
+
+test "break and continue target the nearest loop" {
+    const source = "fn main() {\n    for i in 0..10 {\n        if i % 2 == 0 {\n            continue\n        }\n        if i > 7 {\n            break\n        }\n        print(i)\n    }\n}\n"
+    const result = run_optimized(source, "loops", "loops")
+    assert out(result) == "1\n3\n5\n7\n"
+}
+
+test "main returns its process status" {
+    const source = "fn main() i32 {\n    return 7\n}\n"
+    const result = run_optimized(source, "status", "status")
+    assert code(result) == 7
+}
+
+test "runtime precondition failure aborts" {
+    const source = "fn down(n i32) i32 {\n    var x = n\n    for x > 0 {\n        x -= 1\n    }\n    return x\n}\nfn positive(n i32) i32\n    : pre n > 0\n=> n\nfn main() {\n    print(positive(down(0) - 1))\n}\n"
+    const result = run_unoptimized(source, "pre_fail", "pre_fail")
+    assert code(result) != 0
+    assert contains(err(result), "precondition failed")
+}
+
+test "runtime postcondition failure aborts" {
+    const source = "fn down(n i32) i32 {\n    var x = n\n    for x > 0 {\n        x -= 1\n    }\n    return x\n}\nfn wrong(n i32) i32\n    : post r => r > 0\n=> down(n)\nfn main() {\n    print(wrong(0))\n}\n"
+    const result = run_unoptimized(source, "post_fail", "post_fail")
+    assert code(result) != 0
+    assert contains(err(result), "postcondition failed")
+}
+
+test "out-of-bounds indexing aborts" {
+    const source = "fn main() {\n    const xs = [1, 2]\n    print(xs[5])\n}\n"
+    const result = run_unoptimized(source, "index_fail", "index_fail")
+    assert code(result) != 0
+    assert contains(err(result), "index out of bounds")
+}
+
+test "release skips runtime contract checks" {
+    const source = "fn down(n i32) i32 {\n    var x = n\n    for x > 0 {\n        x -= 1\n    }\n    return x\n}\nfn positive(n i32) i32\n    : pre n > 0\n=> n\nfn main() {\n    print(positive(down(0) - 1))\n}\n"
+    const flags = CompileOptions { optimize = false, release = true }
+    const result = run_source(source, "release_ok", "release_ok", flags)
+    assert code(result) == 0
+    assert out(result) == "-1\n"
+}

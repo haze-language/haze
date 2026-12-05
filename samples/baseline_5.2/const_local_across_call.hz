@@ -1,0 +1,31 @@
+// Regression: an immutable scalar local must be reloaded after a call.
+// QBE temporaries are caller-clobbered, so a cached temporary cannot be
+// reused across a function call.
+
+fn bool_after_call(flag bool) i32 {
+    const value = !flag
+    print("call")
+    if value {
+        return 1
+    }
+    return 0
+}
+
+fn int_after_call(n i32) i32 {
+    const doubled = n * 2
+    print("call")
+    return doubled
+}
+
+fn main() {
+    print(bool_after_call(false))
+    print(int_after_call(21))
+}
+
+test "boolean const survives an intervening call" {
+    assert bool_after_call(false) == 1
+}
+
+test "integer const survives an intervening call" {
+    assert int_after_call(21) == 42
+}

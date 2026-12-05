@@ -1,0 +1,136 @@
+use ../syntax/lexer {lex}
+use ../syntax/token {Token}
+use ../syntax/parser {parse_program}
+use ../syntax/ast
+use ./harness {baseline_source, contains}
+
+fn lex_str(source str) Result[List[Token], str] => match lex(source) {
+    Success(value) => Success(value)
+    Error(err) => Error(err.message)
+}
+
+fn parse(source str) Result[Program, str] {
+    const tokens = lex_str(source)?
+    return match parse_program(tokens) {
+        Success(value) => Success(value)
+        Error(err) => Error(err.message)
+    }
+}
+
+fn program_of(source str) Program => match parse(source) {
+    Success(value) => value
+    Error(_) => Program { functions = [], types = [], contracts = [], constants = [] }
+}
+
+fn source_of(name str) str => match baseline_source(name) {
+    Success(value) => value
+    Error(_) => ""
+}
+
+fn error_of(result Result[Program, str]) str => match result {
+    Success(_) => ""
+    Error(message) => message
+}
+
+test "parses the baseline hello program" {
+    const source = source_of("01_hello.hz")
+    const program = program_of(source)
+    assert program.functions.len == 1
+    assert program.functions[0].name == "main"
+    assert program.functions[0].params.len == 0
+}
+
+test "parses records" {
+    const source = source_of("07_records.hz")
+    const program = program_of(source)
+    assert program.functions.len == 4
+    assert program.types.len == 1
+    if program.types[0].kind is RecordDecl(fields) {
+        assert fields.len == 2
+        assert fields[0].name == "x"
+        assert fields[1].name == "y"
+    } else {
+        assert false
+    }
+}
+
+test "parses sum types" {
+    const source = source_of("08_sum_types.hz")
+    const program = program_of(source)
+    if program.types[0].kind is SumDecl(variants) {
+        assert variants.len == 3
+        assert variants[0].name == "Square"
+        assert variants[0].fields.len == 1
+        assert variants[1].name == "Rect"
+        assert variants[1].fields.len == 2
+        assert variants[2].name == "Dot"
+        assert variants[2].fields.len == 0
+    } else {
+        assert false
+    }
+}
+
+test "parses inline contracts" {
+    const source = source_of("09_contracts.hz")
+    const program = program_of(source)
+    assert program.functions[0].clauses.len == 2
+    assert program.functions[1].clauses.len == 3
+}
+
+test "parses named contracts" {
+    const source = source_of("10_named_contracts.hz")
+    const program = program_of(source)
+    assert program.contracts.len == 2
+    assert program.contracts[0].name == "Even"
+    assert program.contracts[1].name == "FactorialCond"
+    assert program.functions[1].clauses.len == 2
+}
+
+test "parses braceless if and for bodies" {
+    const program = program_of("fn main() {\n    if true\n        print(1)\n    for x in [1, 2]\n        print(x)\n}\n")
+    if program.functions[0].body is BlockBody(body_block) {
+        assert body_block.statements.len == 2
+        if body_block.statements[0].kind is SExpr(if_value) {
+            assert if_value.kind is EIf(_, _, _)
+        } else {
+            assert false
+        }
+        if body_block.statements[1].kind is SFor(_, _) {
+            assert true
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+}
+
+test "honours arithmetic precedence" {
+    const program = program_of("fn f() i32 => 1 + 2 * 3\n")
+    if program.functions[0].body is ExprBody(value) {
+        if value.kind is EBinary(op, left, right) {
+            assert op == BinaryOp.Add
+            if right.kind is EBinary(multiply, _, _) {
+                assert multiply == BinaryOp.Mul
+            } else {
+                assert false
+            }
+        } else {
+            assert false
+        }
+    } else {
+        assert false
+    }
+}
+
+test "reports a missing closing brace" {
+    const result = parse("fn main() {\n    print(1)\n")
+    const message = error_of(result)
+    assert contains(message, "expected '}'")
+}
+
+test "reports a missing expression" {
+    const result = parse("fn main() {\n    print(\n}\n")
+    const message = error_of(result)
+    assert contains(message, "expected an expression")
+}

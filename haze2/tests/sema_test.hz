@@ -1,0 +1,85 @@
+use ./harness {baseline_source, check_source, contains}
+
+fn source_of(name str) str => match baseline_source(name) {
+    Success(value) => value
+    Error(_) => ""
+}
+
+fn ok(source str, name str) bool => match check_source(source, name) {
+    Success(_) => true
+    Error(_) => false
+}
+
+fn failure(source str, name str) str => match check_source(source, name) {
+    Success(_) => ""
+    Error(message) => message
+}
+
+test "all baseline programs type-check" {
+    const names = [
+        "01_hello.hz",
+        "02_values.hz",
+        "03_functions.hz",
+        "04_conditionals.hz",
+        "05_loops.hz",
+        "06_lists.hz",
+        "07_records.hz",
+        "08_sum_types.hz",
+        "09_contracts.hz",
+        "10_named_contracts.hz",
+        "11_for_idt.hz",
+    ]
+    for name in names {
+        assert ok(source_of(name), name)
+    }
+}
+
+test "rejects non-boolean conditions" {
+    const message = failure("fn main() {\n    if 1 { print(1) }\n}\n", "bad")
+    assert contains(message, "condition must be bool")
+}
+
+test "rejects wrong argument types" {
+    const message = failure("fn f(x i32) i32 => x\nfn main() { print(f(true)) }\n", "bad")
+    assert contains(message, "expected i32")
+}
+
+test "rejects non-exhaustive matches" {
+    const message = failure("type T = | A | B\nfn f(x T) i32 => match x {\n    A => 1\n}\nfn main() { print(f(A)) }\n", "bad")
+    assert contains(message, "not exhaustive")
+}
+
+test "rejects assignment to constants" {
+    const message = failure("fn main() {\n    const x = 1\n    x = 2\n}\n", "bad")
+    assert contains(message, "cannot assign to constant")
+}
+
+test "rejects break outside a loop" {
+    const message = failure("fn main() {\n    break\n}\n", "bad")
+    assert contains(message, "outside a loop")
+}
+
+test "rejects missing main" {
+    const message = failure("fn helper() {}\n", "bad")
+    assert contains(message, "does not define main")
+}
+
+test "rejects duplicate functions" {
+    const message = failure("fn f() {}\nfn f() {}\nfn main() {}\n", "bad")
+    assert contains(message, "duplicate function")
+}
+
+test "rejects unknown names" {
+    const message = failure("fn main() { print(missing) }\n", "bad")
+    assert contains(message, "unknown name")
+}
+
+test "rejects constant-false preconditions" {
+    const message = failure("fn f(n i32) i32\n    : pre 1 == 2\n=> n\nfn main() { print(f(1)) }\n", "bad")
+    assert contains(message, "always false")
+}
+
+test "rejects constant-violating calls" {
+    const message = failure("fn f(n i32) i32\n    : pre n > 0\n=> n\nfn main() { print(f(0)) }\n", "bad")
+    assert contains(message, "not satisfied")
+}

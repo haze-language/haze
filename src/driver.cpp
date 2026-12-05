@@ -389,13 +389,15 @@ void peephole_amd64(const fs::path& p) {
 
         // The flag value must not be live on the fallthrough path; otherwise
         // removing the mov/test would lose a real value.
+        // Scan to the end of the function, not just the next label: the
+        // boolean may be consumed on a branch target or after a join.
         bool used_after = false;
         for (size_t j = i + 4; j < lines.size(); j++) {
             std::string next = trim_copy(lines[j]);
+            if (next.rfind("/* end function", 0) == 0)
+                break;
             if (next.empty())
                 continue;
-            if (next.back() == ':')
-                break;
             if (next.find(src) != std::string::npos || next.find(dst) != std::string::npos) {
                 used_after = true;
                 break;

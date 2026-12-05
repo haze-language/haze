@@ -1,0 +1,126 @@
+// haze2 command line entry point.
+
+use ./driver/pipeline {
+    CompileOptions,
+    compile_and_run,
+    compile_source,
+    options,
+    run_il,
+    unoptimized_options,
+}
+use ./support/source {Diagnostic, render}
+use std/env {args, set}
+use std/fs {read_file, write_file}
+use std/io {eprint, write_str}
+
+fn usage() {
+    eprint("usage: haze2 [run|emit|check] <file.hz> [-O0] [-release] [-o path] [-runtime path]")
+}
+
+fn sanitize(path str) str {
+    var out = ""
+    for i in 0..path.len {
+        const byte = path[i]
+        if byte == 47 || byte == 92 {
+            out += "_"
+        } else if byte == 46 {
+            out += "_"
+        } else {
+            out += str::slice(path, i, i + 1)
+        }
+    }
+    return out
+}
+
+fn report(err Diagnostic, path str, source str) {
+    if source.len > 0 {
+        eprint(render(err, path, source) + "\n")
+    } else {
+        eprint(err.message + "\n")
+    }
+}
+
+fn main() i32 {
+    const all = args()
+    var command = "run"
+    var path = ""
+    var output_path = ""
+    var flags = options()
+    var i = 1
+    for i < all.len {
+        const arg = all[i]
+        if arg == "run" || arg == "emit" || arg == "check" {
+            command = arg
+        } else if arg == "-O0" {
+            flags = unoptimized_options()
+        } else if arg == "-release" {
+            flags = CompileOptions { optimize = flags.optimize, release = true }
+        } else if arg == "-o" {
+            i += 1
+            if i < all.len {
+                output_path = all[i]
+            }
+        } else if arg == "-runtime" {
+            i += 1
+            if i < all.len {
+                const ignored = set("HAZE_RUNTIME", all[i])
+            }
+        } else if arg.len > 0 && arg[0] == 45 {
+            usage()
+            return 2
+        } else {
+            path = arg
+        }
+        i += 1
+    }
+    if path.len == 0 {
+        usage()
+        return 2
+    }
+    const source = match read_file(path) {
+        Success(text) => text
+        Error(_) => ""
+    }
+    if command == "emit" {
+        match compile_source(source, path, flags) {
+            Success(il) => {
+                if output_path.len > 0 {
+                    if write_file(output_path, il) is Success(written) {
+                        return 0
+                    }
+                    eprint("could not write " + output_path + "\n")
+                    return 1
+                }
+                const ignored = write_str(1, il)
+                return 0
+            }
+            Error(err) => {
+                report(err, path, source)
+                return 1
+            }
+        }
+    }
+    if command == "check" {
+        match compile_source(source, path, flags) {
+            Success(_) => {
+                const ignored = write_str(1, path + ": ok\n")
+                return 0
+            }
+            Error(err) => {
+                report(err, path, source)
+                return 1
+            }
+        }
+    }
+    match compile_and_run(source, path, sanitize(path), flags) {
+        Success(result) => {
+            const ignored_out = write_str(1, result.stdout)
+            const ignored_err = write_str(2, result.stderr)
+            return result.code
+        }
+        Error(err) => {
+            report(err, path, source)
+            return 1
+        }
+    }
+}

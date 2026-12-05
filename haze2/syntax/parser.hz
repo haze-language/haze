@@ -1,0 +1,845 @@
+// Recursive-descent parser for the baseline subset.
+
+use ../support/source {Diagnostic, DiagnosticKind, Span, at}
+use ./ast
+use ./token {Token, TokenKind, token_name}
+
+type ParserState {
+    tokens  List[Token]
+    index   i32
+    next_id i32
+}
+
+fn current(state ParserState) Token {
+    if state.index < state.tokens.len {
+        return state.tokens[state.index]
+    }
+    return state.tokens[state.tokens.len - 1]
+}
+
+fn peek(state ParserState, ahead i32) Token {
+    const index = state.index + ahead
+    if index < state.tokens.len {
+        return state.tokens[index]
+    }
+    return state.tokens[state.tokens.len - 1]
+}
+
+fn previous(state ParserState) Token {
+    if state.index > 0 {
+        return state.tokens[state.index - 1]
+    }
+    return state.tokens[0]
+}
+
+fn advance(state ParserState) Token {
+    const value = current(state)
+    if !at_end(state) {
+        state.index += 1
+    }
+    return value
+}
+
+fn at_end(state ParserState) bool => current(state).kind == TokenKind.End
+
+fn check(state ParserState, kind TokenKind) bool => current(state).kind == kind
+
+fn match_token(state ParserState, kind TokenKind) bool {
+    if check(state, kind) {
+        advance(state)
+        return true
+    }
+    return false
+}
+
+fn fresh(state ParserState) i32 {
+    state.next_id += 1
+    return state.next_id
+}
+
+fn parse_error(message str, value Token) Diagnostic =>
+    at(DiagnosticKind.Parse, message, value.span.start)
+
+fn expect(state ParserState, kind TokenKind, message str) Result[Token, Diagnostic] {
+    if check(state, kind) {
+        return Success(advance(state))
+    }
+    return Error(parse_error(message, current(state)))
+}
+
+fn join(left Span, right Span) Span => Span { start = left.start, end = right.end }
+
+fn between(left Span, right Span) Span => join(left, right)
+
+fn from_start(state ParserState, start Span) Span => join(start, previous(state).span)
+
+fn token_span(value Token) Span => value.span
+
+fn parse(tokens List[Token]) Result[Program, Diagnostic] {
+    var state = ParserState { tokens = tokens, index = 0, next_id = 0 }
+    var functions List[FunctionDecl] = []
+    var types List[TypeDecl] = []
+    var contracts List[ContractDecl] = []
+    var constants List[ConstDecl] = []
+    for !at_end(state) {
+        var is_pub = false
+        var is_pure = false
+        var scanning = true
+        for scanning {
+            if match_token(state, TokenKind.KwPub) {
+                is_pub = true
+                continue
+            }
+            if match_token(state, TokenKind.KwPure) {
+                is_pure = true
+                continue
+            }
+            scanning = false
+        }
+        if check(state, TokenKind.KwFn) {
+            functions = functions + [parse_function(state, is_pub, is_pure)?]
+            continue
+        }
+        if check(state, TokenKind.KwType) {
+            types = types + [parse_type_decl(state, is_pub)?]
+            continue
+        }
+        if check(state, TokenKind.KwContract) {
+            contracts = contracts + [parse_contract_decl(state, is_pub)?]
+            continue
+        }
+        if check(state, TokenKind.KwConst) {
+            constants = constants + [parse_const_decl(state, is_pub)?]
+            continue
+        }
+        return Error(parse_error("expected a declaration", current(state)))
+    }
+    return Success(program(functions, types, contracts, constants))
+}
+
+pub fn parse_program(tokens List[Token]) Result[Program, Diagnostic] => parse(tokens)
+
+fn parse_params(state ParserState) Result[List[Param], Diagnostic] {
+    expect(state, TokenKind.LParen, "expected '(' after function name")?
+    var params List[Param] = []
+    for !check(state, TokenKind.RParen) && !at_end(state) {
+        const name_token = expect(state, TokenKind.Ident, "expected a parameter name")?
+        const ty = parse_type_expr(state)?
+        params = params + [Param { name = name_token.text, ty = ty, span = join(name_token.span, ty.span) }]
+        if !match_token(state, TokenKind.Comma) {
+            break
+        }
+    }
+    expect(state, TokenKind.RParen, "expected ')' after parameters")?
+    return Success(params)
+}
+
+fn parse_function(state ParserState, is_pub bool, is_pure bool) Result[FunctionDecl, Diagnostic] {
+    const start = expect(state, TokenKind.KwFn, "expected 'fn'")?.span
+    const name_token = expect(state, TokenKind.Ident, "expected a function name")?
+    const params = parse_params(state)?
+    var return_type Option[TypeExpr] = None
+    if check(state, TokenKind.KwVoid) || check(state, TokenKind.Ident) {
+        return_type = Some(parse_type_expr(state)?)
+    }
+    var clauses List[ContractClause] = []
+    for check(state, TokenKind.Colon) {
+        advance(state)
+        clauses = clauses + parse_clause(state)?
+    }
+    const body = parse_function_body(state)?
+    return Success(FunctionDecl {
+        name = name_token.text,
+        is_pure = is_pure,
+        is_pub = is_pub,
+        params = params,
+        return_type = return_type,
+        clauses = clauses,
+        body = body,
+        span = from_start(state, start),
+    })
+}
+
+fn parse_function_body(state ParserState) Result[FunctionBody, Diagnostic] {
+    if match_token(state, TokenKind.Arrow) {
+        return Success(ExprBody(parse_expression(state)?))
+    }
+    if check(state, TokenKind.LBrace) {
+        return Success(BlockBody(parse_block(state)?))
+    }
+    return Error(parse_error("expected '=>' or a function body", current(state)))
+}
+
+fn parse_type_expr(state ParserState) Result[TypeExpr, Diagnostic] {
+    const start = current(state).span
+    if match_token(state, TokenKind.KwVoid) {
+        return Success(type_name(start, "void"))
+    }
+    const name_token = expect(state, TokenKind.Ident, "expected a type")?
+    if match_token(state, TokenKind.LBracket) {
+        var args List[TypeExpr] = []
+        for !check(state, TokenKind.RBracket) && !at_end(state) {
+            args = args + [parse_type_expr(state)?]
+            if !match_token(state, TokenKind.Comma) {
+                break
+            }
+        }
+        expect(state, TokenKind.RBracket, "expected ']' after type arguments")?
+        return Success(type_apply(join(start, previous(state).span), name_token.text, args))
+    }
+    return Success(type_name(name_token.span, name_token.text))
+}
+
+fn parse_contract_block_expressions(state ParserState) Result[List[Expr], Diagnostic] {
+    expect(state, TokenKind.LBrace, "expected '{'")?
+    var values List[Expr] = []
+    for !check(state, TokenKind.RBrace) && !at_end(state) {
+        values = values + [parse_expression(state)?]
+    }
+    expect(state, TokenKind.RBrace, "expected '}' after contract clauses")?
+    return Success(values)
+}
+
+fn combine_and(state ParserState, values List[Expr], start Span) Result[Expr, Diagnostic] {
+    if values.len == 0 {
+        return Error(at(DiagnosticKind.Parse, "empty contract block", start.start))
+    }
+    var out = values[0]
+    for i in 1..values.len {
+        const id = fresh(state)
+        out = binary(BinaryOp.And, out, values[i], id, join(out.span, values[i].span))
+    }
+    return Success(out)
+}
+
+fn parse_post_clause(state ParserState) Result[List[ContractClause], Diagnostic] {
+    var result_name Option[str] = None
+    if check(state, TokenKind.Ident) && peek(state, 1).kind == TokenKind.Arrow {
+        result_name = Some(advance(state).text)
+        advance(state)
+        const value = parse_expression(state)?
+        return Success([PostClause(result_name, value)])
+    }
+    if match_token(state, TokenKind.Arrow) {
+        if check(state, TokenKind.LBrace) {
+            const values = parse_contract_block_expressions(state)?
+            const value = combine_and(state, values, current(state).span)?
+            return Success([PostClause(result_name, value)])
+        }
+        return Success([PostClause(result_name, parse_expression(state)?)])
+    }
+    if check(state, TokenKind.LBrace) {
+        const values = parse_contract_block_expressions(state)?
+        const value = combine_and(state, values, current(state).span)?
+        return Success([PostClause(result_name, value)])
+    }
+    return Success([PostClause(result_name, parse_expression(state)?)])
+}
+
+fn parse_pre_clause(state ParserState) Result[List[ContractClause], Diagnostic] {
+    if check(state, TokenKind.LBrace) {
+        const start = current(state).span
+        const values = parse_contract_block_expressions(state)?
+        const value = combine_and(state, values, start)?
+        return Success([PreClause(value)])
+    }
+    return Success([PreClause(parse_expression(state)?)])
+}
+
+fn parse_clause(state ParserState) Result[List[ContractClause], Diagnostic] {
+    if match_token(state, TokenKind.KwPre) {
+        return parse_pre_clause(state)
+    }
+    if match_token(state, TokenKind.KwPost) {
+        return parse_post_clause(state)
+    }
+    const name_token = expect(state, TokenKind.Ident, "expected a contract clause")?
+    var args List[Expr] = []
+    if match_token(state, TokenKind.LParen) {
+        for !check(state, TokenKind.RParen) && !at_end(state) {
+            args = args + [parse_expression(state)?]
+            if !match_token(state, TokenKind.Comma) {
+                break
+            }
+        }
+        expect(state, TokenKind.RParen, "expected ')' after contract arguments")?
+    }
+    return Success([NamedClause(name_token.text, args, from_start(state, name_token.span))])
+}
+
+fn parse_type_decl(state ParserState, is_pub bool) Result[TypeDecl, Diagnostic] {
+    const start = expect(state, TokenKind.KwType, "expected 'type'")?.span
+    const name_token = expect(state, TokenKind.Ident, "expected a type name")?
+    var invariants List[Expr] = []
+    if match_token(state, TokenKind.Colon) {
+        expect(state, TokenKind.KwInvariant, "expected 'invariant'")?
+        invariants = invariants + [parse_expression(state)?]
+        for check(state, TokenKind.Colon) {
+            advance(state)
+            expect(state, TokenKind.KwInvariant, "expected 'invariant'")?
+            invariants = invariants + [parse_expression(state)?]
+        }
+    }
+    if match_token(state, TokenKind.Eq) {
+        if check(state, TokenKind.Pipe) {
+            var variants List[VariantDecl] = []
+            for match_token(state, TokenKind.Pipe) {
+                variants = variants + [parse_variant(state)?]
+            }
+            if variants.len == 0 {
+                return Error(parse_error("expected a sum variant", current(state)))
+            }
+            return Success(TypeDecl {
+                name = name_token.text,
+                is_pub = is_pub,
+                span = from_start(state, start),
+                kind = SumDecl(variants),
+            })
+        }
+        const base = parse_type_expr(state)?
+        for check(state, TokenKind.Colon) {
+            advance(state)
+            expect(state, TokenKind.KwInvariant, "expected 'invariant'")?
+            invariants = invariants + [parse_expression(state)?]
+        }
+        return Success(TypeDecl {
+            name = name_token.text,
+            is_pub = is_pub,
+            span = from_start(state, start),
+            kind = RefinementDecl(base, invariants),
+        })
+    }
+    if match_token(state, TokenKind.KwEnum) {
+        expect(state, TokenKind.LBrace, "expected '{' after 'enum'")?
+        var variants List[str] = []
+        for !check(state, TokenKind.RBrace) && !at_end(state) {
+            variants = variants + [expect(state, TokenKind.Ident, "expected an enum variant")?.text]
+            match_token(state, TokenKind.Comma)
+        }
+        expect(state, TokenKind.RBrace, "expected '}' after enum variants")?
+        return Success(TypeDecl {
+            name = name_token.text,
+            is_pub = is_pub,
+            span = from_start(state, start),
+            kind = EnumDecl(variants),
+        })
+    }
+    if check(state, TokenKind.LBrace) {
+        const fields = parse_record_fields(state)?
+        return Success(TypeDecl {
+            name = name_token.text,
+            is_pub = is_pub,
+            span = from_start(state, start),
+            kind = RecordDecl(fields),
+        })
+    }
+    return Error(parse_error("expected '=', 'enum', or '{' after type name", current(state)))
+}
+
+fn parse_record_fields(state ParserState) Result[List[FieldDecl], Diagnostic] {
+    expect(state, TokenKind.LBrace, "expected '{'")?
+    var fields List[FieldDecl] = []
+    for !check(state, TokenKind.RBrace) && !at_end(state) {
+        const name_token = expect(state, TokenKind.Ident, "expected a field name")?
+        const ty = parse_type_expr(state)?
+        fields = fields + [FieldDecl {
+            name = name_token.text,
+            ty = ty,
+            span = join(name_token.span, ty.span),
+        }]
+        match_token(state, TokenKind.Comma)
+    }
+    expect(state, TokenKind.RBrace, "expected '}' after record fields")?
+    return Success(fields)
+}
+
+fn parse_variant(state ParserState) Result[VariantDecl, Diagnostic] {
+    const name_token = expect(state, TokenKind.Ident, "expected a variant name")?
+    var fields List[FieldDecl] = []
+    if match_token(state, TokenKind.LParen) {
+        for !check(state, TokenKind.RParen) && !at_end(state) {
+            const field_name = expect(state, TokenKind.Ident, "expected a field name")?
+            const ty = parse_type_expr(state)?
+            fields = fields + [FieldDecl {
+                name = field_name.text,
+                ty = ty,
+                span = join(field_name.span, ty.span),
+            }]
+            if !match_token(state, TokenKind.Comma) {
+                break
+            }
+        }
+        expect(state, TokenKind.RParen, "expected ')' after variant fields")?
+    }
+    return Success(VariantDecl {
+        name = name_token.text,
+        fields = fields,
+        span = from_start(state, name_token.span),
+    })
+}
+
+fn parse_contract_decl(state ParserState, is_pub bool) Result[ContractDecl, Diagnostic] {
+    const start = expect(state, TokenKind.KwContract, "expected 'contract'")?.span
+    const name_token = expect(state, TokenKind.Ident, "expected a contract name")?
+    const params = parse_params(state)?
+    expect(state, TokenKind.LBrace, "expected '{' after contract parameters")?
+    var clauses List[ContractClause] = []
+    for !check(state, TokenKind.RBrace) && !at_end(state) {
+        if match_token(state, TokenKind.KwPre) {
+            clauses = clauses + parse_pre_clause(state)?
+            continue
+        }
+        if match_token(state, TokenKind.KwPost) {
+            clauses = clauses + parse_post_clause(state)?
+            continue
+        }
+        const clause_name = expect(state, TokenKind.Ident, "expected a contract clause")?
+        var args List[Expr] = []
+        if match_token(state, TokenKind.LParen) {
+            for !check(state, TokenKind.RParen) && !at_end(state) {
+                args = args + [parse_expression(state)?]
+                if !match_token(state, TokenKind.Comma) {
+                    break
+                }
+            }
+            expect(state, TokenKind.RParen, "expected ')' after contract arguments")?
+        }
+        clauses = clauses + [NamedClause(clause_name.text, args, from_start(state, clause_name.span))]
+    }
+    expect(state, TokenKind.RBrace, "expected '}' after contract")?
+    return Success(ContractDecl {
+        name = name_token.text,
+        is_pub = is_pub,
+        params = params,
+        clauses = clauses,
+        span = from_start(state, start),
+    })
+}
+
+fn parse_const_decl(state ParserState, is_pub bool) Result[ConstDecl, Diagnostic] {
+    const start = expect(state, TokenKind.KwConst, "expected 'const'")?.span
+    const name_token = expect(state, TokenKind.Ident, "expected a constant name")?
+    var annotation Option[TypeExpr] = None
+    if match_token(state, TokenKind.Colon) {
+        annotation = Some(parse_type_expr(state)?)
+    }
+    expect(state, TokenKind.Eq, "expected '=' in constant declaration")?
+    const value = parse_expression(state)?
+    return Success(ConstDecl {
+        name = name_token.text,
+        is_pub = is_pub,
+        annotation = annotation,
+        value = value,
+        span = from_start(state, start),
+    })
+}
+
+fn parse_block(state ParserState) Result[Block, Diagnostic] {
+    const start = expect(state, TokenKind.LBrace, "expected '{'")?.span
+    var statements List[Stmt] = []
+    for !check(state, TokenKind.RBrace) && !at_end(state) {
+        statements = statements + [parse_statement(state)?]
+    }
+    expect(state, TokenKind.RBrace, "expected '}'")?
+    return Success(block(from_start(state, start), statements))
+}
+
+fn parse_body_block(state ParserState) Result[Block, Diagnostic] {
+    if check(state, TokenKind.LBrace) {
+        return parse_block(state)
+    }
+    const start = current(state).span
+    const value = parse_statement(state)?
+    return Success(block(join(start, value.span), [value]))
+}
+
+fn parse_statement(state ParserState) Result[Stmt, Diagnostic] {
+    const start = current(state).span
+    if check(state, TokenKind.KwVar) || check(state, TokenKind.KwConst) {
+        return parse_let(state)
+    }
+    if check(state, TokenKind.KwReturn) {
+        advance(state)
+        if check(state, TokenKind.RBrace) || at_end(state) || current(state).span.start.line > previous(state).span.end.line {
+            return Success(stmt(fresh(state), from_start(state, start), SReturn(None)))
+        }
+        const value = parse_expression(state)?
+        return Success(stmt(fresh(state), from_start(state, start), SReturn(Some(value))))
+    }
+    if match_token(state, TokenKind.KwBreak) {
+        return Success(stmt(fresh(state), from_start(state, start), SBreak))
+    }
+    if match_token(state, TokenKind.KwContinue) {
+        return Success(stmt(fresh(state), from_start(state, start), SContinue))
+    }
+    if check(state, TokenKind.KwFor) {
+        return parse_for(state)
+    }
+    if check(state, TokenKind.LBrace) {
+        const value = parse_block(state)?
+        return Success(stmt(fresh(state), value.span, SBlock(value)))
+    }
+    const value = parse_expression(state)?
+    if is_assign_kind(current(state).kind) {
+        const op_token = advance(state)
+        const op = assign_op(op_token.kind)
+        const right = parse_expression(state)?
+        return Success(stmt(fresh(state), join(value.span, right.span), SAssign(value, op, right)))
+    }
+    if check(state, TokenKind.PlusPlus) || check(state, TokenKind.MinusMinus) {
+        const op_token = advance(state)
+        const op = if op_token.kind == TokenKind.PlusPlus { AssignOp.Add } else { AssignOp.Sub }
+        const one = int_literal(1, fresh(state), op_token.span)
+        return Success(stmt(fresh(state), join(value.span, op_token.span), SAssign(value, op, one)))
+    }
+    return Success(stmt(fresh(state), value.span, SExpr(value)))
+}
+
+fn is_assign_kind(kind TokenKind) bool => kind == TokenKind.Eq || kind == TokenKind.PlusEq || kind == TokenKind.MinusEq || kind == TokenKind.StarEq || kind == TokenKind.SlashEq || kind == TokenKind.PercentEq
+
+fn assign_op(kind TokenKind) AssignOp => match kind {
+    TokenKind.Eq        => AssignOp.Assign
+    TokenKind.PlusEq    => AssignOp.Add
+    TokenKind.MinusEq   => AssignOp.Sub
+    TokenKind.StarEq    => AssignOp.Mul
+    TokenKind.SlashEq   => AssignOp.Div
+    TokenKind.PercentEq => AssignOp.Rem
+    _                    => AssignOp.Assign
+}
+
+fn parse_let(state ParserState) Result[Stmt, Diagnostic] {
+    const start = current(state).span
+    const is_const = match_token(state, TokenKind.KwConst)
+    if !is_const {
+        advance(state)
+    }
+    const name_token = expect(state, TokenKind.Ident, "expected a variable name")?
+    var annotation Option[TypeExpr] = None
+    if match_token(state, TokenKind.Colon) {
+        annotation = Some(parse_type_expr(state)?)
+    } else if check(state, TokenKind.Ident) && peek(state, 1).kind == TokenKind.Eq {
+        annotation = Some(parse_type_expr(state)?)
+    }
+    expect(state, TokenKind.Eq, "expected '=' in declaration")?
+    const value = parse_expression(state)?
+    return Success(stmt(fresh(state), from_start(state, start), SLet(
+        is_const,
+        name_token.text,
+        annotation,
+        value,
+    )))
+}
+
+fn parse_for(state ParserState) Result[Stmt, Diagnostic] {
+    const start = expect(state, TokenKind.KwFor, "expected 'for'")?.span
+    if check(state, TokenKind.LBrace) {
+        const body = parse_block(state)?
+        return Success(stmt(fresh(state), from_start(state, start), SFor(ForEver, body)))
+    }
+    if check(state, TokenKind.Ident) && peek(state, 1).kind == TokenKind.KwIn {
+        const name_token = advance(state)
+        advance(state)
+        const first = parse_expression(state)?
+        var kind ForKind = ForEach(name_token.text, first)
+        if match_token(state, TokenKind.DotDot) {
+            const upper = parse_expression(state)?
+            kind = ForRange(name_token.text, first, upper)
+        }
+        const body = parse_body_block(state)?
+        return Success(stmt(fresh(state), from_start(state, start), SFor(kind, body)))
+    }
+    const condition = parse_expression(state)?
+    const body = parse_body_block(state)?
+    return Success(stmt(fresh(state), from_start(state, start), SFor(ForWhile(condition), body)))
+}
+
+fn parse_expression(state ParserState) Result[Expr, Diagnostic] => parse_or(state)
+
+fn parse_or(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_and(state)?
+    for match_token(state, TokenKind.OrOr) {
+        const right = parse_and(state)?
+        left = binary(BinaryOp.Or, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_and(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_bit_or(state)?
+    for match_token(state, TokenKind.AndAnd) {
+        const right = parse_bit_or(state)?
+        left = binary(BinaryOp.And, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_bit_or(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_bit_xor(state)?
+    for match_token(state, TokenKind.Pipe) {
+        const right = parse_bit_xor(state)?
+        left = binary(BinaryOp.BitOr, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_bit_xor(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_bit_and(state)?
+    for match_token(state, TokenKind.Caret) {
+        const right = parse_bit_and(state)?
+        left = binary(BinaryOp.BitXor, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_bit_and(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_equality(state)?
+    for match_token(state, TokenKind.Amp) {
+        const right = parse_equality(state)?
+        left = binary(BinaryOp.BitAnd, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_equality(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_comparison(state)?
+    for check(state, TokenKind.EqEq) || check(state, TokenKind.NotEq) {
+        const op_token = advance(state)
+        const right = parse_comparison(state)?
+        const op = if op_token.kind == TokenKind.EqEq { BinaryOp.Eq } else { BinaryOp.Ne }
+        left = binary(op, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_comparison(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_shift(state)?
+    for check(state, TokenKind.Lt) || check(state, TokenKind.Le) || check(state, TokenKind.Gt) || check(state, TokenKind.Ge) {
+        const op_token = advance(state)
+        const right = parse_shift(state)?
+        const op = if op_token.kind == TokenKind.Lt {
+            BinaryOp.Lt
+        } else if op_token.kind == TokenKind.Le {
+            BinaryOp.Le
+        } else if op_token.kind == TokenKind.Gt {
+            BinaryOp.Gt
+        } else {
+            BinaryOp.Ge
+        }
+        left = binary(op, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_shift(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_additive(state)?
+    for check(state, TokenKind.Shl) || check(state, TokenKind.Shr) {
+        const op_token = advance(state)
+        const right = parse_additive(state)?
+        const op = if op_token.kind == TokenKind.Shl { BinaryOp.Shl } else { BinaryOp.Shr }
+        left = binary(op, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_additive(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_multiplicative(state)?
+    for check(state, TokenKind.Plus) || check(state, TokenKind.Minus) {
+        const op_token = advance(state)
+        const right = parse_multiplicative(state)?
+        const op = if op_token.kind == TokenKind.Plus { BinaryOp.Add } else { BinaryOp.Sub }
+        left = binary(op, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_multiplicative(state ParserState) Result[Expr, Diagnostic] {
+    var left = parse_unary(state)?
+    for check(state, TokenKind.Star) || check(state, TokenKind.Slash) || check(state, TokenKind.Percent) {
+        const op_token = advance(state)
+        const right = parse_unary(state)?
+        const op = if op_token.kind == TokenKind.Star {
+            BinaryOp.Mul
+        } else if op_token.kind == TokenKind.Slash {
+            BinaryOp.Div
+        } else {
+            BinaryOp.Rem
+        }
+        left = binary(op, left, right, fresh(state), join(left.span, right.span))
+    }
+    return Success(left)
+}
+
+fn parse_unary(state ParserState) Result[Expr, Diagnostic] {
+    if check(state, TokenKind.Minus) || check(state, TokenKind.Bang) || check(state, TokenKind.Tilde) {
+        const op_token = advance(state)
+        const operand = parse_unary(state)?
+        const op = if op_token.kind == TokenKind.Minus {
+            UnaryOp.Neg
+        } else if op_token.kind == TokenKind.Bang {
+            UnaryOp.Not
+        } else {
+            UnaryOp.BitNot
+        }
+        return Success(unary(op, operand, fresh(state), join(op_token.span, operand.span)))
+    }
+    return parse_postfix(state)
+}
+
+fn parse_postfix(state ParserState) Result[Expr, Diagnostic] {
+    var value = parse_primary(state)?
+    var scanning = true
+    for scanning {
+        if match_token(state, TokenKind.Dot) {
+            const field_token = expect(state, TokenKind.Ident, "expected a field name")?
+            value = field(value, field_token.text, fresh(state), join(value.span, field_token.span))
+            continue
+        }
+        if match_token(state, TokenKind.LBracket) {
+            const index_value = parse_expression(state)?
+            const end = expect(state, TokenKind.RBracket, "expected ']'")?.span
+            value = index(value, index_value, fresh(state), join(value.span, end))
+            continue
+        }
+        if match_token(state, TokenKind.LParen) {
+            var args List[Expr] = []
+            for !check(state, TokenKind.RParen) && !at_end(state) {
+                args = args + [parse_expression(state)?]
+                if !match_token(state, TokenKind.Comma) {
+                    break
+                }
+            }
+            const end = expect(state, TokenKind.RParen, "expected ')' after arguments")?.span
+            value = call(value, args, fresh(state), join(value.span, end))
+            continue
+        }
+        scanning = false
+    }
+    return Success(value)
+}
+
+fn looks_like_record_literal(state ParserState) bool => check(state, TokenKind.LBrace) && peek(state, 1).kind == TokenKind.Ident && peek(state, 2).kind == TokenKind.Eq
+
+fn parse_primary(state ParserState) Result[Expr, Diagnostic] {
+    const value = current(state)
+    if value.kind == TokenKind.Int {
+        advance(state)
+        if value.int_value > 2147483647 {
+            return Error(parse_error("integer literal does not fit in i32", value))
+        }
+        return Success(int_literal(trunc[i32](value.int_value), fresh(state), value.span))
+    }
+    if value.kind == TokenKind.Str {
+        advance(state)
+        return Success(string_literal(value.string_value, fresh(state), value.span))
+    }
+    if match_token(state, TokenKind.KwTrue) {
+        return Success(bool_literal(true, fresh(state), value.span))
+    }
+    if match_token(state, TokenKind.KwFalse) {
+        return Success(bool_literal(false, fresh(state), value.span))
+    }
+    if value.kind == TokenKind.Ident {
+        advance(state)
+        if looks_like_record_literal(state) {
+            const fields = parse_record_fields_literal(state)?
+            return Success(record(value.text, fields, fresh(state), from_start(state, value.span)))
+        }
+        return Success(name(value.text, fresh(state), value.span))
+    }
+    if check(state, TokenKind.KwIf) {
+        return parse_if_expr(state)
+    }
+    if check(state, TokenKind.KwMatch) {
+        return parse_match_expr(state)
+    }
+    if match_token(state, TokenKind.LParen) {
+        const inner = parse_expression(state)?
+        expect(state, TokenKind.RParen, "expected ')'")?
+        return Success(inner)
+    }
+    if match_token(state, TokenKind.LBracket) {
+        var items List[Expr] = []
+        for !check(state, TokenKind.RBracket) && !at_end(state) {
+            items = items + [parse_expression(state)?]
+            if !match_token(state, TokenKind.Comma) {
+                break
+            }
+        }
+        const end = expect(state, TokenKind.RBracket, "expected ']' after list")?.span
+        return Success(list(items, fresh(state), join(value.span, end)))
+    }
+    return Error(parse_error("expected an expression, found " + token_name(value.kind), value))
+}
+
+fn parse_record_fields_literal(state ParserState) Result[List[FieldInit], Diagnostic] {
+    expect(state, TokenKind.LBrace, "expected '{'")?
+    var fields List[FieldInit] = []
+    for !check(state, TokenKind.RBrace) && !at_end(state) {
+        const name_token = expect(state, TokenKind.Ident, "expected a field name")?
+        expect(state, TokenKind.Eq, "expected '=' in record literal")?
+        const value = parse_expression(state)?
+        fields = fields + [FieldInit {
+            name = name_token.text,
+            value = value,
+            span = join(name_token.span, value.span),
+        }]
+        if !match_token(state, TokenKind.Comma) {
+            break
+        }
+    }
+    expect(state, TokenKind.RBrace, "expected '}' after record literal")?
+    return Success(fields)
+}
+
+fn parse_if_expr(state ParserState) Result[Expr, Diagnostic] {
+    const start = expect(state, TokenKind.KwIf, "expected 'if'")?.span
+    const condition = parse_expression(state)?
+    const then_block = parse_body_block(state)?
+    var else_block Option[Block] = None
+    if match_token(state, TokenKind.KwElse) {
+        if check(state, TokenKind.KwIf) {
+            const nested = parse_if_expr(state)?
+            else_block = Some(block(nested.span, [stmt(fresh(state), nested.span, SExpr(nested))]))
+        } else {
+            else_block = Some(parse_body_block(state)?)
+        }
+    }
+    return Success(if_expr(condition, then_block, else_block, fresh(state), from_start(state, start)))
+}
+
+fn parse_match_expr(state ParserState) Result[Expr, Diagnostic] {
+    const start = expect(state, TokenKind.KwMatch, "expected 'match'")?.span
+    const subject = parse_expression(state)?
+    expect(state, TokenKind.LBrace, "expected '{' after match subject")?
+    var arms List[MatchArm] = []
+    for !check(state, TokenKind.RBrace) && !at_end(state) {
+        const pattern_value = parse_pattern(state)?
+        expect(state, TokenKind.Arrow, "expected '=>' after match pattern")?
+        const body = parse_expression(state)?
+        arms = arms + [MatchArm { id = fresh(state), pattern = pattern_value, body = body }]
+    }
+    expect(state, TokenKind.RBrace, "expected '}' after match arms")?
+    return Success(match_expr(subject, arms, fresh(state), from_start(state, start)))
+}
+
+fn parse_pattern(state ParserState) Result[Pattern, Diagnostic] {
+    const value = current(state)
+    if value.kind == TokenKind.Ident {
+        advance(state)
+        if value.text == "_" {
+            return Success(pattern(value.span, PatternWild))
+        }
+        var binders List[str] = []
+        if match_token(state, TokenKind.LParen) {
+            for !check(state, TokenKind.RParen) && !at_end(state) {
+                binders = binders + [expect(state, TokenKind.Ident, "expected a pattern binding")?.text]
+                if !match_token(state, TokenKind.Comma) {
+                    break
+                }
+            }
+            expect(state, TokenKind.RParen, "expected ')' after pattern bindings")?
+        }
+        return Success(pattern(from_start(state, value.span), PatternCtor(value.text, binders)))
+    }
+    return Error(parse_error("expected a pattern", value))
+}

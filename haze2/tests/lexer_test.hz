@@ -1,0 +1,77 @@
+use ../syntax/lexer {lex}
+use ../syntax/token {Token, TokenKind, token_name}
+use ./harness {contains}
+use std/fmt {join}
+
+fn lex_str(source str) Result[List[Token], str] => match lex(source) {
+    Success(value) => Success(value)
+    Error(err) => Error(err.message)
+}
+
+fn text_of(result Result[str, str]) str => match result {
+    Success(value) => value
+    Error(message) => message
+}
+
+fn tokens_of(source str) List[Token] => match lex_str(source) {
+    Success(value) => value
+    Error(_) => {
+        const empty List[Token] = []
+        empty
+    }
+}
+
+fn kinds(source str) Result[str, str] {
+    const tokens = lex_str(source)?
+    var names List[str] = []
+    for token in tokens {
+        names = names + [token_name(token.kind)]
+    }
+    return Success(join(names, " "))
+}
+
+test "lexes keywords, identifiers, and punctuation" {
+    const result = kinds("fn main() { const x = 42 }")
+    assert text_of(result) == "fn identifier ( ) { const identifier = integer } end of file"
+}
+
+test "lexes operators longest first" {
+    const result = kinds("a..b => a == b && c != d || e += 1 ++")
+    assert text_of(result) == "identifier .. identifier => identifier == identifier && identifier != identifier || identifier += integer ++ end of file"
+}
+
+test "skips line and block comments" {
+    const result = kinds("// line\nfn /* block */ main() {}")
+    assert text_of(result) == "fn identifier ( ) { } end of file"
+}
+
+test "decodes string escapes" {
+    const tokens = tokens_of("\"a\\nb\\t\\\\\\\"\"")
+    assert tokens[0].kind == TokenKind.Str
+    assert contains(tokens[0].string_value, "a")
+    assert contains(tokens[0].string_value, "b")
+}
+
+test "tracks line and column positions" {
+    const tokens = tokens_of("fn main() {\n    print(1)\n}")
+    assert tokens[0].span.start.line == 1
+    assert tokens[0].span.start.col == 1
+    assert tokens[6].span.start.line == 2
+}
+
+test "reports unterminated strings" {
+    const result = kinds("\"unterminated")
+    const message = text_of(result)
+    assert contains(message, "unterminated string")
+}
+
+test "reports unexpected characters" {
+    const result = kinds("fn main() { $ }")
+    const message = text_of(result)
+    assert contains(message, "unexpected character")
+}
+
+test "accepts digit separators" {
+    const tokens = tokens_of("1_000_000")
+    assert tokens[0].int_value == 1000000
+}

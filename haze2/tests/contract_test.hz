@@ -1,0 +1,72 @@
+use ../driver/pipeline {CompileOptions, RunOutput, options, unoptimized_options}
+use ./harness {
+    check_source,
+    contains,
+    run_source,
+}
+
+fn failure(source str, name str) str => match check_source(source, name) {
+    Success(_) => ""
+    Error(message) => message
+}
+
+fn runtime(source str, name str, label str, flags CompileOptions) RunOutput => match run_source(source, name, label, flags) {
+    Success(output) => output
+    Error(message) => RunOutput { code = 255, stdout = "", stderr = message }
+}
+
+test "named contracts expand into preconditions" {
+    const source = "pure fn even(n i32) bool => n % 2 == 0\ncontract Even(n i32) {\n    pre even(n)\n}\nfn half(n i32) i32 : Even(n) => n / 2\nfn main() {\n    print(half(10))\n}\n"
+    const checked = check_source(source, "named")
+    if checked is Success(value) {
+        assert true
+    } else {
+        assert false
+    }
+}
+
+test "rejects a call violating a named contract" {
+    const source = "pure fn even(n i32) bool => n % 2 == 0\ncontract Even(n i32) {\n    pre even(n)\n}\nfn half(n i32) i32 : Even(n) => n / 2\nfn main() {\n    print(half(7))\n}\n"
+    const message = failure(source, "half_bad")
+    assert contains(message, "not satisfied")
+}
+
+test "rejects clamp with reversed bounds" {
+    const source = "fn clamp(x i32, lo i32, hi i32) i32\n    : pre lo <= hi\n    : post r => r >= lo && r <= hi\n{\n    return x\n}\nfn main() {\n    print(clamp(1, 5, 2))\n}\n"
+    const message = failure(source, "clamp_bad")
+    assert contains(message, "not satisfied")
+}
+
+test "rejects division by zero at the call site" {
+    const source = "fn safe_div(a i32, b i32) i32\n    : pre a >= 0\n    : pre b > 0\n=> a / b\nfn main() {\n    print(safe_div(10, 0))\n}\n"
+    const message = failure(source, "div_bad")
+    assert contains(message, "not satisfied")
+}
+
+test "rejects factorial above the contract bound" {
+    const source = "contract FactorialCond(n i32) {\n    pre {\n        n >= 0\n        n <= 12\n    }\n}\nfn factorial(n i32) i32 : FactorialCond(n) {\n    if n <= 1 {\n        return 1\n    }\n    return n * factorial(n - 1)\n}\nfn main() {\n    print(factorial(13))\n}\n"
+    const message = failure(source, "fact_bad")
+    assert contains(message, "not satisfied")
+}
+
+test "runtime contract violation aborts" {
+    const source = "fn down(n i32) i32 {\n    var x = n\n    for x > 0 {\n        x -= 1\n    }\n    return x\n}\nfn positive(n i32) i32\n    : pre n > 0\n=> n\nfn main() {\n    print(positive(down(0) - 1))\n}\n"
+    const result = runtime(source, "runtime_bad", "runtime_bad", unoptimized_options())
+    assert result.code != 0
+    assert contains(result.stderr, "precondition failed")
+}
+
+test "release mode omits runtime preconditions" {
+    const source = "fn down(n i32) i32 {\n    var x = n\n    for x > 0 {\n        x -= 1\n    }\n    return x\n}\nfn positive(n i32) i32\n    : pre n > 0\n=> n\nfn main() {\n    print(positive(down(0) - 1))\n}\n"
+    const flags = CompileOptions { optimize = false, release = true }
+    const result = runtime(source, "release", "release", flags)
+    assert result.code == 0
+    assert result.stdout == "-1\n"
+}
+
+test "postconditions run for valid calls" {
+    const source = "fn clamp(x i32, lo i32, hi i32) i32\n    : pre lo <= hi\n    : post r => r >= lo && r <= hi\n{\n    if x < lo {\n        return lo\n    }\n    if x > hi {\n        return hi\n    }\n    return x\n}\nfn main() {\n    print(clamp(15, 0, 10))\n    print(clamp(-3, 0, 10))\n    print(clamp(4, 0, 10))\n}\n"
+    const result = runtime(source, "post_ok", "post_ok", options())
+    assert result.code == 0
+    assert result.stdout == "10\n0\n4\n"
+}

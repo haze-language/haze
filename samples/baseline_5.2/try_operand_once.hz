@@ -1,0 +1,73 @@
+// Regression: the operand of '?' must be evaluated exactly once.
+
+type Counter {
+    hits i32
+}
+
+fn tick(counter Counter, value i32) i32 {
+    counter.hits += 1
+    return value
+}
+
+fn produce(counter Counter, ok bool) Result[i32, str] {
+    counter.hits += 1
+    if ok {
+        return Success(42)
+    }
+    return Error("no")
+}
+
+fn take(counter Counter, ok bool) Result[i32, str] {
+    const value = produce(counter, ok)?
+    return Success(value)
+}
+
+fn direct(counter Counter) Result[i32, str] {
+    const packed Result[i32, str] = Success(tick(counter, 9))
+    const value = packed?
+    return Success(value)
+}
+
+fn main() {
+    var counter = Counter { hits = 0 }
+    print(match take(counter, true) {
+        Success(value) => value
+        Error(_)       => -1
+    })
+    print(counter.hits)
+    print(match take(counter, false) {
+        Success(value) => value
+        Error(_)       => -1
+    })
+    print(counter.hits)
+}
+
+test "? evaluates a Success operand once" {
+    var counter = Counter { hits = 0 }
+    const result = take(counter, true)
+    assert counter.hits == 1
+    assert match result {
+        Success(value) => value == 42
+        Error(_)       => false
+    }
+}
+
+test "? evaluates an Error operand once" {
+    var counter = Counter { hits = 0 }
+    const result = take(counter, false)
+    assert counter.hits == 1
+    assert match result {
+        Success(_) => false
+        Error(reason) => reason == "no"
+    }
+}
+
+test "? around Success(payload) evaluates the payload once" {
+    var counter = Counter { hits = 0 }
+    const result = direct(counter)
+    assert counter.hits == 1
+    assert match result {
+        Success(value) => value == 9
+        Error(_)       => false
+    }
+}

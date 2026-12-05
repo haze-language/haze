@@ -1,0 +1,68 @@
+// Regression: match/if arm unification must merge partial Result types.
+// A Result[T, Unknown] arm and a Result[Unknown, E] arm must become
+// Result[T, E]; otherwise codegen treats the E payload as a word and
+// truncates managed payload pointers.
+
+type Payload {
+    label str
+}
+
+type Choice =
+    | First
+    | Second
+
+fn choose(choice Choice) Result[i32, Payload] {
+    const result = match choice {
+        First  => Success(1)
+        Second => Error(Payload { label = "match-bad" })
+    }
+    return match result {
+        Success(value) => Success(value)
+        Error(reason)  => Error(reason)
+    }
+}
+
+fn choose_if(flag bool) Result[i32, Payload] {
+    const result = if flag {
+        Success(2)
+    } else {
+        Error(Payload { label = "if-bad" })
+    }
+    return match result {
+        Success(value) => Success(value)
+        Error(reason)  => Error(reason)
+    }
+}
+
+fn main() {
+    print(match choose(Second) {
+        Success(value) => value
+        Error(reason)  => trunc[i32](reason.label.len)
+    })
+    print(match choose_if(false) {
+        Success(value) => value
+        Error(reason)  => trunc[i32](reason.label.len)
+    })
+}
+
+test "match arms merge partial Result types" {
+    assert match choose(First) {
+        Success(value) => value == 1
+        Error(_)       => false
+    }
+    assert match choose(Second) {
+        Success(_) => false
+        Error(reason) => reason.label == "match-bad"
+    }
+}
+
+test "if branches merge partial Result types" {
+    assert match choose_if(true) {
+        Success(value) => value == 2
+        Error(_)       => false
+    }
+    assert match choose_if(false) {
+        Success(_) => false
+        Error(reason) => reason.label == "if-bad"
+    }
+}
