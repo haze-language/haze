@@ -75,6 +75,7 @@ use ../sema/types {
     type_name,
 }
 use ../sema/check {CheckedProgram}
+use ../sema/fold {ConstValue, ConvertState, resolve_constants, value_to_expr}
 use std/fmt {join}
 
 pub type CodegenOptions {
@@ -129,6 +130,7 @@ type CgState {
     break_labels     List[str]
     continue_labels  List[str]
     current_function str
+    const_values     List[ConstValue]
 }
 
 fn cg_error(message str, at Span) Diagnostic =>
@@ -850,6 +852,13 @@ fn emit_name(state CgState, name str, at Span) Result[QVal, Diagnostic] {
     if lookup(state, name) is Some(local) {
         return Success(load_local(state, local))
     }
+    for constant in state.const_values {
+        if constant.name == name {
+            var convert = ConvertState { next_id = state.next_temp + 1000000 }
+            const expr = value_to_expr(convert, constant.value)
+            return emit_expr(state, expr)
+        }
+    }
     if find_variant(state, name) is Some(variant) {
         if variant.fields.len == 0 {
             return emit_sum(state, variant, [], at)
@@ -1466,6 +1475,15 @@ pub fn generate(
     file_name str,
     options   CodegenOptions,
 ) Result[str, Diagnostic] {
+    const no_constants List[ConstValue] = []
+    const constants = match resolve_constants(
+        checked.constants,
+        checked.program.functions,
+        checked.variants,
+    ) {
+        Success(values) => values
+        Error(_) => no_constants
+    }
     var state = CgState {
         checked = checked,
         file_name = file_name,
@@ -1491,6 +1509,7 @@ pub fn generate(
         break_labels = [],
         continue_labels = [],
         current_function = "",
+        const_values = constants,
     }
     for function in checked.program.functions {
         gen_function(state, function)?

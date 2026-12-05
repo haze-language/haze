@@ -455,6 +455,7 @@ fn expand_function(
             name = function.name,
             is_pure = function.is_pure,
             is_pub = function.is_pub,
+            type_params = function.type_params,
             params = function.params,
             return_type = function.return_type,
             clauses = clauses,

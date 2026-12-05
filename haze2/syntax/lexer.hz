@@ -210,6 +210,48 @@ fn lex_number(state LexState, start Pos) Token {
     return int_token(value, spelling, span_from(state, start))
 }
 
+fn lex_multiline_string(state LexState, start Pos) Result[Token, Diagnostic] {
+    advance(state)
+    advance(state)
+    var value = ""
+    for {
+        var segment = ""
+        for !at_end(state) && peek(state, 0) != 10 {
+            const index = state.index
+            advance(state)
+            segment += str::slice(state.source, index, index + 1)
+        }
+        value += segment
+        if at_end(state) {
+            break
+        }
+        advance(state)
+        var offset = 0
+        for state.index + offset < state.source.len {
+            const ch = state.source[state.index + offset]
+            if ch == 32 || ch == 9 || ch == 13 {
+                offset += 1
+            } else {
+                break
+            }
+        }
+        if state.index + offset + 1 >= state.source.len {
+            break
+        }
+        if state.source[state.index + offset] != 92 || state.source[state.index + offset + 1] != 92 {
+            break
+        }
+        for _i in 0..offset {
+            advance(state)
+        }
+        advance(state)
+        advance(state)
+        value += "\n"
+    }
+    const spelling = str::slice(state.source, start.offset, state.index)
+    return Success(string_token(value, spelling, span_from(state, start)))
+}
+
 fn lex_string(state LexState, start Pos) Result[Token, Diagnostic] {
     advance(state)
     var value = ""
@@ -421,6 +463,10 @@ pub fn lex(source str) Result[List[Token], Diagnostic] {
         }
         if ch == 34 {
             state.tokens = state.tokens + [lex_string(state, start)?]
+            continue
+        }
+        if ch == 92 && peek(state, 1) == 92 {
+            state.tokens = state.tokens + [lex_multiline_string(state, start)?]
             continue
         }
         const op = operator_at(state, start)

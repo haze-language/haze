@@ -59,9 +59,11 @@ use ./fold {
     EnvEntry,
     EvalState,
     VBool,
+    VUnknown,
     Value,
     eval_constant,
     eval_expr,
+    resolve_constants,
     value_to_expr,
 }
 
@@ -315,7 +317,7 @@ fn optimize_stmt(
             }
             var body_env = env
             if loop_name is Some(name) {
-                body_env = env_remove(body_env, name)
+                body_env = env_set(body_env, name, VUnknown)
             }
             var new_invariants List[Expr] = []
             for invariant in invariants {
@@ -351,7 +353,11 @@ fn optimize_expr(
         EBool(_) => value
         EName(name) => {
             if env_get(env, name) is Some(found) {
-                value_to_expr(convert, found)
+                if found is VUnknown {
+                    value
+                } else {
+                    value_to_expr(convert, found)
+                }
             } else {
                 value
             }
@@ -441,10 +447,16 @@ fn optimize_expr(
             const new_subject = optimize_expr(state, convert, subject, env, options)
             var new_arms List[MatchArm] = []
             for arm in arms {
+                var arm_env = env
+                if arm.pattern.kind is PatternCtor(_, binders) {
+                    for binder in binders {
+                        arm_env = env_set(arm_env, binder, VUnknown)
+                    }
+                }
                 new_arms = new_arms + [MatchArm {
                         id = arm.id,
                         pattern = arm.pattern,
-                        body = optimize_expr(state, convert, arm.body, env, options),
+                        body = optimize_expr(state, convert, arm.body, arm_env, options),
                     }]
             }
             replace_kind(value, EMatch(new_subject, new_arms))
@@ -1085,6 +1097,7 @@ fn inline_program(program Program) Program {
                 name = function.name,
                 is_pure = function.is_pure,
                 is_pub = function.is_pub,
+                type_params = function.type_params,
                 params = function.params,
                 return_type = function.return_type,
                 clauses = function.clauses,
@@ -1120,10 +1133,7 @@ fn optimize_function(
     function FunctionDecl,
     options  OptimizeOptions,
 ) FunctionDecl {
-    var clauses List[ContractClause] = []
-    for clause in function.clauses {
-        clauses = clauses + [optimize_clause(state, convert, clause, options)]
-    }
+    const clauses = function.clauses
     const body = match function.body {
         ExprBody(expr)   => ExprBody(optimize_expr(state, convert, expr, no_env(), options))
         BlockBody(block) => BlockBody(optimize_block(state, convert, block, no_env(), options))
@@ -1132,6 +1142,7 @@ fn optimize_function(
         name = function.name,
         is_pure = function.is_pure,
         is_pub = function.is_pub,
+        type_params = function.type_params,
         params = function.params,
         return_type = function.return_type,
         clauses = clauses,
@@ -1141,25 +1152,22 @@ fn optimize_function(
 }
 
 fn build_eval_state(checked CheckedProgram) EvalState {
-    var constants List[ConstValue] = []
-    var state = EvalState {
+    const no_constants List[ConstValue] = []
+    const constants = match resolve_constants(
+        checked.constants,
+        checked.program.functions,
+        checked.variants,
+    ) {
+        Success(values) => values
+        Error(_) => no_constants
+    }
+    return EvalState {
         functions = checked.program.functions,
         constants = constants,
         variants = checked.variants,
         stack = [],
         depth = 0,
     }
-    for constant in checked.constants {
-        match eval_constant(state, constant.value) {
-            Success(value) => {
-                constants = constants + [ConstValue { name = constant.name, value = value }]
-                state.constants = constants
-            }
-            Error(_)       => {
-            }
-        }
-    }
-    return state
 }
 
 pub fn optimize(checked CheckedProgram, options OptimizeOptions) Program {

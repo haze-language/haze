@@ -128,6 +128,7 @@ pub type FunctionDecl {
     name        str
     is_pure     bool
     is_pub      bool
+    type_params List[str]
     params      List[Param]
     return_type Option[TypeExpr]
     clauses     List[ContractClause]

@@ -1,0 +1,58 @@
+// Baseline 2.2: generics, typed constants, and guarded contract checks.
+
+use ../driver/pipeline {CompileOptions, options, unoptimized_options}
+use ./harness {
+    contains,
+    version_accepts,
+    version_failure,
+    version_runs,
+}
+
+fn check_both(name str) bool =>
+    version_accepts("baseline_2.2", name)
+    && version_runs("baseline_2.2", name, options())
+    && version_runs("baseline_2.2", name, unoptimized_options())
+
+test "2.2 division by zero" {
+    assert contains(version_failure("baseline_2.2", "division_by_zero_error.hz"), "division by zero")
+}
+
+test "2.2 generic postcondition error" {
+    assert contains(version_failure("baseline_2.2", "generic_post_error.hz"), "postcondition")
+}
+
+test "2.2 generic postcondition success" {
+    assert check_both("generic_pure_postcondition.hz")
+}
+
+test "2.2 invariant boundary error" {
+    assert contains(version_failure("baseline_2.2", "invariant_boundary_error.hz"), "loop invariant failed")
+}
+
+test "2.2 invariant boundary success" {
+    assert check_both("invariant_boundary_success.hz")
+}
+
+test "2.2 nested pure contracts" {
+    assert check_both("nested_pure_contracts.hz")
+}
+
+test "2.2 shadowed constant contract" {
+    assert check_both("shadowed_const_contract.hz")
+}
+
+test "2.2 shadowed constant error" {
+    assert contains(version_failure("baseline_2.2", "shadowed_const_error.hz"), "precondition")
+}
+
+test "2.2 short circuit zero division" {
+    assert check_both("short_circuit_zero_division.hz")
+}
+
+test "2.2 string contract error" {
+    assert contains(version_failure("baseline_2.2", "string_contract_error.hz"), "precondition")
+}
+
+test "2.2 zero division contract error" {
+    assert contains(version_failure("baseline_2.2", "zero_division_contract_error.hz"), "precondition")
+}
