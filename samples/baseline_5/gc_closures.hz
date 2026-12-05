@@ -1,0 +1,58 @@
+type Payload {
+    values List[List[i32]]
+    name str
+}
+
+fn make_reader(payload Payload) fn(i32) i32 {
+    return fn(i i32) i32 => payload.values[i][1] + payload.values.len
+}
+
+fn make_nested(seed i32) fn() i32 {
+    const outer = [seed, seed + 1]
+    const inner = [outer, [seed * 2, seed * 3]]
+    const payload = Payload { values = inner, name = "nested" }
+    const reader = make_reader(payload)
+    return fn() i32 => reader(0) + reader(1) + payload.values.len
+}
+
+fn main() {
+}
+
+test "closures retain managed captures across collections" {
+    const reader = make_nested(7)
+    var junk List[i32] = []
+    for i in 0..2000 {
+        junk += [i]
+        if i % 50 == 0 {
+            __gc_collect()
+            __gc_verify()
+        }
+    }
+    assert reader() == 4 * 7 + 7
+}
+
+test "closures stored in collections remain callable" {
+    var readers List[fn() i32] = []
+    for i in 0..150 {
+        readers += [make_nested(i)]
+    }
+    __gc_collect()
+    __gc_verify()
+    for i in 0..150 {
+        assert readers[i]() == 4 * i + 7
+    }
+}
+
+test "closures capture through several frames" {
+    var adders List[fn(i32) i32] = []
+    for i in 0..100 {
+        adders += [fn(x i32) i32 => x + i]
+    }
+    var total = 0
+    for i in 0..100 {
+        total += adders[i](5)
+    }
+    __gc_collect()
+    __gc_verify()
+    assert total == 100 * 5 + 4950
+}

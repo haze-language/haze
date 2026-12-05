@@ -1,0 +1,103 @@
+type Node {
+    value i32
+    children List[Node]
+}
+
+type Cell {
+    value i32
+    next Option[Cell]
+}
+
+type Box[T] {
+    value T
+    tag i32
+}
+
+fn make_node(value i32, width i32, depth i32) Node {
+    var children List[Node] = []
+    if depth > 0 {
+        for i in 0..width {
+            children += [make_node(value * width + i, width, depth - 1)]
+        }
+    }
+    return Node { value = value, children = children }
+}
+
+fn node_sum(node Node) i64 {
+    var total = cast[i64](node.value)
+    for child in node.children {
+        total += node_sum(child)
+    }
+    return total
+}
+
+fn node_count(node Node) i32 {
+    var total = 1
+    for child in node.children {
+        total += node_count(child)
+    }
+    return total
+}
+
+fn main() {
+}
+
+test "recursive records survive allocation pressure" {
+    const root = make_node(1, 4, 5)
+    var junk List[i32] = []
+    for i in 0..4000 {
+        junk += [i]
+        if i % 113 == 0 {
+            __gc_collect()
+            __gc_verify()
+        }
+    }
+    assert node_count(root) == 1365
+    assert node_sum(root) > 0
+    assert root.children.len == 4
+    assert root.children[3].children.len == 4
+}
+
+test "cycles are safe to create and collect" {
+    for round in 0..300 {
+        var first = Cell { value = round, next = None }
+        var second = Cell { value = round + 1, next = Some(first) }
+        first.next = Some(second)
+        assert first.next is Some(_)
+        if round % 17 == 0 {
+            __gc_collect()
+            __gc_verify()
+        }
+    }
+    __gc_collect()
+    __gc_verify()
+}
+
+test "nested generic records keep their managed payloads" {
+    var boxes List[Box[List[Box[i32]]]] = []
+    for i in 0..600 {
+        var inner List[Box[i32]] = []
+        for j in 0..20 {
+            inner += [Box[i32] { value = i + j, tag = j }]
+        }
+        boxes += [Box[List[Box[i32]]] { value = inner, tag = i }]
+    }
+    __gc_collect()
+    __gc_verify()
+    assert boxes.len == 600
+    assert boxes[599].value[19].value == 618
+    assert boxes[123].tag == 123
+}
+
+test "record field assignment after publication is traced" {
+    const empty List[Node] = []
+    var node = Node { value = 1, children = empty }
+    const leaf_two = Node { value = 2, children = empty }
+    const leaf_three = Node { value = 3, children = empty }
+    node.children = node.children + [leaf_two]
+    node.children = node.children + [leaf_three]
+    __gc_collect()
+    __gc_verify()
+    assert node.children.len == 2
+    assert node.children[1].value == 3
+}

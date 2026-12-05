@@ -1,0 +1,68 @@
+type Item {
+    value i32
+    text str
+}
+
+fn main() {
+}
+
+test "medium list objects span several lines" {
+    var xs List[i32] = []
+    assert xs.reserve(100) is Success(_)
+    for i in 0..100 {
+        xs += [i]
+    }
+    __gc_collect()
+    __gc_verify()
+    assert xs.len == 100
+    assert xs.capacity >= 100
+    assert xs[0] == 0
+    assert xs[99] == 99
+}
+
+test "large list objects live in large object space" {
+    var xs List[i32] = []
+    assert xs.reserve(5000) is Success(_)
+    assert xs.capacity >= 5000
+    for i in 0..5000 {
+        xs += [i]
+    }
+    __gc_collect()
+    __gc_verify()
+    assert xs.len == 5000
+    assert xs[0] == 0
+    assert xs[2500] == 2500
+    assert xs[4999] == 4999
+}
+
+test "marking grows past a worker queue budget" {
+    var items List[Item] = []
+    for i in 0..150000 {
+        items += [Item { value = i, text = "x" }]
+    }
+    __gc_collect()
+    __gc_verify()
+    assert items.len == 150000
+    assert items[0].value == 0
+    assert items[77777].value == 77777
+    assert items[149999].value == 149999
+}
+
+test "many medium managed lists survive repeated collections" {
+    var groups List[List[i32]] = []
+    for i in 0..200 {
+        var group List[i32] = []
+        assert group.reserve(64) is Success(_)
+        for j in 0..64 {
+            group += [i * 64 + j]
+        }
+        groups += [group]
+    }
+    for round in 0..8 {
+        __gc_collect()
+        __gc_verify()
+    }
+    assert groups.len == 200
+    assert groups[199][63] == 199 * 64 + 63
+    assert groups[100][0] == 100 * 64
+}

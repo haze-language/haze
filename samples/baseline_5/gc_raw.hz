@@ -1,0 +1,36 @@
+fn main() {
+}
+
+test "raw ordinary objects survive while rooted" {
+    const object = __gc_alloc(64)
+    __gc_store(object, 8, object)
+    __gc_collect()
+    __gc_verify()
+    assert __gc_alive(object)
+    assert __gc_load(object, 8) == object
+}
+
+test "pinned raw objects stay alive while parked" {
+    const object = __gc_alloc(48)
+    __gc_store(object, 8, object)
+    __gc_pin(object)
+    for i in 0..25 {
+        __gc_collect()
+    }
+    __gc_verify()
+    assert __gc_alive(object)
+    assert __gc_load(object, 8) == object
+    __gc_unpin(object)
+    __gc_collect()
+    __gc_verify()
+    assert __gc_alive(object)
+}
+
+test "raw large objects survive while rooted" {
+    const object = __gc_alloc(10000)
+    __gc_store(object, 8, object)
+    __gc_collect()
+    __gc_verify()
+    assert __gc_alive(object)
+    assert __gc_load(object, 8) == object
+}

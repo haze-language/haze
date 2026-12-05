@@ -1,0 +1,101 @@
+type Tree =
+    | Leaf
+    | Branch(left Tree, value i32, right Tree)
+
+type Payload {
+    values List[i32]
+}
+
+fn build_tree(depth i32) Tree {
+    if depth <= 0 {
+        return Leaf
+    }
+    return Branch(build_tree(depth - 1), depth, build_tree(depth - 1))
+}
+
+fn sum_tree(tree Tree) i32 => match tree {
+    Leaf => 0
+    Branch(left, value, right) => sum_tree(left) + value + sum_tree(right)
+}
+
+fn count_tree(tree Tree) i32 => match tree {
+    Leaf => 0
+    Branch(left, _, right) => 1 + count_tree(left) + count_tree(right)
+}
+
+fn make_payload(n i32) Payload {
+    var values List[i32] = []
+    for i in 0..n {
+        values += [i]
+    }
+    return Payload { values = values }
+}
+
+fn find(payloads List[Option[Payload]], at i32) Option[Payload] {
+    if at < 0 || at >= payloads.len {
+        return None
+    }
+    return payloads[at]
+}
+
+fn checked(n i32) Result[Payload, str] {
+    if n < 0 {
+        return Error("negative")
+    }
+    return Success(make_payload(n))
+}
+
+fn main() {
+}
+
+test "recursive sums survive deep collections" {
+    const tree = build_tree(13)
+    __gc_collect()
+    __gc_verify()
+    assert count_tree(tree) == 8191
+    assert sum_tree(tree) == 16384 - 13 - 2
+    for i in 0..2000 {
+        const churn = build_tree(6)
+        if i % 200 == 0 {
+            __gc_collect()
+            __gc_verify()
+            assert count_tree(churn) == 63
+        }
+    }
+}
+
+test "option and result payloads survive collection" {
+    var payloads List[Option[Payload]] = []
+    for i in 0..300 {
+        if i % 3 == 0 {
+            const none Option[Payload] = None
+            payloads += [none]
+        } else {
+            payloads += [Some(make_payload((i % 20) + 1))]
+        }
+    }
+
+    var results List[Result[Payload, str]] = []
+    for i in 0..300 {
+        results += [checked((i % 25) - 12)]
+    }
+
+    __gc_collect()
+    __gc_verify()
+    assert payloads.len == 300
+    assert find(payloads, 1) is Some(_)
+    assert find(payloads, 3) is None
+    if find(payloads, 4) is Some(payload) {
+        assert payload.values.len == 5
+        assert payload.values[4] == 4
+    } else {
+        assert false
+    }
+
+    assert results[0] is Error(_)
+    assert results[12] is Success(_)
+    match results[13] {
+        Success(payload) => assert payload.values.len == 1
+        Error(_) => assert false
+    }
+}

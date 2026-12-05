@@ -1,0 +1,63 @@
+fn main() {
+}
+
+test "byte buffers grow and survive collection" {
+    var buffer = bytes::new(0)
+    for i in 0..5000 {
+        buffer = bytes::append(buffer, trunc[u8](i % 256))
+    }
+    __gc_collect()
+    __gc_verify()
+    assert buffer.len == 5000
+    assert buffer[0] == trunc[u8](0)
+    assert buffer[4999] == trunc[u8](4999 % 256)
+
+    var alias = buffer
+    alias[0] = trunc[u8](99)
+    assert buffer[0] == trunc[u8](99)
+
+    const part = bytes::slice(buffer, 100, 200)
+    __gc_collect()
+    __gc_verify()
+    assert part.len == 100
+    assert part[0] == trunc[u8](100 % 256)
+    assert bytes::to_str(part).len == 100
+}
+
+test "strings are stable while the heap is collected" {
+    var text = ""
+    for i in 0..2000 {
+        text += $"row-{i}-"
+    }
+    __gc_collect()
+    __gc_verify()
+    assert text.len > 2000
+    assert str::slice(text, 0, 4) == "row-"
+
+    var junk List[i32] = []
+    for i in 0..4000 {
+        junk += [i]
+        if i % 97 == 0 {
+            __gc_collect()
+            __gc_verify()
+        }
+    }
+    assert text[0] == 114
+}
+
+test "byte buffers nested in managed collections" {
+    var blocks List[bytes] = []
+    for i in 0..300 {
+        var block = bytes::new(64)
+        for j in 0..64 {
+            block[j] = trunc[u8](i + j)
+        }
+        blocks += [block]
+    }
+    __gc_collect()
+    __gc_verify()
+    assert blocks.len == 300
+    assert blocks[299][63] == trunc[u8](299 + 63)
+    blocks[150][0] = trunc[u8](7)
+    assert blocks[150][0] == trunc[u8](7)
+}
