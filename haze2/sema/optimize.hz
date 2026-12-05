@@ -292,7 +292,7 @@ fn optimize_stmt(
             optimize_expr(state, convert, operand, env, options),
         )
         SExpr(expr) => SExpr(optimize_expr(state, convert, expr, env, options))
-        SFor(kind, body) => {
+        SFor(kind, invariants, body) => {
             const new_kind = match kind {
                 ForRange(name, lower, upper) => ForRange(
                     name,
@@ -317,7 +317,15 @@ fn optimize_stmt(
             if loop_name is Some(name) {
                 body_env = env_remove(body_env, name)
             }
-            SFor(new_kind, optimize_block(state, convert, body, body_env, options))
+            var new_invariants List[Expr] = []
+            for invariant in invariants {
+                new_invariants = new_invariants + [optimize_expr(state, convert, invariant, body_env, options)]
+            }
+            SFor(
+                new_kind,
+                new_invariants,
+                optimize_block(state, convert, body, body_env, options),
+            )
         }
         SReturn(value) => SReturn(match value {
                 Some(expr) => Some(optimize_expr(state, convert, expr, env, options))

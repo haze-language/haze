@@ -1016,6 +1016,16 @@ fn check_assign(
     return Success(found.ty)
 }
 
+fn check_loop_invariants(
+    state      CheckState,
+    invariants List[Expr],
+) Result[bool, Diagnostic] {
+    for invariant in invariants {
+        const _checked = check_condition(state, invariant, invariant.span)?
+    }
+    return Success(true)
+}
+
 fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, Diagnostic] {
     const result = match value.kind {
         SLet(is_const, name, annotation, initial) => {
@@ -1045,7 +1055,7 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
             Success(TVoid)
         }
         SExpr(inner) => check_expr(state, inner, expected)
-        SFor(kind, body) => {
+        SFor(kind, invariants, body) => {
             match kind {
                 ForRange(name, lower, upper) => {
                     const lower_ty = check_expr(state, lower, None)?
@@ -1056,6 +1066,7 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                     push_scope(state)
                     bind(state, name, TI32, true)
                     set_expr_type(state, value.id, TI32)
+                    check_loop_invariants(state, invariants)?
                     const previous = state.in_loop
                     state.in_loop = true
                     check_block(state, body, None)?
@@ -1068,6 +1079,7 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                         push_scope(state)
                         bind(state, name, element, true)
                         set_expr_type(state, value.id, element)
+                        check_loop_invariants(state, invariants)?
                         const previous = state.in_loop
                         state.in_loop = true
                         check_block(state, body, None)?
@@ -1082,12 +1094,14 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                 }
                 ForWhile(condition)          => {
                     check_condition(state, condition, condition.span)?
+                    check_loop_invariants(state, invariants)?
                     const previous = state.in_loop
                     state.in_loop = true
                     check_block(state, body, None)?
                     state.in_loop = previous
                 }
                 ForEver                      => {
+                    check_loop_invariants(state, invariants)?
                     const previous = state.in_loop
                     state.in_loop = true
                     check_block(state, body, None)?

@@ -1,0 +1,83 @@
+// Baseline 2.1: compile-time contract checks and loop invariants.
+
+use ../driver/pipeline {CompileOptions, RunOutput, options, unoptimized_options}
+use ./harness {
+    check_source,
+    contains,
+    expected_2_1,
+    run_source,
+    run_versioned,
+    versioned_source,
+}
+
+fn failure(name str) str => match versioned_source("baseline_2.1", name) {
+    Success(source) => match check_source(source, name) {
+        Success(_)     => ""
+        Error(message) => message
+    }
+    Error(message)  => message
+}
+
+fn accepts(name str) bool => failure(name) == ""
+
+fn runs(name str, flags CompileOptions) bool =>
+    match run_versioned("baseline_2.1", name, flags) {
+        Success(output) => output.code == 0 && output.stdout == expected_2_1(name)
+        Error(_)        => false
+    }
+
+fn check_both(name str) bool =>
+    accepts(name) && runs(name, options()) && runs(name, unoptimized_options())
+
+fn runtime(source str, name str, label str, flags CompileOptions) RunOutput =>
+    match run_source(source, name, label, flags) {
+        Success(output) => output
+        Error(message)  => RunOutput { code = 255, stdout = "", stderr = message }
+    }
+
+test "2.1 loop invariant error" {
+    assert contains(failure("invariant_error.hz"), "loop invariant failed")
+}
+
+test "2.1 loop invariant success" {
+    assert check_both("invariant_success.hz")
+}
+
+test "2.1 postcondition error" {
+    assert contains(failure("post_error.hz"), "postcondition")
+}
+
+test "2.1 postcondition success" {
+    assert check_both("post_success.hz")
+}
+
+test "2.1 precondition error" {
+    assert contains(failure("pre_error.hz"), "precondition")
+}
+
+test "2.1 precondition success" {
+    assert check_both("pre_success.hz")
+}
+
+test "2.1 propagated precondition error" {
+    assert contains(failure("propagation_error.hz"), "precondition")
+}
+
+test "2.1 propagated precondition success" {
+    assert check_both("propagation_success.hz")
+}
+
+test "2.1 pure recursion fold" {
+    assert check_both("pure_fold_success.hz")
+}
+
+test "2.1 pure loop invariant error" {
+    assert contains(failure("pure_loop_error.hz"), "loop invariant failed")
+}
+
+test "2.1 loop invariant is checked at runtime" {
+    const source = "fn checked_sum(n i32) i32 {\n    var total = 0\n    for i in 0..n\n        : invariant i < 4\n    {\n        total += i\n    }\n    return total\n}\nfn main() {\n    print(checked_sum(6))\n}\n"
+    const result = runtime(source, "runtime_loop", "runtime_loop", unoptimized_options())
+    assert result.code != 0
+    assert contains(result.stderr, "loop invariant failed")
+}

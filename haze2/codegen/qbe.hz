@@ -422,6 +422,19 @@ fn emit_check(state CgState, expr Expr, message str) Result[bool, Diagnostic] {
     return Success(true)
 }
 
+fn emit_loop_invariants(
+    state      CgState,
+    invariants List[Expr],
+) Result[bool, Diagnostic] {
+    if state.release {
+        return Success(true)
+    }
+    for invariant in invariants {
+        emit_check(state, invariant, "loop invariant failed")?
+    }
+    return Success(true)
+}
+
 fn param_setup(state CgState, function FunctionDecl, signature FunctionSignature) {
     for i in 0..signature.params.len {
         const ty = signature.params[i]
@@ -616,8 +629,8 @@ fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
             const ignored = emit_expr(state, expr)?
             Success(expr_terminates(expr))
         }
-        SFor(kind, body) => {
-            emit_for(state, value.id, kind, body)?
+        SFor(kind, invariants, body) => {
+            emit_for(state, value.id, kind, invariants, body)?
             Success(false)
         }
         SReturn(inner) => {
@@ -658,7 +671,13 @@ fn assign_op_name(op AssignOp) str => match op {
     AssignOp.Assign => "add"
 }
 
-fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, Diagnostic] {
+fn emit_for(
+    state      CgState,
+    stmt_id    i32,
+    kind       ForKind,
+    invariants List[Expr],
+    body       Block,
+) Result[bool, Diagnostic] {
     const condition_label = fresh_label(state)
     const body_label = fresh_label(state)
     const continue_label = fresh_label(state)
@@ -683,6 +702,8 @@ fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, D
             emit(state, index_value + " =w loadw " + index_slot)
             const limit_value = fresh_temp(state)
             emit(state, limit_value + " =w loadw " + limit_slot)
+            emit(state, "storew " + index_value + ", " + var_local.slot)
+            const checked_invariants = emit_loop_invariants(state, invariants)?
             const compare = fresh_temp(state)
             emit(state, compare + " =w csltw " + index_value + ", " + limit_value)
             emit(state, "jnz " + compare + ", " + body_label + ", " + end_label)
@@ -745,6 +766,7 @@ fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, D
             const element = fresh_temp(state)
             emit(state, element + " =" + qbe_type(var_ty) + " load" + qbe_type(var_ty) + " " + address)
             store_local(state, var_local, qval(element, var_ty))
+            const checked_invariants = emit_loop_invariants(state, invariants)?
             const ignored = emit_block(state, body)?
             if !block_terminates(body) {
                 emit(state, "jmp " + continue_label)
@@ -764,6 +786,7 @@ fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, D
             state.continue_labels = state.continue_labels + [continue_label]
             emit(state, "jmp " + condition_label)
             emit(state, condition_label)
+            const checked_invariants = emit_loop_invariants(state, invariants)?
             const cond = emit_expr(state, condition)?
             emit(state, "jnz " + cond.text + ", " + body_label + ", " + end_label)
             emit(state, body_label)
@@ -782,6 +805,7 @@ fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, D
             state.continue_labels = state.continue_labels + [continue_label]
             emit(state, "jmp " + body_label)
             emit(state, body_label)
+            const checked_invariants = emit_loop_invariants(state, invariants)?
             const ignored = emit_block(state, body)?
             emit(state, continue_label)
             emit(state, "jmp " + body_label)

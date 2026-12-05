@@ -107,7 +107,7 @@ test "parses braceless if and for bodies" {
         } else {
             assert false
         }
-        if body_block.statements[1].kind is SFor(_, _) {
+        if body_block.statements[1].kind is SFor(_, _, _) {
             assert true
         } else {
             assert false

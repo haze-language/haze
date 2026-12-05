@@ -1,12 +1,18 @@
 // Constant evaluation for pure expressions, contract clauses, and folding.
 
-use ../support/source {zero_span}
+use ../support/source {Span, zero_span}
 use ../syntax/ast {
+    AssignOp,
     BinaryOp,
     Block,
     ContractClause,
     Expr,
     FieldInit,
+    ForEver,
+    ForEach,
+    ForKind,
+    ForRange,
+    ForWhile,
     FunctionBody,
     FunctionDecl,
     MatchArm,
@@ -32,7 +38,12 @@ use ../syntax/ast {
     PatternWild,
     PostClause,
     PreClause,
+    SAssign,
+    SBlock,
+    SBreak,
+    SContinue,
     SExpr,
+    SFor,
     SLet,
     SReturn,
 }
@@ -52,6 +63,9 @@ pub type EvalError =
     | NotConstant
     | DivisionByZero
     | RecursionLimit
+    | PreconditionFailed(span Span)
+    | PostconditionFailed(span Span)
+    | LoopInvariantFailed(span Span)
 
 pub type NamedValue {
     name  str
@@ -369,7 +383,7 @@ fn eval_preconditions(
         match clause {
             PreClause(expr) => {
                 if !as_bool(eval_expr(state, expr, env)?)? {
-                    return Success(false)
+                    return Error(PreconditionFailed(expr.span))
                 }
             }
             _               => {
@@ -393,7 +407,7 @@ fn eval_postconditions(
                     post_env = post_env + [EnvEntry { name = name, value = result }]
                 }
                 if !as_bool(eval_expr(state, expr, post_env)?)? {
-                    return Success(false)
+                    return Error(PostconditionFailed(expr.span))
                 }
             }
             _ => {
@@ -415,20 +429,16 @@ fn eval_function_inner(
     for i in 0..args.len {
         env = env + [EnvEntry { name = function.params[i].name, value = args[i] }]
     }
-    if !eval_preconditions(state, function, env)? {
-        return Error(NotConstant)
-    }
+    const _preconditions = eval_preconditions(state, function, env)?
     const body = match function.body {
         ExprBody(expr)   => eval_expr(state, expr, env)?
         BlockBody(block) => eval_block(state, block, env)?
     }
-    if !eval_postconditions(state, function, env, body)? {
-        return Error(NotConstant)
-    }
+    const _postconditions = eval_postconditions(state, function, env, body)?
     return Success(body)
 }
 
-fn eval_function(
+pub fn eval_function(
     state    EvalState,
     function FunctionDecl,
     args     List[Value],
@@ -467,34 +477,289 @@ fn eval_call(
         return Success(VSum(variant.name, variant.sum_name, values))
     }
     if find_function(state.functions, name) is Some(function) {
+        if !function.is_pure && function.body is BlockBody(_) {
+            return Error(NotConstant)
+        }
         return eval_function(state, function, values)
     }
     return Error(NotConstant)
 }
 
-fn eval_block(state EvalState, block Block, env List[EnvEntry]) Result[Value, EvalError] {
+type Flow {
+    value     Option[Value]
+    env       List[EnvEntry]
+    returned  bool
+    broke     bool
+    continued bool
+}
+
+fn flow(
+    value     Option[Value],
+    env       List[EnvEntry],
+    returned  bool,
+    broke     bool,
+    continued bool,
+) Flow => Flow {
+    value = value,
+    env = env,
+    returned = returned,
+    broke = broke,
+    continued = continued,
+}
+
+fn env_set(entries List[EnvEntry], name str, value Value) List[EnvEntry] =>
+    entries + [EnvEntry { name = name, value = value }]
+
+fn env_remove(entries List[EnvEntry], name str) List[EnvEntry] {
+    var out List[EnvEntry] = []
+    for entry in entries {
+        if entry.name != name {
+            out = out + [entry]
+        }
+    }
+    return out
+}
+
+fn restore_env(
+    entries  List[EnvEntry],
+    name     str,
+    previous Option[Value],
+) List[EnvEntry] {
+    var out = env_remove(entries, name)
+    if previous is Some(value) {
+        out = out + [EnvEntry { name = name, value = value }]
+    }
+    return out
+}
+
+fn update_value(op AssignOp, left Value, right Value) Result[Value, EvalError] {
+    if op == AssignOp.Assign {
+        return Success(right)
+    }
+    const binary = match op {
+        AssignOp.Add    => BinaryOp.Add
+        AssignOp.Sub    => BinaryOp.Sub
+        AssignOp.Mul    => BinaryOp.Mul
+        AssignOp.Div    => BinaryOp.Div
+        AssignOp.Rem    => BinaryOp.Rem
+        AssignOp.Assign => BinaryOp.Add
+    }
+    return eval_arithmetic(binary, left, right)
+}
+
+fn check_loop_invariants(
+    state      EvalState,
+    invariants List[Expr],
+    env        List[EnvEntry],
+) Result[bool, EvalError] {
+    for invariant in invariants {
+        if !as_bool(eval_expr(state, invariant, env)?)? {
+            return Error(LoopInvariantFailed(invariant.span))
+        }
+    }
+    return Success(true)
+}
+
+fn eval_for(
+    state      EvalState,
+    kind       ForKind,
+    invariants List[Expr],
+    body       Block,
+    env        List[EnvEntry],
+) Result[Flow, EvalError] => match kind {
+    ForRange(name, lower, upper) => {
+        const low = as_int(eval_expr(state, lower, env)?)?
+        const high = as_int(eval_expr(state, upper, env)?)?
+        if high < low || high - low > 4096 {
+            return Error(NotConstant)
+        }
+        const previous = env_get(env, name)
+        var current = env
+        var index = low
+        var last Option[Value] = None
+        var exited = false
+        for index < high {
+            current = env_set(current, name, VInt(index))
+            const _checked = check_loop_invariants(state, invariants, current)?
+            const inner = eval_block_flow(state, body, current)?
+            current = inner.env
+            if inner.value is Some(value) {
+                last = Some(value)
+            }
+            if inner.returned {
+                return Success(inner)
+            }
+            if inner.broke {
+                exited = true
+                break
+            }
+            index += 1
+        }
+        if !exited {
+            current = env_set(current, name, VInt(high))
+            const _exit_checked = check_loop_invariants(state, invariants, current)?
+        }
+        current = restore_env(current, name, previous)
+        Success(flow(last, current, false, false, false))
+    }
+    ForEach(name, iterable)      => {
+        const iterable_value = eval_expr(state, iterable, env)?
+        if iterable_value is VList(items) {
+            const previous = env_get(env, name)
+            var current = env
+            var last Option[Value] = None
+            for item in items {
+                current = env_set(current, name, item)
+                const _checked = check_loop_invariants(state, invariants, current)?
+                const inner = eval_block_flow(state, body, current)?
+                current = inner.env
+                if inner.value is Some(value) {
+                    last = Some(value)
+                }
+                if inner.returned {
+                    return Success(inner)
+                }
+                if inner.broke {
+                    break
+                }
+            }
+            current = restore_env(current, name, previous)
+            Success(flow(last, current, false, false, false))
+        } else {
+            Error(NotConstant)
+        }
+    }
+    ForWhile(condition)          => {
+        var current = env
+        var last Option[Value] = None
+        var iterations = 0
+        var exited = false
+        for iterations <= 4096 {
+            const _checked = check_loop_invariants(state, invariants, current)?
+            if !as_bool(eval_expr(state, condition, current)?)? {
+                exited = true
+                break
+            }
+            const inner = eval_block_flow(state, body, current)?
+            current = inner.env
+            if inner.value is Some(value) {
+                last = Some(value)
+            }
+            if inner.returned {
+                return Success(inner)
+            }
+            if inner.broke {
+                exited = true
+                break
+            }
+            iterations += 1
+        }
+        if !exited {
+            return Error(NotConstant)
+        }
+        Success(flow(last, current, false, false, false))
+    }
+    ForEver                      => {
+        var current = env
+        var last Option[Value] = None
+        var iterations = 0
+        var exited = false
+        for iterations < 4096 {
+            const _checked = check_loop_invariants(state, invariants, current)?
+            const inner = eval_block_flow(state, body, current)?
+            current = inner.env
+            if inner.value is Some(value) {
+                last = Some(value)
+            }
+            if inner.returned {
+                return Success(inner)
+            }
+            if inner.broke {
+                exited = true
+                break
+            }
+            iterations += 1
+        }
+        if !exited {
+            return Error(NotConstant)
+        }
+        Success(flow(last, current, false, false, false))
+    }
+}
+
+fn eval_block_flow(
+    state EvalState,
+    block Block,
+    env   List[EnvEntry],
+) Result[Flow, EvalError] {
     var current = env
-    var last Result[Value, EvalError] = Error(NotConstant)
+    var last Option[Value] = None
     for i in 0..block.statements.len {
         const statement = block.statements[i]
         const is_last = i == block.statements.len - 1
-        if statement.kind is SLet(_, let_name, _, initial) {
-            current = current + [EnvEntry { name = let_name, value = eval_expr(state, initial, current)? }]
-        } else if statement.kind is SExpr(expr) {
-            if is_last {
-                return eval_expr(state, expr, current)
+        const kind = statement.kind
+        if kind is SLet(_, name, _, initial) {
+            const value = eval_expr(state, initial, current)?
+            current = env_set(current, name, value)
+        } else if kind is SAssign(target, op, operand) {
+            if target.kind is EName(name) {
+                const previous = env_get(current, name)
+                if previous is Some(old) {
+                    const right = eval_expr(state, operand, current)?
+                    const updated = update_value(op, old, right)?
+                    current = env_set(current, name, updated)
+                } else {
+                    return Error(NotConstant)
+                }
+            } else {
+                return Error(NotConstant)
             }
-            return Error(NotConstant)
-        } else if statement.kind is SReturn(value) {
-            if value is Some(expr) {
-                return eval_expr(state, expr, current)
+        } else if kind is SExpr(expr) {
+            if !is_last {
+                return Error(NotConstant)
             }
-            return Error(NotConstant)
+            last = Some(eval_expr(state, expr, current)?)
+        } else if kind is SReturn(value) {
+            const result = match value {
+                Some(expr) => Some(eval_expr(state, expr, current)?)
+                None       => None
+            }
+            return Success(flow(result, current, true, false, false))
+        } else if kind is SFor(for_kind, invariants, body) {
+            const inner = eval_for(state, for_kind, invariants, body, current)?
+            current = inner.env
+            if inner.value is Some(value) {
+                last = Some(value)
+            }
+            if inner.returned || inner.broke || inner.continued {
+                return Success(inner)
+            }
+        } else if kind is SBreak {
+            return Success(flow(None, current, false, true, false))
+        } else if kind is SContinue {
+            return Success(flow(None, current, false, false, true))
+        } else if kind is SBlock(inner_block) {
+            const inner = eval_block_flow(state, inner_block, current)?
+            current = inner.env
+            if inner.value is Some(value) {
+                last = Some(value)
+            }
+            if inner.returned || inner.broke || inner.continued {
+                return Success(inner)
+            }
         } else {
             return Error(NotConstant)
         }
     }
-    return last
+    return Success(flow(last, current, false, false, false))
+}
+
+fn eval_block(state EvalState, block Block, env List[EnvEntry]) Result[Value, EvalError] {
+    const result = eval_block_flow(state, block, env)?
+    if result.value is Some(value) {
+        return Success(value)
+    }
+    return Error(NotConstant)
 }
 
 fn eval_pattern(
