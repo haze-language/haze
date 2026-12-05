@@ -277,6 +277,16 @@ add_test(
     COMMAND $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.8/reserve_resize.hz")
 
+add_test(
+    NAME reserve_resize_edges
+    COMMAND $<TARGET_FILE:haze> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.8/reserve_resize_edges.hz")
+
+add_test(
+    NAME reserve_resize_aliases
+    COMMAND $<TARGET_FILE:haze> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.8/reserve_resize_aliases.hz")
+
 add_test(NAME runtime COMMAND hazert_test)
 set_tests_properties(runtime PROPERTIES
     ENVIRONMENT "HAZE_GC_WORKERS=4;HAZE_GC_VERIFY=1")

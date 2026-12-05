@@ -1,0 +1,248 @@
+type Holder {
+    items List[i32]
+    names List[str]
+}
+
+fn main() {
+}
+
+test "reserve zero on empty list" {
+    var xs List[i32] = []
+    assert xs.reserve(0) is Success(_)
+    assert xs.len == 0
+    assert xs.capacity >= 0
+}
+
+test "reserve below capacity does not shrink or change contents" {
+    var xs List[i32] = [1, 2, 3]
+    assert xs.reserve(100) is Success(_)
+    const cap = xs.capacity
+    assert cap >= 100
+    assert xs.reserve(1) is Success(_)
+    assert xs.capacity == cap
+    assert xs.len == 3
+    assert xs[0] == 1 && xs[1] == 2 && xs[2] == 3
+}
+
+test "reserve preserves managed elements across growth" {
+    var xs List[str] = ["a", "b", "c"]
+    assert xs.reserve(64) is Success(_)
+    assert xs.len == 3
+    assert xs[0] == "a" && xs[1] == "b" && xs[2] == "c"
+    xs += ["d"]
+    assert xs[3] == "d"
+}
+
+test "reserve negative errors and leaves list unchanged" {
+    var xs List[i32] = [1, 2]
+    match xs.reserve(-1) {
+        Success(_) => assert false
+        Error(_)   => {
+        }
+    }
+    assert xs.len == 2
+    assert xs[0] == 1 && xs[1] == 2
+}
+
+test "reserve huge i64 errors" {
+    var xs List[i32] = [1]
+    match xs.reserve(3000000000) {
+        Success(_) => assert false
+        Error(_)   => {
+        }
+    }
+    assert xs.len == 1 && xs[0] == 1
+}
+
+test "reserve accepts unsigned arguments" {
+    var xs List[i32] = []
+    var n u64 = 8
+    assert xs.reserve(n) is Success(_)
+    assert xs.capacity >= 8
+}
+
+test "resize zero on empty list is a no-op" {
+    var xs List[i32] = []
+    assert xs.resize(0, 5) is Success(_)
+    assert xs.len == 0
+}
+
+test "resize fills and truncates without changing capacity" {
+    var xs List[i32] = []
+    assert xs.resize(4, 7) is Success(_)
+    assert xs.len == 4
+    assert xs[0] == 7 && xs[1] == 7 && xs[2] == 7 && xs[3] == 7
+    const cap = xs.capacity
+    assert xs.resize(2, 99) is Success(_)
+    assert xs.len == 2
+    assert xs[0] == 7 && xs[1] == 7
+    assert xs.capacity == cap
+}
+
+test "resize to the same length does not overwrite elements" {
+    var xs List[i32] = [1, 2, 3]
+    assert xs.resize(3, 99) is Success(_)
+    assert xs.len == 3
+    assert xs[0] == 1 && xs[1] == 2 && xs[2] == 3
+}
+
+test "resize regrow after truncate uses the new fill value" {
+    var xs List[i32] = []
+    assert xs.resize(8, 1) is Success(_)
+    assert xs.resize(2, 2) is Success(_)
+    assert xs.resize(6, 3) is Success(_)
+    assert xs.len == 6
+    assert xs[0] == 1 && xs[1] == 1
+    assert xs[2] == 3 && xs[3] == 3 && xs[4] == 3 && xs[5] == 3
+}
+
+test "resize growth preserves prefix and appends within capacity" {
+    var xs List[i32] = [10, 20, 30]
+    assert xs.resize(40, 5) is Success(_)
+    assert xs.len == 40
+    assert xs[0] == 10 && xs[1] == 20 && xs[2] == 30
+    assert xs[3] == 5 && xs[39] == 5
+    assert xs.capacity >= 40
+    xs += [99]
+    assert xs.len == 41
+    assert xs[40] == 99
+}
+
+test "resize mixed growth and truncation keeps the prefix" {
+    var xs List[i32] = [1, 2, 3]
+    assert xs.resize(20, 4) is Success(_)
+    assert xs.resize(3, 5) is Success(_)
+    assert xs[0] == 1 && xs[1] == 2 && xs[2] == 3
+    assert xs.resize(8, 6) is Success(_)
+    assert xs.len == 8
+    assert xs[3] == 6 && xs[7] == 6
+}
+
+test "resize negative errors and leaves list unchanged" {
+    var xs List[i32] = [1, 2, 3]
+    match xs.resize(-1, 9) {
+        Success(_) => assert false
+        Error(_)   => {
+        }
+    }
+    assert xs.len == 3
+    assert xs[0] == 1 && xs[1] == 2 && xs[2] == 3
+}
+
+test "resize huge i64 errors" {
+    var xs List[i32] = [1, 2]
+    match xs.resize(3000000000, 9) {
+        Success(_) => assert false
+        Error(_)   => {
+        }
+    }
+    assert xs.len == 2
+    assert xs[0] == 1 && xs[1] == 2
+}
+
+test "errors report their error string" {
+    var xs List[i32] = []
+    match xs.reserve(-1) {
+        Success(_) => assert false
+        Error(msg) => assert msg.len > 0
+    }
+    match xs.resize(-1, 0) {
+        Success(_) => assert false
+        Error(msg) => assert msg.len > 0
+    }
+}
+
+test "resize i64 elements use wide slots" {
+    var xs List[i64] = []
+    assert xs.resize(3, -5) is Success(_)
+    assert xs.len == 3
+    assert xs[0] == -5 && xs[1] == -5 && xs[2] == -5
+    xs[1] = 9000000000
+    assert xs[1] == 9000000000
+}
+
+test "resize f64 elements use wide slots" {
+    var xs List[f64] = []
+    assert xs.resize(3, 1.5) is Success(_)
+    assert xs.len == 3
+    assert xs[0] == 1.5 && xs[1] == 1.5 && xs[2] == 1.5
+}
+
+test "resize bool elements use word slots" {
+    var xs List[bool] = []
+    assert xs.resize(3, true) is Success(_)
+    assert xs.len == 3
+    assert xs[0] && xs[1] && xs[2]
+}
+
+test "resize managed elements fills every new slot" {
+    var xs List[str] = []
+    for i in 0..50 {
+        assert xs.resize(i, "v") is Success(_)
+    }
+    assert xs.len == 49
+    for i in 0..49 {
+        assert xs[i] == "v"
+    }
+}
+
+test "resize infers an empty list fill from the receiver" {
+    var xs List[List[i32]] = []
+    assert xs.resize(3, []) is Success(_)
+    assert xs.len == 3
+    assert xs[0].len == 0 && xs[2].len == 0
+}
+
+test "resize accepts unsigned arguments" {
+    var xs List[i32] = []
+    var n u64 = 3
+    assert xs.resize(n, 1) is Success(_)
+    assert xs.len == 3
+    match xs.resize(18446744073709551615, 0) {
+        Success(_) => assert false
+        Error(_)   => {
+        }
+    }
+    assert xs.len == 3
+    assert xs[0] == 1 && xs[2] == 1
+}
+
+test "resize fills option and result elements" {
+    var opts List[Option[i32]] = []
+    assert opts.resize(2, None) is Success(_)
+    assert opts.len == 2
+    assert opts[0] is None
+    assert opts[1] is None
+
+    var res List[Result[i32, str]] = []
+    assert res.resize(2, Success(7)) is Success(_)
+    assert res.len == 2
+    assert res[0] is Success(_)
+    assert res[1] is Success(_)
+}
+
+test "field and element receivers can grow" {
+    var h = Holder { items = [0], names = ["a"] }
+    assert h.items.reserve(10) is Success(_)
+    assert h.items.capacity >= 10
+    assert h.items.resize(3, 4) is Success(_)
+    assert h.items.len == 3
+    assert h.items[0] == 0 && h.items[1] == 4 && h.items[2] == 4
+
+    assert h.names.resize(2, "z") is Success(_)
+    assert h.names.len == 2
+    assert h.names[1] == "z"
+
+    var lists List[List[i32]] = [[1], [2]]
+    assert lists[1].reserve(8) is Success(_)
+    assert lists[1].capacity >= 8
+    assert lists[1].resize(2, 7) is Success(_)
+    assert lists[1].len == 2
+    assert lists[1][0] == 2 && lists[1][1] == 7
+}
+
+test "literal capacity is at least length" {
+    var xs List[i32] = [1, 2, 3]
+    assert xs.capacity >= xs.len
+    assert xs.capacity >= 3
+}

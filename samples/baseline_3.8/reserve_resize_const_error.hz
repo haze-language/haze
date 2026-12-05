@@ -1,0 +1,4 @@
+fn main() {
+    const xs List[i32] = [1, 2, 3]
+    xs.reserve(10)?
+}
