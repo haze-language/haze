@@ -1,0 +1,149 @@
+type Holder {
+    items List[i32]
+    labels List[str]
+}
+
+fn main() {
+}
+
+test "deterministic list mutation stays consistent" {
+    var xs List[i32] = []
+    var count = 0
+    var sum i64 = 0
+    var seed = 1234567
+
+    for step in 0..3000 {
+        seed = (seed * 37 + 17) % 1000003
+        const op = seed % 6
+
+        if op == 0 {
+            const v = seed % 1000
+            xs += [v]
+            count += 1
+            sum += cast[i64](v)
+        } else if op == 1 {
+            const v = seed % 1000
+            xs += [v, v + 1, v + 2]
+            count += 3
+            sum += cast[i64](v) + cast[i64](v + 1) + cast[i64](v + 2)
+        } else if op == 2 && count > 0 && count < 2000 {
+            xs += xs
+            count *= 2
+            sum *= 2
+        } else if op == 3 && count > 0 {
+            const at = seed % count
+            const old = xs[at]
+            const v = seed % 1000
+            xs[at] = v
+            sum += cast[i64](v) - cast[i64](old)
+        } else if op == 4 && count > 0 {
+            const other = [1, 2, 3, 4]
+            const combined = xs + other
+            assert combined.len == count + 4
+            assert combined[count] == 1
+            assert combined[count + 3] == 4
+            count += 4
+            sum += 10
+            xs = combined
+        } else {
+            const old_count = count
+            const old_sum = sum
+            const new_count = (seed % 400) + 1
+            const fill = seed % 50
+            assert xs.len == old_count
+            var dropped i64 = 0
+            if new_count < old_count {
+                for i in new_count..old_count {
+                    dropped += cast[i64](xs[i])
+                }
+            }
+            xs.resize(new_count, fill)
+            if new_count >= old_count {
+                sum = old_sum + cast[i64](fill) * cast[i64](new_count - old_count)
+            } else {
+                sum = old_sum - dropped
+            }
+            count = new_count
+        }
+
+        if step % 97 == 0 {
+            __gc_collect()
+            __gc_verify()
+            assert xs.len == count
+            var check i64 = 0
+            for value in xs {
+                check += cast[i64](value)
+            }
+            assert check == sum
+        }
+    }
+
+    __gc_collect()
+    __gc_verify()
+    assert xs.len == count
+    var final_sum i64 = 0
+    for value in xs {
+        final_sum += cast[i64](value)
+    }
+    assert final_sum == sum
+}
+
+test "reserve, resize, and aliases share the same storage" {
+    var xs List[i32] = []
+    assert xs.reserve(128) is Success(_)
+    assert xs.capacity >= 128
+    for i in 0..128 {
+        xs += [i]
+    }
+    assert xs.len == 128
+    assert xs.capacity >= 128
+
+    const alias = xs
+    xs[0] = 99
+    assert alias[0] == 99
+    assert xs.reserve(8) is Success(_)
+    assert xs.capacity >= 128
+    assert xs.len == 128
+
+    var nested List[List[i32]] = []
+    assert nested.resize(100, xs) is Success(_)
+    assert nested.len == 100
+    assert nested[0].len == 128
+    nested[50][1] = 77
+    assert xs[1] == 77
+    assert nested[99][1] == 77
+
+    __gc_collect()
+    __gc_verify()
+    assert nested[50][1] == 77
+    assert nested.resize(10, xs) is Success(_)
+    assert nested.len == 10
+    __gc_collect()
+    __gc_verify()
+    assert xs[0] == 99
+}
+
+test "records hold lists across collections" {
+    var box = Holder { items = [1, 2, 3], labels = ["a", "b"] }
+    var copy = box.items
+    box.items = box.items + [4, 5]
+    box.labels = box.labels + ["c"]
+    __gc_collect()
+    __gc_verify()
+    assert box.items.len == 5
+    assert box.labels.len == 3
+    assert box.items[4] == 5
+    assert box.labels[2] == "c"
+    assert copy.len >= 3
+    assert copy[0] == 1
+}
+
+test "self append duplicates managed elements" {
+    var rows List[List[i32]] = [[1], [2, 3], [4, 5, 6]]
+    rows += rows
+    __gc_collect()
+    __gc_verify()
+    assert rows.len == 6
+    assert rows[3].len == 1
+    assert rows[5][2] == 6
+}

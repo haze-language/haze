@@ -1769,55 +1769,58 @@ private:
     bool expr_has_managed(const Expr& e) {
         if (is_managed(e.ty))
             return true;
-        if (e.kind == Expr::Kind::If) {
-            if (e.then_e && e.then_e->kind == Expr::Kind::Block && e.then_e->block &&
-                block_has_managed(*e.then_e->block))
+        // Managed values can hide in a scalar or void expression: a call may
+        // return a list that is passed straight to another call, and `len(…)`
+        // may create a temporary list even though the result is an integer.
+        // Every subexpression must be inspected so the enclosing function
+        // gets a root frame for those temporaries.
+        if (e.lhs && expr_has_managed(*e.lhs))
+            return true;
+        if (e.rhs && expr_has_managed(*e.rhs))
+            return true;
+        if (e.cond && expr_has_managed(*e.cond))
+            return true;
+        if (e.then_e && expr_has_managed(*e.then_e))
+            return true;
+        if (e.else_e && expr_has_managed(*e.else_e))
+            return true;
+        if (e.arrow && expr_has_managed(*e.arrow))
+            return true;
+        for (auto& arg : e.args)
+            if (arg && expr_has_managed(*arg))
                 return true;
-            if (e.else_e && e.else_e->kind == Expr::Kind::Block && e.else_e->block &&
-                block_has_managed(*e.else_e->block))
-                return true;
-            if (e.else_e && e.else_e->kind == Expr::Kind::If && expr_has_managed(*e.else_e))
-                return true;
-        }
-        if (e.kind == Expr::Kind::Match) {
-            for (auto& arm : e.arms) {
-                for (auto& type : arm.pat.binder_types)
-                    if (is_managed(type))
-                        return true;
-                if (arm.body && expr_has_managed(*arm.body))
+        for (auto& arm : e.arms) {
+            for (auto& type : arm.pat.binder_types)
+                if (is_managed(type))
                     return true;
-            }
+            if (arm.body && expr_has_managed(*arm.body))
+                return true;
         }
-        if (e.kind == Expr::Kind::Block && e.block && block_has_managed(*e.block))
+        if (e.block && block_has_managed(*e.block))
             return true;
         return false;
     }
 
     bool block_has_managed(const Block& b) {
         for (auto& s : b.stmts) {
-            if (s->kind == Stmt::Kind::Let || s->kind == Stmt::Kind::Var) {
-                TypePtr t = s->decl_type ? s->decl_type : s->expr->ty;
-                if (is_managed(t))
+            if ((s->kind == Stmt::Kind::Let || s->kind == Stmt::Kind::Var) &&
+                s->decl_type && is_managed(s->decl_type))
+                return true;
+            if (s->expr && expr_has_managed(*s->expr))
+                return true;
+            if (s->rhs && expr_has_managed(*s->rhs))
+                return true;
+            if (s->cond && expr_has_managed(*s->cond))
+                return true;
+            if (s->lo && expr_has_managed(*s->lo))
+                return true;
+            if (s->hi && expr_has_managed(*s->hi))
+                return true;
+            for (auto& invariant : s->invariants)
+                if (invariant && expr_has_managed(*invariant))
                     return true;
-            }
-            if (s->kind == Stmt::Kind::ForIn)
+            if (s->block && block_has_managed(*s->block))
                 return true;
-            if ((s->kind == Stmt::Kind::ForRange || s->kind == Stmt::Kind::ForCond ||
-                 s->kind == Stmt::Kind::Block) &&
-                s->block && block_has_managed(*s->block))
-                return true;
-            if (s->kind == Stmt::Kind::Expr && s->expr && expr_has_managed(*s->expr))
-                return true;
-            if (s->kind == Stmt::Kind::Assert && s->expr && expr_has_managed(*s->expr))
-                return true;
-            if (s->kind == Stmt::Kind::Assign && s->expr && expr_has_managed(*s->expr))
-                return true;
-            if (s->kind == Stmt::Kind::Defer) {
-                if (s->expr && expr_has_managed(*s->expr))
-                    return true;
-                if (s->block && block_has_managed(*s->block))
-                    return true;
-            }
         }
         return false;
     }
@@ -1835,6 +1838,13 @@ private:
             return true;
         if (fn.body && block_has_managed(*fn.body))
             return true;
+        for (auto& contract : fn.contracts) {
+            if (contract.expr && expr_has_managed(*contract.expr))
+                return true;
+            for (auto& arg : contract.args)
+                if (arg && expr_has_managed(*arg))
+                    return true;
+        }
         return false;
     }
 

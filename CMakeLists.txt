@@ -229,6 +229,8 @@ file(GLOB baseline_38_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.8/*.hz")
 file(GLOB baseline_39_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.9/*.hz")
+file(GLOB baseline_5_samples CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5/*.hz")
 list(SORT baseline_samples)
 list(SORT baseline_21_samples)
 list(SORT baseline_22_samples)
@@ -249,13 +251,14 @@ list(SORT baseline_36_samples)
 list(SORT baseline_37_samples)
 list(SORT baseline_38_samples)
 list(SORT baseline_39_samples)
+list(SORT baseline_5_samples)
 
 foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
         baseline_23_samples baseline_24_samples baseline_25_samples baseline_26_samples
         baseline_27_samples baseline_28_samples baseline_29_samples
         baseline_3_language_samples baseline_31_samples baseline_32_samples
         baseline_33_samples baseline_34_samples baseline_35_samples baseline_36_samples
-        baseline_37_samples baseline_38_samples baseline_39_samples)
+        baseline_37_samples baseline_38_samples baseline_39_samples baseline_5_samples)
     add_haze_sample_test("${source}")
 endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
@@ -294,6 +297,38 @@ add_test(
     NAME reserve_resize_aliases
     COMMAND $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_3.8/reserve_resize_aliases.hz")
+
+foreach(source IN LISTS baseline_5_samples)
+    file(RELATIVE_PATH relative "${CMAKE_CURRENT_SOURCE_DIR}/samples" "${source}")
+    string(REPLACE "/" "_" test_name "${relative}")
+    add_test(
+        NAME "${test_name}_semantics"
+        COMMAND $<TARGET_FILE:haze> test "${source}")
+endforeach()
+
+add_test(
+    NAME baseline_5_gc_roots_stress
+    COMMAND ${CMAKE_COMMAND} -E env
+        "HAZE_GC_STRESS=1" "HAZE_GC_VERIFY=1" "HAZE_GC_POISON=1" "HAZE_GC_WORKERS=4"
+        $<TARGET_FILE:haze> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5/gc_roots.hz")
+set_tests_properties(baseline_5_gc_roots_stress PROPERTIES TIMEOUT 120)
+
+add_test(
+    NAME baseline_5_gc_lists_stress
+    COMMAND ${CMAKE_COMMAND} -E env
+        "HAZE_GC_STRESS=1" "HAZE_GC_VERIFY=1" "HAZE_GC_POISON=1" "HAZE_GC_WORKERS=4"
+        $<TARGET_FILE:haze> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5/gc_lists.hz")
+set_tests_properties(baseline_5_gc_lists_stress PROPERTIES TIMEOUT 120)
+
+add_test(
+    NAME baseline_5_gc_large_workers
+    COMMAND ${CMAKE_COMMAND} -E env
+        "HAZE_GC_WORKERS=8" "HAZE_GC_VERIFY=1" "HAZE_GC_POISON=1"
+        $<TARGET_FILE:haze> test
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5/gc_large.hz")
+set_tests_properties(baseline_5_gc_large_workers PROPERTIES TIMEOUT 120)
 
 add_test(NAME runtime COMMAND hazert_test)
 set_tests_properties(runtime PROPERTIES

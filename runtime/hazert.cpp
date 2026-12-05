@@ -441,17 +441,47 @@ struct MarkWork {
     uint32_t capacity = 0;
     uint32_t top = 0;
     uint32_t bottom = 0;
+    bool owned = false;
     std::atomic_flag lock = ATOMIC_FLAG_INIT;
+
+    bool grow_locked() {
+        uint32_t next = capacity ? capacity * 2 : 1024;
+        if (next <= capacity)
+            return false;
+        void** block = static_cast<void**>(
+            os_alloc_zeroed(static_cast<size_t>(next) * sizeof(void*)));
+        if (!block)
+            return false;
+        uint32_t count = bottom - top;
+        if (count)
+            std::memcpy(block, items + top, static_cast<size_t>(count) * sizeof(void*));
+        if (owned)
+            os_free(items, static_cast<size_t>(capacity) * sizeof(void*));
+        items = block;
+        capacity = next;
+        top = 0;
+        bottom = count;
+        owned = true;
+        return true;
+    }
 
     bool push(void* item) {
         spin_lock(lock);
-        if (bottom >= capacity) {
+        if (bottom >= capacity && !grow_locked()) {
             spin_unlock(lock);
             return false;
         }
         items[bottom++] = item;
         spin_unlock(lock);
         return true;
+    }
+
+    void release() {
+        if (owned)
+            os_free(items, static_cast<size_t>(capacity) * sizeof(void*));
+        items = nullptr;
+        capacity = top = bottom = 0;
+        owned = false;
     }
 
     bool pop(void*& item) {
@@ -1261,7 +1291,7 @@ void Heap::parallel_mark() {
     MarkWork works[MAX_WORKERS];
     MarkWorkerCtx contexts[MAX_WORKERS];
     std::atomic<uint32_t> busy{0};
-    const uint32_t chunk = MARK_STACK / MAX_WORKERS;
+    const uint32_t chunk = MARK_STACK / count;
     for (uint32_t i = 0; i < count; i++) {
         works[i].items = g_mark_items + i * chunk;
         works[i].capacity = chunk;
@@ -1309,6 +1339,7 @@ void Heap::parallel_mark() {
 
     if (count == 1) {
         mark_worker(contexts[0]);
+        works[0].release();
         return;
     }
 
@@ -1326,6 +1357,13 @@ void Heap::parallel_mark() {
     for (uint32_t i = 1; i < count; i++)
         if (started[i])
             os_thread_join(threads[i]);
+    // A worker that failed to start may still own seeded work.  Drain those
+    // queues on this thread so no reachable object is skipped by marking.
+    for (uint32_t i = 1; i < count; i++)
+        if (!started[i])
+            mark_worker(contexts[i]);
+    for (uint32_t i = 0; i < count; i++)
+        works[i].release();
 }
 
 static uint32_t count_live_lines(const uint8_t* marks, uint8_t epoch) {

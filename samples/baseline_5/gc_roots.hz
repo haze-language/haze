@@ -1,0 +1,94 @@
+type Link {
+    value i32
+    next Option[Link]
+}
+
+fn make_list(n i32, base i32) List[i32] {
+    var xs List[i32] = []
+    for i in 0..n {
+        xs += [base + i]
+    }
+    return xs
+}
+
+fn consume(a List[i32], b List[i32]) i32 {
+    return a[0] + a[a.len - 1] + b[0] + b[b.len - 1]
+}
+
+fn build_chain(n i32) Option[Link] {
+    var head Option[Link] = None
+    for i in 0..n {
+        head = Some(Link { value = i, next = head })
+    }
+    return head
+}
+
+fn chain_sum(head Option[Link], count i32) i32 {
+    var total = 0
+    var cursor = head
+    for i in 0..count {
+        if cursor is Some(link) {
+            total += link.value
+            cursor = link.next
+        }
+    }
+    return total
+}
+
+fn sum_slice(xs List[i32], i i32, hi i32) i32 {
+    if i >= hi {
+        return 0
+    }
+    return xs[i] + sum_slice(xs, i + 1, hi)
+}
+
+fn select(flag bool) List[i32] {
+    if flag {
+        return make_list(2500, 0)
+    }
+    return make_list(3, 1000000)
+}
+
+fn main() {
+}
+
+test "sibling call arguments stay rooted" {
+    assert consume(make_list(3000, 0), make_list(3, 1000000)) ==
+        0 + 2999 + 1000000 + 1000002
+}
+
+test "branch results stay rooted across later allocations" {
+    const selected = consume(select(true), make_list(3, 1000000))
+    assert selected == 0 + 2499 + 1000000 + 1000002
+}
+
+test "scalar expressions may still create managed temporaries" {
+    const n = make_list(500, 20).len
+    assert n == 500
+    const total = consume(make_list(400, 1), make_list(2, 9))
+    assert total == 1 + 400 + 9 + 10
+}
+
+test "linked values survive nested calls and recursion" {
+    const head = build_chain(4000)
+    __gc_collect()
+    __gc_verify()
+    assert chain_sum(head, 4000) == 4000 * 3999 / 2
+}
+
+test "parameters and recursive locals remain valid" {
+    const xs = make_list(1000, 0)
+    __gc_collect()
+    __gc_verify()
+    assert sum_slice(xs, 0, xs.len) == 1000 * 999 / 2
+}
+
+test "loop iterators keep the source list alive" {
+    var total = 0
+    for value in make_list(3000, 1) {
+        total += value
+    }
+    assert total == 3000 * 3001 / 2
+    __gc_collect()
+    __gc_verify()
+}
