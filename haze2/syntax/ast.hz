@@ -161,6 +161,7 @@ pub type TypeDecl {
 
 pub type TypeDeclKind =
     | RecordDecl(fields List[FieldDecl])
+    | RecordInvariantDecl(fields List[FieldDecl], invariants List[Expr])
     | SumDecl(variants List[VariantDecl])
     | EnumDecl(variants List[str])
     | RefinementDecl(base TypeExpr, invariants List[Expr])

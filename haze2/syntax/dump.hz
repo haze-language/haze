@@ -109,7 +109,7 @@ fn escape_string(value str) str {
 }
 
 fn pattern_text(value Pattern) str => match value.kind {
-    PatternWild => "_"
+    PatternWild                => "_"
     PatternCtor(name, binders) => {
         if binders.len == 0 {
             name
@@ -241,7 +241,11 @@ fn expr_node(value Expr) Node {
             node
         }
         ECast(target, truncate, inner) => {
-            const op = if truncate { "trunc" } else { "cast" }
+            const op = if truncate {
+                "trunc"
+            } else {
+                "cast"
+            }
             var node = leaf("Cast", op + " to " + type_text(target), ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(inner), "lhs "))
             node
@@ -296,7 +300,7 @@ fn expr_node(value Expr) Node {
                             })
                     }
                 }
-                None => {
+                None        => {
                 }
             }
             node
@@ -327,7 +331,7 @@ fn stmt_node(value Stmt) Node {
                 Some(ty) => {
                     node = with_child(node, leaf("type", type_text(ty), ANSI_GREEN))
                 }
-                None => {
+                None     => {
                 }
             }
             node = with_child(node, relabel(expr_node(initial), "expr "))
@@ -352,17 +356,17 @@ fn stmt_node(value Stmt) Node {
                     n = with_child(n, relabel(expr_node(upper), "hi "))
                     n
                 }
-                ForEach(name, iterable) => {
+                ForEach(name, iterable)      => {
                     var n = leaf("Stmt ForIn", name, ANSI_BLUE)
                     n = with_child(n, relabel(expr_node(iterable), "expr "))
                     n
                 }
-                ForWhile(condition) => {
+                ForWhile(condition)          => {
                     var n = leaf("Stmt ForCond", "", ANSI_BLUE)
                     n = with_child(n, relabel(expr_node(condition), "cond "))
                     n
                 }
-                ForEver => leaf("Stmt ForCond", "", ANSI_BLUE)
+                ForEver                      => leaf("Stmt ForCond", "", ANSI_BLUE)
             }
             for invariant in invariants {
                 node = with_child(node, relabel(expr_node(invariant), "invariant "))
@@ -376,7 +380,7 @@ fn stmt_node(value Stmt) Node {
                 Some(inner) => {
                     node = with_child(node, relabel(expr_node(inner), "expr "))
                 }
-                None => {
+                None        => {
                 }
             }
             node
@@ -393,7 +397,7 @@ fn stmt_node(value Stmt) Node {
 
 fn contract_node(clause ContractClause) Node {
     match clause {
-        PreClause(value) => {
+        PreClause(value)               => {
             var node = leaf("Contract pre", "", ANSI_MAGENTA)
             node = with_child(node, relabel(expr_node(value), "expr "))
             node
@@ -403,7 +407,7 @@ fn contract_node(clause ContractClause) Node {
             node = with_child(node, relabel(expr_node(value), "expr "))
             node
         }
-        NamedClause(name, args, at) => {
+        NamedClause(name, args, at)    => {
             var node = leaf("Contract " + name, "", ANSI_MAGENTA)
             for arg in args {
                 node = with_child(node, relabel(expr_node(arg), "arg "))
@@ -414,10 +418,11 @@ fn contract_node(clause ContractClause) Node {
 }
 
 fn type_kind_text(value TypeDecl) str => match value.kind {
-    RecordDecl(_)                     => "record"
-    SumDecl(_)                        => "sum"
-    EnumDecl(_)                       => "enum"
-    RefinementDecl(base, invariants)  => type_text(base)
+    RecordDecl(_)                    => "record"
+    RecordInvariantDecl(_, _)        => "record"
+    SumDecl(_)                       => "sum"
+    EnumDecl(_)                      => "enum"
+    RefinementDecl(base, invariants) => type_text(base)
 }
 
 fn type_node(value TypeDecl) Node {
@@ -439,7 +444,7 @@ fn type_node(value TypeDecl) Node {
         node = with_child(node, params)
     }
     match value.kind {
-        RecordDecl(fields) => {
+        RecordDecl(fields)                      => {
             if fields.len > 0 {
                 var list = leaf("fields", "", ANSI_MAGENTA)
                 for field in fields {
@@ -448,7 +453,23 @@ fn type_node(value TypeDecl) Node {
                 node = with_child(node, list)
             }
         }
-        SumDecl(variants) => {
+        RecordInvariantDecl(fields, invariants) => {
+            if fields.len > 0 {
+                var list = leaf("fields", "", ANSI_MAGENTA)
+                for field in fields {
+                    list = with_child(list, leaf("field " + field.name, type_text(field.ty), ANSI_GREEN))
+                }
+                node = with_child(node, list)
+            }
+            if invariants.len > 0 {
+                var list = leaf("invariants", "", ANSI_MAGENTA)
+                for invariant in invariants {
+                    list = with_child(list, expr_node(invariant))
+                }
+                node = with_child(node, list)
+            }
+        }
+        SumDecl(variants)                       => {
             if variants.len > 0 {
                 var list = leaf("variants", "", ANSI_MAGENTA)
                 for variant in variants {
@@ -461,7 +482,7 @@ fn type_node(value TypeDecl) Node {
                 node = with_child(node, list)
             }
         }
-        EnumDecl(variants) => {
+        EnumDecl(variants)                      => {
             if variants.len > 0 {
                 var list = leaf("variants", "", ANSI_MAGENTA)
                 for variant in variants {
@@ -470,7 +491,7 @@ fn type_node(value TypeDecl) Node {
                 node = with_child(node, list)
             }
         }
-        RefinementDecl(base, invariants) => {
+        RefinementDecl(base, invariants)        => {
             if invariants.len > 0 {
                 var list = leaf("invariants", "", ANSI_MAGENTA)
                 for invariant in invariants {
@@ -513,7 +534,7 @@ fn function_node(value FunctionDecl) Node {
         Some(ty) => {
             node = with_child(node, leaf("return", type_text(ty), ANSI_GREEN))
         }
-        None => {
+        None     => {
             node = with_child(node, leaf("return", "void", ANSI_GREEN))
         }
     }
@@ -525,7 +546,7 @@ fn function_node(value FunctionDecl) Node {
         node = with_child(node, contracts)
     }
     match value.body {
-        ExprBody(expr) => {
+        ExprBody(expr)   => {
             node = with_child(node, relabel(expr_node(expr), "arrow "))
         }
         BlockBody(block) => {
@@ -556,7 +577,7 @@ fn const_node(value ConstDecl) Node {
         Some(ty) => {
             node = with_child(node, leaf("type", type_text(ty), ANSI_GREEN))
         }
-        None => {
+        None     => {
         }
     }
     node = with_child(node, relabel(expr_node(value.value), "value "))
@@ -612,13 +633,23 @@ fn program_node(value Program) Node {
 }
 
 fn render_node(state Dump, node Node, prefix str, last bool, root bool) {
-    const connector = if root { "" } else if last { "└─ " } else { "├─ " }
+    const connector = if root {
+        ""
+    } else if last {
+        "└─ "
+    } else {
+        "├─ "
+    }
     var line = prefix + connector + paint(node.label, node.color, state.color)
     if node.detail.len > 0 {
         line += paint(" [" + node.detail + "]", ANSI_DIM, state.color)
     }
     state.lines = state.lines + [line]
-    const child_prefix = if root { prefix } else { prefix + if last { "   " } else { "│  " } }
+    const child_prefix = if root {
+        prefix
+    } else {
+        prefix + if last { "   " } else { "│  " }
+    }
     for i in 0..node.children.len {
         render_node(state, node.children[i], child_prefix, i + 1 == node.children.len, false)
     }

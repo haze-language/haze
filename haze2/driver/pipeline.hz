@@ -10,7 +10,7 @@ use ../sema/generics {monomorphize}
 use ../sema/verify {verify}
 use ../sema/optimize {optimize, default_options}
 use ../codegen/qbe {CodegenOptions, generate, default_codegen_options}
-use std/env {get, get_or, pid}
+use std/env {ARCH, OS, get, get_or, pid}
 use std/fs {
     basename,
     dirname,
@@ -72,6 +72,12 @@ pub fn build_options() BuildOptions => BuildOptions {
 type LoadState {
     visited List[str]
 }
+
+fn starts_with(text str, prefix str) bool =>
+    prefix.len <= text.len && str::slice(text, 0, prefix.len) == prefix
+
+fn ends_with(text str, suffix str) bool =>
+    suffix.len <= text.len && str::slice(text, text.len - suffix.len, text.len) == suffix
 
 fn has_hz_suffix(path str) bool {
     if path.len < 3 {
@@ -137,6 +143,265 @@ fn normalize_path(path str) str {
     return join_parts(out, "/")
 }
 
+fn find_text(source str, start i32, needle str) i32 {
+    if needle.len == 0 {
+        return start
+    }
+    var index = start
+    for index + needle.len <= source.len {
+        if str::slice(source, index, index + needle.len) == needle {
+            return index
+        }
+        index += 1
+    }
+    return -1
+}
+
+fn skip_space(source str, start i32) i32 {
+    var index = start
+    for index < source.len &&
+        (source[index] == 32 || source[index] == 9 || source[index] == 10 || source[index] == 13) {
+            index += 1
+        }
+    return index
+}
+
+fn trim_text(value str) str {
+    var first = 0
+    var last = trunc[i32](value.len)
+    first = skip_space(value, first)
+    for last > first &&
+        (value[last - 1] == 32 || value[last - 1] == 9 || value[last - 1] == 10 || value[last - 1] == 13) {
+            last -= 1
+        }
+    return str::slice(value, first, last)
+}
+
+fn matching_delimiter(source str, start i32, opening u8, closing u8) i32 {
+    var depth = 0
+    var quoted = false
+    var escaped = false
+    var index = start
+    for index < source.len {
+        const byte = source[index]
+        if quoted {
+            if escaped {
+                escaped = false
+            } else if byte == 92 {
+                escaped = true
+            } else if byte == 34 {
+                quoted = false
+            }
+        } else if byte == 34 {
+            quoted = true
+        } else if byte == opening {
+            depth += 1
+        } else if byte == closing {
+            depth -= 1
+            if depth == 0 {
+                return index
+            }
+        }
+        index += 1
+    }
+    return -1
+}
+
+fn cfg_actual(name str) str {
+    if name == "family" {
+        return if OS == "windows" {
+            "windows"
+        } else {
+            "unix"
+        }
+    }
+    if name == "os" {
+        if OS == "macos" {
+            return "macos"
+        }
+        if OS == "windows" {
+            return "windows"
+        }
+        if OS == "freebsd" {
+            return "freebsd"
+        }
+        if OS == "netbsd" {
+            return "netbsd"
+        }
+        if OS == "openbsd" {
+            return "openbsd"
+        }
+        if OS == "dragonfly" {
+            return "dragonflybsd"
+        }
+        return "linux"
+    }
+    if name == "ptr_width" {
+        return "64"
+    }
+    if name == "arch" {
+        return ARCH
+    }
+    return ""
+}
+
+fn eval_cfg(condition str) Result[bool, Diagnostic] {
+    const text = trim_text(condition)
+    if text == "true" {
+        return Success(true)
+    }
+    if text == "false" {
+        return Success(false)
+    }
+    if starts_with(text, "not(") && ends_with(text, ")") {
+        return match eval_cfg(str::slice(text, 4, text.len - 1)) {
+            Success(value) => Success(!value)
+            Error(err)     => Error(err)
+        }
+    }
+    if starts_with(text, "any(") && ends_with(text, ")") {
+        const body = str::slice(text, 4, text.len - 1)
+        var start = 0
+        var nested = 0
+        var quoted = false
+        var matched = false
+        for index in 0..body.len {
+            const byte = body[index]
+            if byte == 40 {
+                nested += 1
+            } else if byte == 41 {
+                nested -= 1
+            } else if byte == 44 && nested == 0 && !quoted {
+                if eval_cfg(str::slice(body, start, index)) is Success(true) {
+                    matched = true
+                }
+                start = trunc[i32](index + 1)
+            }
+        }
+        if start < body.len {
+            if eval_cfg(str::slice(body, start, body.len)) is Success(true) {
+                matched = true
+            }
+        }
+        return Success(matched)
+    }
+    const equality = find_text(text, 0, "==")
+    if equality >= 0 {
+        const name = trim_text(str::slice(text, 0, equality))
+        const wanted = trim_text(str::slice(text, equality + 2, text.len))
+        const actual = cfg_actual(name)
+        if actual.len == 0 {
+            return Error(diagnostic(DiagnosticKind.Parse, "unknown cfg value '" + name + "'", zero_span()))
+        }
+        return Success(actual == wanted)
+    }
+    return Error(diagnostic(DiagnosticKind.Parse, "cfg condition must evaluate to bool", zero_span()))
+}
+
+fn blank_range(source str, start i32, end i32) str {
+    var out = ""
+    for index in start..end {
+        out += if source[index] == 10 { "\n" } else { " " }
+    }
+    return out
+}
+
+fn declaration_end(source str, start i32) i32 {
+    var line_end = start
+    for line_end < source.len && source[line_end] != 10 {
+        line_end += 1
+    }
+    const line = str::slice(source, start, line_end)
+    if contains_text(line, "=>") || starts_with(trim_text(line), "const ") {
+        return line_end
+    }
+    const opening = find_text(source, start, "{")
+    if opening >= 0 {
+        const closing = matching_delimiter(source, opening, 123, 125)
+        if closing >= 0 {
+            return closing + 1
+        }
+    }
+    return line_end
+}
+
+fn cfg_expression(source str, opening i32, closing i32) Result[str, Diagnostic] {
+    const body = str::slice(source, opening + 1, closing)
+    var line_start = 0
+    for line_end in 0..body.len + 1 {
+        if line_end == body.len || body[line_end] == 10 {
+            const line = trim_text(str::slice(body, line_start, line_end))
+            if line.len > 0 {
+                const arrow = find_text(line, 0, "=>")
+                if arrow < 0 {
+                    return Error(diagnostic(DiagnosticKind.Parse, "expected '=>' in cfg arm", zero_span()))
+                }
+                const condition = trim_text(str::slice(line, 0, arrow))
+                const selected = eval_cfg(condition)?
+                if selected {
+                    return Success(trim_text(str::slice(line, arrow + 2, line.len)))
+                }
+            }
+            line_start = trunc[i32](line_end + 1)
+        }
+    }
+    return Error(diagnostic(DiagnosticKind.Parse, "no cfg arm matches this target", zero_span()))
+}
+
+fn preprocess_cfg(source str) Result[str, Diagnostic] {
+    var out = ""
+    var index = 0
+    for index < source.len {
+        if index + 4 <= source.len && str::slice(source, index, index + 4) == "@cfg" {
+            const after_name = skip_space(source, index + 4)
+            if after_name < source.len && source[after_name] == 40 {
+                const paren_end = matching_delimiter(source, after_name, 40, 41)
+                if paren_end < 0 {
+                    return Error(diagnostic(DiagnosticKind.Parse, "unterminated cfg condition", zero_span()))
+                }
+                const condition = str::slice(source, after_name + 1, paren_end)
+                const selected = eval_cfg(condition)?
+                const content_start = skip_space(source, paren_end + 1)
+                if content_start < source.len && source[content_start] == 123 {
+                    const block_end = matching_delimiter(source, content_start, 123, 125)
+                    if block_end < 0 {
+                        return Error(diagnostic(DiagnosticKind.Parse, "unterminated cfg block", zero_span()))
+                    }
+                    out += blank_range(source, index, content_start)
+                    if selected {
+                        out += str::slice(source, content_start, block_end + 1)
+                    } else {
+                        out += blank_range(source, content_start, block_end + 1)
+                    }
+                    index = block_end + 1
+                } else {
+                    const end = declaration_end(source, content_start)
+                    out += blank_range(source, index, content_start)
+                    if selected {
+                        out += str::slice(source, content_start, end)
+                    } else {
+                        out += blank_range(source, content_start, end)
+                    }
+                    index = end
+                }
+                continue
+            }
+            if after_name < source.len && source[after_name] == 123 {
+                const block_end = matching_delimiter(source, after_name, 123, 125)
+                if block_end < 0 {
+                    return Error(diagnostic(DiagnosticKind.Parse, "unterminated cfg expression", zero_span()))
+                }
+                out += cfg_expression(source, after_name, block_end)?
+                index = block_end + 1
+                continue
+            }
+        }
+        out += str::slice(source, index, index + 1)
+        index += 1
+    }
+    return Success(out)
+}
+
 fn module_path(current str, requested str) str {
     const base = dirname(current)
     var joined = join(base, requested)
@@ -169,10 +434,12 @@ fn merge_module(
 }
 
 fn load_module(path str, state LoadState) Result[Program, Diagnostic] {
-    const text = match read_file(path) {
+    const raw_text = match read_file(path) {
         Success(value) => value
         Error(_)       => ""
     }
+    const without_tests = strip_module_tests(raw_text)
+    const text = preprocess_cfg(without_tests)?
     if text.len == 0 && !exists(path) {
         return Error(io_error("module not found: " + path))
     }
@@ -181,10 +448,44 @@ fn load_module(path str, state LoadState) Result[Program, Diagnostic] {
     return load_imports(program, path, state)
 }
 
+fn strip_module_tests(source str) str {
+    var line_start = 0
+    for i in 0..source.len {
+        if i == line_start {
+            var end = i
+            for end < source.len && source[end] != 10 {
+                end += 1
+            }
+            var first = i
+            for first < end && (source[first] == 32 || source[first] == 9) {
+                first += 1
+            }
+            if first + 5 <= end && str::slice(source, first, first + 5) == "test " {
+                return str::slice(source, 0, line_start)
+            }
+        }
+        if source[i] == 10 {
+            line_start = trunc[i32](i + 1)
+        }
+    }
+    return source
+}
+
 fn load_imports(program Program, current str, state LoadState) Result[Program, Diagnostic] {
     var merged = program
     for declaration in program.imports {
-        const candidate = module_path(current, declaration.path)
+        var candidate = module_path(current, declaration.path)
+        if !exists(candidate) {
+            const std_candidate = "hazelib/" + declaration.path + "/core.hz"
+            if exists(std_candidate) {
+                candidate = std_candidate
+            } else {
+                const shim_candidate = dirname(current) + "/" + declaration.path + "/core.hz"
+                if exists(shim_candidate) {
+                    candidate = normalize_path(shim_candidate)
+                }
+            }
+        }
         if list_has(state.visited, candidate) {
             continue
         }
@@ -196,7 +497,9 @@ fn load_imports(program Program, current str, state LoadState) Result[Program, D
 }
 
 pub fn load_program(source str, path str) Result[Program, Diagnostic] {
-    const tokens = lex(source)?
+    const cleaned = strip_module_tests(source)
+    const preprocessed = preprocess_cfg(cleaned)?
+    const tokens = lex(preprocessed)?
     const program = parse_program(tokens)?
     var state = LoadState { visited = [normalize_path(path)] }
     return load_imports(program, path, state)
@@ -204,6 +507,7 @@ pub fn load_program(source str, path str) Result[Program, Diagnostic] {
 
 pub fn compile_source(source str, file_name str, flags CompileOptions) Result[str, Diagnostic] {
     const program = load_program(source, file_name)?
+    const declarations_checked = check(program)?
     const expanded = expand_contracts(program)?
     const discovered = check(expanded)?
     const specialized = monomorphize(discovered)?
@@ -233,6 +537,7 @@ pub fn compile_file(path str, flags CompileOptions) Result[str, Diagnostic] {
 
 pub fn check_source(source str, file_name str) Result[bool, Diagnostic] {
     const program = load_program(source, file_name)?
+    const declarations_checked = check(program)?
     const expanded = expand_contracts(program)?
     const discovered = check(expanded)?
     const specialized = monomorphize(discovered)?

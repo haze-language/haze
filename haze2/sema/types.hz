@@ -14,6 +14,7 @@ pub type Type =
     | TBool
     | TStr
     | TBytes
+    | TRune
     | TList(element Type)
     | TRecord(name str)
     | TSum(name str)
@@ -119,6 +120,7 @@ pub fn type_name(ty Type) str => match ty {
     TBool          => "bool"
     TStr           => "str"
     TBytes         => "bytes"
+    TRune          => "rune"
     TList(element) => "List[" + type_name(element) + "]"
     TRecord(name)  => name
     TSum(name)     => name
@@ -140,6 +142,7 @@ pub fn same_type(left Type, right Type) bool => match left {
     TBool               => right is TBool
     TStr                => right is TStr
     TBytes              => right is TBytes
+    TRune               => right is TRune
     TUnknown            => true
     TList(left_element) => match right {
         TList(right_element) => same_type(left_element, right_element)
@@ -170,16 +173,16 @@ pub fn is_managed(ty Type) bool => match ty {
 pub fn is_float(ty Type) bool => ty is TF64
 
 pub fn is_numeric(ty Type) bool => match ty {
-    TI8    => true
-    TI16   => true
-    TI32   => true
-    TI64   => true
-    TU8    => true
-    TU16   => true
-    TU32   => true
-    TU64   => true
-    TF64   => true
-    _      => false
+    TI8  => true
+    TI16 => true
+    TI32 => true
+    TI64 => true
+    TU8  => true
+    TU16 => true
+    TU32 => true
+    TU64 => true
+    TF64 => true
+    _    => false
 }
 
 pub fn is_integer(ty Type) bool => match ty {
@@ -235,6 +238,7 @@ pub fn is_printable(ty Type) bool => match ty {
     TBool    => true
     TStr     => true
     TUnknown => true
+    TRune    => true
     _        => false
 }
 
@@ -252,9 +256,9 @@ pub fn is_assignable(to Type, from Type) bool {
         return true
     }
     if to is TI64 && (from is TI8 || from is TI16 || from is TI32 || from is TU8 ||
-        from is TU16 || from is TU32) {
-        return true
-    }
+            from is TU16 || from is TU32) {
+            return true
+        }
     if to is TU16 && from is TU8 {
         return true
     }
@@ -268,9 +272,9 @@ pub fn is_assignable(to Type, from Type) bool {
 }
 
 pub fn type_info_name(info TypeInfo) str => match info {
-    RecordInfo(_)              => "record"
-    SumInfo(name, _)           => name
-    EnumInfo(name, _)          => name
-    RefinementInfo(name, _)    => name
-    GenericTypeInfo(name, _)   => name
+    RecordInfo(_)            => "record"
+    SumInfo(name, _)         => name
+    EnumInfo(name, _)        => name
+    RefinementInfo(name, _)  => name
+    GenericTypeInfo(name, _) => name
 }

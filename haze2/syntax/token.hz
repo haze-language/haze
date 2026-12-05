@@ -8,6 +8,7 @@ pub type TokenKind enum {
     Int
     Float
     Str
+    Interp
 
     LParen
     RParen
@@ -131,12 +132,23 @@ pub fn string_token(value str, text str, span Span) Token =>
         span = span,
     }
 
+pub fn interpolation_token(value str, text str, span Span) Token =>
+    Token {
+        kind = TokenKind.Interp,
+        text = text,
+        string_value = value,
+        int_value = 0,
+        float_value = 0.0,
+        span = span,
+    }
+
 pub fn token_name(kind TokenKind) str => match kind {
     TokenKind.End         => "end of file"
     TokenKind.Ident       => "identifier"
     TokenKind.Int         => "integer"
     TokenKind.Float       => "float"
     TokenKind.Str         => "string"
+    TokenKind.Interp      => "interpolated string"
     TokenKind.LParen      => "("
     TokenKind.RParen      => ")"
     TokenKind.LBrace      => "{"

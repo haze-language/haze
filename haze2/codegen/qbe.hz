@@ -18,6 +18,9 @@ use ../syntax/ast {
     Stmt,
     StmtKind,
     TypeExpr,
+    TypeDecl,
+    RefinementDecl,
+    RecordInvariantDecl,
     UnaryOp,
     EBool,
     EBinary,
@@ -75,6 +78,7 @@ use ../sema/types {
     TEnum,
     TList,
     TRecord,
+    TRune,
     TStr,
     TSum,
     TVoid,
@@ -84,8 +88,10 @@ use ../sema/types {
     VariantInfo,
     EnumInfo,
     RecordInfo,
+    RefinementInfo,
     SumInfo,
     is_integer,
+    int_rank,
     is_managed,
     is_unsigned,
     same_type,
@@ -193,6 +199,7 @@ fn slot_size(ty Type) i32 => match ty {
     TU32     => 4
     TBool    => 4
     TEnum(_) => 4
+    TRune    => 4
     _        => 8
 }
 
@@ -213,6 +220,7 @@ fn qbe_type(ty Type) str => match ty {
     TU32     => "w"
     TBool    => "w"
     TEnum(_) => "w"
+    TRune    => "w"
     TF64     => "d"
     _        => "l"
 }
@@ -297,8 +305,8 @@ fn first_field_type(state CgState, sum_name str, variant_name str) Type {
 }
 
 fn find_variant_in_sum_type(
-    state   CgState,
-    sum_name str,
+    state        CgState,
+    sum_name     str,
     variant_name str,
 ) Option[VariantInfo] {
     const info = find_type_info(state, sum_name)
@@ -687,35 +695,69 @@ fn store_at_address(
     var right = emit_expr(state, operand)?
     right = cast_qval(state, right, ty, at)?
     if op != AssignOp.Assign {
-        const current = fresh_temp(state)
-        emit(state, current + " =" + qbe_type(ty) + " load" + qbe_type(ty) + " " + address)
-        const value = fresh_temp(state)
-        if ty is TF64 {
-            const ins = if op == AssignOp.Add {
-                "add"
-            } else if op == AssignOp.Sub {
-                "sub"
-            } else if op == AssignOp.Mul {
-                "mul"
-            } else {
-                "div"
+        if op == AssignOp.Add && ty is TList(_) {
+            const element = match ty {
+                TList(inner) => inner
+                _            => TUnknown
             }
-            emit(state, value + " =d " + ins + " " + current + ", " + right.text)
-            right = qval(value, ty)
+            const current = fresh_temp(state)
+            emit(state, current + " =l loadl " + address)
+            const extended = fresh_temp(state)
+            const stride = if slot_size(element) == 4 {
+                4
+            } else {
+                8
+            }
+            const scan = if is_managed(element) {
+                1
+            } else {
+                0
+            }
+            emit(
+                state,
+                extended + " =l call $haze_list_extend_scan(l " + current +
+                ", l " + right.text + ", w " + $"{stride}" + ", w " + $"{scan}" + ")",
+            )
+            right = root_value(state, qval(extended, ty))
         } else {
-            const ins = if op == AssignOp.Add {
-                "add"
-            } else if op == AssignOp.Sub {
-                "sub"
-            } else if op == AssignOp.Mul {
-                "mul"
-            } else if op == AssignOp.Div {
-                if is_unsigned(ty) { "udiv" } else { "div" }
+            const current = fresh_temp(state)
+            emit(state, current + " =" + qbe_type(ty) + " load" + qbe_type(ty) + " " + address)
+            const value = fresh_temp(state)
+            if ty is TF64 {
+                const ins = if op == AssignOp.Add {
+                    "add"
+                } else if op == AssignOp.Sub {
+                    "sub"
+                } else if op == AssignOp.Mul {
+                    "mul"
+                } else {
+                    "div"
+                }
+                emit(state, value + " =d " + ins + " " + current + ", " + right.text)
+                right = qval(value, ty)
             } else {
-                if is_unsigned(ty) { "urem" } else { "rem" }
+                const ins = if op == AssignOp.Add {
+                    "add"
+                } else if op == AssignOp.Sub {
+                    "sub"
+                } else if op == AssignOp.Mul {
+                    "mul"
+                } else if op == AssignOp.Div {
+                    if is_unsigned(ty) {
+                        "udiv"
+                    } else {
+                        "div"
+                    }
+                } else {
+                    if is_unsigned(ty) {
+                        "urem"
+                    } else {
+                        "rem"
+                    }
+                }
+                emit(state, value + " =" + qbe_type(ty) + " " + ins + " " + current + ", " + right.text)
+                right = normalize_int(state, qval(value, ty), ty)
             }
-            emit(state, value + " =" + qbe_type(ty) + " " + ins + " " + current + ", " + right.text)
-            right = normalize_int(state, qval(value, ty), ty)
         }
     }
     emit(state, "store" + qbe_type(ty) + " " + right.text + ", " + address)
@@ -765,6 +807,29 @@ fn emit_assign(
             const right = emit_expr(state, operand)?
             if op == AssignOp.Assign {
                 store_local(state, local, right)
+            } else if op == AssignOp.Add && local.ty is TList(_) {
+                const element = match local.ty {
+                    TList(inner) => inner
+                    _            => TUnknown
+                }
+                const current = load_local(state, local)
+                const extended = fresh_temp(state)
+                const stride = if slot_size(element) == 4 {
+                    4
+                } else {
+                    8
+                }
+                const scan = if is_managed(element) {
+                    1
+                } else {
+                    0
+                }
+                emit(
+                    state,
+                    extended + " =l call $haze_list_extend_scan(l " + current.text +
+                    ", l " + right.text + ", w " + $"{stride}" + ", w " + $"{scan}" + ")",
+                )
+                store_local(state, local, root_value(state, qval(extended, local.ty)))
             } else {
                 const current = load_local(state, local)
                 const temp = fresh_temp(state)
@@ -803,7 +868,11 @@ fn emit_assign(
             panic_block(state, "index out of bounds")
             emit(state, ok)
             const offset64 = cast_qval(state, offset, TU64, at)?
-            const stride = if slot_size(element) == 4 { 4 } else { 8 }
+            const stride = if slot_size(element) == 4 {
+                4
+            } else {
+                8
+            }
             const scaled = fresh_temp(state)
             emit(state, scaled + " =l mul " + offset64.text + ", " + $"{stride}")
             const base_address = fresh_temp(state)
@@ -1097,7 +1166,8 @@ fn emit_expr(state CgState, value Expr) Result[QVal, Diagnostic] {
         EIndex(object, index) => emit_index(state, object, index, value)
         EList(items) => emit_list(state, items, value)
         ERecord(type_name_value, fields) => emit_record(state, type_name_value, fields, value)
-        EGenericRecord(type_name_value, _, fields) => emit_record(state, type_name_value, fields, value)
+        EGenericRecord(type_name_value, _, fields) =>
+            emit_record(state, type_name_value, fields, value)
         ECast(target, truncate, inner) => emit_cast(state, target, truncate, inner, value)
         EIs(subject, pattern) => emit_is(state, subject, pattern, value)
         ETry(inner) => emit_try(state, inner, value)
@@ -1209,7 +1279,11 @@ fn cast_qval(state CgState, value QVal, target Type, at Span) Result[QVal, Diagn
         return Success(qval(temp, target))
     }
     if value.ty is TF64 && is_integer(target) {
-        const op = if is_unsigned(target) { "dtoui" } else { "dtosi" }
+        const op = if is_unsigned(target) {
+            "dtoui"
+        } else {
+            "dtosi"
+        }
         const temp = fresh_temp(state)
         emit(state, temp + " =" + qbe_type(target) + " " + op + " " + value.text)
         return Success(normalize_int(state, qval(temp, target), target))
@@ -1225,7 +1299,11 @@ fn cast_qval(state CgState, value QVal, target Type, at Span) Result[QVal, Diagn
     }
     if qbe_type(target) == "l" && qbe_type(value.ty) == "w" {
         const wide = fresh_temp(state)
-        const op = if is_unsigned(value.ty) { "extuw" } else { "extsw" }
+        const op = if is_unsigned(value.ty) {
+            "extuw"
+        } else {
+            "extsw"
+        }
         emit(state, wide + " =l " + op + " " + source)
         return Success(qval(wide, target))
     }
@@ -1290,6 +1368,28 @@ fn emit_is(
     }
     const value = emit_expr(state, subject)?
     const subject_ty = expr_type(state, subject)
+    if source_type_decl(state, name) is Some(declaration) {
+        if declaration.kind is RefinementDecl(_, invariants) {
+            push_scope(state)
+            bind_invariant_values(state, name, value, whole.span)?
+            var result = "1"
+            for invariant in invariants {
+                const condition = emit_expr(state, invariant)?
+                const combined = fresh_temp(state)
+                emit(state, combined + " =w and " + result + ", " + condition.text)
+                result = combined
+            }
+            pop_scope(state)
+            if pattern.kind is PatternCtor(_, binders) {
+                if binders.len == 1 && binders[0] != "_" {
+                    const local = new_local(state, value.ty, true)
+                    declare(state, binders[0], local)
+                    store_local(state, local, value)
+                }
+            }
+            return Success(qval(result, TBool))
+        }
+    }
     var tag = value.text
     if subject_ty is TSum(sum_name) {
         const address = fresh_temp(state)
@@ -1311,7 +1411,270 @@ fn emit_is(
     return Success(qval(result, TBool))
 }
 
+fn source_type_decl(state CgState, name str) Option[TypeDecl] {
+    for declaration in state.checked.program.types {
+        if declaration.name == name {
+            return Some(declaration)
+        }
+    }
+    return None
+}
+
+fn checked_construction_invariants(state CgState, name str) List[Expr] {
+    if source_type_decl(state, name) is Some(declaration) {
+        return match declaration.kind {
+            RefinementDecl(_, invariants) => invariants
+            RecordInvariantDecl(_, invariants) => invariants
+            _ => {
+                const empty List[Expr] = []
+                empty
+            }
+        }
+    }
+    const empty List[Expr] = []
+    return empty
+}
+
+fn bind_invariant_values(
+    state CgState,
+    name  str,
+    value QVal,
+    at    Span,
+) Result[bool, Diagnostic] {
+    if source_type_decl(state, name) is Some(declaration) {
+        match declaration.kind {
+            RefinementDecl(_, _)      => {
+                const local = new_local(state, value.ty, true)
+                declare(state, "self", local)
+                store_local(state, local, value)
+            }
+            RecordInvariantDecl(_, _) => {
+                if value.ty is TRecord(record_name) {
+                    if find_type_info(state, record_name) is Some(info) {
+                        if info is RecordInfo(fields) {
+                            const layout = record_layout(fields)
+                            for i in 0..fields.len {
+                                const address = fresh_temp(state)
+                                emit(state, address + " =l add " + value.text + ", " + $"{8 + layout.offsets[i]}")
+                                const loaded = fresh_temp(state)
+                                emit(state, loaded + " =" + qbe_type(fields[i].ty) + " load" + qbe_type(fields[i].ty) + " " + address)
+                                const local = new_local(state, fields[i].ty, true)
+                                declare(state, fields[i].name, local)
+                                store_local(state, local, qval(loaded, fields[i].ty))
+                            }
+                        }
+                    }
+                }
+            }
+            _                         => {
+            }
+        }
+    }
+    return Success(true)
+}
+
+fn emit_checked_construction(
+    state CgState,
+    name  str,
+    inner Expr,
+    whole Expr,
+) Result[QVal, Diagnostic] {
+    const value = emit_expr(state, inner)?
+    const invariants = checked_construction_invariants(state, name)
+    if invariants.len == 0 || !(state.current_return is TSum(_)) {
+        return Success(value)
+    }
+    const return_name = match state.current_return {
+        TSum(found) => found
+        _           => ""
+    }
+    if find_variant_in_sum_type(state, return_name, "Error") is None {
+        return Error(cg_error("checked construction requires a Result return type", whole.span))
+    }
+    push_scope(state)
+    bind_invariant_values(state, name, value, whole.span)?
+    const error_label = fresh_label(state)
+    const success_label = fresh_label(state)
+    for invariant in invariants {
+        const condition = emit_expr(state, invariant)?
+        const next = fresh_label(state)
+        emit(state, "jnz " + condition.text + ", " + next + ", " + error_label)
+        emit(state, next)
+    }
+    pop_scope(state)
+    emit(state, "jmp " + success_label)
+    emit(state, error_label)
+    if find_variant_in_sum_type(state, return_name, "Error") is Some(error_variant) {
+        const error_message = add_string(state, "type invariant failed")
+        const error_value = emit_sum(
+            state,
+            error_variant,
+            [qval(error_message, first_field_type(state, return_name, "Error"))],
+            whole.span,
+        )?
+        const returned = emit_return(state, Some(error_value))?
+        emit(state, success_label)
+        return Success(value)
+    }
+    return Error(cg_error("Result has no Error variant", whole.span))
+}
+
+fn emit_format_text(state CgState, builder str, text str) {
+    const symbol = add_string(state, text)
+    emit(
+        state,
+        "call $haze_fmt_text(l " + builder + ", l " + symbol + ", l " + $"{text.len}" + ")",
+    )
+}
+
+fn emit_format_value(
+    state   CgState,
+    builder str,
+    value   QVal,
+    spec    QVal,
+    at      Span,
+) Result[bool, Diagnostic] {
+    if value.ty is TBool {
+        emit(state, "call $haze_fmt_bool(l " + builder + ", w " + value.text + ", l " + spec.text + ")")
+        return Success(true)
+    }
+    if value.ty is TF64 {
+        emit(state, "call $haze_fmt_f64(l " + builder + ", d " + value.text + ", l " + spec.text + ")")
+        return Success(true)
+    }
+    if value.ty is TStr {
+        emit(state, "call $haze_fmt_str(l " + builder + ", l " + value.text + ", l " + spec.text + ")")
+        return Success(true)
+    }
+    if value.ty is TRune {
+        emit(state, "call $haze_fmt_rune(l " + builder + ", w " + value.text + ", l " + spec.text + ")")
+        return Success(true)
+    }
+    if value.ty is TEnum(enum_name) {
+        if find_type_info(state, enum_name) is Some(info) {
+            if info is EnumInfo(_, variants) {
+                var names List[str] = []
+                for variant in variants {
+                    names = names + ["l " + add_string(state, variant)]
+                }
+                const data = "$haze_enum_names_" + enum_name
+                state.data = state.data + ["data " + data + " = { " + join(names, ", ") + " }"]
+                emit(
+                    state,
+                    "call $haze_fmt_enum(l " + builder + ", w " + value.text + ", l " +
+                    data + ", w " + $"{variants.len}" + ", l " + spec.text + ")",
+                )
+                return Success(true)
+            }
+        }
+    }
+    if value.ty is TSum(sum_name) {
+        if find_type_info(state, sum_name) is Some(info) {
+            if info is SumInfo(_, variants) {
+                const address = fresh_temp(state)
+                emit(state, address + " =l add " + value.text + ", 8")
+                const tag = fresh_temp(state)
+                emit(state, tag + " =w loadw " + address)
+                const done = fresh_label(state)
+                for variant in variants {
+                    const selected = fresh_temp(state)
+                    emit(
+                        state,
+                        selected + " =w ceqw " + tag + ", " +
+                        $"{variant_index(state, sum_name, variant.name)}",
+                    )
+                    const case_label = fresh_label(state)
+                    const next_label = fresh_label(state)
+                    emit(state, "jnz " + selected + ", " + case_label + ", " + next_label)
+                    emit(state, case_label)
+                    emit_format_text(state, builder, variant.name)
+                    if variant.fields.len > 0 {
+                        emit_format_text(state, builder, "(")
+                        const layout = sum_layout(variant.fields)
+                        for i in 0..variant.fields.len {
+                            if i > 0 {
+                                emit_format_text(state, builder, ", ")
+                            }
+                            const field_address = fresh_temp(state)
+                            emit(
+                                state,
+                                field_address + " =l add " + value.text + ", " +
+                                $"{layout.offsets[i]}",
+                            )
+                            const field_value = fresh_temp(state)
+                            emit(
+                                state,
+                                field_value + " =" + qbe_type(variant.fields[i].ty) +
+                                " load" + qbe_type(variant.fields[i].ty) + " " + field_address,
+                            )
+                            const empty_spec = add_string(state, "")
+                            const ignored = emit_format_value(
+                                state,
+                                builder,
+                                qval(field_value, variant.fields[i].ty),
+                                qval(empty_spec, TStr),
+                                at,
+                            )?
+                        }
+                        emit_format_text(state, builder, ")")
+                    }
+                    emit(state, "jmp " + done)
+                    emit(state, next_label)
+                }
+                emit_format_text(state, builder, "?")
+                emit(state, done)
+                return Success(true)
+            }
+        }
+    }
+    if is_unsigned(value.ty) {
+        const converted = cast_qval(state, value, TU64, at)?
+        emit(state, "call $haze_fmt_u64(l " + builder + ", l " + converted.text + ", l " + spec.text + ")")
+        return Success(true)
+    }
+    if is_integer(value.ty) {
+        const converted = cast_qval(state, value, TI64, at)?
+        emit(state, "call $haze_fmt_i64(l " + builder + ", l " + converted.text + ", l " + spec.text + ")")
+        return Success(true)
+    }
+    return Error(cg_error("interpolation does not support " + type_name(value.ty), at))
+}
+
+fn emit_interpolation(
+    state CgState,
+    args  List[Expr],
+    at    Span,
+) Result[QVal, Diagnostic] {
+    if args.len == 0 || (args.len - 1) % 3 != 0 {
+        return Error(cg_error("invalid interpolation", at))
+    }
+    const builder = fresh_temp(state)
+    emit(state, builder + " =l call $haze_fmt_new()")
+    var index = 0
+    for index < args.len {
+        const text = emit_expr(state, args[index])?
+        const length = fresh_temp(state)
+        emit(state, length + " =l call $haze_str_len(l " + text.text + ")")
+        emit(state, "call $haze_fmt_text(l " + builder + ", l " + text.text + ", l " + length + ")")
+        if index + 1 < args.len {
+            const value_expr = args[index + 1]
+            const value = emit_expr(state, value_expr)?
+            const spec = emit_expr(state, args[index + 2])?
+            const ignored = emit_format_value(state, builder, value, spec, value_expr.span)?
+            index += 3
+        } else {
+            index += 1
+        }
+    }
+    const result = fresh_temp(state)
+    emit(state, result + " =l call $haze_fmt_finish(l " + builder + ")")
+    return Success(qval(result, TStr))
+}
+
 fn emit_try(state CgState, inner Expr, whole Expr) Result[QVal, Diagnostic] {
+    if inner.kind is ERecord(type_name_value, _) {
+        return emit_checked_construction(state, type_name_value, inner, whole)
+    }
     const value = emit_expr(state, inner)?
     const value_ty = expr_type(state, inner)
     var sum_name = ""
@@ -1383,7 +1746,11 @@ fn emit_binary(
         return Success(qval(temp, TStr))
     }
     if op == BinaryOp.Eq || op == BinaryOp.Ne {
-        const operand_ty = expr_type(state, left)
+        var operand_ty = expr_type(state, left)
+        const right_ty = expr_type(state, right)
+        if is_integer(right_ty) && int_rank(right_ty) > int_rank(operand_ty) {
+            operand_ty = right_ty
+        }
         if operand_ty is TF64 {
             const a = cast_qval(state, left_value, TF64, whole.span)?
             const b = cast_qval(state, right_value, TF64, whole.span)?
@@ -1396,12 +1763,18 @@ fn emit_binary(
             emit(state, temp + " =w " + (if op == BinaryOp.Eq { "ceqw" } else { "cnew" }) + " " + cmp + ", 0")
             return Success(qval(temp, TBool))
         }
+        left_value = cast_qval(state, left_value, operand_ty, whole.span)?
+        right_value = cast_qval(state, right_value, operand_ty, whole.span)?
         const suffix = qbe_type(operand_ty)
         emit(state, temp + " =w " + (if op == BinaryOp.Eq { "ceq" } else { "cne" }) + suffix + " " + left_value.text + ", " + right_value.text)
         return Success(qval(temp, TBool))
     }
     if op == BinaryOp.Lt || op == BinaryOp.Le || op == BinaryOp.Gt || op == BinaryOp.Ge {
-        const operand_ty = expr_type(state, left)
+        var operand_ty = expr_type(state, left)
+        const right_ty = expr_type(state, right)
+        if is_integer(right_ty) && int_rank(right_ty) > int_rank(operand_ty) {
+            operand_ty = right_ty
+        }
         if operand_ty is TF64 {
             const a = cast_qval(state, left_value, TF64, whole.span)?
             const b = cast_qval(state, right_value, TF64, whole.span)?
@@ -1417,7 +1790,11 @@ fn emit_binary(
             emit(state, temp + " =w " + ins + " " + a.text + ", " + b.text)
             return Success(qval(temp, TBool))
         }
-        const prefix = if is_unsigned(operand_ty) { "cu" } else { "cs" }
+        const prefix = if is_unsigned(operand_ty) {
+            "cu"
+        } else {
+            "cs"
+        }
         const ins = if op == BinaryOp.Lt {
             prefix + "lt"
         } else if op == BinaryOp.Le {
@@ -1432,36 +1809,44 @@ fn emit_binary(
     }
     if op == BinaryOp.Add || op == BinaryOp.Sub || op == BinaryOp.Mul ||
         op == BinaryOp.Div || op == BinaryOp.Rem {
-        left_value = cast_qval(state, left_value, ty, whole.span)?
-        right_value = cast_qval(state, right_value, ty, whole.span)?
-        if ty is TF64 {
+            left_value = cast_qval(state, left_value, ty, whole.span)?
+            right_value = cast_qval(state, right_value, ty, whole.span)?
+            if ty is TF64 {
+                const ins = if op == BinaryOp.Add {
+                    "add"
+                } else if op == BinaryOp.Sub {
+                    "sub"
+                } else if op == BinaryOp.Mul {
+                    "mul"
+                } else {
+                    "div"
+                }
+                emit(state, temp + " =d " + ins + " " + left_value.text + ", " + right_value.text)
+                return Success(qval(temp, ty))
+            }
+            const unsigned_div = is_unsigned(ty)
             const ins = if op == BinaryOp.Add {
                 "add"
             } else if op == BinaryOp.Sub {
                 "sub"
             } else if op == BinaryOp.Mul {
                 "mul"
+            } else if op == BinaryOp.Div {
+                if unsigned_div {
+                    "udiv"
+                } else {
+                    "div"
+                }
             } else {
-                "div"
+                if unsigned_div {
+                    "urem"
+                } else {
+                    "rem"
+                }
             }
-            emit(state, temp + " =d " + ins + " " + left_value.text + ", " + right_value.text)
-            return Success(qval(temp, ty))
+            emit(state, temp + " =" + qbe_type(ty) + " " + ins + " " + left_value.text + ", " + right_value.text)
+            return Success(normalize_int(state, qval(temp, ty), ty))
         }
-        const unsigned_div = is_unsigned(ty)
-        const ins = if op == BinaryOp.Add {
-            "add"
-        } else if op == BinaryOp.Sub {
-            "sub"
-        } else if op == BinaryOp.Mul {
-            "mul"
-        } else if op == BinaryOp.Div {
-            if unsigned_div { "udiv" } else { "div" }
-        } else {
-            if unsigned_div { "urem" } else { "rem" }
-        }
-        emit(state, temp + " =" + qbe_type(ty) + " " + ins + " " + left_value.text + ", " + right_value.text)
-        return Success(normalize_int(state, qval(temp, ty), ty))
-    }
     if op == BinaryOp.BitAnd || op == BinaryOp.BitOr || op == BinaryOp.BitXor {
         left_value = cast_qval(state, left_value, ty, whole.span)?
         right_value = cast_qval(state, right_value, ty, whole.span)?
@@ -1498,6 +1883,76 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         name = value
     } else {
         return Error(cg_error("callee must be a function name", callee.span))
+    }
+    if name == "__interpolate" {
+        return emit_interpolation(state, args, whole.span)
+    }
+    if name == "rune::to_u32" {
+        const rune_value = emit_expr(state, args[0])?
+        const temp = fresh_temp(state)
+        emit(state, temp + " =w call $haze_rune_to_u32(w " + rune_value.text + ")")
+        return Success(qval(temp, TU32))
+    }
+    if name == "rune::from_u32" {
+        const number = cast_qval(state, emit_expr(state, args[0])?, TU32, whole.span)?
+        const temp = fresh_temp(state)
+        emit(state, temp + " =l call $haze_rune_from_u32(w " + number.text + ")")
+        return Success(root_value(state, qval(temp, expr_type(state, whole))))
+    }
+    if name == "str::rune_count" {
+        const text = emit_expr(state, args[0])?
+        const temp = fresh_temp(state)
+        emit(state, temp + " =l call $haze_str_rune_count(l " + text.text + ")")
+        return Success(root_value(state, qval(temp, expr_type(state, whole))))
+    }
+    if name == "str::rune_count_lossy" {
+        const text = emit_expr(state, args[0])?
+        const temp = fresh_temp(state)
+        emit(state, temp + " =l call $haze_str_rune_count_lossy(l " + text.text + ")")
+        return Success(qval(temp, TU64))
+    }
+    if name == "str::rune_at" {
+        const text = emit_expr(state, args[0])?
+        const index = emit_as_uint64(state, args[1], whole.span)?
+        const temp = fresh_temp(state)
+        emit(state, temp + " =l call $haze_str_rune_at(l " + text.text + ", l " + index.text + ")")
+        return Success(root_value(state, qval(temp, expr_type(state, whole))))
+    }
+    if name == "str::runes" || name == "str::runes_lossy" {
+        const text = emit_expr(state, args[0])?
+        const temp = fresh_temp(state)
+        const callee_name = if name == "str::runes" {
+            "haze_str_runes"
+        } else {
+            "haze_str_runes_lossy"
+        }
+        emit(state, temp + " =l call $" + callee_name + "(l " + text.text + ")")
+        return Success(root_value(state, qval(temp, expr_type(state, whole))))
+    }
+    if name == "str::slice_runes" || name == "str::slice_runes_lossy" {
+        const text = emit_expr(state, args[0])?
+        const start = emit_as_uint64(state, args[1], whole.span)?
+        const end = emit_as_uint64(state, args[2], whole.span)?
+        const temp = fresh_temp(state)
+        const callee_name = if name == "str::slice_runes" {
+            "haze_str_slice_runes"
+        } else {
+            "haze_str_slice_runes_lossy"
+        }
+        emit(
+            state,
+            temp + " =l call $" + callee_name + "(l " + text.text + ", l " +
+            start.text + ", l " + end.text + ")",
+        )
+        const ty = if name == "str::slice_runes" {
+            expr_type(state, whole)
+        } else {
+            TStr
+        }
+        if ty is TSum(_) {
+            return Success(root_value(state, qval(temp, ty)))
+        }
+        return Success(qval(temp, ty))
     }
     if name == "print" {
         if args.len != 1 {
@@ -1807,6 +2262,12 @@ fn emit_record(
         info_name = concrete
     }
     const definition = require_type_info(find_type_info(state, info_name), whole.span)?
+    if definition is RefinementInfo(_, _) {
+        if fields.len != 1 {
+            return Error(cg_error("refinement construction expects one value", whole.span))
+        }
+        return emit_expr(state, fields[0].value)
+    }
     if !(definition is RecordInfo(_)) {
         return Error(cg_error("'" + info_name + "' is not a record", whole.span))
     }
@@ -1962,10 +2423,10 @@ fn variant_tag(state CgState, subject Type, variant_name str) i32 {
 }
 
 fn bind_variant_fields(
-    state         CgState,
-    subject       QVal,
-    found         VariantInfo,
-    binders       List[str],
+    state   CgState,
+    subject QVal,
+    found   VariantInfo,
+    binders List[str],
 ) Result[bool, Diagnostic] {
     const layout = sum_layout(found.fields)
     for i in 0..binders.len {

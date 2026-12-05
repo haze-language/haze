@@ -18,6 +18,8 @@ use ../syntax/ast {
     FunctionDecl,
     MatchArm,
     StmtKind,
+    TypeExpr,
+    TypeExprKind,
     UnaryOp,
     EBool,
     EBinary,
@@ -54,7 +56,19 @@ use ../syntax/ast {
     SLet,
     SReturn,
 }
-use ./types {VariantInfo}
+use ./types {
+    Type,
+    TypeTable,
+    VariantInfo,
+    TI8,
+    TI16,
+    TI32,
+    TI64,
+    TU8,
+    TU16,
+    TU32,
+    TU64,
+}
 
 fn no_values() List[Value] {
     const empty List[Value] = []
@@ -83,6 +97,7 @@ pub type NamedValue {
 pub type Value =
     | VInt(value i64)
     | VInt64(value i64)
+    | VFloat(value f64)
     | VU8(value u8)
     | VBool(value bool)
     | VStr(value str)
@@ -102,11 +117,12 @@ pub type ConstValue {
 }
 
 pub type EvalState {
-    functions List[FunctionDecl]
-    constants List[ConstValue]
-    variants  List[VariantInfo]
-    stack     List[str]
-    depth     i32
+    functions  List[FunctionDecl]
+    constants  List[ConstValue]
+    variants   List[VariantInfo]
+    expr_types TypeTable
+    stack      List[str]
+    depth      i32
 }
 
 fn const_get(state EvalState, name str) Option[Value] {
@@ -172,6 +188,11 @@ fn as_int(value Value) Result[i64, EvalError] => match value {
     _            => Error(NotConstant)
 }
 
+fn as_float(value Value) Result[f64, EvalError] => match value {
+    VFloat(number) => Success(number)
+    _              => Error(NotConstant)
+}
+
 fn as_bool(value Value) Result[bool, EvalError] => match value {
     VBool(flag) => Success(flag)
     _           => Error(NotConstant)
@@ -192,6 +213,11 @@ fn eval_unary(
     if op == UnaryOp.Not {
         return Success(VBool(!as_bool(value)?))
     }
+    if op == UnaryOp.Neg {
+        if value is VFloat(number) {
+            return Success(VFloat(0.0 - number))
+        }
+    }
     const number = as_int(value)?
     if op == UnaryOp.Neg {
         return Success(VInt(0 - number))
@@ -200,6 +226,32 @@ fn eval_unary(
 }
 
 fn eval_compare(op BinaryOp, left Value, right Value) Result[Value, EvalError] {
+    const left_float = as_float(left)
+    const right_float = as_float(right)
+    if left_float is Success(_) && right_float is Success(_) {
+        const a = match left_float {
+            Success(value) => value
+            Error(_)       => 0.0
+        }
+        const b = match right_float {
+            Success(value) => value
+            Error(_)       => 0.0
+        }
+        const result = if op == BinaryOp.Eq {
+            a == b
+        } else if op == BinaryOp.Ne {
+            a != b
+        } else if op == BinaryOp.Lt {
+            a < b
+        } else if op == BinaryOp.Le {
+            a <= b
+        } else if op == BinaryOp.Gt {
+            a > b
+        } else {
+            a >= b
+        }
+        return Success(VBool(result))
+    }
     const left_int = as_int(left)
     const right_int = as_int(right)
     if left_int is Success(_) && right_int is Success(_) {
@@ -268,6 +320,31 @@ fn eval_compare(op BinaryOp, left Value, right Value) Result[Value, EvalError] {
 }
 
 fn eval_arithmetic(op BinaryOp, left Value, right Value) Result[Value, EvalError] {
+    const left_float = as_float(left)
+    const right_float = as_float(right)
+    if left_float is Success(_) && right_float is Success(_) {
+        const a = match left_float {
+            Success(value) => value
+            Error(_)       => 0.0
+        }
+        const b = match right_float {
+            Success(value) => value
+            Error(_)       => 0.0
+        }
+        if op == BinaryOp.Add {
+            return Success(VFloat(a + b))
+        }
+        if op == BinaryOp.Sub {
+            return Success(VFloat(a - b))
+        }
+        if op == BinaryOp.Mul {
+            return Success(VFloat(a * b))
+        }
+        if op == BinaryOp.Div {
+            return Success(VFloat(a / b))
+        }
+        return Error(NotConstant)
+    }
     const left_int = as_int(left)
     const right_int = as_int(right)
     if left_int is Success(_) && right_int is Success(_) {
@@ -408,10 +485,10 @@ fn eval_postconditions(
     env      List[EnvEntry],
     result   Value,
 ) Result[bool, EvalError] {
+    var post_env = env
     for clause in function.clauses {
         match clause {
             PostClause(result_name, expr) => {
-                var post_env = env
                 if result_name is Some(name) {
                     post_env = post_env + [EnvEntry { name = name, value = result }]
                 }
@@ -439,11 +516,25 @@ fn eval_function_inner(
         env = env + [EnvEntry { name = function.params[i].name, value = args[i] }]
     }
     const _preconditions = eval_preconditions(state, function, env)?
-    const body = match function.body {
-        ExprBody(expr)   => eval_expr(state, expr, env)?
-        BlockBody(block) => eval_block(state, block, env)?
+    var body = VUnknown
+    var post_env = env
+    match function.body {
+        ExprBody(expr)   => {
+            body = eval_expr(state, expr, env)?
+        }
+        BlockBody(block) => {
+            const evaluated = eval_block_flow(state, block, env)?
+            if evaluated.value is Some(value) {
+                body = value
+            }
+            for param in function.params {
+                if env_get(evaluated.env, param.name) is Some(value) {
+                    post_env = env_set(post_env, param.name, value)
+                }
+            }
+        }
     }
-    const _postconditions = eval_postconditions(state, function, env, body)?
+    const _postconditions = eval_postconditions(state, function, post_env, body)?
     return Success(body)
 }
 
@@ -938,11 +1029,96 @@ fn eval_if(
     }
 }
 
-pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, EvalError] =>
-    match value.kind {
+fn integer_width(ty Type) i32 => match ty {
+    TI8  => 8
+    TU8  => 8
+    TI16 => 16
+    TU16 => 16
+    TI32 => 32
+    TU32 => 32
+    TI64 => 64
+    TU64 => 64
+    _    => 0
+}
+
+fn normalize_integer(value Value, ty Type) Value {
+    const bits = integer_width(ty)
+    if bits == 0 || bits == 64 {
+        return value
+    }
+    var number i64 = 0
+    if value is VInt(found) {
+        number = found
+    } else if value is VInt64(found) {
+        number = found
+    } else {
+        return value
+    }
+    var modulus i64 = 1
+    for _i in 0..bits {
+        modulus *= 2
+    }
+    var reduced = number % modulus
+    if reduced < 0 {
+        reduced += modulus
+    }
+    if ty is TI8 || ty is TI16 || ty is TI32 {
+        const sign = modulus / 2
+        if reduced >= sign {
+            reduced -= modulus
+        }
+    }
+    return VInt(reduced)
+}
+
+fn cast_type(value TypeExpr) Type {
+    if value.kind is TypeName(name) {
+        if name == "i8" {
+            return TI8
+        }
+        if name == "i16" {
+            return TI16
+        }
+        if name == "i32" {
+            return TI32
+        }
+        if name == "i64" {
+            return TI64
+        }
+        if name == "u8" {
+            return TU8
+        }
+        if name == "u16" {
+            return TU16
+        }
+        if name == "u32" {
+            return TU32
+        }
+        if name == "u64" {
+            return TU64
+        }
+    }
+    return TI64
+}
+
+fn eval_cast(
+    state  EvalState,
+    target TypeExpr,
+    inner  Expr,
+    env    List[EnvEntry],
+) Result[Value, EvalError] {
+    const value = eval_expr(state, inner, env)?
+    if value is VInt(_) || value is VInt64(_) {
+        return Success(normalize_integer(value, cast_type(target)))
+    }
+    return Error(NotConstant)
+}
+
+pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, EvalError] {
+    const result = match value.kind {
         EInt(number) => Success(VInt(number))
         EUInt(number) => Success(VInt64(cast[i64](number)))
-        EFloat(_) => Error(NotConstant)
+        EFloat(number) => Success(VFloat(number))
         EString(text) => Success(VStr(text))
         EBool(flag) => Success(VBool(flag))
         EName(name) => {
@@ -984,13 +1160,21 @@ pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, 
             Success(VRecord(type_name, values))
         }
         EGenericRecord(_, _, _) => Error(NotConstant)
-        ECast(_, _, _) => Error(NotConstant)
+        ECast(target, _, inner) => eval_cast(state, target, inner, env)
         EIs(_, _) => Error(NotConstant)
         ETry(_) => Error(NotConstant)
-        EIf(condition, then_block, else_block) => eval_if(state, condition, then_block, else_block, env)
+        EIf(condition, then_block, else_block) =>
+            eval_if(state, condition, then_block, else_block, env)
         EMatch(subject, arms) => eval_match(state, subject, arms, env)
         EBlock(block) => eval_block(state, block, env)
     }
+    if result is Success(found) {
+        if state.expr_types.entries.get(value.id) is Some(ty) {
+            return Success(normalize_integer(found, ty))
+        }
+    }
+    return result
+}
 
 pub fn eval_constant(state EvalState, value Expr) Result[Value, EvalError] =>
     eval_expr(state, value, no_env())
@@ -1014,6 +1198,7 @@ pub fn resolve_constants(
                 functions = functions,
                 constants = values,
                 variants = variants,
+                expr_types = TypeTable { entries = [:] },
                 stack = [],
                 depth = 0,
             }
@@ -1050,7 +1235,9 @@ pub fn value_to_expr(state ConvertState, value Value) Expr {
     const span = zero_span()
     return match value {
         VInt(number)               => Expr { id = fresh(state), span = span, kind = EInt(number) }
-        VInt64(number)             => if number < 0 { Expr { id = fresh(state), span = span, kind = EUInt(cast[u64](number)) } } else { Expr { id = fresh(state), span = span, kind = EInt(number) } }
+        VInt64(number)             =>
+            if number < 0 { Expr { id = fresh(state), span = span, kind = EUInt(cast[u64](number)) } } else { Expr { id = fresh(state), span = span, kind = EInt(number) } }
+        VFloat(number)             => Expr { id = fresh(state), span = span, kind = EFloat(number) }
         VU8(byte)                  => Expr { id = fresh(state), span = span, kind = EInt(cast[i64](byte)) }
         VBool(flag)                => Expr { id = fresh(state), span = span, kind = EBool(flag) }
         VStr(text)                 => Expr { id = fresh(state), span = span, kind = EString(text) }
@@ -1092,6 +1279,7 @@ pub fn empty_state() EvalState => EvalState {
     functions = [],
     constants = [],
     variants = [],
+    expr_types = TypeTable { entries = [:] },
     stack = [],
     depth = 0,
 }

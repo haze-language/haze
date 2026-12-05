@@ -454,11 +454,19 @@ fn expand_clause_list(
     values    List[ContractClause],
     mapping   List[Substitution],
     contracts List[ContractDecl],
+    stack     List[str],
 ) Result[List[ContractClause], Diagnostic] {
     var clauses List[ContractClause] = []
     for clause in values {
         match clause {
             NamedClause(name, args, span) => {
+                if contains_name(stack, name) {
+                    return Error(diagnostic(
+                            DiagnosticKind.Contract,
+                            "recursive contract composition involving '" + name + "'",
+                            span,
+                    ))
+                }
                 var substituted_args List[Expr] = []
                 for arg in args {
                     substituted_args = substituted_args + [subst_expr(state, arg, mapping)]
@@ -478,10 +486,16 @@ fn expand_clause_list(
                             value = substituted_args[i],
                         }]
                 }
-                const inner = expand_clause_list(state, found.clauses, inner_mapping, contracts)?
+                const inner = expand_clause_list(
+                    state,
+                    found.clauses,
+                    inner_mapping,
+                    contracts,
+                    stack + [name],
+                )?
                 clauses = clauses + inner
             }
-            PreClause(expr) => {
+            PreClause(expr)               => {
                 clauses = clauses + [PreClause(subst_expr(state, expr, mapping))]
             }
             PostClause(result_name, expr) => {
@@ -497,7 +511,7 @@ fn expand_function(
     function  FunctionDecl,
     contracts List[ContractDecl],
 ) Result[FunctionDecl, Diagnostic] {
-    const clauses = expand_clause_list(state, function.clauses, [], contracts)?
+    const clauses = expand_clause_list(state, function.clauses, [], contracts, [])?
     return Success(FunctionDecl {
             name = function.name,
             is_pure = function.is_pure,
