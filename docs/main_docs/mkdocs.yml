@@ -63,7 +63,7 @@ nav:
   - Reference:
       - Syntax and Operators: reference/syntax-and-operators.md
       - Command-Line Tool: reference/cli.md
-      - Memory and Garbage Collection: reference/memory-and-gc.md
+      - Memory Management: reference/memory-and-gc.md
       - Extern and C FFI: reference/extern-and-ffi.md
       - Conditional Compilation: reference/conditional-compilation.md
       - Tests: reference/tests.md

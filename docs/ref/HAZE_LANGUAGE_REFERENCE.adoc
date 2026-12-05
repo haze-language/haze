@@ -507,7 +507,7 @@ See <<hlr-language-defer,Defer>>.
 
 ==== Memory
 
-Managed values are reclaimed automatically. The compiler tracks roots, so closures and local references remain valid across allocation points. `str` is an immutable string value; `cstr` is a raw C string used at the FFI boundary. See <<hlr-reference-memory-and-gc,Memory and Garbage Collection>> and <<hlr-reference-extern-and-ffi,Extern and C FFI>>.
+Managed values are reclaimed automatically. The compiler tracks roots, so closures and local references remain valid across allocation points. `str` is an immutable string value; `cstr` is a raw C string used at the FFI boundary. See <<hlr-reference-memory-and-gc,Memory Management>> and <<hlr-reference-extern-and-ffi,Extern and C FFI>>.
 
 == Foundations
 
@@ -7196,7 +7196,7 @@ The exit status is zero on success and non-zero on a compile, link, or runtime f
 For formatting in an editor, run `haze fmt -w` on save. For a syntax check, run `haze check file.hz`.
 
 [[hlr-reference-memory-and-gc]]
-=== Memory and Garbage Collection
+=== Memory Management
 
 The compiler identifies values that need tracing, emits root maps at collection points, and lets the runtime reclaim unreachable objects. There is no manual `free`, reference counting, or lifetime parameters.
 

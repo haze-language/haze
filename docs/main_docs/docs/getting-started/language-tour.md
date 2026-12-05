@@ -189,4 +189,4 @@ See [Defer](../language/defer.md).
 
 ## Memory
 
-Managed values are reclaimed automatically. The compiler tracks roots, so closures and local references remain valid across allocation points. `str` is an immutable string value; `cstr` is a raw C string used at the FFI boundary. See [Memory and Garbage Collection](../reference/memory-and-gc.md) and [Extern and C FFI](../reference/extern-and-ffi.md).
+Managed values are reclaimed automatically. The compiler tracks roots, so closures and local references remain valid across allocation points. `str` is an immutable string value; `cstr` is a raw C string used at the FFI boundary. See [Memory Management](../reference/memory-and-gc.md) and [Extern and C FFI](../reference/extern-and-ffi.md).
