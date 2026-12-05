@@ -866,6 +866,19 @@ size_t prepare_test_program(haze::Program& program) {
         }
     }
 
+    std::string test_ok_name = unique_name(names, "__haze_test_ok");
+    auto test_ok = std::make_unique<haze::Function>();
+    test_ok->name = test_ok_name;
+    test_ok->ret = haze::t_void();
+    test_ok->module = program.module;
+    test_ok->is_extern = true;
+    test_ok->extern_symbol = "haze_test_ok";
+    haze::Param test_ok_param;
+    test_ok_param.name = "name";
+    test_ok_param.type = haze::t_str();
+    test_ok->params.push_back(test_ok_param);
+    program.functions.push_back(std::move(test_ok));
+
     size_t count = program.tests.size();
     auto main = std::make_unique<haze::Function>();
     main->name = "main";
@@ -888,8 +901,8 @@ size_t prepare_test_program(haze::Program& program) {
         program.functions.push_back(std::move(fn));
 
         main->body->stmts.push_back(make_expr_stmt(make_call_expr(fn_name)));
-        main->body->stmts.push_back(make_expr_stmt(
-            make_call_expr("print", make_string_expr("test \"" + test->name + "\" ... ok"))));
+        main->body->stmts.push_back(
+            make_expr_stmt(make_call_expr(test_ok_name, make_string_expr(test->name))));
     }
 
     program.functions.push_back(std::move(main));
@@ -1038,9 +1051,9 @@ std::string filter_test_output(const std::string& text, size_t& tests, size_t& t
     while (std::getline(in, line)) {
         unsigned long long count = 0;
         unsigned long long files = 0;
-        if (std::sscanf(line.c_str(), "ok: %llu test(s) in %llu file(s)", &count, &files) == 2 ||
+        if (std::sscanf(line.c_str(), "%llu test(s) passed in %llu file(s)", &count, &files) == 2 ||
             std::sscanf(line.c_str(),
-                        "failed: %*u file(s) with errors, %llu test(s) in %llu file(s)", &count,
+                        "%*u file(s) failed with errors, %llu test(s) in %llu file(s)", &count,
                         &files) == 2) {
             tests += static_cast<size_t>(count);
             tested_files += static_cast<size_t>(files);
@@ -1151,11 +1164,11 @@ int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
         return 1;
     }
     if (failures) {
-        std::fprintf(stderr, "failed: %d file(s) with errors, %zu test(s) in %zu file(s)\n",
+        std::fprintf(stderr, "%d file(s) failed with errors, %zu test(s) in %zu file(s)\n",
                      failures, tests, tested_files);
         return 1;
     }
-    std::printf("ok: %zu test(s) in %zu file(s)\n", tests, tested_files);
+    std::printf("%zu test(s) passed in %zu file(s)\n", tests, tested_files);
     return 0;
 }
 
@@ -1260,11 +1273,11 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
         return 1;
     }
     if (failures) {
-        std::fprintf(stderr, "failed: %d file(s) with errors, %zu test(s) in %zu file(s)\n",
+        std::fprintf(stderr, "%d file(s) failed with errors, %zu test(s) in %zu file(s)\n",
                      failures, tests, tested_files);
         return 1;
     }
-    std::printf("ok: %zu test(s) in %zu file(s)\n", tests, tested_files);
+    std::printf("%zu test(s) passed in %zu file(s)\n", tests, tested_files);
     return 0;
 }
 

@@ -75,6 +75,8 @@ void haze_print_i32(int32_t value);
 void haze_print_i64(int64_t value);
 void haze_print_bool(int32_t value);
 void haze_print_str(const char* value);
+void haze_test_ok(const char* name);
+void haze_test_fail(const char* name);
 void haze_panic(const char* message);
 
 #ifdef __cplusplus
