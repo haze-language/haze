@@ -1,0 +1,388 @@
+// Human-readable syntax tree rendering for `haze2 ast`.
+
+use ./ast
+use std/fmt {join, repeat}
+
+type Dump {
+    lines List[str]
+}
+
+fn push(state Dump, depth i32, text str) {
+    state.lines = state.lines + [repeat("  ", depth) + text]
+}
+
+fn unary_name(op UnaryOp) str => match op {
+    UnaryOp.Neg    => "-"
+    UnaryOp.Not    => "!"
+    UnaryOp.BitNot => "~"
+}
+
+fn binary_name(op BinaryOp) str => match op {
+    BinaryOp.Add    => "+"
+    BinaryOp.Sub    => "-"
+    BinaryOp.Mul    => "*"
+    BinaryOp.Div    => "/"
+    BinaryOp.Rem    => "%"
+    BinaryOp.Eq     => "=="
+    BinaryOp.Ne     => "!="
+    BinaryOp.Lt     => "<"
+    BinaryOp.Le     => "<="
+    BinaryOp.Gt     => ">"
+    BinaryOp.Ge     => ">="
+    BinaryOp.And    => "&&"
+    BinaryOp.Or     => "||"
+    BinaryOp.BitAnd => "&"
+    BinaryOp.BitOr  => "|"
+    BinaryOp.BitXor => "^"
+    BinaryOp.Shl    => "<<"
+    BinaryOp.Shr    => ">>"
+}
+
+fn assign_name(op AssignOp) str => match op {
+    AssignOp.Assign => "="
+    AssignOp.Add    => "+="
+    AssignOp.Sub    => "-="
+    AssignOp.Mul    => "*="
+    AssignOp.Div    => "/="
+    AssignOp.Rem    => "%="
+}
+
+fn type_text(value TypeExpr) str => match value.kind {
+    TypeName(name)        => name
+    TypeApply(name, args) => name + "[" + join_types(args) + "]"
+}
+
+fn join_types(values List[TypeExpr]) str {
+    var rendered List[str] = []
+    for value in values {
+        rendered = rendered + [type_text(value)]
+    }
+    return join(rendered, ", ")
+}
+
+fn dump_type_expr(state Dump, depth i32, label str, value TypeExpr) {
+    push(state, depth, label + " [" + type_text(value) + "]")
+}
+
+fn dump_expr(state Dump, value Expr, depth i32) {
+    match value.kind {
+        EInt(number) => push(state, depth, "expr Int [" + $"{number}" + "]")
+        EString(text) => push(state, depth, "expr String [\"" + text + "\"]")
+        EBool(flag) => push(state, depth, "expr Bool [" + $"{flag}" + "]")
+        EName(name) => push(state, depth, "expr Var [" + name + "]")
+        EUnary(op, operand) => {
+            push(state, depth, "expr Unary [" + unary_name(op) + "]")
+            dump_expr(state, operand, depth + 1)
+        }
+        EBinary(op, left, right) => {
+            push(state, depth, "expr Binary [" + binary_name(op) + "]")
+            push(state, depth + 1, "lhs")
+            dump_expr(state, left, depth + 2)
+            push(state, depth + 1, "rhs")
+            dump_expr(state, right, depth + 2)
+        }
+        ECall(callee, args) => {
+            push(state, depth, "expr Call")
+            push(state, depth + 1, "callee")
+            dump_expr(state, callee, depth + 2)
+            for arg in args {
+                push(state, depth + 1, "arg")
+                dump_expr(state, arg, depth + 2)
+            }
+        }
+        EField(object, field) => {
+            push(state, depth, "expr Field [" + field + "]")
+            push(state, depth + 1, "lhs")
+            dump_expr(state, object, depth + 2)
+        }
+        EIndex(object, index) => {
+            push(state, depth, "expr Index")
+            push(state, depth + 1, "lhs")
+            dump_expr(state, object, depth + 2)
+            push(state, depth + 1, "index")
+            dump_expr(state, index, depth + 2)
+        }
+        EList(items) => {
+            push(state, depth, "expr List")
+            for item in items {
+                push(state, depth + 1, "item")
+                dump_expr(state, item, depth + 2)
+            }
+        }
+        ERecord(type_named, fields) => {
+            push(state, depth, "expr RecordLit [" + type_named + "]")
+            for field in fields {
+                push(state, depth + 1, "field [" + field.name + "]")
+                dump_expr(state, field.value, depth + 2)
+            }
+        }
+        EIf(condition, then_block, else_block) => {
+            push(state, depth, "expr If")
+            push(state, depth + 1, "condition")
+            dump_expr(state, condition, depth + 2)
+            push(state, depth + 1, "then")
+            dump_block_body(state, then_block, depth + 2)
+            match else_block {
+                Some(block) => {
+                    push(state, depth + 1, "else")
+                    dump_block_body(state, block, depth + 2)
+                }
+                None => {
+                }
+            }
+        }
+        EMatch(subject, arms) => {
+            push(state, depth, "expr Match")
+            push(state, depth + 1, "subject")
+            dump_expr(state, subject, depth + 2)
+            for arm in arms {
+                push(state, depth + 1, "arm")
+                dump_pattern(state, arm.pattern, depth + 2)
+                dump_expr(state, arm.body, depth + 2)
+            }
+        }
+        EBlock(block) => {
+            push(state, depth, "expr Block")
+            dump_block_body(state, block, depth + 1)
+        }
+    }
+}
+
+fn dump_pattern(state Dump, value Pattern, depth i32) {
+    match value.kind {
+        PatternWild => push(state, depth, "pattern _")
+        PatternCtor(name, binders) => {
+            if binders.len == 0 {
+                push(state, depth, "pattern " + name)
+            } else {
+                push(state, depth, "pattern " + name + " [" + join(binders, ", ") + "]")
+            }
+        }
+    }
+}
+
+fn dump_block_body(state Dump, value Block, depth i32) {
+    for statement in value.statements {
+        dump_stmt(state, statement, depth)
+    }
+}
+
+fn dump_stmt(state Dump, value Stmt, depth i32) {
+    match value.kind {
+        SLet(is_const, name, annotation, initial) => {
+            const flavour = if is_const { "Let" } else { "Var" }
+            push(state, depth, "Stmt " + flavour + " [" + name + "]")
+            match annotation {
+                Some(ty) => dump_type_expr(state, depth + 1, "type", ty)
+                None => {
+                }
+            }
+            push(state, depth + 1, "value")
+            dump_expr(state, initial, depth + 2)
+        }
+        SAssign(target, op, value) => {
+            push(state, depth, "Stmt Assign [" + assign_name(op) + "]")
+            push(state, depth + 1, "target")
+            dump_expr(state, target, depth + 2)
+            push(state, depth + 1, "value")
+            dump_expr(state, value, depth + 2)
+        }
+        SExpr(inner) => {
+            push(state, depth, "Stmt Expr")
+            dump_expr(state, inner, depth + 1)
+        }
+        SFor(kind, invariants, body) => {
+            match kind {
+                ForRange(name, lower, upper) => {
+                    push(state, depth, "Stmt ForRange [" + name + "]")
+                    push(state, depth + 1, "lo")
+                    dump_expr(state, lower, depth + 2)
+                    push(state, depth + 1, "hi")
+                    dump_expr(state, upper, depth + 2)
+                }
+                ForEach(name, iterable) => {
+                    push(state, depth, "Stmt ForEach [" + name + "]")
+                    push(state, depth + 1, "iterable")
+                    dump_expr(state, iterable, depth + 2)
+                }
+                ForWhile(condition) => {
+                    push(state, depth, "Stmt ForWhile")
+                    push(state, depth + 1, "condition")
+                    dump_expr(state, condition, depth + 2)
+                }
+                ForEver => push(state, depth, "Stmt ForEver")
+            }
+            for invariant in invariants {
+                push(state, depth + 1, "invariant")
+                dump_expr(state, invariant, depth + 2)
+            }
+            push(state, depth + 1, "body")
+            dump_block_body(state, body, depth + 2)
+        }
+        SReturn(inner) => {
+            push(state, depth, "Stmt Return")
+            match inner {
+                Some(expr) => dump_expr(state, expr, depth + 1)
+                None => {
+                }
+            }
+        }
+        SBreak => push(state, depth, "Stmt Break")
+        SContinue => push(state, depth, "Stmt Continue")
+        SBlock(block) => {
+            push(state, depth, "Stmt Block")
+            dump_block_body(state, block, depth + 1)
+        }
+    }
+}
+
+fn dump_clause(state Dump, clause ContractClause, depth i32) {
+    match clause {
+        PreClause(value) => {
+            push(state, depth, "Contract pre")
+            dump_expr(state, value, depth + 1)
+        }
+        PostClause(result_name, value) => {
+            match result_name {
+                Some(name) => push(state, depth, "Contract post [" + name + "]")
+                None => push(state, depth, "Contract post")
+            }
+            dump_expr(state, value, depth + 1)
+        }
+        NamedClause(name, args, at) => {
+            push(state, depth, "Contract [" + name + "]")
+            for arg in args {
+                dump_expr(state, arg, depth + 1)
+            }
+        }
+    }
+}
+
+fn dump_function(state Dump, value FunctionDecl, depth i32) {
+    push(state, depth, "Function " + value.name)
+    if value.params.len > 0 {
+        push(state, depth + 1, "parameters")
+        for param in value.params {
+            dump_type_expr(state, depth + 2, "param " + param.name, param.ty)
+        }
+    }
+    match value.return_type {
+        Some(ty) => dump_type_expr(state, depth + 1, "return", ty)
+        None => push(state, depth + 1, "return [void]")
+    }
+    for clause in value.clauses {
+        dump_clause(state, clause, depth + 1)
+    }
+    match value.body {
+        ExprBody(expr) => {
+            push(state, depth + 1, "arrow")
+            dump_expr(state, expr, depth + 2)
+        }
+        BlockBody(block) => {
+            push(state, depth + 1, "body Block")
+            dump_block_body(state, block, depth + 2)
+        }
+    }
+}
+
+fn dump_type_decl(state Dump, value TypeDecl, depth i32) {
+    push(state, depth, "Type " + value.name)
+    match value.kind {
+        RecordDecl(fields) => {
+            push(state, depth + 1, "kind [record]")
+            if fields.len > 0 {
+                push(state, depth + 1, "fields")
+                for field in fields {
+                    dump_type_expr(state, depth + 2, "field " + field.name, field.ty)
+                }
+            }
+        }
+        SumDecl(variants) => {
+            push(state, depth + 1, "kind [sum]")
+            if variants.len > 0 {
+                push(state, depth + 1, "variants")
+                for variant in variants {
+                    push(state, depth + 2, "Variant " + variant.name)
+                    for field in variant.fields {
+                        dump_type_expr(state, depth + 3, "field " + field.name, field.ty)
+                    }
+                }
+            }
+        }
+        EnumDecl(variants) => {
+            push(state, depth + 1, "kind [enum]")
+            if variants.len > 0 {
+                push(state, depth + 1, "variants")
+                for variant in variants {
+                    push(state, depth + 2, "Variant " + variant)
+                }
+            }
+        }
+        RefinementDecl(base, invariants) => {
+            push(state, depth + 1, "kind [refinement]")
+            dump_type_expr(state, depth + 1, "base", base)
+            for invariant in invariants {
+                push(state, depth + 1, "invariant")
+                dump_expr(state, invariant, depth + 2)
+            }
+        }
+    }
+}
+
+fn dump_contract_decl(state Dump, value ContractDecl, depth i32) {
+    push(state, depth, "ContractDecl " + value.name)
+    if value.params.len > 0 {
+        push(state, depth + 1, "parameters")
+        for param in value.params {
+            dump_type_expr(state, depth + 2, "param " + param.name, param.ty)
+        }
+    }
+    for clause in value.clauses {
+        dump_clause(state, clause, depth + 1)
+    }
+}
+
+fn dump_const_decl(state Dump, value ConstDecl, depth i32) {
+    push(state, depth, "Const " + value.name)
+    match value.annotation {
+        Some(ty) => dump_type_expr(state, depth + 1, "type", ty)
+        None => {
+        }
+    }
+    push(state, depth + 1, "value")
+    dump_expr(state, value.value, depth + 2)
+}
+
+fn dump_program(state Dump, value Program) {
+    push(state, 0, "Program")
+    if value.types.len > 0 {
+        push(state, 1, "types")
+        for declaration in value.types {
+            dump_type_decl(state, declaration, 2)
+        }
+    }
+    if value.contracts.len > 0 {
+        push(state, 1, "contracts")
+        for declaration in value.contracts {
+            dump_contract_decl(state, declaration, 2)
+        }
+    }
+    if value.constants.len > 0 {
+        push(state, 1, "constants")
+        for declaration in value.constants {
+            dump_const_decl(state, declaration, 2)
+        }
+    }
+    if value.functions.len > 0 {
+        push(state, 1, "functions")
+        for declaration in value.functions {
+            dump_function(state, declaration, 2)
+        }
+    }
+}
+
+pub fn format_ast(program Program) str {
+    var state = Dump { lines = [] }
+    dump_program(state, program)
+    return join(state.lines, "\n") + "\n"
+}
