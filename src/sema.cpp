@@ -2056,6 +2056,9 @@ private:
                 } else if (target->kind == Type::Kind::List && s.op == "+=" &&
                            rhs->kind == Type::Kind::List && same_type(target->elem, rhs->elem)) {
                     throw Error(s.pos, "list append with += requires a variable target");
+                } else if (target->kind == Type::Kind::Str && s.op == "+=" &&
+                           rhs->kind == Type::Kind::Str) {
+                    /* string concatenation */
                 } else {
                     if (!is_int(target) || !is_int(rhs))
                         throw Error(s.pos, "compound assignment requires integers");
@@ -2087,6 +2090,9 @@ private:
             } else if (s.op == "+=" && v->type->kind == Type::Kind::List &&
                        rhs->kind == Type::Kind::List && same_type(v->type->elem, rhs->elem)) {
                 /* list append via concatenation */
+            } else if (s.op == "+=" && v->type->kind == Type::Kind::Str &&
+                       rhs->kind == Type::Kind::Str) {
+                /* string concatenation */
             } else {
                 if (v->type->refinement)
                     throw Error(s.pos, "compound assignment on refinement type '" +

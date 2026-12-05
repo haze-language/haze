@@ -1,0 +1,208 @@
+type Inner {
+    text str
+}
+
+type Outer {
+    inner Inner
+}
+
+fn decorate(prefix str) str {
+    var out = prefix
+    out += "!"
+    return out
+}
+
+fn accumulate(n i32) str {
+    var result = ""
+    for i in 0..n {
+        result += "ab"
+    }
+    return result
+}
+
+fn main() {
+}
+
+test "append literals, variables, and empty strings" {
+    var value = ""
+    value += "hello"
+    value += ""
+    value += value
+    assert value == "hellohello"
+    assert value.len == 10
+
+    var suffix = " world"
+    value += suffix
+    assert value == "hellohello world"
+}
+
+test "append across growth boundaries" {
+    var value = ""
+    for i in 0..20000 {
+        value += "abcde"
+    }
+    assert value.len == 100000
+    assert value[0] == 97
+    assert value[value.len - 1] == 101
+}
+
+test "append a long literal" {
+    var value = ""
+    value += "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    assert value.len == 80
+    value += "b"
+    assert value.len == 81
+    assert value[80] == 98
+}
+
+test "append expressions and interpolation" {
+    var suffix = "world"
+    var value = "hello "
+    value += suffix + "!"
+    assert value == "hello world!"
+
+    value = ""
+    value += $"x{suffix}y"
+    assert value == "xworldy"
+
+    value = "a"
+    value += str::slice("abcdef", 1, 4)
+    assert value == "abcd"
+}
+
+test "append utf8 and escaped bytes" {
+    var value = ""
+    value += "é"
+    value += "日"
+    assert value == "é日"
+    assert value.len == 5
+
+    value = ""
+    value += "a\n"
+    value += "\t"
+    assert value == "a\n\t"
+    assert value.len == 3
+}
+
+test "self append duplicates the current contents" {
+    var value = "ab"
+    value += value
+    assert value == "abab"
+    value += value
+    assert value == "abababab"
+
+    var empty = ""
+    empty += empty
+    assert empty == ""
+}
+
+test "assignment resets an accumulator" {
+    var value = "a"
+    value += "b"
+    value = "c"
+    value += "d"
+    assert value == "cd"
+
+    value = ""
+    value += "reset"
+    assert value == "reset"
+}
+
+test "aliases keep the value they copied" {
+    var source = ""
+    source += "a"
+    var copy = source
+    source += "b"
+    assert source == "ab"
+    assert copy == "a"
+
+    var other = source
+    other += "c"
+    source += "d"
+    assert source == "abd"
+    assert other == "abc"
+}
+
+test "copies stored in lists and records do not change" {
+    var source = ""
+    source += "a"
+    var items = [source]
+    var box = Inner { text = source }
+    source += "b"
+    assert source == "ab"
+    assert items[0] == "a"
+    assert box.text == "a"
+}
+
+test "append to list elements rebinds only that element" {
+    var items = ["a", "b"]
+    var first = items[0]
+    items[0] += "!"
+    assert items[0] == "a!"
+    assert items[1] == "b"
+    assert first == "a"
+}
+
+test "append to record and nested record fields" {
+    var box = Inner { text = "a" }
+    var copy = box.text
+    box.text += "b"
+    assert box.text == "ab"
+    assert copy == "a"
+
+    var outer = Outer { inner = Inner { text = "x" } }
+    outer.inner.text += "y"
+    outer.inner.text += "z"
+    assert outer.inner.text == "xyz"
+}
+
+test "accumulators do not interfere when appended to each other" {
+    var left = ""
+    var right = ""
+    left += "a"
+    right += "b"
+    left += right
+    assert left == "ab"
+    assert right == "b"
+
+    right += "c"
+    assert left == "ab"
+    assert right == "bc"
+}
+
+test "append inside conditionals, loops, and early exits" {
+    var pattern = ""
+    for i in 0..10 {
+        if i % 2 == 0 {
+            pattern += "e"
+        } else {
+            pattern += "o"
+        }
+    }
+    assert pattern == "eoeoeoeoeo"
+
+    var nested = ""
+    for i in 0..3 {
+        for j in 0..3 {
+            if j == 1 {
+                continue
+            }
+            if i == 2 {
+                break
+            }
+            nested += "x"
+        }
+    }
+    assert nested == "xxxx"
+}
+
+test "append to a function parameter copy does not change the caller" {
+    const greeting = "hello"
+    assert decorate(greeting) == "hello!"
+    assert greeting == "hello"
+}
+
+test "return an accumulated string" {
+    assert accumulate(3) == "ababab"
+    assert accumulate(0) == ""
+}

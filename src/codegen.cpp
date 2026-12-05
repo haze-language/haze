@@ -119,6 +119,7 @@ struct Local {
     TypePtr ty;
     std::string slot;
     int root_index = -1;
+    bool str_builder = false;
 };
 
 struct LoopCtx {
@@ -274,6 +275,7 @@ private:
     };
     std::unordered_map<const Expr*, AffineInfo> affine_cache_;
     std::unordered_set<const Expr*> bounds_prechecked_;
+    std::unordered_set<const Stmt*> str_builder_decls_;
 
     std::string new_temp() {
         return "%t" + std::to_string(next_temp_++);
@@ -1115,6 +1117,233 @@ private:
         return false;
     }
 
+    struct StrBuilderState {
+        bool append = false;
+        bool unsafe = false;
+    };
+
+    using StrBuilderEnv = std::vector<std::unordered_map<std::string, const Stmt*>>;
+    using StrBuilderStates = std::unordered_map<const Stmt*, StrBuilderState>;
+
+    static bool is_str_var_decl(const Stmt& s) {
+        if (s.kind != Stmt::Kind::Var)
+            return false;
+        TypePtr t = s.decl_type ? s.decl_type : (s.expr ? s.expr->ty : nullptr);
+        return t && t->kind == Type::Kind::Str;
+    }
+
+    static const Stmt* str_builder_lookup(const StrBuilderEnv& env, const std::string& name) {
+        for (auto it = env.rbegin(); it != env.rend(); ++it) {
+            auto found = it->find(name);
+            if (found != it->end())
+                return found->second;
+        }
+        return nullptr;
+    }
+
+    void scan_str_builder_expr(const Expr& e, StrBuilderEnv& env, StrBuilderStates& states,
+                               bool escaping, bool force_escape = false) {
+        bool escape = escaping || force_escape;
+        switch (e.kind) {
+        case Expr::Kind::Var: {
+            const Stmt* decl = str_builder_lookup(env, e.text);
+            auto it = states.find(decl);
+            if (it != states.end() && escape)
+                it->second.unsafe = true;
+            break;
+        }
+        case Expr::Kind::Unary:
+        case Expr::Kind::Field:
+        case Expr::Kind::Index:
+            if (e.lhs)
+                scan_str_builder_expr(*e.lhs, env, states, force_escape, force_escape);
+            if (e.rhs)
+                scan_str_builder_expr(*e.rhs, env, states, false, force_escape);
+            break;
+        case Expr::Kind::Binary:
+            if (e.lhs)
+                scan_str_builder_expr(*e.lhs, env, states, false, force_escape);
+            if (e.rhs)
+                scan_str_builder_expr(*e.rhs, env, states, false, force_escape);
+            break;
+        case Expr::Kind::Call: {
+            bool pure_builtin = e.lhs && e.lhs->kind == Expr::Kind::Var && e.lhs->text == "print";
+            if (e.lhs)
+                scan_str_builder_expr(*e.lhs, env, states, false, force_escape);
+            for (auto& arg : e.args)
+                if (arg)
+                    scan_str_builder_expr(*arg, env, states, !pure_builtin, force_escape);
+            break;
+        }
+        case Expr::Kind::If:
+            if (e.cond)
+                scan_str_builder_expr(*e.cond, env, states, false, force_escape);
+            if (e.then_e)
+                scan_str_builder_expr(*e.then_e, env, states, escaping, force_escape);
+            if (e.else_e)
+                scan_str_builder_expr(*e.else_e, env, states, escaping, force_escape);
+            break;
+        case Expr::Kind::Match:
+            if (e.lhs)
+                scan_str_builder_expr(*e.lhs, env, states, false, force_escape);
+            for (auto& arm : e.arms) {
+                env.emplace_back();
+                for (auto& binder : arm.pat.binders)
+                    env.back()[binder] = nullptr;
+                if (arm.body)
+                    scan_str_builder_expr(*arm.body, env, states, escaping, force_escape);
+                env.pop_back();
+            }
+            break;
+        case Expr::Kind::Block:
+            if (e.block)
+                scan_str_builder_block(*e.block, env, states, escaping, force_escape);
+            break;
+        case Expr::Kind::List:
+        case Expr::Kind::RecordLit:
+            for (auto& arg : e.args)
+                if (arg)
+                    scan_str_builder_expr(*arg, env, states, true, force_escape);
+            break;
+        case Expr::Kind::Lambda:
+            env.emplace_back();
+            for (auto& param : e.params)
+                env.back()[param.name] = nullptr;
+            if (e.block)
+                scan_str_builder_block(*e.block, env, states, false, true);
+            if (e.arrow)
+                scan_str_builder_expr(*e.arrow, env, states, false, true);
+            env.pop_back();
+            break;
+        case Expr::Kind::Cast:
+        case Expr::Kind::Try:
+            if (e.lhs)
+                scan_str_builder_expr(*e.lhs, env, states, e.kind == Expr::Kind::Try || escaping,
+                                      force_escape);
+            break;
+        case Expr::Kind::Is:
+            if (e.lhs)
+                scan_str_builder_expr(*e.lhs, env, states, false, force_escape);
+            break;
+        case Expr::Kind::Interp:
+            for (auto& part : e.interp)
+                if (part.expr)
+                    scan_str_builder_expr(*part.expr, env, states, false, force_escape);
+            break;
+        default:
+            break;
+        }
+    }
+
+    void scan_str_builder_stmt(const Stmt& s, StrBuilderEnv& env, StrBuilderStates& states,
+                               bool tail_escape, bool force_escape = false) {
+        switch (s.kind) {
+        case Stmt::Kind::Let:
+        case Stmt::Kind::Var:
+            if (s.expr)
+                scan_str_builder_expr(*s.expr, env, states, true, force_escape);
+            if (is_str_var_decl(s)) {
+                states.try_emplace(&s);
+                env.back()[s.name] = &s;
+            } else {
+                env.back()[s.name] = nullptr;
+            }
+            break;
+        case Stmt::Kind::Assign: {
+            bool append = s.op == "+=";
+            if (s.rhs)
+                scan_str_builder_expr(*s.rhs, env, states, !append, force_escape);
+            if (!s.expr)
+                break;
+            if (s.expr->kind == Expr::Kind::Var) {
+                const Stmt* decl = str_builder_lookup(env, s.expr->text);
+                auto it = states.find(decl);
+                if (append && it != states.end())
+                    it->second.append = true;
+            } else {
+                scan_str_builder_expr(*s.expr, env, states, false, force_escape);
+            }
+            break;
+        }
+        case Stmt::Kind::Return:
+        case Stmt::Kind::Assert:
+        case Stmt::Kind::Expr:
+            if (s.expr)
+                scan_str_builder_expr(*s.expr, env, states,
+                                      s.kind == Stmt::Kind::Expr ? tail_escape : false,
+                                      force_escape);
+            break;
+        case Stmt::Kind::ForRange:
+            if (s.lo)
+                scan_str_builder_expr(*s.lo, env, states, false, force_escape);
+            if (s.hi)
+                scan_str_builder_expr(*s.hi, env, states, false, force_escape);
+            for (auto& inv : s.invariants)
+                scan_str_builder_expr(*inv, env, states, false, force_escape);
+            env.emplace_back();
+            env.back()[s.name] = nullptr;
+            if (s.block)
+                scan_str_builder_block(*s.block, env, states, false, force_escape);
+            env.pop_back();
+            break;
+        case Stmt::Kind::ForIn:
+            if (s.expr)
+                scan_str_builder_expr(*s.expr, env, states, false, force_escape);
+            for (auto& inv : s.invariants)
+                scan_str_builder_expr(*inv, env, states, false, force_escape);
+            env.emplace_back();
+            env.back()[s.name] = nullptr;
+            if (s.block)
+                scan_str_builder_block(*s.block, env, states, false, force_escape);
+            env.pop_back();
+            break;
+        case Stmt::Kind::ForCond:
+            if (s.cond)
+                scan_str_builder_expr(*s.cond, env, states, false, force_escape);
+            if (s.block)
+                scan_str_builder_block(*s.block, env, states, false, force_escape);
+            break;
+        case Stmt::Kind::Block:
+            if (s.block)
+                scan_str_builder_block(*s.block, env, states, tail_escape, force_escape);
+            break;
+        case Stmt::Kind::Defer:
+            if (s.expr)
+                scan_str_builder_expr(*s.expr, env, states, true, true);
+            if (s.block)
+                scan_str_builder_block(*s.block, env, states, false, true);
+            break;
+        case Stmt::Kind::Break:
+        case Stmt::Kind::Continue:
+            break;
+        }
+    }
+
+    void scan_str_builder_block(const Block& b, StrBuilderEnv& env, StrBuilderStates& states,
+                                bool tail_escape, bool force_escape = false) {
+        env.emplace_back();
+        for (size_t i = 0; i < b.stmts.size(); i++)
+            scan_str_builder_stmt(*b.stmts[i], env, states,
+                                  tail_escape && i + 1 == b.stmts.size(), force_escape);
+        env.pop_back();
+    }
+
+    std::unordered_set<const Stmt*> find_str_builder_decls(const Function& fn) {
+        std::unordered_set<const Stmt*> result;
+        if (!fn.body)
+            return result;
+        StrBuilderEnv env;
+        env.emplace_back();
+        for (auto& param : fn.params)
+            env.back()[param.name] = nullptr;
+        StrBuilderStates states;
+        scan_str_builder_block(*fn.body, env, states, false);
+        for (auto& [decl, state] : states)
+            if (state.append && !state.unsafe)
+                result.insert(decl);
+        return result;
+    }
+
     bool block_has_loop(const Block& b) {
         for (auto& s : b.stmts) {
             if (s->kind == Stmt::Kind::ForRange || s->kind == Stmt::Kind::ForIn ||
@@ -1704,6 +1933,8 @@ private:
             throw Error(fn.pos, "main cannot take arguments");
         if (fn.body == nullptr && fn.arrow == nullptr)
             throw Error(fn.pos, "function has no body");
+
+        str_builder_decls_ = find_str_builder_decls(fn);
 
         push_scope();
         start_block("@start");
@@ -4343,6 +4574,60 @@ private:
         start_block(done);
     }
 
+    void gen_str_builder_append(Local& l, Value old, Value rhs, const Expr* rhs_expr) {
+        const std::string* literal = nullptr;
+        if (rhs_expr && rhs_expr->kind == Expr::Kind::String && rhs_expr->text.size() <= 64)
+            literal = &rhs_expr->text;
+
+        if (!literal) {
+            std::string t = new_temp();
+            emit(t + " =l call $haze_str_builder_append(l " + old.s + ", l " + rhs.s + ")");
+            store_local(l, Value{l.ty, t, true});
+            return;
+        }
+
+        size_t n = literal->size();
+        std::string lenaddr = new_temp();
+        emit(lenaddr + " =l sub " + old.s + ", 16");
+        std::string capaddr = new_temp();
+        emit(capaddr + " =l sub " + old.s + ", 8");
+        std::string len = new_temp();
+        emit(len + " =l loadl " + lenaddr);
+        std::string cap = new_temp();
+        emit(cap + " =l loadl " + capaddr);
+        std::string need = new_temp();
+        emit(need + " =l add " + len + ", " + std::to_string(n + 1));
+        std::string fits = new_temp();
+        emit(fits + " =w culel " + need + ", " + cap);
+        std::string fast = new_label("str.fast");
+        std::string slow = new_label("str.slow");
+        std::string done = new_label("str.done");
+        branch(Value{t_bool(), fits, true}, fast, slow);
+
+        start_block(fast);
+        std::string cur = new_temp();
+        emit(cur + " =l add " + old.s + ", " + len);
+        for (size_t i = 0; i < n; i++) {
+            emit("storeb " + std::to_string(static_cast<unsigned char>((*literal)[i])) + ", " +
+                 cur);
+            std::string next = new_temp();
+            emit(next + " =l add " + cur + ", 1");
+            cur = next;
+        }
+        emit("storeb 0, " + cur);
+        std::string newlen = new_temp();
+        emit(newlen + " =l add " + len + ", " + std::to_string(n));
+        emit("storel " + newlen + ", " + lenaddr);
+        jump(done);
+
+        start_block(slow);
+        std::string t = new_temp();
+        emit(t + " =l call $haze_str_builder_append(l " + old.s + ", l " + rhs.s + ")");
+        store_local(l, Value{l.ty, t, true});
+        jump(done);
+        start_block(done);
+    }
+
     void gen_stmt(Stmt& s) {
         switch (s.kind) {
         case Stmt::Kind::Let:
@@ -4350,7 +4635,15 @@ private:
             Value v = gen_expr(*s.expr);
             TypePtr ty = s.decl_type ? s.decl_type : s.expr->ty;
             v = coerce(v, ty);
+            bool builder = str_builder_decls_.count(&s) != 0;
+            if (builder) {
+                std::string t = new_temp();
+                emit(t + " =l call $haze_str_builder_new(l " + v.s + ")");
+                v = Value{t_str(), t, true};
+            }
             declare_local(s.name, ty, v);
+            if (builder)
+                lookup_local(s.name)->str_builder = true;
             break;
         }
         case Stmt::Kind::Assign: {
@@ -4364,6 +4657,13 @@ private:
                     Value v = gen_expr(*s.rhs);
                     v = coerce(v, s.expr->ty);
                     emit(store + " " + v.s + ", " + addr.s);
+                } else if (s.op == "+=" && s.expr->ty &&
+                           s.expr->ty->kind == Type::Kind::Str) {
+                    Value old = load_at(addr, 0, s.expr->ty);
+                    Value rhs = coerce(gen_expr(*s.rhs), s.expr->ty);
+                    std::string t = new_temp();
+                    emit(t + " =l call $haze_str_concat(l " + old.s + ", l " + rhs.s + ")");
+                    emit(store + " " + t + ", " + addr.s);
                 } else {
                     Value old = load_at(addr, 0, s.expr->ty);
                     Value rhs = coerce(gen_expr(*s.rhs), s.expr->ty);
@@ -4384,7 +4684,13 @@ private:
                 throw Error(s.pos, "undefined variable '" + s.expr->text + "'");
             if (s.op == "=") {
                 Value v = gen_expr(*s.rhs);
-                store_local(*l, coerce(v, l->ty));
+                v = coerce(v, l->ty);
+                if (l->str_builder) {
+                    std::string t = new_temp();
+                    emit(t + " =l call $haze_str_builder_new(l " + v.s + ")");
+                    v = Value{t_str(), t, true};
+                }
+                store_local(*l, v);
             } else {
                 Value old = load_slot(l->slot, l->ty);
                 if (l->ty->kind == Type::Kind::List && s.op == "+=") {
@@ -4408,6 +4714,18 @@ private:
                         emit(t + " =l call $haze_list_extend_scan(l " + old.s + ", l " + rhs.s +
                              ", w " + std::to_string(stride) + ", w " +
                              std::to_string(trace_slot(l->ty->elem) ? 1 : 0) + ")");
+                        store_local(*l, Value{l->ty, t, true});
+                    }
+                    index_cache_.clear();
+                    break;
+                }
+                if (l->ty->kind == Type::Kind::Str && s.op == "+=") {
+                    Value rhs = coerce(gen_expr(*s.rhs), l->ty);
+                    if (l->str_builder) {
+                        gen_str_builder_append(*l, old, rhs, s.rhs.get());
+                    } else {
+                        std::string t = new_temp();
+                        emit(t + " =l call $haze_str_concat(l " + old.s + ", l " + rhs.s + ")");
                         store_local(*l, Value{l->ty, t, true});
                     }
                     index_cache_.clear();

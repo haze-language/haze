@@ -1,0 +1,9 @@
+fn main() {
+    var result = ""
+
+    for i in 0..100000 {
+        result += "hello"
+    }
+
+    print(result.len)
+}

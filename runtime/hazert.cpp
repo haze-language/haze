@@ -2045,6 +2045,74 @@ const char* haze_str_concat(const char* a, const char* b) {
     return out;
 }
 
+struct StrBuilder {
+    uint64_t len;
+    uint64_t cap;
+};
+
+static StrBuilder* str_builder_header(const char* data) {
+    return reinterpret_cast<StrBuilder*>(const_cast<char*>(data)) - 1;
+}
+
+static size_t str_builder_capacity(size_t needed) {
+    size_t cap = 64;
+    while (cap < needed) {
+        if (cap > static_cast<size_t>(-1) / 2)
+            std::abort();
+        cap *= 2;
+    }
+    return cap;
+}
+
+const char* haze_str_builder_new(const char* init) {
+    size_t len = init ? std::strlen(init) : 0;
+    size_t cap = str_builder_capacity(len + 1);
+    StrBuilder* header =
+        static_cast<StrBuilder*>(std::malloc(sizeof(StrBuilder) + cap));
+    if (!header)
+        std::abort();
+    header->len = len;
+    header->cap = cap;
+    char* data = reinterpret_cast<char*>(header + 1);
+    if (len)
+        std::memcpy(data, init, len);
+    data[len] = '\0';
+    return data;
+}
+
+const char* haze_str_builder_append(const char* value, const char* suffix) {
+    StrBuilder* header = str_builder_header(value);
+    size_t n = suffix ? std::strlen(suffix) : 0;
+    size_t needed = static_cast<size_t>(header->len) + n + 1;
+    char* data = const_cast<char*>(value);
+    size_t suffix_offset = 0;
+    bool suffix_in_buffer = suffix && suffix >= data && suffix < data + header->len + 1;
+    if (suffix_in_buffer)
+        suffix_offset = static_cast<size_t>(suffix - data);
+    if (needed > header->cap) {
+        size_t cap = header->cap;
+        while (cap < needed) {
+            if (cap > static_cast<size_t>(-1) / 2)
+                std::abort();
+            cap *= 2;
+        }
+        StrBuilder* grown = static_cast<StrBuilder*>(
+            std::realloc(header, sizeof(StrBuilder) + cap));
+        if (!grown)
+            std::abort();
+        header = grown;
+        header->cap = cap;
+        data = reinterpret_cast<char*>(header + 1);
+    }
+    if (suffix_in_buffer)
+        suffix = data + suffix_offset;
+    if (n)
+        std::memcpy(data + header->len, suffix, n);
+    header->len += n;
+    data[header->len] = '\0';
+    return data;
+}
+
 const char* haze_str_slice(const char* value, uint64_t start, uint64_t end) {
     uint64_t len = haze_str_len(value);
     if (start > len)
