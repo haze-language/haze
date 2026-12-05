@@ -40,7 +40,7 @@ printf 'fn main() {\n    print("ok")\n}\n' > /tmp/hello.hz
 haze run /tmp/hello.hz
 ```
 
-The program prints `ok`. If the runtime cannot be found, the diagnostic lists the searched locations. `HAZE_RUNTIME` names `libhazert.a` directly; `-runtime` overrides both.
+The program prints `ok`. If the runtime cannot be found, the diagnostic lists the searched locations. `HAZE_RUNTIME` names `libhazert.a` directly; `-runtime:path` overrides both.
 
 ## Editor Support
 
@@ -63,7 +63,7 @@ Use `haze fmt` for formatting. `haze fmt -w file.hz` rewrites in place; `haze fm
 | Symptom                             | Cause                                                         | Remedy                                                     |
 | ----------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------- |
 | `cannot find module 'std/...'`      | `hazelib` is not next to the compiler                         | Reinstall, or keep `build/haze` and `build/hazelib` together |
-| Linker cannot find `libhazert.a`    | Runtime archive missing from the search path                  | Use `-runtime path/to/libhazert.a` or set `HAZE_RUNTIME`   |
-| Linker cannot find a C library      | Library not passed to the compiler                            | Add `-l name` and, if needed, `-L directory`               |
-| Binary fails on another machine     | The default link is static but the runtime may depend on libc | Rebuild for the target platform with `-target`             |
-| `haze: ... rejected; use single-dash` | GNU-style long flags are not accepted                         | Use Plan 9 style flags such as `-target`                   |
+| Linker cannot find `libhazert.a`    | Runtime archive missing from the search path                  | Use `-runtime:path/to/libhazert.a` or set `HAZE_RUNTIME`   |
+| Linker cannot find a C library      | Library not passed to the compiler                            | Add `-l:name` and, if needed, `-L:directory`               |
+| Binary fails on another machine     | The default link is static but the runtime may depend on libc | Rebuild for the target platform with `-target:name`        |
+| `haze: ... rejected; use single-dash` | GNU-style long flags are not accepted                         | Use Plan 9 style flags such as `-target:name`              |

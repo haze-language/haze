@@ -104,13 +104,13 @@ The lifetime of a C pointer is not tracked. If a C function returns memory the c
 
 ## Linking
 
-Additional libraries are passed with `-l` and search directories with `-L`.
+Additional libraries are passed with `-l:` and search directories with `-L:`.
 
 ```sh
-haze app.hz -L/usr/local/lib -lexample
+haze app.hz -L:/usr/local/lib -l:example
 ```
 
-The default is static linking. `-d` requests dynamic linking. On Unix, `-lm` is added automatically. The runtime archive is found next to the compiler, through `HAZE_RUNTIME`, or through `-runtime`. See [Command-Line Tool](../reference/cli.md).
+The default is static linking. `-d` requests dynamic linking. On Unix, `-lm` is added automatically. The runtime archive is found next to the compiler, through `HAZE_RUNTIME`, or through `-runtime:path`. See [Command-Line Tool](../reference/cli.md).
 
 ## Platform Variation
 

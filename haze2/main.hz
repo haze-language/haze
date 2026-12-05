@@ -106,8 +106,8 @@ fn usage_text() str => join_lines([
         "  uqbe              emit UQBE IL",
         "",
         "flags:",
-        "  -o file           output path",
-        "  -target name      UQBE target (amd64_sysv, amd64_apple, amd64_win,",
+        "  -o file           output path (also -o:file)",
+        "  -target:name      UQBE target (amd64_sysv, amd64_apple, amd64_win,",
         "                    arm64, arm64_apple, arm64_win, rv64)",
         "  -S                stop after assembly",
         "  -c                stop after object file",
@@ -118,10 +118,10 @@ fn usage_text() str => join_lines([
         "  -fcheck           fail if the file is not formatted",
         "  -stdin            read source from standard input (fmt)",
         "  -keep             keep temporary files",
-        "  -cc path          compiler used for assembly/linking",
-        "  -runtime path     path to libhazert.a",
-        "  -Ldir             add a linker library search directory",
-        "  -llib             link an external C library",
+        "  -cc:path          compiler used for assembly/linking",
+        "  -runtime:path     path to libhazert.a",
+        "  -L:dir            add a linker library search directory",
+        "  -l:lib            link an external C library",
         "  -h                print this help",
         "",
     ], "\n")
@@ -580,50 +580,61 @@ fn main() i32 {
             i += 1
             continue
         }
-        if arg == "-o" || arg == "-target" || arg == "-cc" || arg == "-runtime" {
+        if arg == "-o" {
             if i + 1 >= all.len {
-                const ignored = eprint("haze: missing value after " + arg)
+                const ignored = eprint("haze: missing value after -o")
                 return 1
             }
-            const value = all[i + 1]
-            if arg == "-o" {
-                opts.output = value
-            } else if arg == "-target" {
-                opts.target = value
-            } else if arg == "-cc" {
-                opts.cc = value
-            } else {
-                opts.runtime = value
-            }
+            opts.output = all[i + 1]
             i += 2
             continue
         }
-        if arg == "-l" || arg == "-L" {
-            if i + 1 >= all.len {
-                const ignored = eprint("haze: missing value after " + arg)
+        if arg == "-target" || arg == "-cc" || arg == "-runtime" || arg == "-l" || arg == "-L" {
+            const ignored = eprint("haze: flag '" + arg + "' requires a value; use " + arg + ":<value>")
+            return 1
+        }
+        if starts_with(arg, "-o:") {
+            const value = str::slice(arg, 3, arg.len)
+            if value.len == 0 {
+                const ignored = eprint("haze: missing value after -o:")
                 return 1
             }
-            const value = all[i + 1]
-            if arg == "-l" {
-                opts.link_libs = opts.link_libs + [value]
-            } else {
-                opts.link_dirs = opts.link_dirs + [value]
+            opts.output = value
+        } else if starts_with(arg, "-target:") {
+            const value = str::slice(arg, 8, arg.len)
+            if value.len == 0 {
+                const ignored = eprint("haze: missing value after -target:")
+                return 1
             }
-            i += 2
-            continue
-        }
-        if starts_with(arg, "-o") && arg.len > 2 {
-            opts.output = str::slice(arg, 2, arg.len)
-        } else if starts_with(arg, "-target") && arg.len > 7 {
-            opts.target = str::slice(arg, 7, arg.len)
-        } else if starts_with(arg, "-cc") && arg.len > 3 {
-            opts.cc = str::slice(arg, 3, arg.len)
-        } else if starts_with(arg, "-runtime") && arg.len > 8 {
-            opts.runtime = str::slice(arg, 8, arg.len)
-        } else if starts_with(arg, "-l") && arg.len > 2 {
-            opts.link_libs = opts.link_libs + [str::slice(arg, 2, arg.len)]
-        } else if starts_with(arg, "-L") && arg.len > 2 {
-            opts.link_dirs = opts.link_dirs + [str::slice(arg, 2, arg.len)]
+            opts.target = value
+        } else if starts_with(arg, "-cc:") {
+            const value = str::slice(arg, 4, arg.len)
+            if value.len == 0 {
+                const ignored = eprint("haze: missing value after -cc:")
+                return 1
+            }
+            opts.cc = value
+        } else if starts_with(arg, "-runtime:") {
+            const value = str::slice(arg, 9, arg.len)
+            if value.len == 0 {
+                const ignored = eprint("haze: missing value after -runtime:")
+                return 1
+            }
+            opts.runtime = value
+        } else if starts_with(arg, "-l:") {
+            const value = str::slice(arg, 3, arg.len)
+            if value.len == 0 {
+                const ignored = eprint("haze: missing value after -l:")
+                return 1
+            }
+            opts.link_libs = opts.link_libs + [value]
+        } else if starts_with(arg, "-L:") {
+            const value = str::slice(arg, 3, arg.len)
+            if value.len == 0 {
+                const ignored = eprint("haze: missing value after -L:")
+                return 1
+            }
+            opts.link_dirs = opts.link_dirs + [value]
         } else if arg.len > 0 && arg[0] == 45 {
             if arg.len > 1 && arg[1] == 45 {
                 const ignored = eprint("haze: GNU-style flag '" + arg + "' rejected; use single-dash flags such as -target")

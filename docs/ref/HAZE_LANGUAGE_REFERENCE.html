@@ -1270,7 +1270,7 @@ haze run /tmp/hello.hz</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The program prints <code>ok</code>. If the runtime cannot be found, the diagnostic lists the searched locations. <code>HAZE_RUNTIME</code> names <code>libhazert.a</code> directly; <code>-runtime</code> overrides both.</p>
+<p>The program prints <code>ok</code>. If the runtime cannot be found, the diagnostic lists the searched locations. <code>HAZE_RUNTIME</code> names <code>libhazert.a</code> directly; <code>-runtime:path</code> overrides both.</p>
 </div>
 </div>
 <div class="sect3">
@@ -1348,22 +1348,22 @@ haze run /tmp/hello.hz</code></pre>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Linker cannot find <code>libhazert.a</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Runtime archive missing from the search path</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Use <code>-runtime path/to/libhazert.a</code> or set <code>HAZE_RUNTIME</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Use <code>-runtime:path/to/libhazert.a</code> or set <code>HAZE_RUNTIME</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Linker cannot find a C library</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Library not passed to the compiler</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Add <code>-l name</code> and, if needed, <code>-L directory</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Add <code>-l:name</code> and, if needed, <code>-L:directory</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Binary fails on another machine</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">The default link is static but the runtime may depend on libc</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Rebuild for the target platform with <code>-target</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Rebuild for the target platform with <code>-target:name</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze: &#8230;&#8203; rejected; use single-dash</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">GNU-style long flags are not accepted</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Use Plan 9 style flags such as <code>-target</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Use Plan 9 style flags such as <code>-target:name</code></p></td>
 </tr>
 </tbody>
 </table>
@@ -1390,7 +1390,7 @@ haze run /tmp/hello.hz</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The compiler produces an executable next to the source. <code>haze hello.hz -o hello</code> names the output explicitly; running <code>./hello</code> produces the same line.</p>
+<p>The compiler produces an executable next to the source. <code>haze hello.hz -o:hello</code> names the output explicitly; running <code>./hello</code> produces the same line.</p>
 </div>
 <div class="sect3">
 <h4 id="_functions"><a class="anchor" href="#_functions"></a>Functions</h4>
@@ -10833,15 +10833,15 @@ if !cstr::is_null(value) {
 <div class="sect3">
 <h4 id="_linking"><a class="anchor" href="#_linking"></a>Linking</h4>
 <div class="paragraph">
-<p>Additional libraries are passed with <code>-l</code> and search directories with <code>-L</code>.</p>
+<p>Additional libraries are passed with <code>-l:</code> and search directories with <code>-L:</code>.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlight"><code class="language-sh" data-lang="sh">haze app.hz -L/usr/local/lib -lexample</code></pre>
+<pre class="highlight"><code class="language-sh" data-lang="sh">haze app.hz -L:/usr/local/lib -l:example</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The default is static linking. <code>-d</code> requests dynamic linking. On Unix, <code>-lm</code> is added automatically. The runtime archive is found next to the compiler, through <code>HAZE_RUNTIME</code>, or through <code>-runtime</code>. See <a href="#hlr-reference-cli">Command-Line Tool</a>.</p>
+<p>The default is static linking. <code>-d</code> requests dynamic linking. On Unix, <code>-lm</code> is added automatically. The runtime archive is found next to the compiler, through <code>HAZE_RUNTIME</code>, or through <code>-runtime:path</code>. See <a href="#hlr-reference-cli">Command-Line Tool</a>.</p>
 </div>
 </div>
 <div class="sect3">
@@ -12270,11 +12270,11 @@ fn withdraw(account Account, amount i64) Account
 </thead>
 <tbody>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-o file</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-o file</code> or <code>-o:file</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Output path</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-target name</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-target:name</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Select a UQBE target</p></td>
 </tr>
 <tr>
@@ -12306,19 +12306,19 @@ fn withdraw(account Account, amount i64) Account
 <td class="tableblock halign-left valign-top"><p class="tableblock">Keep temporary files</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-cc path</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-cc:path</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">C compiler used for assembly and linking</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-runtime path</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-runtime:path</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Path to the runtime archive</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-Ldir</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-L:dir</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Add a linker search directory</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-llib</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-l:lib</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Link an external library</p></td>
 </tr>
 <tr>
@@ -12445,7 +12445,7 @@ fn withdraw(account Account, amount i64) Account
 </tbody>
 </table>
 <div class="paragraph">
-<p><code>-o -</code> writes IL or assembly to standard output. Executable mode requires a real output path.</p>
+<p><code>-o -</code> or <code>-o:-</code> writes IL or assembly to standard output. Executable mode requires a real output path.</p>
 </div>
 </div>
 <div class="sect3">
@@ -12535,11 +12535,11 @@ fn withdraw(account Account, amount i64) Account
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_RUNTIME</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Path to the runtime archive when <code>-runtime</code> is not given</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Path to the runtime archive when <code>-runtime:path</code> is not given</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_CC</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">C compiler when <code>-cc</code> is not given</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">C compiler when <code>-cc:path</code> is not given</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>CC</code></p></td>
@@ -12994,14 +12994,14 @@ extern (C) div(num i32, den i32) DivResult = "div"</code></pre>
 <h4 id="_calling_and_linking"><a class="anchor" href="#_calling_and_linking"></a>Calling and Linking</h4>
 <div class="listingblock">
 <div class="content">
-<pre class="highlight"><code class="language-sh" data-lang="sh">haze app.hz -L/usr/local/lib -lexample</code></pre>
+<pre class="highlight"><code class="language-sh" data-lang="sh">haze app.hz -L:/usr/local/lib -l:example</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The default is static linking; <code>-d</code> requests dynamic linking. On Unix, <code>-lm</code> is added automatically. The runtime archive is found next to the compiler, through <code>-runtime</code>, or through <code>HAZE_RUNTIME</code>.</p>
+<p>The default is static linking; <code>-d</code> requests dynamic linking. On Unix, <code>-lm</code> is added automatically. The runtime archive is found next to the compiler, through <code>-runtime:path</code>, or through <code>HAZE_RUNTIME</code>.</p>
 </div>
 <div class="paragraph">
-<p>A cross-target build also needs a C compiler for the target. <code>-cc</code> selects the compiler and <code>-target</code> selects the ABI.</p>
+<p>A cross-target build also needs a C compiler for the target. <code>-cc:path</code> selects the compiler and <code>-target:name</code> selects the ABI.</p>
 </div>
 </div>
 <div class="sect3">
@@ -13337,7 +13337,7 @@ use std/env {args}</code></pre>
 <div class="sect3">
 <h4 id="_target_selection"><a class="anchor" href="#_target_selection"></a>Target Selection</h4>
 <div class="paragraph">
-<p>The condition is evaluated against the compile target. <code>-target</code> selects the architecture, and the target name determines the platform when it contains <code>apple</code> or <code>win</code>. A target such as <code>arm64</code> on a Linux host keeps the host platform; <code>arm64_apple</code> selects macOS and <code>arm64_win</code> selects Windows. QBE targets report a 64-bit pointer width and little-endian byte order.</p>
+<p>The condition is evaluated against the compile target. <code>-target:name</code> selects the architecture, and the target name determines the platform when it contains <code>apple</code> or <code>win</code>. A target such as <code>arm64</code> on a Linux host keeps the host platform; <code>arm64_apple</code> selects macOS and <code>arm64_win</code> selects Windows. QBE targets report a 64-bit pointer width and little-endian byte order.</p>
 </div>
 <div class="paragraph">
 <p><code>haze ast</code> parses and evaluates <code>@cfg</code> against the host target. <code>haze fmt</code> is token-based and does not parse or evaluate <code>@cfg</code>.</p>

@@ -11,7 +11,7 @@ export QBE=/definitely/not/qbe
 cmake -S . -B build >/dev/null
 cmake --build build --target haze >/dev/null
 
-"$cc_bin" haze2/main.hz -o "$self_bin" -Lbuild -l qbe
+"$cc_bin" haze2/main.hz "-o:$self_bin" -L:build -l:qbe
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
