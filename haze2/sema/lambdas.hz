@@ -1,0 +1,411 @@
+// Lifts lambda expressions into ordinary functions and closure values.
+
+use ../support/source {Diagnostic, DiagnosticKind, Span, diagnostic}
+use ../syntax/ast {
+    Block,
+    ConstDecl,
+    Expr,
+    ExprKind,
+    FieldInit,
+    FunctionBody,
+    FunctionDecl,
+    MatchArm,
+    Param,
+    Program,
+    Stmt,
+    TypeExpr,
+    EBool,
+    EBinary,
+    EBlock,
+    EClosure,
+    ELambda,
+    ECall,
+    EField,
+    EIf,
+    EIndex,
+    EInt,
+    EUInt,
+    EFloat,
+    EGenericRecord,
+    ECast,
+    EIs,
+    ETry,
+    EList,
+    EMatch,
+    EName,
+    ERecord,
+    EString,
+    EUnary,
+    ExprBody,
+    BlockBody,
+    ForEver,
+    ForEach,
+    ForRange,
+    ForWhile,
+    NamedClause,
+    PatternCtor,
+    PatternWild,
+    PostClause,
+    PreClause,
+    SAssign,
+    SBulk,
+    SBlock,
+    SBreak,
+    SContinue,
+    SDefer,
+    SExpr,
+    SFor,
+    SLet,
+    SReturn,
+    TypeApply,
+    TypeFunction,
+    TypeName,
+}
+use ./check {CheckedProgram, LambdaInfo, LambdaCapture}
+use ./types {
+    TBool,
+    TBytes,
+    TF64,
+    TFunction,
+    TI8,
+    TI16,
+    TI32,
+    TI64,
+    TList,
+    TRecord,
+    TRune,
+    TStr,
+    TSum,
+    TU8,
+    TU16,
+    TU32,
+    TU64,
+    TVoid,
+    TEnum,
+    TUnknown,
+    Type,
+    type_name,
+}
+
+type LowerState {
+    functions List[FunctionDecl]
+    lambdas   List[LambdaInfo]
+    next_id   i32
+}
+
+fn fresh(state LowerState) i32 {
+    state.next_id += 1
+    return state.next_id
+}
+
+fn find_lambda(values List[LambdaInfo], id i32) Option[LambdaInfo] {
+    for value in values {
+        if value.id == id {
+            return Some(value)
+        }
+    }
+    return None
+}
+
+fn expr(id i32, span Span, kind ExprKind) Expr => Expr { id = id, span = span, kind = kind }
+
+fn type_expr(at Span, ty Type) TypeExpr => match ty {
+    TList(element) => TypeExpr { span = at, kind = TypeApply("List", [type_expr(at, element)]) }
+    TFunction(params, ret, _) => {
+        var args List[TypeExpr] = []
+        for param in params {
+            args = args + [type_expr(at, param)]
+        }
+        TypeExpr { span = at, kind = TypeFunction(args, type_expr(at, ret)) }
+    }
+    TVoid    => TypeExpr { span = at, kind = TypeName("void") }
+    TI8      => TypeExpr { span = at, kind = TypeName("i8") }
+    TI16     => TypeExpr { span = at, kind = TypeName("i16") }
+    TI32     => TypeExpr { span = at, kind = TypeName("i32") }
+    TI64     => TypeExpr { span = at, kind = TypeName("i64") }
+    TU8      => TypeExpr { span = at, kind = TypeName("u8") }
+    TU16     => TypeExpr { span = at, kind = TypeName("u16") }
+    TU32     => TypeExpr { span = at, kind = TypeName("u32") }
+    TU64     => TypeExpr { span = at, kind = TypeName("u64") }
+    TF64     => TypeExpr { span = at, kind = TypeName("f64") }
+    TBool    => TypeExpr { span = at, kind = TypeName("bool") }
+    TStr     => TypeExpr { span = at, kind = TypeName("str") }
+    TBytes   => TypeExpr { span = at, kind = TypeName("bytes") }
+    TRune    => TypeExpr { span = at, kind = TypeName("rune") }
+    TUnknown => TypeExpr { span = at, kind = TypeName("i64") }
+    TRecord(name) => TypeExpr { span = at, kind = TypeName(name) }
+    TSum(name)    => TypeExpr { span = at, kind = TypeName(name) }
+    TEnum(name)   => TypeExpr { span = at, kind = TypeName(name) }
+}
+
+fn capture_exprs(state LowerState, info LambdaInfo, at Span) List[Expr] {
+    var out List[Expr] = []
+    for capture in info.captures {
+        out = out + [expr(fresh(state), at, EName(capture.name))]
+    }
+    return out
+}
+
+fn lower_function(state LowerState, function FunctionDecl, checked CheckedProgram) FunctionDecl {
+    const body = match function.body {
+        ExprBody(inner)   => ExprBody(lower_expr(state, inner, checked))
+        BlockBody(inner)  => BlockBody(lower_block(state, inner, checked))
+    }
+    return FunctionDecl {
+        name = function.name,
+        is_pure = function.is_pure,
+        is_pub = function.is_pub,
+        type_params = function.type_params,
+        bounds = function.bounds,
+        params = function.params,
+        return_type = function.return_type,
+        clauses = function.clauses,
+        body = body,
+        span = function.span,
+    }
+}
+
+fn lower_block(state LowerState, value Block, checked CheckedProgram) Block {
+    var statements List[Stmt] = []
+    for statement in value.statements {
+        statements = statements + [lower_stmt(state, statement, checked)]
+    }
+    return Block { span = value.span, statements = statements }
+}
+
+fn lower_stmt(state LowerState, value Stmt, checked CheckedProgram) Stmt {
+    const kind = match value.kind {
+        SLet(is_const, name, annotation, initial) => SLet(
+            is_const,
+            name,
+            annotation,
+            lower_expr(state, initial, checked),
+        )
+        SAssign(target, op, operand) => SAssign(
+            lower_expr(state, target, checked),
+            op,
+            lower_expr(state, operand, checked),
+        )
+        SExpr(inner) => SExpr(lower_expr(state, inner, checked))
+        SFor(for_kind, invariants, body) => {
+            const new_kind = match for_kind {
+                ForRange(name, lower, upper) => ForRange(
+                    name,
+                    lower_expr(state, lower, checked),
+                    lower_expr(state, upper, checked),
+                )
+                ForEach(name, iterable) => ForEach(name, lower_expr(state, iterable, checked))
+                ForWhile(condition)     => ForWhile(lower_expr(state, condition, checked))
+                ForEver                 => ForEver
+            }
+            var new_invariants List[Expr] = []
+            for invariant in invariants {
+                new_invariants = new_invariants + [lower_expr(state, invariant, checked)]
+            }
+            SFor(new_kind, new_invariants, lower_block(state, body, checked))
+        }
+        SReturn(value_expr) => SReturn(match value_expr {
+                Some(inner) => Some(lower_expr(state, inner, checked))
+                None        => None
+            })
+        SDefer(inner) => SDefer(lower_expr(state, inner, checked))
+        SBlock(inner) => SBlock(lower_block(state, inner, checked))
+        SBulk(declarations) => {
+            var new_declarations List[Stmt] = []
+            for declaration in declarations {
+                new_declarations = new_declarations + [lower_stmt(state, declaration, checked)]
+            }
+            SBulk(new_declarations)
+        }
+        SBreak    => SBreak
+        SContinue => SContinue
+    }
+    return Stmt { id = value.id, span = value.span, kind = kind }
+}
+
+fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
+    if value.kind is ELambda(_, _, _) {
+        if find_lambda(checked.lambdas, value.id) is Some(info) {
+            const body_value = match value.kind {
+                ELambda(_, _, body) => match body {
+                    ExprBody(inner)  => ExprBody(lower_expr(state, inner, checked))
+                    BlockBody(inner) => BlockBody(lower_block(state, inner, checked))
+                }
+                _ => ExprBody(value)
+            }
+            var params List[Param] = []
+            var capture_params List[Param] = []
+            for capture in info.captures {
+                capture_params = capture_params + [Param {
+                        name = capture.name,
+                        ty = type_expr(value.span, capture.ty),
+                        span = value.span,
+                    }]
+            }
+            for i in 0..info.params.len {
+                var span = value.span
+                var name = "arg" + $"{i}"
+                if i < lambda_param_count(value) {
+                    const original = lambda_param_at(value, i)
+                    name = original.name
+                    span = original.span
+                }
+                params = params + [Param {
+                        name = name,
+                        ty = type_expr(span, info.params[i]),
+                        span = span,
+                    }]
+            }
+            const return_type = if info.ret is TVoid {
+                None
+            } else {
+                Some(type_expr(value.span, info.ret))
+            }
+            const generated = FunctionDecl {
+                name = info.name,
+                is_pure = false,
+                is_pub = false,
+                type_params = [],
+                bounds = [],
+                params = capture_params + params,
+                return_type = return_type,
+                clauses = [],
+                body = body_value,
+                span = value.span,
+            }
+            state.functions = state.functions + [generated]
+            const captures = capture_exprs(state, info, value.span)
+            return Expr { id = value.id, span = value.span, kind = EClosure(info.name, captures) }
+        }
+    }
+    const kind = match value.kind {
+        EInt(number)       => EInt(number)
+        EUInt(number)      => EUInt(number)
+        EFloat(number)     => EFloat(number)
+        EString(text)      => EString(text)
+        EBool(flag)        => EBool(flag)
+        EName(name)        => EName(name)
+        EUnary(op, operand) => EUnary(op, lower_expr(state, operand, checked))
+        EBinary(op, left, right) => EBinary(
+            op,
+            lower_expr(state, left, checked),
+            lower_expr(state, right, checked),
+        )
+        ECall(callee, args) => {
+            var new_args List[Expr] = []
+            for arg in args {
+                new_args = new_args + [lower_expr(state, arg, checked)]
+            }
+            ECall(lower_expr(state, callee, checked), new_args)
+        }
+        EField(object, field) => EField(lower_expr(state, object, checked), field)
+        EIndex(object, index) => EIndex(
+            lower_expr(state, object, checked),
+            lower_expr(state, index, checked),
+        )
+        EList(items) => {
+            var new_items List[Expr] = []
+            for item in items {
+                new_items = new_items + [lower_expr(state, item, checked)]
+            }
+            EList(new_items)
+        }
+        ERecord(type_name_value, fields) => {
+            var new_fields List[FieldInit] = []
+            for field in fields {
+                new_fields = new_fields + [FieldInit {
+                        name = field.name,
+                        value = lower_expr(state, field.value, checked),
+                        span = field.span,
+                    }]
+            }
+            ERecord(type_name_value, new_fields)
+        }
+        EGenericRecord(type_name_value, type_args, fields) => {
+            var new_fields List[FieldInit] = []
+            for field in fields {
+                new_fields = new_fields + [FieldInit {
+                        name = field.name,
+                        value = lower_expr(state, field.value, checked),
+                        span = field.span,
+                    }]
+            }
+            EGenericRecord(type_name_value, type_args, new_fields)
+        }
+        ECast(target, truncate, inner) =>
+            ECast(target, truncate, lower_expr(state, inner, checked))
+        EIs(subject, pattern) => EIs(lower_expr(state, subject, checked), pattern)
+        ETry(inner) => ETry(lower_expr(state, inner, checked))
+        EIf(condition, then_block, else_block) => EIf(
+            lower_expr(state, condition, checked),
+            lower_block(state, then_block, checked),
+            match else_block {
+                Some(other) => Some(lower_block(state, other, checked))
+                None        => None
+            },
+        )
+        EMatch(subject, arms) => {
+            var new_arms List[MatchArm] = []
+            for arm in arms {
+                new_arms = new_arms + [MatchArm {
+                        id = arm.id,
+                        pattern = arm.pattern,
+                        body = lower_expr(state, arm.body, checked),
+                    }]
+            }
+            EMatch(lower_expr(state, subject, checked), new_arms)
+        }
+        EBlock(block) => EBlock(lower_block(state, block, checked))
+        ELambda(_, _, _) => EName("")
+        EClosure(name, captures) => {
+            var new_captures List[Expr] = []
+            for capture in captures {
+                new_captures = new_captures + [lower_expr(state, capture, checked)]
+            }
+            EClosure(name, new_captures)
+        }
+    }
+    return Expr { id = value.id, span = value.span, kind = kind }
+}
+
+fn lambda_param_count(value Expr) i32 => match value.kind {
+    ELambda(params, _, _) => params.len
+    _                     => 0
+}
+
+fn lambda_param_at(value Expr, index i32) Param => match value.kind {
+    ELambda(params, _, _) => params[index]
+    _                     => Param { name = "", ty = TypeExpr { span = value.span, kind = TypeName("") }, span = value.span }
+}
+
+pub fn lower_lambdas(checked CheckedProgram) Result[Program, Diagnostic] {
+    var state = LowerState {
+        functions = [],
+        lambdas = checked.lambdas,
+        next_id = 50000000,
+    }
+    var functions List[FunctionDecl] = []
+    for function in checked.program.functions {
+        functions = functions + [lower_function(state, function, checked)]
+    }
+    var constants List[ConstDecl] = []
+    for constant in checked.program.constants {
+        constants = constants + [ConstDecl {
+                name = constant.name,
+                is_pub = constant.is_pub,
+                annotation = constant.annotation,
+                value = lower_expr(state, constant.value, checked),
+                span = constant.span,
+            }]
+    }
+    return Success(Program {
+            imports = checked.program.imports,
+            functions = functions + state.functions,
+            types = checked.program.types,
+            contracts = checked.program.contracts,
+            constants = constants,
+            traits = checked.program.traits,
+            impls = checked.program.impls,
+            span = checked.program.span,
+        })
+}

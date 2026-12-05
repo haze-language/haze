@@ -1,0 +1,955 @@
+// Lowers trait implementations and default methods into ordinary functions.
+
+use ../support/source {Diagnostic, DiagnosticKind, Span, diagnostic}
+use ../syntax/ast {
+    Block,
+    ConstDecl,
+    ContractClause,
+    Expr,
+    ExprKind,
+    FieldInit,
+    FunctionBody,
+    FunctionDecl,
+    ImplDecl,
+    MatchArm,
+    Param,
+    Pattern,
+    Program,
+    Stmt,
+    TraitBase,
+    TraitBound,
+    TraitDecl,
+    TypeDecl,
+    TypeExpr,
+    EBool,
+    EBinary,
+    EBlock,
+    EClosure,
+    ELambda,
+    ECall,
+    EField,
+    EIf,
+    EIndex,
+    EInt,
+    EUInt,
+    EFloat,
+    EGenericRecord,
+    ECast,
+    EIs,
+    ETry,
+    EList,
+    EMatch,
+    EName,
+    ERecord,
+    EString,
+    EUnary,
+    ExprBody,
+    BlockBody,
+    ForEver,
+    ForEach,
+    ForRange,
+    ForWhile,
+    NamedClause,
+    PatternCtor,
+    PatternWild,
+    PostClause,
+    PreClause,
+    SAssign,
+    SBulk,
+    SBlock,
+    SBreak,
+    SContinue,
+    SDefer,
+    SExpr,
+    SFor,
+    SLet,
+    SReturn,
+    TypeApply,
+    TypeFunction,
+    TypeName,
+}
+
+type TypeSub {
+    name  str
+    value TypeExpr
+}
+
+type MethodPlan {
+    method FunctionDecl
+    subs   List[TypeSub]
+}
+
+type TraitState {
+    types     List[TypeDecl]
+    traits    List[TraitDecl]
+    functions List[FunctionDecl]
+    impls     List[ImplDecl]
+    next_id   i32
+}
+
+fn error(message str, at Span) Diagnostic =>
+    diagnostic(DiagnosticKind.Type, message, at)
+
+fn sanitize(text str) str {
+    var out = ""
+    for i in 0..text.len {
+        const byte = text[i]
+        if (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
+            (byte >= 48 && byte <= 57) || byte == 95 {
+                out += str::slice(text, i, i + 1)
+            } else {
+                out += "_"
+            }
+    }
+    return out
+}
+
+fn join_type_texts(values List[TypeExpr]) str {
+    var out = ""
+    for i in 0..values.len {
+        if i > 0 {
+            out += ","
+        }
+        out += type_text(values[i])
+    }
+    return out
+}
+
+fn type_text(value TypeExpr) str => match value.kind {
+    TypeName(name) => name
+    TypeApply(name, args) => name + "[" + join_type_texts(args) + "]"
+    TypeFunction(params, ret) => "fn(" + join_type_texts(params) + ") " + type_text(ret)
+}
+
+fn find_type_decl(types List[TypeDecl], name str) Option[TypeDecl] {
+    for value in types {
+        if value.name == name {
+            return Some(value)
+        }
+    }
+    return None
+}
+
+fn is_primitive(name str) bool =>
+    name == "i8" || name == "i16" || name == "i32" || name == "i64" ||
+    name == "u8" || name == "u16" || name == "u32" || name == "u64" ||
+    name == "f64" || name == "bool" || name == "str" || name == "bytes" ||
+    name == "rune" || name == "void"
+
+fn validate_target(types List[TypeDecl], target TypeExpr) Result[bool, Diagnostic] {
+    match target.kind {
+        TypeName(name) => {
+            if is_primitive(name) || name == "List" {
+                return Success(true)
+            }
+            match find_type_decl(types, name) {
+                Some(declaration) => {
+                    if declaration.type_params.len > 0 {
+                        return Error(error("generic target '" + name + "' needs type arguments", target.span))
+                    }
+                    return Success(true)
+                }
+                None => {
+                    return Error(error("unknown impl target type '" + name + "'", target.span))
+                }
+            }
+        }
+        TypeApply(name, args) => {
+            if name == "List" {
+                if args.len == 1 {
+                    return Success(true)
+                }
+                return Error(error("List target needs exactly one argument", target.span))
+            }
+            match find_type_decl(types, name) {
+                Some(declaration) => {
+                    if declaration.type_params.len != args.len {
+                        return Error(error("target '" + name + "' has the wrong number of type arguments", target.span))
+                    }
+                    return Success(true)
+                }
+                None => {
+                    return Error(error("unknown impl target type '" + name + "'", target.span))
+                }
+            }
+        }
+        TypeFunction(_, _) => {
+            return Error(error("function types cannot be impl targets", target.span))
+        }
+    }
+    return Error(error("invalid impl target", target.span))
+}
+
+fn find_trait(traits List[TraitDecl], name str) Option[TraitDecl] {
+    for value in traits {
+        if value.name == name {
+            return Some(value)
+        }
+    }
+    return None
+}
+
+fn require_trait(traits List[TraitDecl], name str, at Span) Result[TraitDecl, Diagnostic] {
+    const found = find_trait(traits, name)
+    if found is None {
+        return Error(error("unknown trait '" + name + "'", at))
+    }
+    return match found {
+        Some(value) => Success(value)
+        None        => Error(error("unknown trait '" + name + "'", at))
+    }
+}
+
+fn type_sub_get(values List[TypeSub], name str) Option[TypeExpr] {
+    for value in values {
+        if value.name == name {
+            return Some(value.value)
+        }
+    }
+    return None
+}
+
+fn subst_type(value TypeExpr, subs List[TypeSub]) TypeExpr {
+    if value.kind is TypeName(name) {
+        if type_sub_get(subs, name) is Some(replacement) {
+            if replacement.kind is TypeName(replacement_name) {
+                if replacement_name == name {
+                    return value
+                }
+            }
+            return subst_type(replacement, subs)
+        }
+        return value
+    }
+    if value.kind is TypeApply(name, args) {
+        var new_args List[TypeExpr] = []
+        for arg in args {
+            new_args = new_args + [subst_type(arg, subs)]
+        }
+        return TypeExpr { span = value.span, kind = TypeApply(name, new_args) }
+    }
+    if value.kind is TypeFunction(params, ret) {
+        var new_params List[TypeExpr] = []
+        for param in params {
+            new_params = new_params + [subst_type(param, subs)]
+        }
+        return TypeExpr { span = value.span, kind = TypeFunction(new_params, subst_type(ret, subs)) }
+    }
+    return value
+}
+
+fn combine_subs(base List[TypeSub], extra List[TypeSub]) List[TypeSub] {
+    var out = extra
+    for value in base {
+        if type_sub_get(out, value.name) is None {
+            out = out + [value]
+        }
+    }
+    return out
+}
+
+fn fresh(state TraitState) i32 {
+    state.next_id += 1
+    return state.next_id
+}
+
+fn expr(state TraitState, at Span, kind ExprKind) Expr =>
+    Expr { id = fresh(state), span = at, kind = kind }
+
+fn no_fields() List[FieldInit] {
+    const empty List[FieldInit] = []
+    return empty
+}
+
+fn self_record_type(target TypeExpr, at Span) ExprKind => match target.kind {
+    TypeName(name) => ERecord(name, no_fields())
+    TypeApply(name, args) => EGenericRecord(name, args, no_fields())
+    _ => ERecord(type_text(target), no_fields())
+}
+
+fn rewrite_field_inits(state TraitState, fields List[FieldInit], subs List[TypeSub]) List[FieldInit] {
+    var out List[FieldInit] = []
+    for field in fields {
+        out = out + [FieldInit {
+                name = field.name,
+                value = rewrite_expr(state, field.value, subs),
+                span = field.span,
+            }]
+    }
+    return out
+}
+
+fn rewrite_block(state TraitState, value Block, subs List[TypeSub]) Block {
+    var statements List[Stmt] = []
+    for statement in value.statements {
+        statements = statements + [rewrite_stmt(state, statement, subs)]
+    }
+    return Block { span = value.span, statements = statements }
+}
+
+fn rewrite_stmt(state TraitState, value Stmt, subs List[TypeSub]) Stmt {
+    const kind = match value.kind {
+        SLet(is_const, name, annotation, initial) => SLet(
+            is_const,
+            name,
+            match annotation {
+                Some(ty) => Some(subst_type(ty, subs))
+                None     => None
+            },
+            rewrite_expr(state, initial, subs),
+        )
+        SAssign(target, op, operand) => SAssign(
+            rewrite_expr(state, target, subs),
+            op,
+            rewrite_expr(state, operand, subs),
+        )
+        SExpr(inner) => SExpr(rewrite_expr(state, inner, subs))
+        SFor(for_kind, invariants, body) => {
+            const new_kind = match for_kind {
+                ForRange(name, lower, upper) => ForRange(
+                    name,
+                    rewrite_expr(state, lower, subs),
+                    rewrite_expr(state, upper, subs),
+                )
+                ForEach(name, iterable) => ForEach(name, rewrite_expr(state, iterable, subs))
+                ForWhile(condition)     => ForWhile(rewrite_expr(state, condition, subs))
+                ForEver                 => ForEver
+            }
+            var new_invariants List[Expr] = []
+            for invariant in invariants {
+                new_invariants = new_invariants + [rewrite_expr(state, invariant, subs)]
+            }
+            SFor(new_kind, new_invariants, rewrite_block(state, body, subs))
+        }
+        SReturn(value_expr) => SReturn(match value_expr {
+                Some(inner) => Some(rewrite_expr(state, inner, subs))
+                None        => None
+            })
+        SDefer(inner) => SDefer(rewrite_expr(state, inner, subs))
+        SBlock(inner) => SBlock(rewrite_block(state, inner, subs))
+        SBulk(declarations) => {
+            var new_declarations List[Stmt] = []
+            for declaration in declarations {
+                new_declarations = new_declarations + [rewrite_stmt(state, declaration, subs)]
+            }
+            SBulk(new_declarations)
+        }
+        SBreak    => SBreak
+        SContinue => SContinue
+    }
+    return Stmt { id = fresh(state), span = value.span, kind = kind }
+}
+
+fn rewrite_expr(state TraitState, value Expr, subs List[TypeSub]) Expr {
+    const kind = match value.kind {
+        EInt(number)  => EInt(number)
+        EUInt(number) => EUInt(number)
+        EFloat(number) => EFloat(number)
+        EString(text) => EString(text)
+        EBool(flag)   => EBool(flag)
+        EName(name)   => EName(name)
+        EUnary(op, operand) => EUnary(op, rewrite_expr(state, operand, subs))
+        EBinary(op, left, right) => EBinary(
+            op,
+            rewrite_expr(state, left, subs),
+            rewrite_expr(state, right, subs),
+        )
+        ECall(callee, args) => {
+            var new_args List[Expr] = []
+            for arg in args {
+                new_args = new_args + [rewrite_expr(state, arg, subs)]
+            }
+            ECall(rewrite_expr(state, callee, subs), new_args)
+        }
+        EField(object, field) => EField(rewrite_expr(state, object, subs), field)
+        EIndex(object, index) => EIndex(
+            rewrite_expr(state, object, subs),
+            rewrite_expr(state, index, subs),
+        )
+        EList(items) => {
+            var new_items List[Expr] = []
+            for item in items {
+                new_items = new_items + [rewrite_expr(state, item, subs)]
+            }
+            EList(new_items)
+        }
+        ERecord(name, fields) => {
+            const new_fields = rewrite_field_inits(state, fields, subs)
+            if name == "Self" {
+                match self_record_type(type_sub_get_or_self(subs, value.span), value.span) {
+                    ERecord(target_name, _) => ERecord(target_name, new_fields)
+                    EGenericRecord(target_name, args, _) => EGenericRecord(target_name, args, new_fields)
+                    _ => ERecord(name, new_fields)
+                }
+            } else {
+                ERecord(name, new_fields)
+            }
+        }
+        EGenericRecord(name, type_args, fields) => {
+            var new_type_args List[TypeExpr] = []
+            for arg in type_args {
+                new_type_args = new_type_args + [subst_type(arg, subs)]
+            }
+            EGenericRecord(name, new_type_args, rewrite_field_inits(state, fields, subs))
+        }
+        ECast(target, truncate, inner) =>
+            ECast(subst_type(target, subs), truncate, rewrite_expr(state, inner, subs))
+        EIs(subject, pattern) => EIs(rewrite_expr(state, subject, subs), pattern)
+        ETry(inner) => ETry(rewrite_expr(state, inner, subs))
+        EIf(condition, then_block, else_block) => EIf(
+            rewrite_expr(state, condition, subs),
+            rewrite_block(state, then_block, subs),
+            match else_block {
+                Some(other) => Some(rewrite_block(state, other, subs))
+                None        => None
+            },
+        )
+        EMatch(subject, arms) => {
+            var new_arms List[MatchArm] = []
+            for arm in arms {
+                new_arms = new_arms + [MatchArm {
+                        id = fresh(state),
+                        pattern = arm.pattern,
+                        body = rewrite_expr(state, arm.body, subs),
+                    }]
+            }
+            EMatch(rewrite_expr(state, subject, subs), new_arms)
+        }
+        EBlock(block) => EBlock(rewrite_block(state, block, subs))
+        ELambda(params, ret, body) => {
+            var new_params List[Param] = []
+            for param in params {
+                new_params = new_params + [Param {
+                        name = param.name,
+                        ty = subst_type(param.ty, subs),
+                        span = param.span,
+                    }]
+            }
+            const new_ret = match ret {
+                Some(ty) => Some(subst_type(ty, subs))
+                None     => None
+            }
+            const new_body = match body {
+                ExprBody(inner)   => ExprBody(rewrite_expr(state, inner, subs))
+                BlockBody(block) => BlockBody(rewrite_block(state, block, subs))
+            }
+            ELambda(new_params, new_ret, new_body)
+        }
+        EClosure(name, captures) => {
+            var new_captures List[Expr] = []
+            for capture in captures {
+                new_captures = new_captures + [rewrite_expr(state, capture, subs)]
+            }
+            EClosure(name, new_captures)
+        }
+    }
+    return Expr { id = fresh(state), span = value.span, kind = kind }
+}
+
+fn type_sub_get_or_self(subs List[TypeSub], at Span) TypeExpr =>
+    match type_sub_get(subs, "Self") {
+        Some(value) => value
+        None        => TypeExpr { span = at, kind = TypeName("Self") }
+    }
+
+fn rewrite_clauses(state TraitState, clauses List[ContractClause], subs List[TypeSub]) List[ContractClause] {
+    var out List[ContractClause] = []
+    for clause in clauses {
+        const rewritten = match clause {
+            PreClause(expr)         => PreClause(rewrite_expr(state, expr, subs))
+            PostClause(name, expr)  => PostClause(name, rewrite_expr(state, expr, subs))
+            NamedClause(name, args, span) => {
+                var new_args List[Expr] = []
+                for arg in args {
+                    new_args = new_args + [rewrite_expr(state, arg, subs)]
+                }
+                NamedClause(name, new_args, span)
+            }
+        }
+        out = out + [rewritten]
+    }
+    return out
+}
+
+fn rewrite_body(state TraitState, body FunctionBody, subs List[TypeSub]) FunctionBody => match body {
+    ExprBody(expr)   => ExprBody(rewrite_expr(state, expr, subs))
+    BlockBody(block) => BlockBody(rewrite_block(state, block, subs))
+}
+
+fn method_is_declaration(method FunctionDecl) bool => match method.body {
+    ExprBody(_)   => false
+    BlockBody(block) => block.statements.len == 0
+}
+
+fn build_function(
+    state      TraitState,
+    target     TypeExpr,
+    name       str,
+    method     FunctionDecl,
+    subs       List[TypeSub],
+    inherited  List[ContractClause],
+) FunctionDecl {
+    var params List[Param] = []
+    for param in method.params {
+        params = params + [Param {
+                name = param.name,
+                ty = subst_type(param.ty, subs),
+                span = param.span,
+            }]
+    }
+    var clauses = rewrite_clauses(state, inherited, subs)
+    clauses = clauses + rewrite_clauses(state, method.clauses, subs)
+    return FunctionDecl {
+        name = name,
+        is_pure = method.is_pure,
+        is_pub = method.is_pub,
+        type_params = [],
+        bounds = [],
+        params = params,
+        return_type = match method.return_type {
+            Some(ty) => Some(subst_type(ty, subs))
+            None     => None
+        },
+        clauses = clauses,
+        body = rewrite_body(state, method.body, subs),
+        span = method.span,
+    }
+}
+
+fn find_method(methods List[FunctionDecl], name str) Option[FunctionDecl] {
+    for method in methods {
+        if method.name == name {
+            return Some(method)
+        }
+    }
+    return None
+}
+
+fn list_has_text(values List[str], name str) bool {
+    for value in values {
+        if value == name {
+            return true
+        }
+    }
+    return false
+}
+
+fn collect_methods(
+    state   TraitState,
+    trait   TraitDecl,
+    subs    List[TypeSub],
+    visiting List[str],
+) Result[List[MethodPlan], Diagnostic] {
+    if list_has_text(visiting, trait.name) {
+        return Error(error("trait composition cycle involving '" + trait.name + "'", trait.span))
+    }
+    const nested = visiting + [trait.name]
+    var plans List[MethodPlan] = []
+    for base in trait.bases {
+        match find_trait(state.traits, base.name) {
+            Some(base_trait) => {
+                const base_args = match_subst_args(base.args, subs)
+                if base_args.len != base_trait.type_params.len {
+                    return Error(error("base trait '" + base.name + "' has the wrong number of arguments", base.span))
+                }
+                var base_subs List[TypeSub] = []
+                for i in 0..base_trait.type_params.len {
+                    base_subs = base_subs + [TypeSub { name = base_trait.type_params[i], value = base_args[i] }]
+                }
+                const inherited = collect_methods(state, base_trait, combine_subs(subs, base_subs), nested)?
+                for plan in inherited {
+                    for existing in plans {
+                        if existing.method.name == plan.method.name {
+                            return Error(error("conflicting inherited trait method '" + plan.method.name + "'", trait.span))
+                        }
+                    }
+                    plans = plans + [plan]
+                }
+            }
+            None => {
+                return Error(error("unknown base trait '" + base.name + "'", base.span))
+            }
+        }
+    }
+    for method in trait.methods {
+        for plan in plans {
+            if plan.method.name == method.name {
+                return Error(error("conflicting inherited trait method '" + method.name + "'", trait.span))
+            }
+        }
+        plans = plans + [MethodPlan { method = method, subs = subs }]
+    }
+    return Success(plans)
+}
+
+fn match_subst_args(args List[TypeExpr], subs List[TypeSub]) List[TypeExpr] {
+    var out List[TypeExpr] = []
+    for arg in args {
+        out = out + [subst_type(arg, subs)]
+    }
+    return out
+}
+
+fn impl_has_method(impl ImplDecl, name str) Option[FunctionDecl] => find_method(impl.methods, name)
+
+fn duplicate_impl(state TraitState, impl ImplDecl) bool {
+    for existing in state.impls {
+        if existing.trait_name == impl.trait_name && type_text(existing.target) == type_text(impl.target) {
+            return true
+        }
+    }
+    return false
+}
+
+fn duplicate_method(methods List[FunctionDecl]) bool {
+    var seen List[str] = []
+    for method in methods {
+        if list_has_text(seen, method.name) {
+            return true
+        }
+        seen = seen + [method.name]
+    }
+    return false
+}
+
+fn signature_type(value Option[TypeExpr]) str => match value {
+    Some(ty) => type_text(ty)
+    None     => "void"
+}
+
+fn return_text(value Option[TypeExpr], subs List[TypeSub], at Span) str => match value {
+    Some(ty) => type_text(subst_type(ty, subs))
+    None     => "void"
+}
+
+fn signatures_match(trait_method FunctionDecl, impl_method FunctionDecl, subs List[TypeSub]) bool {
+    if trait_method.params.len != impl_method.params.len {
+        return false
+    }
+    for i in 0..trait_method.params.len {
+        const left = type_text(subst_type(trait_method.params[i].ty, subs))
+        const right = type_text(subst_type(impl_method.params[i].ty, subs))
+        if left != right {
+            return false
+        }
+    }
+    return return_text(trait_method.return_type, subs, trait_method.span) ==
+        return_text(impl_method.return_type, subs, impl_method.span)
+}
+
+fn lower_impl(state TraitState, impl ImplDecl) Result[bool, Diagnostic] {
+    if duplicate_impl(state, impl) {
+        return Error(error("duplicate impl for this target and trait", impl.span))
+    }
+    if duplicate_method(impl.methods) {
+        return Error(error("duplicate method in impl", impl.span))
+    }
+    if validate_target(state.types, impl.target) is Error(err) {
+        return Error(err)
+    }
+    const trait = require_trait(state.traits, impl.trait_name, impl.span)?
+    var trait_args = impl.trait_args
+    if trait_args.len == 0 {
+        for param in trait.type_params {
+            trait_args = trait_args + [TypeExpr { span = impl.span, kind = TypeName("Self") }]
+        }
+    } else if trait_args.len != trait.type_params.len {
+        return Error(error("trait '" + trait.name + "' expects " + $"{trait.type_params.len}" + " type argument(s)", impl.span))
+    }
+    var subs List[TypeSub] = [TypeSub { name = "Self", value = impl.target }]
+    for i in 0..trait.type_params.len {
+        subs = subs + [TypeSub { name = trait.type_params[i], value = trait_args[i] }]
+    }
+    const plans = collect_methods(state, trait, subs, [])?
+    var generated List[FunctionDecl] = []
+    var mangled Map[str, str] = [:]
+    for plan in plans {
+        const method_name = plan.method.name
+        const provided = impl_has_method(impl, method_name)
+        if provided is Some(over) {
+            if signatures_match(plan.method, over, plan.subs) == false {
+                var expected = "expected ("
+                for i in 0..plan.method.params.len {
+                    if i > 0 {
+                        expected += ","
+                    }
+                    expected += type_text(subst_type(plan.method.params[i].ty, plan.subs))
+                }
+                expected += ") " + return_text(plan.method.return_type, plan.subs, plan.method.span)
+                var actual = " got ("
+                for i in 0..over.params.len {
+                    if i > 0 {
+                        actual += ","
+                    }
+                    actual += type_text(subst_type(over.params[i].ty, plan.subs))
+                }
+                actual += ") " + return_text(over.return_type, plan.subs, over.span)
+                return Error(error("impl method '" + method_name + "' does not match the trait signature: " + expected + actual, over.span))
+            }
+            const target_name = "__trait_" + sanitize(type_text(impl.target)) + "_" + sanitize(method_name)
+            generated = generated + [build_function(state, impl.target, target_name, over, plan.subs, plan.method.clauses)]
+            mangled[method_name] = target_name
+        } else {
+            if method_is_declaration(plan.method) {
+                return Error(error("missing trait method '" + method_name + "'", impl.span))
+            }
+            const target_name = "__trait_" + sanitize(type_text(impl.target)) + "_" + sanitize(method_name)
+            generated = generated + [build_function(state, impl.target, target_name, plan.method, plan.subs, [])]
+            mangled[method_name] = target_name
+        }
+    }
+    state.functions = state.functions + generated
+    state.impls = state.impls + [ImplDecl {
+            target = impl.target,
+            trait_name = impl.trait_name,
+            trait_args = impl.trait_args,
+            mangled = mangled,
+            methods = impl.methods,
+            span = impl.span,
+        }]
+    return Success(true)
+}
+
+fn validate_bound(state TraitState, bound TraitBound) Result[TraitDecl, Diagnostic] {
+    const trait = require_trait(state.traits, bound.trait_name, bound.span)?
+    if bound.args.len > 0 && bound.args.len != trait.type_params.len {
+        return Error(error("bound '" + bound.trait_name + "' has the wrong number of type arguments", bound.span))
+    }
+    if bound.args.len == 0 && trait.type_params.len > 1 {
+        return Error(error("bound '" + bound.trait_name + "' requires type arguments", bound.span))
+    }
+    return Success(trait)
+}
+
+fn scan_bound_calls(
+    state    TraitState,
+    function FunctionDecl,
+    bounds   List[TraitBound],
+) Result[bool, Diagnostic] {
+    for bound in bounds {
+        const ignored_trait = validate_bound(state, bound)?
+    }
+    var mapped List[TraitBound] = []
+    for param in function.params {
+        if param.ty.kind is TypeName(type_name_value) {
+            for bound in bounds {
+                if bound.param == type_name_value {
+                    mapped = mapped + [TraitBound {
+                            param = param.name,
+                            trait_name = bound.trait_name,
+                            args = bound.args,
+                            span = bound.span,
+                        }]
+                }
+            }
+        }
+    }
+    const ignored = scan_block(state, match function.body {
+            ExprBody(expr)   => Block { span = expr.span, statements = [Stmt { id = expr.id, span = expr.span, kind = SExpr(expr) }] }
+            BlockBody(block) => block
+        }, mapped)?
+    return Success(true)
+}
+
+fn scan_block(state TraitState, value Block, bounds List[TraitBound]) Result[bool, Diagnostic] {
+    for statement in value.statements {
+        const ignored = scan_stmt(state, statement, bounds)?
+    }
+    return Success(true)
+}
+
+fn bound_for_name(bounds List[TraitBound], name str) Option[TraitBound] {
+    for bound in bounds {
+        if bound.param == name {
+            return Some(bound)
+        }
+    }
+    return None
+}
+
+fn trait_has_method(trait TraitDecl, name str, arity i32, state TraitState) bool {
+    for method in trait.methods {
+        if method.name == name && method.params.len == arity + 1 {
+            return true
+        }
+    }
+    for base in trait.bases {
+        if find_trait(state.traits, base.name) is Some(base_trait) {
+            if trait_has_method(base_trait, name, arity, state) {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fn scan_stmt(state TraitState, value Stmt, bounds List[TraitBound]) Result[bool, Diagnostic] {
+    match value.kind {
+        SLet(_, _, _, initial)      => {
+            return scan_expr(state, initial, bounds)
+        }
+        SAssign(target, _, operand) => {
+            const ignored = scan_expr(state, target, bounds)?
+            return scan_expr(state, operand, bounds)
+        }
+        SExpr(inner) => {
+            return scan_expr(state, inner, bounds)
+        }
+        SFor(_, invariants, body) => {
+            for invariant in invariants {
+                const ignored = scan_expr(state, invariant, bounds)?
+            }
+            return scan_block(state, body, bounds)
+        }
+        SReturn(inner) => match inner {
+            Some(expr) => {
+                return scan_expr(state, expr, bounds)
+            }
+            None       => {
+            }
+        }
+        SDefer(inner) => {
+            return scan_expr(state, inner, bounds)
+        }
+        SBlock(inner) => {
+            return scan_block(state, inner, bounds)
+        }
+        SBulk(declarations) => {
+            for declaration in declarations {
+                const ignored = scan_stmt(state, declaration, bounds)?
+            }
+        }
+        _ => {
+        }
+    }
+    return Success(true)
+}
+
+fn scan_expr(state TraitState, value Expr, bounds List[TraitBound]) Result[bool, Diagnostic] {
+    if value.kind is ECall(callee, args) {
+        if callee.kind is EField(object, method) {
+            if object.kind is EName(receiver) {
+                if bound_for_name(bounds, receiver) is Some(bound) {
+                    if validate_bound(state, bound) is Success(trait) {
+                        if !trait_has_method(trait, method, args.len, state) {
+                            return Error(error("bound '" + bound.trait_name + "' has no method '" + method + "'", callee.span))
+                        }
+                    }
+                }
+            }
+            const ignored_callee = scan_expr(state, callee, bounds)?
+        }
+        for arg in args {
+            const ignored = scan_expr(state, arg, bounds)?
+        }
+        return Success(true)
+    }
+    const kind = value.kind
+    if kind is EUnary(_, operand) {
+        return scan_expr(state, operand, bounds)
+    }
+    if kind is EBinary(_, left, right) {
+        const ignored = scan_expr(state, left, bounds)?
+        return scan_expr(state, right, bounds)
+    }
+    if kind is EField(object, _) {
+        return scan_expr(state, object, bounds)
+    }
+    if kind is EIndex(object, index) {
+        const ignored = scan_expr(state, object, bounds)?
+        return scan_expr(state, index, bounds)
+    }
+    if kind is EList(items) {
+        for item in items {
+            const ignored = scan_expr(state, item, bounds)?
+        }
+        return Success(true)
+    }
+    if kind is ERecord(_, fields) {
+        for field in fields {
+            const ignored = scan_expr(state, field.value, bounds)?
+        }
+        return Success(true)
+    }
+    if kind is EGenericRecord(_, _, fields) {
+        for field in fields {
+            const ignored = scan_expr(state, field.value, bounds)?
+        }
+        return Success(true)
+    }
+    if kind is ECast(_, _, inner) {
+        return scan_expr(state, inner, bounds)
+    }
+    if kind is EIs(subject, _) {
+        return scan_expr(state, subject, bounds)
+    }
+    if kind is ETry(inner) {
+        return scan_expr(state, inner, bounds)
+    }
+    if kind is EIf(condition, then_block, else_block) {
+        const ignored = scan_expr(state, condition, bounds)?
+        const ignored_then = scan_block(state, then_block, bounds)?
+        if else_block is Some(other) {
+            return scan_block(state, other, bounds)
+        }
+        return Success(true)
+    }
+    if kind is EMatch(subject, arms) {
+        const ignored = scan_expr(state, subject, bounds)?
+        for arm in arms {
+            const ignored_arm = scan_expr(state, arm.body, bounds)?
+        }
+        return Success(true)
+    }
+    if kind is EBlock(block) {
+        return scan_block(state, block, bounds)
+    }
+    if kind is ELambda(_, _, body) {
+        return match body {
+            ExprBody(expr)   => scan_expr(state, expr, bounds)
+            BlockBody(block) => scan_block(state, block, bounds)
+        }
+    }
+    if kind is EClosure(_, captures) {
+        for capture in captures {
+            const ignored = scan_expr(state, capture, bounds)?
+        }
+    }
+    return Success(true)
+}
+
+pub fn lower_traits(program Program) Result[Program, Diagnostic] {
+    var state = TraitState {
+        types = program.types,
+        traits = program.traits,
+        functions = [],
+        impls = [],
+        next_id = 40000000,
+    }
+    for trait in program.traits {
+        var trait_subs List[TypeSub] = [TypeSub { name = "Self", value = TypeExpr { span = trait.span, kind = TypeName("Self") } }]
+        for param in trait.type_params {
+            trait_subs = trait_subs + [TypeSub { name = param, value = TypeExpr { span = trait.span, kind = TypeName(param) } }]
+        }
+        const ignored = collect_methods(state, trait, trait_subs, [])?
+    }
+    for impl in program.impls {
+        const ignored = lower_impl(state, impl)?
+    }
+    for function in program.functions {
+        if function.bounds.len > 0 {
+            const ignored = scan_bound_calls(state, function, function.bounds)?
+        }
+        state.functions = state.functions + [function]
+    }
+    return Success(Program {
+            imports = program.imports,
+            functions = state.functions,
+            types = program.types,
+            contracts = program.contracts,
+            constants = program.constants,
+            traits = program.traits,
+            impls = state.impls,
+            span = program.span,
+        })
+}

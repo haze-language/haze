@@ -30,6 +30,8 @@ pub type ExprKind =
     | EIf(condition Expr, then_block Block, else_block Option[Block])
     | EMatch(subject Expr, arms List[MatchArm])
     | EBlock(block Block)
+    | ELambda(params List[Param], ret Option[TypeExpr], body FunctionBody)
+    | EClosure(name str, captures List[Expr])
 
 pub type UnaryOp enum {
     Neg
@@ -83,7 +85,9 @@ pub type StmtKind =
     | SReturn(value Option[Expr])
     | SBreak
     | SContinue
+    | SDefer(value Expr)
     | SBlock(block Block)
+    | SBulk(declarations List[Stmt])
 
 pub type AssignOp enum {
     Assign
@@ -123,6 +127,7 @@ pub type TypeExpr {
 pub type TypeExprKind =
     | TypeName(name str)
     | TypeApply(name str, args List[TypeExpr])
+    | TypeFunction(params List[TypeExpr], ret TypeExpr)
 
 pub type Param {
     name str
@@ -130,11 +135,19 @@ pub type Param {
     span Span
 }
 
+pub type TraitBound {
+    param      str
+    trait_name str
+    args       List[TypeExpr]
+    span       Span
+}
+
 pub type FunctionDecl {
     name        str
     is_pure     bool
     is_pub      bool
     type_params List[str]
+    bounds      List[TraitBound]
     params      List[Param]
     return_type Option[TypeExpr]
     clauses     List[ContractClause]
@@ -206,6 +219,32 @@ pub type Program {
     types     List[TypeDecl]
     contracts List[ContractDecl]
     constants List[ConstDecl]
+    traits    List[TraitDecl]
+    impls     List[ImplDecl]
+    span      Span
+}
+
+pub type TraitBase {
+    name str
+    args List[TypeExpr]
+    span Span
+}
+
+pub type TraitDecl {
+    name        str
+    type_params List[str]
+    bases       List[TraitBase]
+    methods     List[FunctionDecl]
+    span        Span
+}
+
+pub type ImplDecl {
+    target     TypeExpr
+    trait_name str
+    trait_args List[TypeExpr]
+    mangled    Map[str, str]
+    methods    List[FunctionDecl]
+    span       Span
 }
 
 pub fn expr(id i32, span Span, kind ExprKind) Expr => Expr { id = id, span = span, kind = kind }
@@ -223,6 +262,9 @@ pub fn type_name(span Span, name str) TypeExpr =>
 pub fn type_apply(span Span, name str, args List[TypeExpr]) TypeExpr =>
     TypeExpr { span = span, kind = TypeApply(name, args) }
 
+pub fn type_function(span Span, params List[TypeExpr], ret TypeExpr) TypeExpr =>
+    TypeExpr { span = span, kind = TypeFunction(params, ret) }
+
 pub fn pattern(span Span, kind PatternKind) Pattern => Pattern { span = span, kind = kind }
 
 pub fn program(
@@ -231,6 +273,9 @@ pub fn program(
     types     List[TypeDecl],
     contracts List[ContractDecl],
     constants List[ConstDecl],
+    traits    List[TraitDecl],
+    impls     List[ImplDecl],
+    span      Span,
 ) Program =>
     Program {
         imports = imports,
@@ -238,6 +283,9 @@ pub fn program(
         types = types,
         contracts = contracts,
         constants = constants,
+        traits = traits,
+        impls = impls,
+        span = span,
     }
 
 pub fn binary(op BinaryOp, left Expr, right Expr, id i32, span Span) Expr =>

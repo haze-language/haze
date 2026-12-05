@@ -81,6 +81,10 @@ pub type TokenKind enum {
     KwFalse
     KwVoid
     KwSelf
+    KwDefer
+    KwTrait
+    KwImpl
+    KwOf
 }
 
 pub type Token {
@@ -215,4 +219,8 @@ pub fn token_name(kind TokenKind) str => match kind {
     TokenKind.KwFalse     => "false"
     TokenKind.KwVoid      => "void"
     TokenKind.KwSelf      => "self"
+    TokenKind.KwDefer     => "defer"
+    TokenKind.KwTrait     => "trait"
+    TokenKind.KwImpl      => "impl"
+    TokenKind.KwOf        => "of"
 }

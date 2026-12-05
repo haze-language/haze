@@ -16,6 +16,8 @@ use ../syntax/ast {
     EBool,
     EBinary,
     EBlock,
+    EClosure,
+    ELambda,
     ECall,
     EField,
     EIf,
@@ -45,9 +47,11 @@ use ../syntax/ast {
     PostClause,
     PreClause,
     SAssign,
+    SBulk,
     SBlock,
     SBreak,
     SContinue,
+    SDefer,
     SExpr,
     SFor,
     SLet,
@@ -189,6 +193,25 @@ fn subst_expr(state ExpandState, value Expr, mapping List[Substitution]) Expr {
             EMatch(subst_expr(state, subject, mapping), new_arms)
         }
         EBlock(block) => EBlock(subst_block_with(state, block, mapping))
+        ELambda(params, ret, body) => {
+            var binders List[str] = []
+            for param in params {
+                binders = binders + [param.name]
+            }
+            const inner_mapping = without_keys(mapping, binders)
+            const new_body = match body {
+                ExprBody(expr)   => ExprBody(subst_expr(state, expr, inner_mapping))
+                BlockBody(block) => BlockBody(subst_block_with(state, block, inner_mapping))
+            }
+            ELambda(params, ret, new_body)
+        }
+        EClosure(name, captures) => {
+            var new_captures List[Expr] = []
+            for capture in captures {
+                new_captures = new_captures + [subst_expr(state, capture, mapping)]
+            }
+            EClosure(name, new_captures)
+        }
     }
     return Expr { id = fresh(state), span = value.span, kind = kind }
 }
@@ -272,7 +295,15 @@ fn subst_stmt(state ExpandState, value Stmt, mapping List[Substitution]) Stmt {
             })
         SBreak => SBreak
         SContinue => SContinue
+        SDefer(inner) => SDefer(subst_expr(state, inner, mapping))
         SBlock(block) => SBlock(subst_block_with(state, block, mapping))
+        SBulk(declarations) => {
+            var new_declarations List[Stmt] = []
+            for declaration in declarations {
+                new_declarations = new_declarations + [subst_stmt(state, declaration, mapping)]
+            }
+            SBulk(new_declarations)
+        }
     }
     return Stmt { id = fresh(state), span = value.span, kind = kind }
 }
@@ -366,7 +397,9 @@ fn highest_stmt(value Stmt, highest i32) i32 {
         }
         SBreak                       => result
         SContinue                    => result
+        SDefer(inner)                => highest_expr(inner, result)
         SBlock(block)                => highest_block(block, result)
+        SBulk(declarations)          => highest_block(Block { span = value.span, statements = declarations }, result)
     }
 }
 
@@ -424,6 +457,11 @@ fn highest_expr(value Expr, highest i32) i32 {
             current
         }
         EBlock(block) => highest_block(block, result)
+        ELambda(_, _, body) => match body {
+            ExprBody(expr)   => highest_expr(expr, result)
+            BlockBody(block) => highest_block(block, result)
+        }
+        EClosure(_, captures) => highest_exprs(captures, result)
     }
 }
 
@@ -517,6 +555,7 @@ fn expand_function(
             is_pure = function.is_pure,
             is_pub = function.is_pub,
             type_params = function.type_params,
+            bounds = function.bounds,
             params = function.params,
             return_type = function.return_type,
             clauses = clauses,
@@ -548,5 +587,8 @@ pub fn expand_contracts(program Program) Result[Program, Diagnostic] {
             types = program.types,
             contracts = program.contracts,
             constants = program.constants,
+            traits = program.traits,
+            impls = program.impls,
+            span = program.span,
         })
 }

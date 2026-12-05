@@ -162,6 +162,18 @@ fn keyword(text str) Option[TokenKind] {
     if text == "self" {
         return Some(TokenKind.KwSelf)
     }
+    if text == "defer" {
+        return Some(TokenKind.KwDefer)
+    }
+    if text == "trait" {
+        return Some(TokenKind.KwTrait)
+    }
+    if text == "impl" {
+        return Some(TokenKind.KwImpl)
+    }
+    if text == "of" {
+        return Some(TokenKind.KwOf)
+    }
     return None
 }
 

@@ -14,6 +14,7 @@ use ../syntax/ast {
     ForKind,
     FunctionBody,
     FunctionDecl,
+    ImplDecl,
     MatchArm,
     Param,
     Pattern,
@@ -30,6 +31,8 @@ use ../syntax/ast {
     EBool,
     EBinary,
     EBlock,
+    EClosure,
+    ELambda,
     ECall,
     EField,
     EIf,
@@ -59,9 +62,11 @@ use ../syntax/ast {
     PostClause,
     PreClause,
     SAssign,
+    SBulk,
     SBlock,
     SBreak,
     SContinue,
+    SDefer,
     SExpr,
     SFor,
     SLet,
@@ -73,6 +78,7 @@ use ../syntax/ast {
     RefinementDecl,
     TypeName,
     TypeApply,
+    TypeFunction,
 }
 use ./types {
     Binding,
@@ -95,6 +101,7 @@ use ./types {
     TBool,
     TBytes,
     TF64,
+    TFunction,
     TI8,
     TI16,
     TI32,
@@ -137,6 +144,23 @@ pub type FunctionBinding {
     signature FunctionSignature
 }
 
+pub type LambdaCapture {
+    name str
+    ty   Type
+}
+
+pub type LambdaInfo {
+    id       i32
+    name     str
+    params   List[Type]
+    ret      Type
+    captures List[LambdaCapture]
+}
+
+pub type CallTargets {
+    entries Map[i32, str]
+}
+
 pub type CheckedProgram {
     program     Program
     expr_types  TypeTable
@@ -146,6 +170,8 @@ pub type CheckedProgram {
     constants   List[ConstDecl]
     const_types NamedTypes
     type_args   TypeArgsTable
+    lambdas     List[LambdaInfo]
+    call_targets CallTargets
 }
 
 type CheckState {
@@ -164,14 +190,16 @@ type CheckState {
     type_bindings  TypeBindings
     type_decls     List[TypeDecl]
     in_loop        bool
+    lambdas        List[LambdaInfo]
+    impls          List[ImplDecl]
+    call_targets   CallTargets
 }
 
 fn type_error(message str, at Span) Diagnostic =>
     diagnostic(DiagnosticKind.Type, message, at)
 
 fn is_reserved_value_name(name str) bool =>
-    name == "Some" || name == "None" || name == "Success" ||
-    name == "Error" || name == "self"
+    name == "Some" || name == "None" || name == "Success" || name == "Error"
 
 fn push_scope(state CheckState) {
     state.scopes = state.scopes + [scope()]
@@ -458,6 +486,15 @@ fn resolve_type_name(state CheckState, name str, at Span) Result[Type, Diagnosti
 fn resolve_type_expr(state CheckState, value TypeExpr) Result[Type, Diagnostic] =>
     match value.kind {
         TypeName(name)        => resolve_type_name(state, name, value.span)
+        TypeFunction(params, ret) => {
+            var resolved_params List[Type] = []
+            for param in params {
+                resolved_params = resolved_params + [resolve_type_expr(state, param)?]
+            }
+            const resolved_ret = resolve_type_expr(state, ret)?
+            const no_captures List[Type] = []
+            Success(TFunction(resolved_params, resolved_ret, no_captures))
+        }
         TypeApply(name, args) => {
             if name == "List" && args.len == 1 {
                 const element = resolve_type_expr(state, args[0])?
@@ -605,10 +642,40 @@ fn fill_type_names(state CheckState, declarations List[TypeDecl]) Result[bool, D
 
 fn return_type_of(state CheckState, function FunctionDecl) Result[Type, Diagnostic] {
     state.type_params = function.type_params
-    return match function.return_type {
-        Some(value) => resolve_type_expr(state, value)
-        None        => Success(TVoid)
+    const declared = match function.return_type {
+        Some(value) => resolve_type_expr(state, value)?
+        None        => TVoid
     }
+    if declared is TFunction(_, _, _) {
+        match function.body {
+            ExprBody(expr) => {
+                if state.expr_types.entries.get(expr.id) is Some(actual) {
+                    if actual is TFunction(_, _, _) {
+                        return Success(actual)
+                    }
+                }
+            }
+            BlockBody(block) => {
+                if block.statements.len > 0 {
+                    const last = block.statements[block.statements.len - 1]
+                    if last.kind is SReturn(value) {
+                        match value {
+                            Some(expr) => {
+                                if state.expr_types.entries.get(expr.id) is Some(actual) {
+                                    if actual is TFunction(_, _, _) {
+                                        return Success(actual)
+                                    }
+                                }
+                            }
+                            None => {
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return Success(declared)
 }
 
 fn param_types_of(state CheckState, function FunctionDecl) Result[List[Type], Diagnostic] {
@@ -1292,6 +1359,35 @@ fn check_generic_function_call(
     return result
 }
 
+fn check_indirect_call(
+    state  CheckState,
+    callee Expr,
+    args   List[Expr],
+    at     Span,
+) Result[Type, Diagnostic] {
+    const callee_ty = check_expr(state, callee, None)?
+    if callee_ty is TFunction(params, ret, _) {
+        if args.len != params.len {
+            return Error(type_error(
+                    "function value expects " + $"{params.len}" + " argument(s), got " + $"{args.len}",
+                    at,
+            ))
+        }
+        for i in 0..args.len {
+            const arg_ty = check_expr(state, args[i], Some(params[i]))?
+            if !is_assignable(params[i], arg_ty) {
+                return Error(type_error(
+                        "argument " + $"{i + 1}" + " has type " + type_name(arg_ty) +
+                        ", expected " + type_name(params[i]),
+                        args[i].span,
+                ))
+            }
+        }
+        return Success(ret)
+    }
+    return Error(type_error("called expression is not a function", at))
+}
+
 fn check_call(
     state    CheckState,
     callee   Expr,
@@ -1302,8 +1398,104 @@ fn check_call(
     var callee_name = ""
     if callee.kind is EName(name) {
         callee_name = name
+    } else if callee.kind is EField(object, method) {
+        const receiver = check_expr(state, object, None)?
+        var rewritten List[Expr] = [object]
+        for arg in args {
+            rewritten = rewritten + [arg]
+        }
+        if method == "reserve" || method == "resize" {
+            if receiver is TList(element) {
+                if method == "reserve" && args.len == 1 {
+                    const amount = check_expr(state, args[0], None)?
+                    if !is_integer(amount) {
+                        return Error(type_error("reserve expects an integer capacity", args[0].span))
+                    }
+                    return result_type(state, TVoid, TStr, at)
+                }
+                if method == "resize" && args.len == 2 {
+                    const amount = check_expr(state, args[0], None)?
+                    const fill = check_expr(state, args[1], Some(element))?
+                    if !is_integer(amount) || !is_assignable(element, fill) {
+                        return Error(type_error("invalid resize arguments", at))
+                    }
+                    return result_type(state, TVoid, TStr, at)
+                }
+            }
+        }
+        if receiver is TUnknown {
+            return match expected {
+                Some(ty) => Success(ty)
+                None     => Success(TUnknown)
+            }
+        }
+        for impl in state.impls {
+            const target_ty = resolve_type_expr(state, impl.target)?
+            if same_type(target_ty, receiver) {
+                if impl.mangled.get(method) is Some(target_name) {
+                    if find_function(state, target_name) is Some(function) {
+                        const params = param_types_of(state, function)?
+                        if params.len == args.len + 1 {
+                            for i in 0..args.len {
+                                const arg_ty = check_expr(state, args[i], Some(params[i + 1]))?
+                                if !is_assignable(params[i + 1], arg_ty) {
+                                    return Error(type_error(
+                                            "argument " + $"{i + 1}" + " has type " + type_name(arg_ty) +
+                                            ", expected " + type_name(params[i + 1]),
+                                            args[i].span,
+                                    ))
+                                }
+                            }
+                            state.call_targets.entries[callee.id] = target_name
+                            return return_type_of(state, function)
+                        }
+                    }
+                }
+            }
+        }
+        if find_function(state, method) is Some(function) {
+            var all_args List[Expr] = [object]
+            for arg in args {
+                all_args = all_args + [arg]
+            }
+            if function.type_params.len > 0 {
+                return check_generic_function_call(state, function, all_args, at)
+            }
+            const params = param_types_of(state, function)?
+            if params.len == all_args.len && is_assignable(params[0], receiver) {
+                for i in 0..args.len {
+                    const arg_ty = check_expr(state, args[i], Some(params[i + 1]))?
+                    if !is_assignable(params[i + 1], arg_ty) {
+                        return Error(type_error(
+                                "argument " + $"{i + 1}" + " has type " + type_name(arg_ty) +
+                                ", expected " + type_name(params[i + 1]),
+                                args[i].span,
+                        ))
+                    }
+                }
+                return return_type_of(state, function)
+            }
+        }
+        return Error(type_error("unknown method '" + method + "'", at))
     } else {
-        return Error(type_error("callee must be a function name", callee.span))
+        return check_indirect_call(state, callee, args, at)
+    }
+    if callee.kind is EName(local_name) {
+        if lookup_binding(state, local_name) is Some(binding) {
+            if binding.ty is TFunction(_, _, _) {
+                return check_indirect_call(state, callee, args, at)
+            }
+        }
+    }
+    if callee_name == "__assert" {
+        if args.len != 1 {
+            return Error(type_error("assert expects one argument", at))
+        }
+        const condition_ty = check_expr(state, args[0], Some(TBool))?
+        if !is_assignable(TBool, condition_ty) {
+            return Error(type_error("assert condition must be bool", args[0].span))
+        }
+        return Success(TVoid)
     }
     if callee_name == "print" {
         if state.current_pure {
@@ -1598,6 +1790,9 @@ fn check_field(state CheckState, object Expr, field_name str, at Span) Result[Ty
         }
     }
     const object_ty = check_expr(state, object, None)?
+    if object_ty is TUnknown {
+        return Success(TUnknown)
+    }
     if object_ty is TRecord(record_name) {
         if type_info_for(state, record_name) is Some(info) {
             if is_record_info(info) {
@@ -1611,6 +1806,9 @@ fn check_field(state CheckState, object Expr, field_name str, at Span) Result[Ty
         return Error(type_error("record '" + record_name + "' has no field '" + field_name + "'", at))
     }
     if object_ty is TList(_) && field_name == "len" {
+        return Success(TI32)
+    }
+    if object_ty is TList(_) && field_name == "capacity" {
         return Success(TI32)
     }
     if same_type(object_ty, TStr) && field_name == "len" {
@@ -1900,6 +2098,337 @@ fn check_unary_expr(
     return Success(operand_ty)
 }
 
+fn list_has_text(values List[str], name str) bool {
+    for value in values {
+        if value == name {
+            return true
+        }
+    }
+    return false
+}
+
+type NameCollector {
+    names List[str]
+}
+
+fn add_name(collector NameCollector, name str) {
+    if !list_has_text(collector.names, name) {
+        collector.names = collector.names + [name]
+    }
+}
+
+fn collect_declared_block(value Block, collector NameCollector) {
+    for statement in value.statements {
+        collect_declared_stmt(statement, collector)
+    }
+}
+
+fn collect_declared_stmt(value Stmt, collector NameCollector) {
+    match value.kind {
+        SLet(_, name, _, _) => add_name(collector, name)
+        SFor(kind, _, body) => {
+            const name = match kind {
+                ForRange(found, _, _) => found
+                ForEach(found, _)     => found
+                ForWhile(_)           => ""
+                ForEver               => ""
+            }
+            if name.len > 0 {
+                add_name(collector, name)
+            }
+            collect_declared_block(body, collector)
+        }
+        SBlock(block) => collect_declared_block(block, collector)
+        SBulk(declarations) => {
+            for declaration in declarations {
+                collect_declared_stmt(declaration, collector)
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+fn collect_used_block(value Block, collector NameCollector) {
+    for statement in value.statements {
+        collect_used_stmt(statement, collector)
+    }
+}
+
+fn collect_used_stmt(value Stmt, collector NameCollector) {
+    match value.kind {
+        SLet(_, _, _, initial)      => collect_used_expr(initial, collector)
+        SAssign(target, _, operand) => {
+            collect_used_expr(target, collector)
+            collect_used_expr(operand, collector)
+        }
+        SExpr(expr)                 => collect_used_expr(expr, collector)
+        SFor(kind, invariants, body) => {
+            match kind {
+                ForRange(_, lower, upper) => {
+                    collect_used_expr(lower, collector)
+                    collect_used_expr(upper, collector)
+                }
+                ForEach(_, iterable)      => collect_used_expr(iterable, collector)
+                ForWhile(condition)       => collect_used_expr(condition, collector)
+                ForEver                   => {
+                }
+            }
+            for invariant in invariants {
+                collect_used_expr(invariant, collector)
+            }
+            collect_used_block(body, collector)
+        }
+        SReturn(value) => match value {
+            Some(expr) => collect_used_expr(expr, collector)
+            None       => {
+            }
+        }
+        SDefer(inner) => collect_used_expr(inner, collector)
+        SBlock(block) => collect_used_block(block, collector)
+        SBulk(declarations) => {
+            for declaration in declarations {
+                collect_used_stmt(declaration, collector)
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+fn collect_used_expr(value Expr, collector NameCollector) {
+    match value.kind {
+        EName(name) => add_name(collector, name)
+        EUnary(_, operand) => collect_used_expr(operand, collector)
+        EBinary(_, left, right) => {
+            collect_used_expr(left, collector)
+            collect_used_expr(right, collector)
+        }
+        ECall(callee, args) => {
+            collect_used_expr(callee, collector)
+            for arg in args {
+                collect_used_expr(arg, collector)
+            }
+        }
+        EField(object, _) => collect_used_expr(object, collector)
+        EIndex(object, index) => {
+            collect_used_expr(object, collector)
+            collect_used_expr(index, collector)
+        }
+        EList(items) => {
+            for item in items {
+                collect_used_expr(item, collector)
+            }
+        }
+        ERecord(_, fields) => {
+            for field in fields {
+                collect_used_expr(field.value, collector)
+            }
+        }
+        EGenericRecord(_, _, fields) => {
+            for field in fields {
+                collect_used_expr(field.value, collector)
+            }
+        }
+        ECast(_, _, inner) => collect_used_expr(inner, collector)
+        EIs(subject, _) => collect_used_expr(subject, collector)
+        ETry(inner) => collect_used_expr(inner, collector)
+        EIf(condition, then_block, else_block) => {
+            collect_used_expr(condition, collector)
+            collect_used_block(then_block, collector)
+            match else_block {
+                Some(other) => collect_used_block(other, collector)
+                None        => {
+                }
+            }
+        }
+        EMatch(subject, arms) => {
+            collect_used_expr(subject, collector)
+            for arm in arms {
+                collect_used_expr(arm.body, collector)
+            }
+        }
+        EBlock(block) => collect_used_block(block, collector)
+        ELambda(params, _, body) => {
+            const inner = NameCollector { names = [] }
+            for param in params {
+                add_name(inner, param.name)
+            }
+            match body {
+                ExprBody(expr)   => collect_used_expr(expr, inner)
+                BlockBody(block) => collect_used_block(block, inner)
+            }
+            for name in inner.names {
+                if !list_has_text(params_names(params), name) {
+                    add_name(collector, name)
+                }
+            }
+        }
+        EClosure(_, captures) => {
+            for capture in captures {
+                collect_used_expr(capture, collector)
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+fn params_names(params List[Param]) List[str] {
+    var out List[str] = []
+    for param in params {
+        out = out + [param.name]
+    }
+    return out
+}
+
+fn check_lambda(
+    state    CheckState,
+    value    Expr,
+    params   List[Param],
+    ret_ann  Option[TypeExpr],
+    body     FunctionBody,
+    expected Option[Type],
+) Result[Type, Diagnostic] {
+    var expected_params List[Type] = []
+    var expected_ret = TUnknown
+    if expected is Some(fn_ty) {
+        if fn_ty is TFunction(found_params, found_ret, _) {
+            expected_params = found_params
+            expected_ret = found_ret
+        }
+    }
+    var param_types List[Type] = []
+    for i in 0..params.len {
+        var ty = TUnknown
+        if params[i].ty.kind is TypeName(param_name) {
+            if param_name.len == 0 {
+                if i < expected_params.len {
+                    ty = expected_params[i]
+                }
+            } else {
+                ty = resolve_type_expr(state, params[i].ty)?
+            }
+        } else {
+            ty = resolve_type_expr(state, params[i].ty)?
+        }
+        param_types = param_types + [ty]
+    }
+    var captures List[LambdaCapture] = []
+    const locals = params_names(params) + collect_all_declared(body)
+    const used = NameCollector { names = [] }
+    match body {
+        ExprBody(expr)   => collect_used_expr(expr, used)
+        BlockBody(block) => collect_used_block(block, used)
+    }
+    for name in used.names {
+        if !list_has_text(locals, name) {
+            if lookup_binding(state, name) is Some(found) {
+                captures = captures + [LambdaCapture { name = name, ty = found.ty }]
+            }
+        }
+    }
+    push_scope(state)
+    for capture in captures {
+        bind(state, capture.name, capture.ty, false)
+    }
+    for i in 0..params.len {
+        bind(state, params[i].name, param_types[i], false)
+    }
+    var ret_ty = expected_ret
+    if ret_ann is Some(annotation) {
+        ret_ty = resolve_type_expr(state, annotation)?
+    }
+    const saved_return = state.current_return
+    state.current_return = ret_ty
+    var body_ty = TUnknown
+    match body {
+        ExprBody(expr) => {
+            body_ty = check_expr(state, expr, if same_type(ret_ty, TUnknown) { None } else { Some(ret_ty) })?
+        }
+        BlockBody(block) => {
+            body_ty = check_block(state, block, if same_type(ret_ty, TUnknown) { None } else { Some(ret_ty) })?
+        }
+    }
+    state.current_return = saved_return
+    pop_scope(state)
+    if same_type(ret_ty, TUnknown) {
+        ret_ty = body_ty
+    }
+    const name = "__lambda_" + $"{value.id}"
+    state.lambdas = state.lambdas + [LambdaInfo {
+            id = value.id,
+            name = name,
+            params = param_types,
+            ret = ret_ty,
+            captures = captures,
+        }]
+    return Success(TFunction(param_types, ret_ty, capture_types(captures)))
+}
+
+fn capture_types(captures List[LambdaCapture]) List[Type] {
+    var out List[Type] = []
+    for capture in captures {
+        out = out + [capture.ty]
+    }
+    return out
+}
+
+fn collect_all_declared(body FunctionBody) List[str] {
+    const collector = NameCollector { names = [] }
+    match body {
+        ExprBody(expr)   => collect_declared_expr(expr, collector)
+        BlockBody(block) => collect_declared_block(block, collector)
+    }
+    return collector.names
+}
+
+fn collect_declared_expr(value Expr, collector NameCollector) {
+    match value.kind {
+        EIf(_, then_block, else_block) => {
+            collect_declared_block(then_block, collector)
+            match else_block {
+                Some(other) => collect_declared_block(other, collector)
+                None        => {
+                }
+            }
+        }
+        EBlock(block) => collect_declared_block(block, collector)
+        EMatch(_, arms) => {
+            for arm in arms {
+                collect_declared_expr(arm.body, collector)
+            }
+        }
+        _ => {
+        }
+    }
+}
+
+fn check_closure(
+    state    CheckState,
+    name     str,
+    captures List[Expr],
+    at       Span,
+) Result[Type, Diagnostic] {
+    for capture in captures {
+        const ignored = check_expr(state, capture, None)?
+    }
+    if find_function(state, name) is Some(function) {
+        const params = param_types_of(state, function)?
+        var cap_types List[Type] = []
+        var lambda_params List[Type] = []
+        for i in 0..params.len {
+            if i < captures.len {
+                cap_types = cap_types + [params[i]]
+            } else {
+                lambda_params = lambda_params + [params[i]]
+            }
+        }
+        return Success(TFunction(lambda_params, return_type_of(state, function)?, cap_types))
+    }
+    return Error(type_error("unknown closure '" + name + "'", at))
+}
+
 fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, Diagnostic] {
     const result = match value.kind {
         EInt(number) => literal_type(number, false, expected, value.span)
@@ -1984,6 +2513,8 @@ fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, 
         }
         EMatch(subject, arms) => check_match(state, subject, arms, expected, value.span)
         EBlock(inner) => check_block(state, inner, expected)
+        ELambda(params, ret_ann, body) => check_lambda(state, value, params, ret_ann, body, expected)
+        EClosure(name, captures) => check_closure(state, name, captures, value.span)
     }
     return match result {
         Success(ty) => {
@@ -2059,6 +2590,14 @@ fn check_assign(
     } else if target.kind is EField(object, field_name) {
         const object_ty = check_expr(state, object, None)?
         if object_ty is TRecord(record_name) {
+            for declaration in state.type_decls {
+                if declaration.name == record_name && declaration.kind is RecordInvariantDecl(_, _) {
+                    return Error(type_error(
+                            "cannot assign to a field of '" + record_name + "' because it has invariants; replace the whole value",
+                            target.span,
+                    ))
+                }
+            }
             var found = false
             if type_info_for(state, record_name) is Some(info) {
                 if info is RecordInfo(fields) {
@@ -2102,6 +2641,13 @@ fn check_assign(
         ))
     }
     if op != AssignOp.Assign {
+        if op == AssignOp.Add && target_ty is TStr {
+            if !same_type(value_ty, TStr) {
+                return Error(type_error("string append requires a str operand", value.span))
+            }
+            set_expr_type(state, target.id, target_ty)
+            return Success(target_ty)
+        }
         if op == AssignOp.Add && target_ty is TList(_) {
             if !same_type(target_ty, value_ty) {
                 return Error(type_error(
@@ -2144,10 +2690,15 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                 None            => TUnknown
             }
             const value_ty = check_expr(state, initial, if same_type(target_ty, TUnknown) { None } else { Some(target_ty) })?
-            const final_ty = if same_type(target_ty, TUnknown) {
+            var final_ty = if same_type(target_ty, TUnknown) {
                 value_ty
             } else {
                 target_ty
+            }
+            if final_ty is TFunction(_, _, _) {
+                if value_ty is TFunction(_, _, _) {
+                    final_ty = value_ty
+                }
             }
             if !is_assignable(final_ty, value_ty) {
                 Error(type_error(
@@ -2221,7 +2772,7 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
             Success(TVoid)
         }
         SReturn(value_expr) => {
-            if same_type(state.current_return, TVoid) {
+            if state.current_return is TVoid {
                 match value_expr {
                     Some(inner) =>
                         Error(type_error("void function cannot return a value", inner.span))
@@ -2258,8 +2809,31 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                 Error(type_error("'continue' outside a loop", value.span))
             }
         }
+        SDefer(inner) => {
+            check_expr(state, inner, None)?
+            Success(TVoid)
+        }
         SBlock(inner) => {
             check_block(state, inner, None)?
+            Success(TVoid)
+        }
+        SBulk(declarations) => {
+            var declared List[str] = []
+            for decl in declarations {
+                if decl.kind is SLet(_, name, _, _) {
+                    var duplicate = false
+                    for existing in declared {
+                        if existing == name {
+                            duplicate = true
+                        }
+                    }
+                    if duplicate {
+                        return Error(type_error("duplicate declaration '" + name + "'", decl.span))
+                    }
+                    declared = declared + [name]
+                }
+                const ignored = check_stmt(state, decl, None)?
+            }
             Success(TVoid)
         }
     }
@@ -2380,7 +2954,7 @@ fn check_clauses(
 fn check_function(state CheckState, function FunctionDecl) Result[FunctionBinding, Diagnostic] {
     state.current_pure = function.is_pure
     state.type_params = function.type_params
-    const signature = signature_of(state, function)?
+    var signature = signature_of(state, function)?
     push_scope(state)
     var seen List[str] = []
     for i in 0..function.params.len {
@@ -2407,6 +2981,11 @@ fn check_function(state CheckState, function FunctionDecl) Result[FunctionBindin
                         "body has type " + type_name(body_ty) + ", expected " + type_name(signature.ret),
                         expr.span,
                 ))
+            }
+            if signature.ret is TFunction(_, _, _) {
+                if body_ty is TFunction(_, _, _) {
+                    signature.ret = body_ty
+                }
             }
         }
         BlockBody(inner) => {
@@ -2717,6 +3296,9 @@ pub fn check(program Program) Result[CheckedProgram, Diagnostic] {
         types = all_types,
         contracts = program.contracts,
         constants = program.constants,
+        traits = program.traits,
+        impls = program.impls,
+        span = program.span,
     }
     var state = CheckState {
         expr_types = type_table(),
@@ -2734,6 +3316,9 @@ pub fn check(program Program) Result[CheckedProgram, Diagnostic] {
         type_bindings = TypeBindings { entries = [:] },
         type_decls = all_types,
         in_loop = false,
+        lambdas = [],
+        impls = program.impls,
+        call_targets = CallTargets { entries = [:] },
     }
     register_type_names(state, all_program.types)?
     fill_type_names(state, all_program.types)?
@@ -2756,5 +3341,7 @@ pub fn check(program Program) Result[CheckedProgram, Diagnostic] {
             constants = state.constants,
             const_types = state.const_types,
             type_args = state.type_args,
+            lambdas = state.lambdas,
+            call_targets = state.call_targets,
         })
 }

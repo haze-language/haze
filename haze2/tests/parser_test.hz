@@ -19,7 +19,8 @@ fn parse(source str) Result[Program, str] {
 
 fn program_of(source str) Program => match parse(source) {
     Success(value) => value
-    Error(_)       => Program { imports = [], functions = [], types = [], contracts = [], constants = [] }
+    Error(_)       =>
+        Program { imports = [], functions = [], types = [], contracts = [], constants = [], traits = [], impls = [], span = zero_span() }
 }
 
 fn source_of(name str) str => match baseline_source(name) {
