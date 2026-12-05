@@ -121,12 +121,12 @@ pub type ConstValue {
 }
 
 pub type EvalState {
-    functions  List[FunctionDecl]
-    constants  List[ConstValue]
-    variants   List[VariantInfo]
-    expr_types TypeTable
-    stack      List[str]
-    depth      i32
+    functions    List[FunctionDecl]
+    constants    List[ConstValue]
+    variants     List[VariantInfo]
+    expr_types   TypeTable
+    stack        List[str]
+    depth        i32
     call_targets Map[i32, str]
 }
 

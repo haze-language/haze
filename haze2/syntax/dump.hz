@@ -86,8 +86,8 @@ fn join_type_texts(values List[TypeExpr]) str {
 }
 
 fn type_text(value TypeExpr) str => match value.kind {
-    TypeName(name)        => name
-    TypeApply(name, args) => name + "[" + join_types(args) + "]"
+    TypeName(name)            => name
+    TypeApply(name, args)     => name + "[" + join_types(args) + "]"
     TypeFunction(params, ret) => "fn(" + join_type_texts(params) + ") " + type_text(ret)
 }
 
@@ -642,6 +642,12 @@ fn use_node(value ImportDecl) Node {
     return leaf("Use", detail, ANSI_MAGENTA)
 }
 
+fn test_decl_node(value TestDecl) Node {
+    var node = leaf("Test", value.name, ANSI_CYAN)
+    node = with_child(node, relabel(block_node(value.body), "body "))
+    return node
+}
+
 fn program_node(value Program) Node {
     var root = leaf("Program", "", ANSI_BOLD)
     if value.imports.len > 0 {
@@ -678,6 +684,13 @@ fn program_node(value Program) Node {
             functions = with_child(functions, function_node(declaration))
         }
         root = with_child(root, functions)
+    }
+    if value.tests.len > 0 {
+        var tests = leaf("tests", "", ANSI_MAGENTA)
+        for declaration in value.tests {
+            tests = with_child(tests, test_decl_node(declaration))
+        }
+        root = with_child(root, tests)
     }
     return root
 }

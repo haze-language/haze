@@ -3,7 +3,19 @@
 use ../support/source {Diagnostic, DiagnosticKind, diagnostic, zero_span}
 use ../syntax/lexer {lex}
 use ../syntax/parser {parse_program}
-use ../syntax/ast {Program}
+use ../syntax/ast {
+    Block,
+    BlockBody,
+    FunctionDecl,
+    Program,
+    SExpr,
+    Stmt,
+    block,
+    call,
+    name,
+    stmt,
+    string_literal,
+}
 use ../sema/contracts {expand_contracts}
 use ../sema/check {check}
 use ../sema/generics {monomorphize}
@@ -27,8 +39,14 @@ use std/fs {
     remove_file,
     write_file,
 }
-use std/io {eprint, print}
+use std/io {eprint, print, write_str}
 use std/process {run, spawn, wait}
+
+@cfg(family == windows)
+extern (C) _isatty(fd i32) i32 = "_isatty"
+
+@cfg(family == unix)
+extern (C) isatty(fd i32) i32 = "isatty"
 
 pub type CompileOptions {
     optimize bool
@@ -437,6 +455,7 @@ fn merge_module(
     return Program {
         imports = root.imports,
         functions = root.functions + imported.functions,
+        tests = root.tests,
         types = root.types + imported.types,
         contracts = root.contracts + imported.contracts,
         constants = root.constants + imported.constants,
@@ -526,137 +545,11 @@ fn load_imports(program Program, current str, state LoadState) Result[Program, D
 }
 
 pub fn load_program(source str, path str) Result[Program, Diagnostic] {
-    const cleaned = strip_module_tests(source)
-    const preprocessed = preprocess_cfg(cleaned)?
+    const preprocessed = preprocess_cfg(source)?
     const tokens = lex(preprocessed)?
     const program = parse_program(tokens)?
     var state = LoadState { visited = [normalize_path(path)] }
     return load_imports(program, path, state)
-}
-
-type TestBlock {
-    name str
-    body str
-}
-
-type TestExtract {
-    source str
-    tests  List[TestBlock]
-}
-
-fn starts_at(source str, index i32, text str) bool {
-    if index + text.len > source.len {
-        return false
-    }
-    return str::slice(source, index, index + text.len) == text
-}
-
-fn line_has_main(source str, start i32) bool {
-    var first = start
-    for first < source.len && (source[first] == 32 || source[first] == 9) {
-        first += 1
-    }
-    if starts_at(source, first, "pub fn main") {
-        return true
-    }
-    return starts_at(source, first, "fn main")
-}
-
-fn unquote_test_name(text str) str {
-    if text.len >= 2 && text[0] == 34 && text[text.len - 1] == 34 {
-        return str::slice(text, 1, text.len - 1)
-    }
-    return text
-}
-
-fn extract_tests(source str) TestExtract {
-    var cleaned = ""
-    var tests List[TestBlock] = []
-    var cursor = 0
-    var i = 0
-    var line_start = 0
-    for i < source.len {
-        if i == line_start {
-            var first = i
-            for first < source.len && (source[first] == 32 || source[first] == 9) {
-                first += 1
-            }
-            if starts_at(source, first, "test ") {
-                const opening = find_text(source, first, "{")
-                if opening >= 0 {
-                    const closing = matching_delimiter(source, opening, 123, 125)
-                    if closing >= 0 {
-                        const header = trim_text(str::slice(source, first + 5, opening))
-                        tests = tests + [TestBlock {
-                                name = unquote_test_name(header),
-                                body = str::slice(source, opening + 1, closing),
-                            }]
-                        cleaned += str::slice(source, cursor, line_start)
-                        cursor = closing + 1
-                        if cursor < source.len && source[cursor] == 10 {
-                            cursor += 1
-                        }
-                        i = cursor
-                        line_start = cursor
-                        continue
-                    }
-                }
-            }
-        }
-        if source[i] == 10 {
-            line_start = i + 1
-        }
-        i += 1
-    }
-    cleaned += str::slice(source, cursor, source.len)
-    return TestExtract { source = cleaned, tests = tests }
-}
-
-fn remove_main(source str) str {
-    var cursor = 0
-    var i = 0
-    var line_start = 0
-    for i < source.len {
-        if i == line_start {
-            if line_has_main(source, line_start) {
-                const opening = find_text(source, line_start, "{")
-                if opening >= 0 {
-                    const closing = matching_delimiter(source, opening, 123, 125)
-                    if closing >= 0 {
-                        var out = str::slice(source, 0, line_start)
-                        var next = closing + 1
-                        if next < source.len && source[next] == 10 {
-                            next += 1
-                        }
-                        out += str::slice(source, next, source.len)
-                        return out
-                    }
-                }
-            }
-        }
-        if source[i] == 10 {
-            line_start = i + 1
-        }
-        i += 1
-    }
-    return source
-}
-
-fn build_test_source(source str, tests List[TestBlock]) str {
-    var out = remove_main(source) + "\n"
-    for i in 0..tests.len {
-        out += "fn __haze_test_" + $"{i}" + "() {\n"
-        out += tests[i].body
-        out += "\n}\n"
-    }
-    out += "fn main() {\n"
-    for i in 0..tests.len {
-        out += "    __haze_test_" + $"{i}" + "()\n"
-        out += "    print(\"[ OK ] " + tests[i].name + "\")\n"
-    }
-    out += "    print(\"" + $"{tests.len}" + " test(s) passed in 1 file(s)\")\n"
-    out += "}\n"
-    return out
 }
 
 fn test_label(path str, index i32) str {
@@ -672,12 +565,168 @@ fn test_label(path str, index i32) str {
     return out + "_" + $"{index}"
 }
 
-fn no_paths() List[str] {
-    const empty List[str] = []
-    return empty
+type PreparedTests {
+    program Program
+    count   i32
 }
 
-fn run_test_file(path str, flags CompileOptions) Result[bool, Diagnostic] {
+type TestOutcome {
+    count  i32
+    passed bool
+}
+
+fn fresh_function_name(used List[str], base str) str {
+    var candidate = base
+    var suffix = 0
+    for list_has(used, candidate) {
+        suffix += 1
+        candidate = base + "_" + $"{suffix}"
+    }
+    return candidate
+}
+
+fn prepare_test_program(program Program) PreparedTests {
+    var used List[str] = []
+    for function in program.functions {
+        used = used + [function.name]
+    }
+    var functions List[FunctionDecl] = []
+    for function in program.functions {
+        if function.name == "main" {
+            const renamed = fresh_function_name(used, "__haze_user_main")
+            used = used + [renamed]
+            functions = functions + [FunctionDecl {
+                    name = renamed,
+                    is_pure = function.is_pure,
+                    is_pub = function.is_pub,
+                    is_test = function.is_test,
+                    test_name = function.test_name,
+                    type_params = function.type_params,
+                    bounds = function.bounds,
+                    params = function.params,
+                    return_type = function.return_type,
+                    clauses = function.clauses,
+                    body = function.body,
+                    span = function.span,
+                }]
+        } else {
+            functions = functions + [function]
+        }
+    }
+    var next_id = 10000000
+    var main_statements List[Stmt] = []
+    for i in 0..program.tests.len {
+        const test = program.tests[i]
+        const function_name = fresh_function_name(used, "__haze_test_" + $"{i}")
+        used = used + [function_name]
+        functions = functions + [FunctionDecl {
+                name = function_name,
+                is_pure = false,
+                is_pub = false,
+                is_test = true,
+                test_name = test.name,
+                type_params = [],
+                bounds = [],
+                params = [],
+                return_type = None,
+                clauses = [],
+                body = BlockBody(test.body),
+                span = test.span,
+            }]
+        const callee = name(function_name, next_id, test.span)
+        next_id += 1
+        const test_call = call(callee, [], next_id, test.span)
+        next_id += 1
+        main_statements = main_statements + [stmt(next_id, test.span, SExpr(test_call))]
+        next_id += 1
+        const ok_callee = name("__haze_test_ok", next_id, test.span)
+        next_id += 1
+        const ok_name = string_literal(test.name, next_id, test.span)
+        next_id += 1
+        const ok_call = call(ok_callee, [ok_name], next_id, test.span)
+        next_id += 1
+        main_statements = main_statements + [stmt(next_id, test.span, SExpr(ok_call))]
+        next_id += 1
+    }
+    const main_span = zero_span()
+    functions = functions + [FunctionDecl {
+            name = "main",
+            is_pure = false,
+            is_pub = false,
+            is_test = false,
+            test_name = "",
+            type_params = [],
+            bounds = [],
+            params = [],
+            return_type = None,
+            clauses = [],
+            body = BlockBody(block(main_span, main_statements)),
+            span = main_span,
+        }]
+    return PreparedTests {
+        program = Program {
+            imports = program.imports,
+            functions = functions,
+            tests = [],
+            types = program.types,
+            contracts = program.contracts,
+            constants = program.constants,
+            traits = program.traits,
+            impls = program.impls,
+            span = program.span,
+        },
+        count = program.tests.len,
+    }
+}
+
+fn path_less(left str, right str) bool {
+    var i = 0
+    for i < left.len && i < right.len {
+        if left[i] < right[i] {
+            return true
+        }
+        if left[i] > right[i] {
+            return false
+        }
+        i += 1
+    }
+    return left.len < right.len
+}
+
+fn sort_paths(values List[str]) List[str] {
+    var sorted = values
+    for i in 1..sorted.len {
+        const current = sorted[i]
+        var j = i - 1
+        for j >= 0 && path_less(current, sorted[j]) {
+            sorted[j + 1] = sorted[j]
+            j -= 1
+        }
+        sorted[j + 1] = current
+    }
+    return sorted
+}
+
+fn collect_test_files(path str, files List[str]) List[str] {
+    var collected = files
+    if is_dir(path) {
+        const entries = match list_dir(path) {
+            Success(values) => values
+            Error(_)        => {
+                const empty List[str] = []
+                empty
+            }
+        }
+        for entry in entries {
+            collected = collect_test_files(join(path, entry), collected)
+        }
+    } else if is_file(path) && has_hz_suffix(path) {
+        collected = collected + [path]
+    }
+    return collected
+}
+
+fn run_test_file(path str, flags CompileOptions) Result[TestOutcome, Diagnostic] {
     const source = match read_file(path) {
         Success(text) => text
         Error(_)      => ""
@@ -685,42 +734,75 @@ fn run_test_file(path str, flags CompileOptions) Result[bool, Diagnostic] {
     if source.len == 0 {
         return Error(io_error("could not read " + path))
     }
-    const extracted = extract_tests(source)
-    if extracted.tests.len == 0 {
-        return Success(true)
+    const program = load_program(source, path)?
+    if program.tests.len == 0 {
+        return Success(TestOutcome { count = 0, passed = true })
     }
-    const combined = build_test_source(extracted.source, extracted.tests)
-    const output = compile_and_run(combined, path, test_label(path, 0), flags)?
-    const ignored_output = print(output.stdout)
+    const prepared = prepare_test_program(program)
+    const il = compile_program(prepared.program, path, flags)?
+    const output = run_il(il, test_label(path, 0))?
+    const ignored_out = write_str(1, output.stdout)
+    const ignored_err = write_str(2, output.stderr)
     if output.code != 0 {
-        return Error(diagnostic(
-                DiagnosticKind.Contract,
-                "tests failed in " + path,
-                zero_span(),
-        ))
+        const ignored = eprint("haze: " + path + ": tests failed")
+        return Success(TestOutcome { count = prepared.count, passed = false })
     }
-    return Success(true)
+    return Success(TestOutcome { count = prepared.count, passed = true })
 }
 
 pub fn run_test_path(path str, flags CompileOptions) Result[bool, Diagnostic] {
+    if !exists(path) {
+        return Error(io_error("path not found: " + path))
+    }
+    var files List[str] = []
     if is_dir(path) {
-        const entries = match list_dir(path) {
-            Success(values) => values
-            Error(_)        => no_paths()
+        files = collect_test_files(path, files)
+    } else if is_file(path) {
+        if !has_hz_suffix(path) {
+            return Error(io_error("haze test expects a .hz file or directory"))
         }
-        for entry in entries {
-            const candidate = join(path, entry)
-            if is_file(candidate) && has_hz_suffix(candidate) && !ends_with(candidate, "_error.hz") {
-                const ignored = run_test_file(candidate, flags)?
+        files = [path]
+    } else {
+        return Error(io_error("haze test expects a .hz file or directory"))
+    }
+    files = sort_paths(files)
+    var tests = 0
+    var tested_files = 0
+    var failures = 0
+    for file in files {
+        match run_test_file(file, flags) {
+            Success(outcome) => {
+                if outcome.count > 0 {
+                    tests += outcome.count
+                    tested_files += 1
+                    if !outcome.passed {
+                        failures += 1
+                    }
+                }
+            }
+            Error(err)       => {
+                const ignored = eprint(err.message)
+                failures += 1
             }
         }
-        return Success(true)
     }
-    return run_test_file(path, flags)
+    if tested_files == 0 && failures == 0 {
+        const ignored = eprint("haze: no tests found in " + path)
+        return Success(false)
+    }
+    if failures > 0 {
+        const ignored = eprint($"{failures}" + " file(s) failed with errors, " + $"{tests}" + " test(s) in " + $"{tested_files}" + " file(s)")
+        return Success(false)
+    }
+    const ignored = print($"{tests}" + " test(s) passed in " + $"{tested_files}" + " file(s)")
+    return Success(true)
 }
 
-pub fn compile_source(source str, file_name str, flags CompileOptions) Result[str, Diagnostic] {
-    const program = load_program(source, file_name)?
+fn compile_program(
+    program   Program,
+    file_name str,
+    flags     CompileOptions,
+) Result[str, Diagnostic] {
     const expanded = expand_contracts(program)?
     const with_traits = lower_traits(expanded)?
     const trait_checked = check(with_traits)?
@@ -743,6 +825,11 @@ pub fn compile_source(source str, file_name str, flags CompileOptions) Result[st
         }
     }
     return generate(checked, file_name, codegen_options(flags))
+}
+
+pub fn compile_source(source str, file_name str, flags CompileOptions) Result[str, Diagnostic] {
+    const program = load_program(source, file_name)?
+    return compile_program(program, file_name, flags)
 }
 
 fn codegen_options(flags CompileOptions) CodegenOptions =>
@@ -802,6 +889,35 @@ fn cc_path(explicit str) str {
 }
 
 fn qbe_path() str => get_or("QBE", "qbe")
+
+fn environment(name str) Option[str] => match get(name) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+fn test_color_enabled() bool {
+    if environment("NO_COLOR") is Some(value) {
+        if value.len > 0 {
+            return false
+        }
+    }
+    if environment("HAZE_TEST_COLOR") is Some(value) {
+        if value.len > 0 && value != "0" {
+            return true
+        }
+    }
+    if environment("CLICOLOR_FORCE") is Some(value) {
+        if value.len > 0 && value != "0" {
+            return true
+        }
+    }
+    if environment("CLICOLOR") is Some(value) {
+        if value == "0" {
+            return false
+        }
+    }
+    return isatty(1) != 0
+}
 
 fn runtime_candidates(argv0 str) List[str] {
     const exe_dir = dirname(argv0)
@@ -1010,7 +1126,18 @@ pub fn run_il(il str, label str) Result[RunOutput, Diagnostic] {
     const cc = cc_path("")
     const cc_command = quote(cc) + " -static -pthread " + quote(asm) + " " + quote(runtime) + " -lm -o " + quote(exe)
     const ignored_cc = run_tool(cc_command, tool_log)?
-    const execute = quote(exe) + " > " + quote(out) + " 2> " + quote(err)
+    var colored = ""
+    @cfg(family == unix) {
+        if test_color_enabled() {
+            colored = "HAZE_TEST_COLOR=1 "
+        }
+    }
+    @cfg(family == windows) {
+        if test_color_enabled() {
+            colored = "set \"HAZE_TEST_COLOR=1\" && "
+        }
+    }
+    const execute = colored + quote(exe) + " > " + quote(out) + " 2> " + quote(err)
     const status = run(execute)
     const code = match status {
         Success(value) => value
@@ -1035,4 +1162,36 @@ pub fn compile_and_run(
 ) Result[RunOutput, Diagnostic] {
     const il = compile_source(source, file_name, flags)?
     return run_il(il, label)
+}
+
+test "prepares a test program with a generated main" {
+    const source = "fn helper() i32 => 7\ntest \"seven\" { assert helper() == 7 }\n"
+    match load_program(source, "unit.hz") {
+        Success(program) => {
+            assert program.tests.len == 1
+            const prepared = prepare_test_program(program)
+            assert prepared.count == 1
+            assert prepared.program.tests.len == 0
+            var has_main = false
+            var has_test = false
+            for function in prepared.program.functions {
+                if function.name == "main" {
+                    has_main = true
+                }
+                if function.is_test && function.test_name == "seven" {
+                    has_test = true
+                }
+            }
+            assert has_main
+            assert has_test
+        }
+        Error(_)         => assert false
+    }
+}
+
+test "sorts test paths lexicographically" {
+    const sorted = sort_paths(["b.hz", "a/z.hz", "a/a.hz"])
+    assert sorted[0] == "a/a.hz"
+    assert sorted[1] == "a/z.hz"
+    assert sorted[2] == "b.hz"
 }

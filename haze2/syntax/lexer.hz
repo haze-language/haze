@@ -677,3 +677,31 @@ fn kind_or_none_token(value Option[Token], start Pos, state LexState) Token => m
     Some(value) => value
     None        => token(TokenKind.End, "", span_from(state, start))
 }
+
+test "lexes keywords, names, and literals" {
+    const tokens = match lex("fn main() { const x = 42 }") {
+        Success(value) => value
+        Error(_)       => {
+            const empty List[Token] = []
+            empty
+        }
+    }
+    assert tokens.len == 11
+    assert tokens[0].kind == TokenKind.KwFn
+    assert tokens[1].text == "main"
+    assert tokens[5].kind == TokenKind.KwConst
+    assert tokens[8].int_value == 42
+    assert tokens[10].kind == TokenKind.End
+}
+
+test "decodes string escapes" {
+    const tokens = match lex("\"a\\nb\"") {
+        Success(value) => value
+        Error(_)       => {
+            const empty List[Token] = []
+            empty
+        }
+    }
+    assert tokens.len == 2
+    assert tokens[0].string_value == "a\nb"
+}

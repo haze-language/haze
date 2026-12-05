@@ -666,10 +666,13 @@ fn main() i32 {
         }
         const flags = CompileOptions { optimize = opts.optimize, release = opts.release }
         match run_test_path(positional[start], flags) {
-            Success(_) => {
-                return 0
+            Success(ok) => {
+                if ok {
+                    return 0
+                }
+                return 1
             }
-            Error(err) => {
+            Error(err)  => {
                 report(err, positional[start], "")
                 return 1
             }

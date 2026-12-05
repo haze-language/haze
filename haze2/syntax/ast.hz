@@ -146,6 +146,8 @@ pub type FunctionDecl {
     name        str
     is_pure     bool
     is_pub      bool
+    is_test     bool
+    test_name   str
     type_params List[str]
     bounds      List[TraitBound]
     params      List[Param]
@@ -153,6 +155,12 @@ pub type FunctionDecl {
     clauses     List[ContractClause]
     body        FunctionBody
     span        Span
+}
+
+pub type TestDecl {
+    name str
+    body Block
+    span Span
 }
 
 pub type FunctionBody =
@@ -216,6 +224,7 @@ pub type ImportDecl {
 pub type Program {
     imports   List[ImportDecl]
     functions List[FunctionDecl]
+    tests     List[TestDecl]
     types     List[TypeDecl]
     contracts List[ContractDecl]
     constants List[ConstDecl]
@@ -270,6 +279,7 @@ pub fn pattern(span Span, kind PatternKind) Pattern => Pattern { span = span, ki
 pub fn program(
     imports   List[ImportDecl],
     functions List[FunctionDecl],
+    tests     List[TestDecl],
     types     List[TypeDecl],
     contracts List[ContractDecl],
     constants List[ConstDecl],
@@ -280,6 +290,7 @@ pub fn program(
     Program {
         imports = imports,
         functions = functions,
+        tests = tests,
         types = types,
         contracts = contracts,
         constants = constants,
