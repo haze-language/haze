@@ -1,0 +1,4 @@
+fn main() {
+    var value: i32 = 1
+    print(value)
+}

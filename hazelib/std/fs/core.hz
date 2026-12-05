@@ -238,7 +238,8 @@ pub fn list_dir(path str) Result[List[str], FsError] {
                     if name != "." && name != ".."
                         names += [name]
                 }
-                Error(err)    => {}
+                Error(err)    => {
+                }
             }
         }
         closedir(directory)

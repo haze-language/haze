@@ -118,7 +118,8 @@ pub fn args() List[str] {
                 Success(text) => {
                     out += [text]
                 }
-                Error(err)    => {}
+                Error(err)    => {
+                }
             }
         }
     }

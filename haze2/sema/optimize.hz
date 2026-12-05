@@ -863,7 +863,7 @@ fn candidate_of(function FunctionDecl) Option[InlineCandidate] {
     if function.name == "main" || function.clauses.len > 0 {
         return None
     }
-    var expression: Option[Expr] = None
+    var expression Option[Expr] = None
     if function.body is ExprBody(expr) {
         expression = Some(expr)
     } else if function.body is BlockBody(block) {

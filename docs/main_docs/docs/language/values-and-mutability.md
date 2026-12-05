@@ -16,7 +16,7 @@ const fixed = [1, 2, 3]
 // fixed = [4, 5, 6]       // error: cannot assign to 'fixed'
 ```
 
-A type annotation follows the name after a colon. An empty list literal requires one.
+A type annotation follows the name after a space. An empty list literal requires one. A colon between the name and its type is not valid syntax.
 
 ```haze
 var values List[i32] = []
@@ -24,7 +24,7 @@ var total i64 = 0
 const label str = "total"
 ```
 
-A declaration may omit the colon when the type is followed directly by `=`, as in `var total i64 = 0`. The formatter writes the colon form for variables and the space form for typed globals.
+The type is separated from the name by a space, as in `var total i64 = 0` and `var values List[i32] = []`. Writing `var total: i64 = 0` is a parse error; the formatter normalizes the colon form to the space form when it sees one.
 
 ## Assignment and Mutation
 

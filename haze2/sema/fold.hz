@@ -440,7 +440,7 @@ fn eval_call(state EvalState, callee Expr, args List[Expr], env List[EnvEntry]) 
 
 fn eval_block(state EvalState, block Block, env List[EnvEntry]) Result[Value, EvalError] {
     var current = env
-    var last: Result[Value, EvalError] = Error(NotConstant)
+    var last Result[Value, EvalError] = Error(NotConstant)
     for i in 0..block.statements.len {
         const statement = block.statements[i]
         const is_last = i == block.statements.len - 1

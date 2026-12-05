@@ -1,0 +1,10 @@
+fn main() {
+    var x i32 = 1
+    const ys List[i32] = []
+    var (
+        a         i32       = 1
+        // note
+        long_name List[i32] = [1, 2]
+    )
+    print(x)
+}

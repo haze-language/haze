@@ -515,9 +515,10 @@ fn parse_let(state ParserState) Result[Stmt, Diagnostic] {
     }
     const name_token = expect(state, TokenKind.Ident, "expected a variable name")?
     var annotation Option[TypeExpr] = None
-    if match_token(state, TokenKind.Colon) {
-        annotation = Some(parse_type_expr(state)?)
-    } else if check(state, TokenKind.Ident) && peek(state, 1).kind == TokenKind.Eq {
+    if check(state, TokenKind.Colon) {
+        return Error(parse_error("type annotations use a space, not ':'", current(state)))
+    }
+    if check(state, TokenKind.Ident) && peek(state, 1).kind == TokenKind.Eq {
         annotation = Some(parse_type_expr(state)?)
     }
     expect(state, TokenKind.Eq, "expected '=' in declaration")?
