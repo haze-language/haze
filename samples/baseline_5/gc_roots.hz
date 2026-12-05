@@ -71,15 +71,15 @@ test "scalar expressions may still create managed temporaries" {
 
 test "linked values survive nested calls and recursion" {
     const head = build_chain(4000)
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert chain_sum(head, 4000) == 4000 * 3999 / 2
 }
 
 test "parameters and recursive locals remain valid" {
     const xs = make_list(1000, 0)
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert sum_slice(xs, 0, xs.len) == 1000 * 999 / 2
 }
 
@@ -89,6 +89,6 @@ test "loop iterators keep the source list alive" {
         total += value
     }
     assert total == 3000 * 3001 / 2
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
 }

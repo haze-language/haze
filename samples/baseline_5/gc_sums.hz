@@ -50,15 +50,15 @@ fn main() {
 
 test "recursive sums survive deep collections" {
     const tree = build_tree(13)
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert count_tree(tree) == 8191
     assert sum_tree(tree) == 16384 - 13 - 2
     for i in 0..2000 {
         const churn = build_tree(6)
         if i % 200 == 0 {
-            __gc_collect()
-            __gc_verify()
+            immix::collect()
+            immix::verify()
             assert count_tree(churn) == 63
         }
     }
@@ -80,8 +80,8 @@ test "option and result payloads survive collection" {
         results += [checked((i % 25) - 12)]
     }
 
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert payloads.len == 300
     assert find(payloads, 1) is Some(_)
     assert find(payloads, 3) is None

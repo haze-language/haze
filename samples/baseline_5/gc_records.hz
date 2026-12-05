@@ -48,8 +48,8 @@ test "recursive records survive allocation pressure" {
     for i in 0..4000 {
         junk += [i]
         if i % 113 == 0 {
-            __gc_collect()
-            __gc_verify()
+            immix::collect()
+            immix::verify()
         }
     }
     assert node_count(root) == 1365
@@ -65,12 +65,12 @@ test "cycles are safe to create and collect" {
         first.next = Some(second)
         assert first.next is Some(_)
         if round % 17 == 0 {
-            __gc_collect()
-            __gc_verify()
+            immix::collect()
+            immix::verify()
         }
     }
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
 }
 
 test "nested generic records keep their managed payloads" {
@@ -82,8 +82,8 @@ test "nested generic records keep their managed payloads" {
         }
         boxes += [Box[List[Box[i32]]] { value = inner, tag = i }]
     }
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert boxes.len == 600
     assert boxes[599].value[19].value == 618
     assert boxes[123].tag == 123
@@ -96,8 +96,8 @@ test "record field assignment after publication is traced" {
     const leaf_three = Node { value = 3, children = empty }
     node.children = node.children + [leaf_two]
     node.children = node.children + [leaf_three]
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert node.children.len == 2
     assert node.children[1].value == 3
 }

@@ -12,8 +12,8 @@ test "medium list objects span several lines" {
     for i in 0..100 {
         xs += [i]
     }
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert xs.len == 100
     assert xs.capacity >= 100
     assert xs[0] == 0
@@ -27,8 +27,8 @@ test "large list objects live in large object space" {
     for i in 0..5000 {
         xs += [i]
     }
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert xs.len == 5000
     assert xs[0] == 0
     assert xs[2500] == 2500
@@ -40,8 +40,8 @@ test "marking grows past a worker queue budget" {
     for i in 0..150000 {
         items += [Item { value = i, text = "x" }]
     }
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert items.len == 150000
     assert items[0].value == 0
     assert items[77777].value == 77777
@@ -59,8 +59,8 @@ test "many medium managed lists survive repeated collections" {
         groups += [group]
     }
     for round in 0..8 {
-        __gc_collect()
-        __gc_verify()
+        immix::collect()
+        immix::verify()
     }
     assert groups.len == 200
     assert groups[199][63] == 199 * 64 + 63

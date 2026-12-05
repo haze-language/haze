@@ -4,29 +4,29 @@
 fn churn(count i32) {
     var i = 0
     for i < count {
-        const p = __gc_alloc(64)
-        __gc_store(p, 8, p)
+        const p = immix::alloc(64)
+        immix::store(p, 8, p)
         i++
     }
 }
 
 fn hold_big() ptr {
-    const p = __gc_alloc(10000)
+    const p = immix::alloc(10000)
     return p
 }
 
 fn main() {
     const keep = hold_big()
     churn(2000)
-    __gc_collect()
-    __gc_verify()
-    if __gc_alive(keep) {
+    immix::collect()
+    immix::verify()
+    if immix::alive(keep) {
         print("big alive")
     } else {
         print("big dead")
     }
     churn(1000)
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     print("churn ok")
 }

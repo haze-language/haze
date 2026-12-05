@@ -24,8 +24,8 @@ test "closures retain managed captures across collections" {
     for i in 0..2000 {
         junk += [i]
         if i % 50 == 0 {
-            __gc_collect()
-            __gc_verify()
+            immix::collect()
+            immix::verify()
         }
     }
     assert reader() == 4 * 7 + 7
@@ -36,8 +36,8 @@ test "closures stored in collections remain callable" {
     for i in 0..150 {
         readers += [make_nested(i)]
     }
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     for i in 0..150 {
         assert readers[i]() == 4 * i + 7
     }
@@ -52,7 +52,7 @@ test "closures capture through several frames" {
     for i in 0..100 {
         total += adders[i](5)
     }
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert total == 100 * 5 + 4950
 }

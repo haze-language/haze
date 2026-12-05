@@ -67,8 +67,8 @@ test "deterministic list mutation stays consistent" {
         }
 
         if step % 97 == 0 {
-            __gc_collect()
-            __gc_verify()
+            immix::collect()
+            immix::verify()
             assert xs.len == count
             var check i64 = 0
             for value in xs {
@@ -78,8 +78,8 @@ test "deterministic list mutation stays consistent" {
         }
     }
 
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert xs.len == count
     var final_sum i64 = 0
     for value in xs {
@@ -113,13 +113,13 @@ test "reserve, resize, and aliases share the same storage" {
     assert xs[1] == 77
     assert nested[99][1] == 77
 
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert nested[50][1] == 77
     assert nested.resize(10, xs) is Success(_)
     assert nested.len == 10
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert xs[0] == 99
 }
 
@@ -128,8 +128,8 @@ test "records hold lists across collections" {
     var copy = box.items
     box.items = box.items + [4, 5]
     box.labels = box.labels + ["c"]
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert box.items.len == 5
     assert box.labels.len == 3
     assert box.items[4] == 5
@@ -141,8 +141,8 @@ test "records hold lists across collections" {
 test "self append duplicates managed elements" {
     var rows List[List[i32]] = [[1], [2, 3], [4, 5, 6]]
     rows += rows
-    __gc_collect()
-    __gc_verify()
+    immix::collect()
+    immix::verify()
     assert rows.len == 6
     assert rows[3].len == 1
     assert rows[5][2] == 6

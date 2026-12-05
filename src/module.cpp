@@ -315,7 +315,7 @@ private:
 
         if (name.rfind("str::", 0) == 0 || name.rfind("bytes::", 0) == 0 ||
             name.rfind("rune::", 0) == 0 || name.rfind("cstr::", 0) == 0 ||
-            name.rfind("ptr::", 0) == 0)
+            name.rfind("ptr::", 0) == 0 || name.rfind("immix::", 0) == 0)
             return name;
 
         std::string module;

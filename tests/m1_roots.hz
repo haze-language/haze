@@ -2,18 +2,18 @@
 // across nested calls, and the shadow-stack frame must keep it alive.
 
 fn allocate_and_collect() {
-    const p = __gc_alloc(64)
-    __gc_store(p, 8, p)
-    __gc_collect()
-    __gc_verify()
+    const p = immix::alloc(64)
+    immix::store(p, 8, p)
+    immix::collect()
+    immix::verify()
 }
 
 fn main() {
-    const q = __gc_alloc(48)
+    const q = immix::alloc(48)
     allocate_and_collect()
-    __gc_collect()
-    __gc_verify()
-    if __gc_alive(q) {
+    immix::collect()
+    immix::verify()
+    if immix::alive(q) {
         print("alive")
     } else {
         print("dead")
