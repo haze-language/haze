@@ -37,6 +37,7 @@ nav:
       - Primitive Types: types/primitives.md
       - Strings, Bytes, and Runes: types/strings-bytes-runes.md
       - Lists: types/lists.md
+      - Maps: types/maps.md
       - Records: types/records.md
       - Sum Types and Enums: types/sum-types-and-enums.md
       - Option and Result: types/option-and-result.md

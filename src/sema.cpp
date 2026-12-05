@@ -472,8 +472,10 @@ public:
         current_ret_ = t_void();
         for (auto& g : program_.globals) {
             TypePtr t;
-            if (g.type && (g.type->kind == Type::Kind::List || g.type->kind == Type::Kind::Map) &&
-                g.expr->kind == Expr::Kind::List && g.expr->args.empty()) {
+            if (g.type && g.expr->kind == Expr::Kind::List &&
+                ((g.type->kind == Type::Kind::List && !g.expr->map_literal &&
+                  g.expr->args.empty()) ||
+                 (g.type->kind == Type::Kind::Map && g.expr->map_literal))) {
                 g.expr->ty = g.type;
                 t = g.type;
             } else {
@@ -1914,19 +1916,23 @@ private:
         if (fn.arrow) {
             if (fn.ret->kind == Type::Kind::Void)
                 throw Error(fn.pos, "expression-bodied function must return a value");
-            if ((fn.ret->kind == Type::Kind::List || fn.ret->kind == Type::Kind::Map) &&
-                fn.arrow->kind == Expr::Kind::List && fn.arrow->args.empty())
+            if (fn.arrow->kind == Expr::Kind::List &&
+                ((fn.ret->kind == Type::Kind::List && !fn.arrow->map_literal &&
+                  fn.arrow->args.empty()) ||
+                 (fn.ret->kind == Type::Kind::Map && fn.arrow->map_literal)))
                 fn.arrow->ty = fn.ret;
             TypePtr t = check_expr(*fn.arrow);
             if (!value_assignable(fn.ret, t, *fn.arrow))
                 throw Error(fn.arrow->pos,
                             "function returns " + type_name(t) + ", expected " + type_name(fn.ret));
         } else if (fn.body) {
-            if ((fn.ret->kind == Type::Kind::List || fn.ret->kind == Type::Kind::Map) &&
-                !fn.body->stmts.empty()) {
+            if (!fn.body->stmts.empty()) {
                 Stmt* last_stmt = fn.body->stmts.back().get();
                 if (last_stmt->kind == Stmt::Kind::Expr && last_stmt->expr &&
-                    last_stmt->expr->kind == Expr::Kind::List && last_stmt->expr->args.empty())
+                    last_stmt->expr->kind == Expr::Kind::List &&
+                    ((fn.ret->kind == Type::Kind::List && !last_stmt->expr->map_literal &&
+                      last_stmt->expr->args.empty()) ||
+                     (fn.ret->kind == Type::Kind::Map && last_stmt->expr->map_literal)))
                     last_stmt->expr->ty = fn.ret;
             }
             TypePtr last = check_block(*fn.body);
@@ -2033,6 +2039,8 @@ private:
                 throw Error(s.pos, "unknown type '" + t->name + "'");
             if (t->kind == Type::Kind::Void)
                 throw Error(s.pos, "variable cannot have type void");
+            if (s.decl_type)
+                validate_type(s.decl_type, s.pos);
             if (s.decl_type && !value_assignable(t, init, *s.expr)) {
                 long long v = 0;
                 if (constant_out_of_range(t, *s.expr, v))
@@ -2068,11 +2076,38 @@ private:
                 if (s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
                     s.expr->lhs->ty->kind == Type::Kind::Str)
                     throw Error(s.pos, "str values are immutable");
+                if ((target->kind == Type::Kind::List || target->kind == Type::Kind::Map) &&
+                    s.rhs->kind == Expr::Kind::List && s.rhs->args.empty() &&
+                    s.rhs->map_literal == (target->kind == Type::Kind::Map))
+                    s.rhs->ty = target;
                 TypePtr rhs = check_expr(*s.rhs);
+                bool map_target = s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
+                                  s.expr->lhs->ty->kind == Type::Kind::Map;
                 if (s.op == "=") {
                     if (!value_assignable(target, rhs, *s.rhs))
                         throw Error(s.pos,
                                     "cannot assign " + type_name(rhs) + " to " + type_name(target));
+                } else if (map_target) {
+                    if (target->refinement)
+                        throw Error(s.pos, "compound assignment on refinement type '" +
+                                               type_name(target) +
+                                               "' requires explicit construction");
+                    if (target->kind == Type::Kind::List && s.op == "+=" &&
+                        rhs->kind == Type::Kind::List && same_type(target->elem, rhs->elem)) {
+                        /* append to the list stored at this key */
+                    } else if (target->kind == Type::Kind::Str && s.op == "+=" &&
+                               rhs->kind == Type::Kind::Str) {
+                        /* concatenate the string stored at this key */
+                    } else {
+                        if (!is_int(target) || !is_int(rhs))
+                            throw Error(s.pos, "compound assignment requires integers");
+                        if (is_narrow_int(target))
+                            throw Error(s.pos, "compound assignment on " + type_name(target) +
+                                                   " requires an explicit trunc");
+                        if (int_rank(rhs) > int_rank(target))
+                            throw Error(s.pos, "cannot narrow " + type_name(rhs) + " to " +
+                                                   type_name(target));
+                    }
                 } else if (target->refinement) {
                     throw Error(s.pos, "compound assignment on refinement type '" +
                                            type_name(target) + "' requires explicit construction");
@@ -2082,11 +2117,6 @@ private:
                 } else if (target->kind == Type::Kind::Str && s.op == "+=" &&
                            rhs->kind == Type::Kind::Str) {
                     /* string concatenation */
-                } else if (s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
-                           s.expr->lhs->ty->kind == Type::Kind::Map) {
-                    throw Error(s.pos,
-                                "compound assignment on a map element is not supported; "
-                                "read, update, and assign explicitly");
                 } else {
                     if (!is_int(target) || !is_int(rhs))
                         throw Error(s.pos, "compound assignment requires integers");
@@ -2105,6 +2135,10 @@ private:
             if (v->is_const)
                 throw Error(s.pos, "cannot assign to '" + s.expr->text + "'");
             s.expr->ty = v->type;
+            if ((v->type->kind == Type::Kind::List || v->type->kind == Type::Kind::Map) &&
+                s.rhs->kind == Expr::Kind::List && s.rhs->args.empty() &&
+                s.rhs->map_literal == (v->type->kind == Type::Kind::Map))
+                s.rhs->ty = v->type;
             TypePtr rhs = check_expr(*s.rhs);
             if (s.op == "=") {
                 if (!value_assignable(v->type, rhs, *s.rhs)) {
@@ -2140,9 +2174,10 @@ private:
             if (defer_depth_ > 0)
                 throw Error(s.pos, "cannot return from inside a defer body");
             if (s.expr) {
-                if ((current_ret_->kind == Type::Kind::List ||
-                     current_ret_->kind == Type::Kind::Map) &&
-                    s.expr->kind == Expr::Kind::List && s.expr->args.empty())
+                if (s.expr->kind == Expr::Kind::List &&
+                    ((current_ret_->kind == Type::Kind::List && !s.expr->map_literal &&
+                      s.expr->args.empty()) ||
+                     (current_ret_->kind == Type::Kind::Map && s.expr->map_literal)))
                     s.expr->ty = current_ret_;
                 TypePtr t = check_expr(*s.expr);
                 if (current_ret_->kind == Type::Kind::Void)
@@ -2990,7 +3025,7 @@ private:
             TypePtr expected = sig.params[i];
             if (expected && (expected->kind == Type::Kind::List ||
                              expected->kind == Type::Kind::Map) &&
-                e.args[i]->kind == Expr::Kind::List && e.args[i]->args.empty() &&
+                e.args[i]->kind == Expr::Kind::List &&
                 e.args[i]->map_literal == (expected->kind == Type::Kind::Map))
                 e.args[i]->ty = expected;
             TypePtr at = e.args[i]->kind == Expr::Kind::Lambda
@@ -3515,8 +3550,10 @@ private:
                 TypePtr expected_value =
                     e.ty && e.ty->kind == Type::Kind::Map ? e.ty->value : nullptr;
                 auto prepare = [&](Expr& arg, const TypePtr& expected) {
-                    if (expected && expected->kind == Type::Kind::Map &&
-                        arg.kind == Expr::Kind::List && arg.map_literal && arg.args.empty())
+                    if (expected && (expected->kind == Type::Kind::List ||
+                                     expected->kind == Type::Kind::Map) &&
+                        arg.kind == Expr::Kind::List && arg.args.empty() &&
+                        arg.map_literal == (expected->kind == Type::Kind::Map))
                         arg.ty = expected;
                 };
                 prepare(*e.args[0], expected_key);
@@ -3651,7 +3688,7 @@ private:
                 if (field->type &&
                     (field->type->kind == Type::Kind::List ||
                      field->type->kind == Type::Kind::Map) &&
-                    e.args[i]->kind == Expr::Kind::List && e.args[i]->args.empty() &&
+                    e.args[i]->kind == Expr::Kind::List &&
                     e.args[i]->map_literal == (field->type->kind == Type::Kind::Map))
                     e.args[i]->ty = field->type;
                 TypePtr at = check_expr(*e.args[i]);

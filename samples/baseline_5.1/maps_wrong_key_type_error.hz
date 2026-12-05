@@ -1,0 +1,4 @@
+fn main() {
+    var m Map[str, i32] = ["a": 1]
+    m[1] = 2
+}

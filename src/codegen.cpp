@@ -4523,9 +4523,39 @@ private:
         TypePtr map_type = s.expr->lhs->ty;
         Value map = root_temp(gen_expr(*s.expr->lhs));
         Value key = coerce(gen_expr(*s.expr->rhs), map_type->key);
-        Value value = coerce(gen_expr(*s.rhs), map_type->value);
+        TypePtr value_type = map_type->value;
+        Value value;
+        if (s.op == "=") {
+            value = coerce(gen_expr(*s.rhs), value_type);
+        } else {
+            Value old = gen_map_index_read(map, key, *s.expr);
+            Value rhs = coerce(gen_expr(*s.rhs), value_type);
+            if (value_type->kind == Type::Kind::List && s.op == "+=") {
+                size_t stride = slot_size(value_type->elem);
+                bool scan = trace_slot(value_type->elem);
+                std::string grown = new_temp();
+                emit(grown + " =l call $haze_list_extend_scan(l " + old.s + ", l " + rhs.s +
+                     ", w " + std::to_string(stride) + ", w " + std::to_string(scan ? 1 : 0) +
+                     ")");
+                value = root_temp(Value{value_type, grown, true});
+            } else if (value_type->kind == Type::Kind::Str && s.op == "+=") {
+                std::string joined = new_temp();
+                emit(joined + " =l call $haze_str_concat(l " + old.s + ", l " + rhs.s + ")");
+                value = Value{t_str(), joined, true};
+            } else {
+                std::string ins = s.op == "+="   ? "add"
+                                  : s.op == "-=" ? "sub"
+                                  : s.op == "*=" ? "mul"
+                                  : s.op == "/=" ? "div"
+                                                 : "rem";
+                std::string result = new_temp();
+                emit(result + " =" + qbe_type(value_type) + " " + ins + " " + old.s + ", " +
+                     rhs.s);
+                value = Value{value_type, result, true};
+            }
+        }
         std::string key_bits = map_bits(key, map_type->key);
-        std::string value_bits = map_bits(value, map_type->value);
+        std::string value_bits = map_bits(value, value_type);
         emit("call $haze_map_put(l " + map.s + ", l " + key_bits + ", l " + value_bits + ", w " +
              std::to_string(map_key_kind(map_type->key)) + ")");
     }

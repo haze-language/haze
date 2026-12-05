@@ -60,7 +60,7 @@ Scalars are copied on assignment. Managed values are references, so assignment c
 | Integer, float, bool, rune, enum | The value                     | Not applicable                                         | No                                |
 | `str`                            | The string reference          | Strings are immutable                                  | No                                |
 | Record, sum, `Option`, `Result`  | The reference                 | Yes                                                    | No                                |
-| `List[T]`, `bytes`               | The reference                 | Yes                                                    | No                                |
+| `List[T]`, `Map[K, V]`, `bytes`  | The reference                 | Yes                                                    | No                                |
 | Closure                          | The reference                 | Captured state is by value; object state may be shared | No                                |
 | `ptr`, `cstr`, extern record     | The address or C-layout value | Depends on the pointed-to memory                       | No                                |
 

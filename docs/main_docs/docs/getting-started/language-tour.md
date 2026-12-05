@@ -99,6 +99,26 @@ const values = [1, 2, 3, 4, 5]
 
 See [Lists](../types/lists.md).
 
+## Maps
+
+Maps use `Map[K, V]` and keep insertion order. Map literals use `key: value` pairs; `[:]` is the empty map.
+
+```haze
+var counts Map[str, i32] = ["a": 1, "b": 2]
+counts["c"] = 3
+counts["a"] = 10
+
+if counts.get("missing") is None {
+    print("no entry")
+}
+
+for key in counts {
+    print(key)
+}
+```
+
+`get` and `remove` return `Option`, while indexing a missing key aborts. See [Maps](../types/maps.md).
+
 ## Generics
 
 Type parameters are declared in square brackets and inferred from the arguments. A type parameter may carry a trait bound.
