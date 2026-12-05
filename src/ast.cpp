@@ -354,10 +354,8 @@ Node expr_node(const Expr& e) {
         node.children.push_back(std::move(armNode));
     }
     for (auto& param : e.params)
-        node.children.push_back(Node{"param", param.name +
-                                                  (param.type ? ": " + type_name(param.type)
-                                                              : ""),
-                                     kCyan, {}});
+        node.children.push_back(Node{
+            "param", param.name + (param.type ? ": " + type_name(param.type) : ""), kCyan, {}});
     if (e.block) {
         Node child = block_node(*e.block);
         child.label = "body " + child.label;
@@ -571,7 +569,8 @@ public:
                     for (auto& p : contract->params)
                         params.children.push_back(Node{"param " + p.name,
                                                        p.type ? type_name(p.type) : "<missing>",
-                                                       kGreen, {}});
+                                                       kGreen,
+                                                       {}});
                     node.children.push_back(std::move(params));
                 }
                 for (auto& base : contract->bases)
@@ -636,8 +635,7 @@ private:
         if (!node.detail.empty())
             out_ += paint(" [" + node.detail + "]", kDim);
         out_ += '\n';
-        std::string child_prefix =
-            root ? prefix : prefix + (last ? "   " : "│  ");
+        std::string child_prefix = root ? prefix : prefix + (last ? "   " : "│  ");
         for (size_t i = 0; i < node.children.size(); i++)
             render(node.children[i], child_prefix, i + 1 == node.children.size(), false);
     }

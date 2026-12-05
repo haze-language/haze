@@ -245,9 +245,8 @@ bool hoist_loop_constants(std::vector<std::string>& lines) {
         if (it != labels.end() && it->second <= start)
             regions.push_back({start, last});
     }
-    std::sort(regions.begin(), regions.end(), [](const Region& a, const Region& b) {
-        return a.start < b.start;
-    });
+    std::sort(regions.begin(), regions.end(),
+              [](const Region& a, const Region& b) { return a.start < b.start; });
 
     bool changed = false;
     std::vector<std::pair<size_t, std::vector<std::string>>> inserts;

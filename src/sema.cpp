@@ -337,9 +337,8 @@ private:
 };
 
 bool hashable_key(const TypePtr& t) {
-    return t && (is_int(t) || is_float(t) || is_rune(t) ||
-                 t->kind == Type::Kind::Bool || t->kind == Type::Kind::Str ||
-                 t->kind == Type::Kind::Enum);
+    return t && (is_int(t) || is_float(t) || is_rune(t) || t->kind == Type::Kind::Bool ||
+                 t->kind == Type::Kind::Str || t->kind == Type::Kind::Enum);
 }
 
 bool text_embed_path(const std::string& path) {
@@ -351,10 +350,9 @@ bool text_embed_path(const std::string& path) {
     for (char& c : ext)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     static const std::unordered_set<std::string> text_exts = {
-        "adoc", "asciidoc", "c",   "cc",  "cfg",  "cmake", "conf", "cpp", "css",
-        "csv",  "h",        "hpp", "htm", "html", "hz",    "ini",  "js",  "json",
-        "log",  "lua",      "md",  "mk",  "py",   "rs",    "sh",   "sql", "toml",
-        "ts",   "tsv",      "txt", "xml", "yaml", "yml"};
+        "adoc", "asciidoc", "c",    "cc",  "cfg",  "cmake", "conf", "cpp", "css", "csv",  "h",
+        "hpp",  "htm",      "html", "hz",  "ini",  "js",    "json", "log", "lua", "md",   "mk",
+        "py",   "rs",       "sh",   "sql", "toml", "ts",    "tsv",  "txt", "xml", "yaml", "yml"};
     return ext.empty() || text_exts.count(ext);
 }
 
@@ -389,8 +387,7 @@ bool valid_utf8(const std::string& text) {
             cp = (cp << 6) | (next & 0x3f);
         }
         if ((extra == 1 && cp < 0x80) || (extra == 2 && cp < 0x800) ||
-            (extra == 3 && cp < 0x10000) || cp > 0x10ffff ||
-            (cp >= 0xd800 && cp <= 0xdfff))
+            (extra == 3 && cp < 0x10000) || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
             return false;
         i += static_cast<size_t>(extra) + 1;
     }
@@ -893,9 +890,8 @@ private:
                     skip = true;
                     break;
                 }
-                throw Error(method.pos, "trait '" + trait.name +
-                                             "' inherits conflicting method '" + method.name +
-                                             "'");
+                throw Error(method.pos, "trait '" + trait.name + "' inherits conflicting method '" +
+                                            method.name + "'");
             }
             if (!skip)
                 out.push_back(ResolvedMethod{&method, &trait, subst});
@@ -938,8 +934,8 @@ private:
         if (std::find(stack.begin(), stack.end(), &source) != stack.end())
             return false;
         stack.push_back(&source);
-        bool found = source.name == target.name &&
-                     trait_args_match(trait_args(source, subst), target_args);
+        bool found =
+            source.name == target.name && trait_args_match(trait_args(source, subst), target_args);
         if (!found) {
             for (auto& base : source.bases) {
                 auto it = traits_.find(base.name);
@@ -1096,8 +1092,8 @@ private:
             TypePtr target = resolve_impl_target(*impl);
             if (!target || target->kind == Type::Kind::Unknown)
                 throw Error(impl->pos, "unknown type '" +
-                                            (impl->target ? impl->target->name : std::string("?")) +
-                                            "' in impl declaration");
+                                           (impl->target ? impl->target->name : std::string("?")) +
+                                           "' in impl declaration");
             if (target->kind == Type::Kind::Void)
                 throw Error(impl->pos, "cannot implement a trait for void");
             if (target->kind == Type::Kind::GenericRef) {
@@ -1142,8 +1138,8 @@ private:
                                                  "' already implements method '" + method->name +
                                                  "'");
                 if (!implemented.insert({method->name, nullptr}).second)
-                    throw Error(method->pos, "duplicate method '" + method->name +
-                                                 "' in impl declaration");
+                    throw Error(method->pos,
+                                "duplicate method '" + method->name + "' in impl declaration");
                 auto fn = instantiate_function_ast(*method, self_subst, key);
                 program_.functions.push_back(std::move(fn));
                 Function* generated = program_.functions.back().get();
@@ -1197,9 +1193,8 @@ private:
 
             if (!expected.method->body && !expected.method->arrow)
                 throw Error(impl.pos, "type '" + type_name(target) +
-                                          "' does not implement method '" +
-                                          expected.method->name + "' required by trait '" +
-                                          trait.name + "'");
+                                          "' does not implement method '" + expected.method->name +
+                                          "' required by trait '" + trait.name + "'");
 
             std::string key = type_name(target) + "." + expected.method->name;
             if (methods_.count(key))
@@ -1455,9 +1450,9 @@ private:
                 for (size_t i = 0; i < base.args.size(); i++) {
                     TypePtr at = check_expr(*base.args[i]);
                     if (!value_assignable(base_decl.params[i].type, at, *base.args[i]))
-                        throw Error(base.args[i]->pos,
-                                    "contract argument has type " + type_name(at) + ", expected " +
-                                        type_name(base_decl.params[i].type));
+                        throw Error(base.args[i]->pos, "contract argument has type " +
+                                                           type_name(at) + ", expected " +
+                                                           type_name(base_decl.params[i].type));
                 }
             }
 
@@ -1581,9 +1576,8 @@ private:
             for (size_t i = 0; i < c.args.size(); i++) {
                 TypePtr at = check_expr(*c.args[i]);
                 if (!value_assignable(decl.params[i].type, at, *c.args[i]))
-                    throw Error(c.args[i]->pos,
-                                "contract argument has type " + type_name(at) + ", expected " +
-                                    type_name(decl.params[i].type));
+                    throw Error(c.args[i]->pos, "contract argument has type " + type_name(at) +
+                                                    ", expected " + type_name(decl.params[i].type));
             }
             Subst subst;
             for (size_t i = 0; i < decl.params.size(); i++)
@@ -2190,8 +2184,8 @@ private:
                         throw Error(s.pos, "compound assignment on " + type_name(target) +
                                                " requires an explicit trunc");
                     if (int_rank(rhs) > int_rank(target))
-                        throw Error(s.pos, "cannot narrow " + type_name(rhs) + " to " +
-                                               type_name(target));
+                        throw Error(s.pos,
+                                    "cannot narrow " + type_name(rhs) + " to " + type_name(target));
                 }
                 return t_void();
             }
@@ -2288,8 +2282,7 @@ private:
             if (it->kind != Type::Kind::List && it->kind != Type::Kind::Map)
                 throw Error(s.pos, "for-in requires a list or map");
             scope_->push();
-            scope_->declare(s.name, it->kind == Type::Kind::Map ? it->key : it->elem, false,
-                            s.pos);
+            scope_->declare(s.name, it->kind == Type::Kind::Map ? it->key : it->elem, false, s.pos);
             loop_depth_++;
             for (auto& inv : s.invariants) {
                 TypePtr t = check_expr(*inv);
@@ -2563,8 +2556,8 @@ private:
                 return t_result(t_void(), t_str());
             }
             if (recv->kind == Type::Kind::Map) {
-                if (method_name == "get" || method_name == "remove" ||
-                    method_name == "has" || method_name == "contains") {
+                if (method_name == "get" || method_name == "remove" || method_name == "has" ||
+                    method_name == "contains") {
                     if (e.args.size() != 2)
                         throw Error(e.pos, method_name + " expects 1 argument");
                     TypePtr key_type = check_expr(*e.args[1]);
@@ -2619,10 +2612,9 @@ private:
                     else
                         at = check_expr(*e.args[i]);
                     if (!value_assignable(sig.params[i], at, *e.args[i]))
-                        throw Error(e.args[i]->pos,
-                                    "argument " + std::to_string(i + 1) + " has type " +
-                                        type_name(at) + ", expected " +
-                                        type_name(sig.params[i]));
+                        throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
+                                                        " has type " + type_name(at) +
+                                                        ", expected " + type_name(sig.params[i]));
                 }
                 e.lhs->text = method->second;
                 e.lhs->ty = function_type(sig);
@@ -2661,10 +2653,10 @@ private:
                             else
                                 at = check_expr(*e.args[i]);
                             if (!value_assignable(params[i], at, *e.args[i]))
-                                throw Error(e.args[i]->pos,
-                                            "argument " + std::to_string(i + 1) + " has type " +
-                                                type_name(at) + ", expected " +
-                                                type_name(params[i]));
+                                throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
+                                                                " has type " + type_name(at) +
+                                                                ", expected " +
+                                                                type_name(params[i]));
                         }
                         e.lhs->ty = t_function(params, ret);
                         return ret;
@@ -3061,10 +3053,10 @@ private:
                                            " arguments");
                 for (size_t i = 0; i < e.args.size(); i++) {
                     if (!value_assignable(abstract_sig.params[i], arg_types[i], *e.args[i]))
-                        throw Error(e.args[i]->pos,
-                                    "argument " + std::to_string(i + 1) + " has type " +
-                                        type_name(arg_types[i]) + ", expected " +
-                                        type_name(abstract_sig.params[i]));
+                        throw Error(e.args[i]->pos, "argument " + std::to_string(i + 1) +
+                                                        " has type " + type_name(arg_types[i]) +
+                                                        ", expected " +
+                                                        type_name(abstract_sig.params[i]));
                 }
                 e.lhs->ty = function_type(abstract_sig);
                 return abstract_sig.ret;
@@ -3091,8 +3083,8 @@ private:
                                    std::to_string(sig.params.size()) + " arguments");
         for (size_t i = 0; i < e.args.size(); i++) {
             TypePtr expected = sig.params[i];
-            if (expected && (expected->kind == Type::Kind::List ||
-                             expected->kind == Type::Kind::Map) &&
+            if (expected &&
+                (expected->kind == Type::Kind::List || expected->kind == Type::Kind::Map) &&
                 e.args[i]->kind == Expr::Kind::List &&
                 e.args[i]->map_literal == (expected->kind == Type::Kind::Map))
                 e.args[i]->ty = expected;
@@ -3639,13 +3631,12 @@ private:
                 }
                 if (e.args.size() % 2 != 0)
                     throw Error(e.pos, "map literal requires key:value pairs");
-                TypePtr expected_key =
-                    e.ty && e.ty->kind == Type::Kind::Map ? e.ty->key : nullptr;
+                TypePtr expected_key = e.ty && e.ty->kind == Type::Kind::Map ? e.ty->key : nullptr;
                 TypePtr expected_value =
                     e.ty && e.ty->kind == Type::Kind::Map ? e.ty->value : nullptr;
                 auto prepare = [&](Expr& arg, const TypePtr& expected) {
-                    if (expected && (expected->kind == Type::Kind::List ||
-                                     expected->kind == Type::Kind::Map) &&
+                    if (expected &&
+                        (expected->kind == Type::Kind::List || expected->kind == Type::Kind::Map) &&
                         arg.kind == Expr::Kind::List && arg.args.empty() &&
                         arg.map_literal == (expected->kind == Type::Kind::Map))
                         arg.ty = expected;
@@ -3662,8 +3653,7 @@ private:
                     if (is_int(key) && is_int(next_key)) {
                         if (key->kind == Type::Kind::I64 || next_key->kind == Type::Kind::I64)
                             key = t_i64();
-                        else if (key->kind == Type::Kind::I32 ||
-                                 next_key->kind == Type::Kind::I32)
+                        else if (key->kind == Type::Kind::I32 || next_key->kind == Type::Kind::I32)
                             key = t_i32();
                         else if (int_rank(next_key) > int_rank(key))
                             key = next_key;
@@ -3677,8 +3667,7 @@ private:
                                                         type_name(next_key));
                     }
                     if (is_int(value) && is_int(next_value)) {
-                        if (value->kind == Type::Kind::I64 ||
-                            next_value->kind == Type::Kind::I64)
+                        if (value->kind == Type::Kind::I64 || next_value->kind == Type::Kind::I64)
                             value = t_i64();
                         else if (value->kind == Type::Kind::I32 ||
                                  next_value->kind == Type::Kind::I32)
@@ -3696,8 +3685,8 @@ private:
                     }
                 }
                 if (!hashable_key(key))
-                    throw Error(e.pos, "map keys must be scalar, str, or enum, got " +
-                                           type_name(key));
+                    throw Error(e.pos,
+                                "map keys must be scalar, str, or enum, got " + type_name(key));
                 if (value->kind == Type::Kind::ExternRecord)
                     throw Error(e.pos, "extern values are not allowed inside maps");
                 t = t_map(std::move(key), std::move(value));

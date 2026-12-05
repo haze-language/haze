@@ -471,8 +471,9 @@ private:
         if (e.kind == Expr::Kind::String)
             return Value{ty, "$" + intern_string(e.text), true};
         if (e.kind == Expr::Kind::Embed)
-            return Value{ty, "$" + (ty->kind == Type::Kind::Bytes ? intern_bytes(e.embedded)
-                                                                  : intern_string(e.embedded)),
+            return Value{ty,
+                         "$" + (ty->kind == Type::Kind::Bytes ? intern_bytes(e.embedded)
+                                                              : intern_string(e.embedded)),
                          true};
         if (e.kind == Expr::Kind::Unary && e.op == "-" && e.lhs && e.lhs->kind == Expr::Kind::Int)
             return Value{ty, std::to_string(-e.lhs->ival), true};
