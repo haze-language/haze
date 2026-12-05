@@ -1,0 +1,40 @@
+// Regression: Some(...) must evaluate its argument exactly once.
+
+type Counter {
+    hits i32
+}
+
+fn tick(counter Counter, value i32) i32 {
+    counter.hits += 1
+    return value
+}
+
+fn main() {
+    var counter = Counter { hits = 0 }
+    const value = Some(tick(counter, 7))
+    print(counter.hits)
+    print(match value {
+        Some(inner) => inner
+        None        => 0
+    })
+}
+
+test "Some evaluates its argument once" {
+    var counter = Counter { hits = 0 }
+    const value = Some(tick(counter, 7))
+    assert counter.hits == 1
+    assert match value {
+        Some(inner) => inner == 7
+        None        => false
+    }
+}
+
+test "Some payload is the value from the single evaluation" {
+    var counter = Counter { hits = 10 }
+    const value = Some(tick(counter, 41))
+    assert counter.hits == 11
+    assert match value {
+        Some(inner) => inner == 41
+        None        => false
+    }
+}

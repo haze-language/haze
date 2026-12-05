@@ -1,0 +1,49 @@
+// Regression: a managed payload returned from a call must stay rooted while
+// its Result wrapper is being allocated.  Run with HAZE_GC_STRESS=1 to make
+// the collector run at the wrapper allocation.
+
+type Payload {
+    label str
+    data  List[i32]
+}
+
+fn make_payload() Payload => Payload { label = "payload", data = [1, 2, 3, 4] }
+
+fn fail() Result[i32, Payload] => Error(make_payload())
+
+fn succeed() Result[Payload, str] => Success(make_payload())
+
+fn main() {
+    match fail() {
+        Success(value) => print(value)
+        Error(payload) => print(payload.label)
+    }
+    match succeed() {
+        Success(payload) => print(payload.data.len)
+        Error(reason)    => print(reason.len)
+    }
+}
+
+test "Error keeps a managed call result alive across wrapper allocation" {
+    for i in 0..2000 {
+        match fail() {
+            Success(_) => assert false
+            Error(payload) => {
+                assert payload.label == "payload"
+                assert payload.data.len == 4
+            }
+        }
+    }
+}
+
+test "Success keeps a managed call result alive across wrapper allocation" {
+    for i in 0..2000 {
+        match succeed() {
+            Success(payload) => {
+                assert payload.label == "payload"
+                assert payload.data.len == 4
+            }
+            Error(_) => assert false
+        }
+    }
+}

@@ -1,0 +1,1429 @@
+// UQBE IL emission for the baseline subset.
+
+use ../support/source {Diagnostic, DiagnosticKind, Span, diagnostic}
+use ../syntax/ast {
+    AssignOp,
+    BinaryOp,
+    Block,
+    ContractClause,
+    Expr,
+    FieldInit,
+    ForKind,
+    FunctionBody,
+    FunctionDecl,
+    MatchArm,
+    Pattern,
+    PatternKind,
+    Program,
+    Stmt,
+    StmtKind,
+    UnaryOp,
+    EBool,
+    EBinary,
+    EBlock,
+    ECall,
+    EField,
+    EIf,
+    EIndex,
+    EInt,
+    EList,
+    EMatch,
+    EName,
+    ERecord,
+    EString,
+    EUnary,
+    ExprBody,
+    BlockBody,
+    ForEver,
+    ForEach,
+    ForRange,
+    ForWhile,
+    PatternCtor,
+    PatternWild,
+    PostClause,
+    PreClause,
+    SAssign,
+    SBlock,
+    SBreak,
+    SContinue,
+    SExpr,
+    SFor,
+    SLet,
+    SReturn,
+}
+use ../sema/types {
+    FieldInfo,
+    FunctionSignature,
+    TI32,
+    TI64,
+    TU8,
+    TBool,
+    TEnum,
+    TList,
+    TRecord,
+    TStr,
+    TSum,
+    TVoid,
+    TUnknown,
+    Type,
+    TypeInfo,
+    VariantInfo,
+    EnumInfo,
+    RecordInfo,
+    SumInfo,
+    is_managed,
+    type_name,
+}
+use ../sema/check {CheckedProgram}
+use std/fmt {join}
+
+pub type CodegenOptions {
+    release bool
+}
+
+pub fn default_codegen_options() CodegenOptions => CodegenOptions { release = false }
+
+type Local {
+    slot     str
+    ty       Type
+    root     i32
+    is_const bool
+}
+
+type Scope {
+    names Map[str, Local]
+}
+
+type QVal {
+    text str
+    ty   Type
+}
+
+type Layout {
+    offsets List[i32]
+    size    i32
+}
+
+type CgState {
+    checked         CheckedProgram
+    file_name       str
+    release         bool
+    data            List[str]
+    functions       List[str]
+    body            List[str]
+    allocs          List[str]
+    entry           List[str]
+    next_temp       i32
+    next_label      i32
+    next_slot       i32
+    next_root       i32
+    next_rootmap    i32
+    string_ids      Map[str, i32]
+    string_count    i32
+    scopes          List[Scope]
+    roots_var       str
+    frame_var       str
+    rootmap_sym     str
+    rootoffs_sym    str
+    current_return  Type
+    break_labels    List[str]
+    continue_labels List[str]
+    current_function str
+}
+
+fn cg_error(message str, at Span) Diagnostic =>
+    diagnostic(DiagnosticKind.Codegen, message, at)
+
+fn emit(state CgState, line str) {
+    state.body = state.body + [line]
+}
+
+fn emit_entry(state CgState, line str) {
+    state.entry = state.entry + [line]
+}
+
+fn emit_alloc(state CgState, line str) {
+    state.allocs = state.allocs + [line]
+}
+
+fn fresh_temp(state CgState) str {
+    const name = "%t" + $"{state.next_temp}"
+    state.next_temp += 1
+    return name
+}
+
+fn fresh_label(state CgState) str {
+    const name = "@L" + $"{state.next_label}"
+    state.next_label += 1
+    return name
+}
+
+fn alloc_stack(state CgState, directive str) str {
+    const name = "%s" + $"{state.next_slot}"
+    state.next_slot += 1
+    emit_alloc(state, name + " =l " + directive)
+    return name
+}
+
+fn slot_size(ty Type) i32 => match ty {
+    TI32 => 4
+    TU8 => 4
+    TBool => 4
+    TEnum(_) => 4
+    _ => 8
+}
+
+fn alloc_slot(state CgState, ty Type) str {
+    if slot_size(ty) == 4 {
+        return alloc_stack(state, "alloc4 4")
+    }
+    return alloc_stack(state, "alloc8 8")
+}
+
+fn qbe_type(ty Type) str => match ty {
+    TVoid => ""
+    TI32 => "w"
+    TU8 => "w"
+    TBool => "w"
+    TEnum(_) => "w"
+    _ => "l"
+}
+
+fn type_at(checked CheckedProgram, id i32) Type => match checked.expr_types.entries.get(id) {
+    Some(found) => found
+    None        => TUnknown
+}
+
+fn expr_type(state CgState, value Expr) Type => type_at(state.checked, value.id)
+
+fn push_scope(state CgState) {
+    state.scopes = state.scopes + [Scope { names = [:] }]
+}
+
+fn pop_scope(state CgState) {
+    var out List[Scope] = []
+    if state.scopes.len == 0 {
+        state.scopes = out
+        return
+    }
+    for i in 0..state.scopes.len - 1 {
+        out = out + [state.scopes[i]]
+    }
+    state.scopes = out
+}
+
+fn declare(state CgState, name str, local Local) {
+    if state.scopes.len == 0 {
+        push_scope(state)
+    }
+    state.scopes[state.scopes.len - 1].names[name] = local
+}
+
+fn lookup(state CgState, name str) Option[Local] {
+    var i = state.scopes.len - 1
+    for i >= 0 {
+        if state.scopes[i].names.get(name) is Some(found) {
+            return Some(found)
+        }
+        i -= 1
+    }
+    return None
+}
+
+fn new_local(state CgState, ty Type, is_const bool) Local {
+    const slot = alloc_slot(state, ty)
+    var root = -1
+    if is_managed(ty) {
+        root = state.next_root
+        state.next_root += 1
+    }
+    return Local { slot = slot, ty = ty, root = root, is_const = is_const }
+}
+
+fn find_type_info(state CgState, name str) Option[TypeInfo] => state.checked.type_names.entries.get(name)
+
+fn find_variant(state CgState, name str) Option[VariantInfo] {
+    for variant in state.checked.variants {
+        if variant.name == name {
+            return Some(variant)
+        }
+    }
+    return None
+}
+
+fn find_signature(state CgState, name str) Option[FunctionSignature] {
+    for binding in state.checked.functions {
+        if binding.name == name {
+            return Some(binding.signature)
+        }
+    }
+    return None
+}
+
+fn require_type_info(value Option[TypeInfo], at Span) Result[TypeInfo, Diagnostic] => match value {
+    Some(found) => Success(found)
+    None        => Error(cg_error("unknown type", at))
+}
+
+fn require_signature(value Option[FunctionSignature], at Span) Result[FunctionSignature, Diagnostic] => match value {
+    Some(found) => Success(found)
+    None        => Error(cg_error("missing signature", at))
+}
+
+fn find_function_decl(state CgState, name str) Option[FunctionDecl] {
+    for function in state.checked.program.functions {
+        if function.name == name {
+            return Some(function)
+        }
+    }
+    return None
+}
+
+fn variant_index(state CgState, sum_name str, variant_name str) i32 {
+    const info = find_type_info(state, sum_name)
+    if info is Some(definition) {
+        if definition is SumInfo(_, variants) {
+            for i in 0..variants.len {
+                if variants[i].name == variant_name {
+                    return i
+                }
+            }
+        }
+    }
+    return 0
+}
+
+fn align_up(value i32, alignment i32) i32 {
+    const remainder = value % alignment
+    if remainder == 0 {
+        return value
+    }
+    return value + (alignment - remainder)
+}
+
+fn record_layout(fields List[FieldInfo]) Layout {
+    var offsets List[i32] = []
+    var offset = 0
+    for field in fields {
+        const size = slot_size(field.ty)
+        offset = align_up(offset, size)
+        offsets = offsets + [offset]
+        offset += size
+    }
+    return Layout { offsets = offsets, size = align_up(offset, 8) }
+}
+
+fn sum_layout(fields List[FieldInfo]) Layout {
+    var offsets List[i32] = []
+    var offset = 16
+    for field in fields {
+        const size = slot_size(field.ty)
+        offset = align_up(offset, size)
+        offsets = offsets + [offset]
+        offset += size
+    }
+    var size = align_up(offset, 8) - 8
+    if size < 16 {
+        size = 16
+    }
+    return Layout { offsets = offsets, size = size }
+}
+
+fn add_string(state CgState, text str) str {
+    if state.string_ids.get(text) is Some(id) {
+        return "$haze_str_" + $"{id}"
+    }
+    const id = state.string_count
+    state.string_count += 1
+    state.string_ids[text] = id
+    var bytes = ""
+    for i in 0..text.len {
+        if i > 0 {
+            bytes += " "
+        }
+        bytes += $"{text[i]}"
+    }
+    if bytes.len > 0 {
+        bytes += " "
+    }
+    bytes += "0"
+    state.data = state.data + ["data $haze_str_" + $"{id}" + " = { b " + bytes + " }"]
+    return "$haze_str_" + $"{id}"
+}
+
+fn store_root(state CgState, index i32, value QVal) {
+    const address = fresh_temp(state)
+    emit(state, address + " =l add " + state.roots_var + ", " + $"{index * 8}")
+    emit(state, "storel " + value.text + ", " + address)
+}
+
+fn root_value(state CgState, value QVal) QVal {
+    if is_managed(value.ty) {
+        const index = state.next_root
+        state.next_root += 1
+        store_root(state, index, value)
+    }
+    return value
+}
+
+fn load_local(state CgState, local Local) QVal {
+    const ty = qbe_type(local.ty)
+    const temp = fresh_temp(state)
+    emit(state, temp + " =" + ty + " load" + ty + " " + local.slot)
+    return QVal { text = temp, ty = local.ty }
+}
+
+fn store_local(state CgState, local Local, value QVal) {
+    const ty = qbe_type(local.ty)
+    emit(state, "store" + ty + " " + value.text + ", " + local.slot)
+    if local.root >= 0 && is_managed(local.ty) {
+        store_root(state, local.root, value)
+    }
+}
+
+fn qval(text str, ty Type) QVal => QVal { text = text, ty = ty }
+
+fn is_true(value Expr) bool => match value.kind {
+    EBool(flag) => flag
+    _           => false
+}
+
+fn is_false(value Expr) bool => match value.kind {
+    EBool(flag) => !flag
+    _           => false
+}
+
+fn panic_block(state CgState, message str) {
+    const text = add_string(state, message)
+    emit(state, "call $haze_panic(l " + text + ")")
+    emit(state, "hlt")
+}
+
+fn emit_check(state CgState, expr Expr, message str) Result[bool, Diagnostic] {
+    if is_true(expr) {
+        return Success(true)
+    }
+    if is_false(expr) {
+        panic_block(state, message)
+        return Success(true)
+    }
+    const condition = emit_expr(state, expr)?
+    const ok = fresh_label(state)
+    const bad = fresh_label(state)
+    emit(state, "jnz " + condition.text + ", " + ok + ", " + bad)
+    emit(state, bad)
+    panic_block(state, message)
+    emit(state, ok)
+    return Success(true)
+}
+
+fn param_setup(state CgState, function FunctionDecl, signature FunctionSignature) {
+    for i in 0..signature.params.len {
+        const ty = signature.params[i]
+        const local = new_local(state, ty, false)
+        declare(state, function.params[i].name, local)
+        emit_entry(state, "store" + qbe_type(ty) + " %p" + $"{i}" + ", " + local.slot)
+        if local.root >= 0 {
+            store_root(state, local.root, qval("%p" + $"{i}", ty))
+        }
+    }
+}
+
+fn prepare_post_slots(state CgState, function FunctionDecl) {
+    for clause in function.clauses {
+        if clause is PostClause(result_name, _) {
+            if result_name is Some(name) {
+                const local = new_local(state, state.current_return, true)
+                declare(state, name, local)
+            }
+        }
+    }
+}
+
+fn emit_preconditions(state CgState, function FunctionDecl) Result[bool, Diagnostic] {
+    if state.release {
+        return Success(true)
+    }
+    for clause in function.clauses {
+        if clause is PreClause(expr) {
+            emit_check(state, expr, "precondition failed")?
+        }
+    }
+    return Success(true)
+}
+
+fn emit_postconditions(state CgState, function FunctionDecl, result QVal) Result[bool, Diagnostic] {
+    if state.release {
+        return Success(true)
+    }
+    for clause in function.clauses {
+        if clause is PostClause(result_name, expr) {
+            if result_name is Some(name) {
+                if lookup(state, name) is Some(local) {
+                    store_local(state, local, result)
+                }
+            }
+            emit_check(state, expr, "postcondition failed")?
+        }
+    }
+    return Success(true)
+}
+
+fn emit_return(state CgState, value Option[QVal]) Result[bool, Diagnostic] {
+    const function = find_function_decl(state, state.current_function)
+    if function is Some(found) {
+        match value {
+            Some(inner) => {
+                const ignored = emit_postconditions(state, found, inner)?
+            }
+            None => {}
+        }
+    }
+    match value {
+        Some(inner) => {
+            if inner.ty is TVoid {
+                emit(state, "call $haze_root_leave(l " + state.frame_var + ")")
+                if state.current_function == "main" {
+                    emit(state, "ret 0")
+                } else {
+                    emit(state, "ret")
+                }
+            } else {
+                emit(state, "call $haze_root_leave(l " + state.frame_var + ")")
+                emit(state, "ret " + inner.text)
+            }
+        }
+        None => {
+            emit(state, "call $haze_root_leave(l " + state.frame_var + ")")
+            if state.current_function == "main" {
+                emit(state, "ret 0")
+            } else {
+                emit(state, "ret")
+            }
+        }
+    }
+    return Success(true)
+}
+
+fn block_terminates(value Block) bool {
+    for statement in value.statements {
+        if stmt_terminates(statement) {
+            return true
+        }
+    }
+    return false
+}
+
+fn stmt_terminates(value Stmt) bool => match value.kind {
+    SReturn(_) => true
+    SBreak => true
+    SContinue => true
+    SBlock(block) => block_terminates(block)
+    SExpr(expr) => expr_terminates(expr)
+    _ => false
+}
+
+fn expr_terminates(value Expr) bool => match value.kind {
+    EIf(_, then_block, else_block) => match else_block {
+        Some(other) => block_terminates(then_block) && block_terminates(other)
+        None        => false
+    }
+    EBlock(block) => block_terminates(block)
+    EMatch(_, arms) => {
+        var all = true
+        for arm in arms {
+            if !expr_terminates(arm.body) {
+                all = false
+            }
+        }
+        all
+    }
+    _ => false
+}
+
+fn drop_last(values List[str]) List[str] {
+    var out List[str] = []
+    if values.len == 0 {
+        return out
+    }
+    for i in 0..values.len - 1 {
+        out = out + [values[i]]
+    }
+    return out
+}
+
+fn emit_block(state CgState, block Block) Result[Option[QVal], Diagnostic] {
+    push_scope(state)
+    var last: Option[QVal] = None
+    var terminated = false
+    for i in 0..block.statements.len {
+        if terminated {
+            continue
+        }
+        const statement = block.statements[i]
+        if i == block.statements.len - 1 {
+            if statement.kind is SExpr(expr) {
+                last = Some(emit_expr(state, expr)?)
+                terminated = expr_terminates(expr)
+            } else {
+                terminated = emit_stmt(state, statement)?
+            }
+        } else {
+            terminated = emit_stmt(state, statement)?
+        }
+    }
+    pop_scope(state)
+    return Success(last)
+}
+
+fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
+    match value.kind {
+        SLet(is_const, name, _, initial) => {
+            const ty = type_at(state.checked, value.id)
+            const local = new_local(state, ty, is_const)
+            declare(state, name, local)
+            const evaluated = emit_expr(state, initial)?
+            store_local(state, local, evaluated)
+            Success(false)
+        }
+        SAssign(target, op, operand) => {
+            if target.kind is EName(name) {
+                if lookup(state, name) is Some(local) {
+                    const right = emit_expr(state, operand)?
+                    if op == AssignOp.Assign {
+                        store_local(state, local, right)
+                    } else {
+                        const current = load_local(state, local)
+                        const temp = fresh_temp(state)
+                        emit(state, temp + " =" + qbe_type(local.ty) + " " + assign_op_name(op) + " " + current.text + ", " + right.text)
+                        store_local(state, local, qval(temp, local.ty))
+                    }
+                }
+            }
+            Success(false)
+        }
+        SExpr(expr) => {
+            const ignored = emit_expr(state, expr)?
+            Success(expr_terminates(expr))
+        }
+        SFor(kind, body) => {
+            emit_for(state, value.id, kind, body)?
+            Success(false)
+        }
+        SReturn(inner) => {
+            match inner {
+                Some(expr) => {
+                    const evaluated = emit_expr(state, expr)?
+                    emit_return(state, Some(evaluated))?
+                }
+                None => emit_return(state, None)?
+            }
+            Success(true)
+        }
+        SBreak => {
+            if state.break_labels.len > 0 {
+                emit(state, "jmp " + state.break_labels[state.break_labels.len - 1])
+            }
+            Success(true)
+        }
+        SContinue => {
+            if state.continue_labels.len > 0 {
+                emit(state, "jmp " + state.continue_labels[state.continue_labels.len - 1])
+            }
+            Success(true)
+        }
+        SBlock(inner) => {
+            const ignored = emit_block(state, inner)?
+            Success(block_terminates(inner))
+        }
+    }
+}
+
+fn assign_op_name(op AssignOp) str => match op {
+    AssignOp.Add => "add"
+    AssignOp.Sub => "sub"
+    AssignOp.Mul => "mul"
+    AssignOp.Div => "div"
+    AssignOp.Rem => "rem"
+    AssignOp.Assign => "add"
+}
+
+fn emit_for(state CgState, stmt_id i32, kind ForKind, body Block) Result[bool, Diagnostic] {
+    const condition_label = fresh_label(state)
+    const body_label = fresh_label(state)
+    const continue_label = fresh_label(state)
+    const end_label = fresh_label(state)
+    match kind {
+        ForRange(name, lower, upper) => {
+            const index_slot = alloc_slot(state, TI32)
+            const limit_slot = alloc_slot(state, TI32)
+            const lower_value = emit_expr(state, lower)?
+            const upper_value = emit_expr(state, upper)?
+            emit(state, "storew " + lower_value.text + ", " + index_slot)
+            emit(state, "storew " + upper_value.text + ", " + limit_slot)
+            push_scope(state)
+            const var_ty = type_at(state.checked, stmt_id)
+            const var_local = new_local(state, var_ty, true)
+            declare(state, name, var_local)
+            state.break_labels = state.break_labels + [end_label]
+            state.continue_labels = state.continue_labels + [continue_label]
+            emit(state, "jmp " + condition_label)
+            emit(state, condition_label)
+            const index_value = fresh_temp(state)
+            emit(state, index_value + " =w loadw " + index_slot)
+            const limit_value = fresh_temp(state)
+            emit(state, limit_value + " =w loadw " + limit_slot)
+            const compare = fresh_temp(state)
+            emit(state, compare + " =w csltw " + index_value + ", " + limit_value)
+            emit(state, "jnz " + compare + ", " + body_label + ", " + end_label)
+            emit(state, body_label)
+            emit(state, "storew " + index_value + ", " + var_local.slot)
+            const ignored = emit_block(state, body)?
+            if !block_terminates(body) {
+                emit(state, "jmp " + continue_label)
+            }
+            emit(state, continue_label)
+            const next = fresh_temp(state)
+            emit(state, next + " =w add " + index_value + ", 1")
+            emit(state, "storew " + next + ", " + index_slot)
+            emit(state, "jmp " + condition_label)
+            emit(state, end_label)
+            state.break_labels = drop_last(state.break_labels)
+            state.continue_labels = drop_last(state.continue_labels)
+            pop_scope(state)
+        }
+        ForEach(name, iterable) => {
+            const iterable_ty = expr_type(state, iterable)
+            const list_slot = alloc_slot(state, iterable_ty)
+            const index_slot = alloc_slot(state, TI32)
+            const iterable_value = emit_expr(state, iterable)?
+            emit(state, "storel " + iterable_value.text + ", " + list_slot)
+            emit(state, "storew 0, " + index_slot)
+            push_scope(state)
+            const var_ty = type_at(state.checked, stmt_id)
+            const var_local = new_local(state, var_ty, true)
+            declare(state, name, var_local)
+            state.break_labels = state.break_labels + [end_label]
+            state.continue_labels = state.continue_labels + [continue_label]
+            emit(state, "jmp " + condition_label)
+            emit(state, condition_label)
+            const index_value = fresh_temp(state)
+            emit(state, index_value + " =w loadw " + index_slot)
+            const list_value = fresh_temp(state)
+            emit(state, list_value + " =l loadl " + list_slot)
+            const length_address = fresh_temp(state)
+            emit(state, length_address + " =l add " + list_value + ", 8")
+            const length_value = fresh_temp(state)
+            emit(state, length_value + " =w loadw " + length_address)
+            const compare = fresh_temp(state)
+            emit(state, compare + " =w csltw " + index_value + ", " + length_value)
+            emit(state, "jnz " + compare + ", " + body_label + ", " + end_label)
+            emit(state, body_label)
+            const stride = if slot_size(var_ty) == 4 { 4 } else { 8 }
+            const index64 = fresh_temp(state)
+            emit(state, index64 + " =l extsw " + index_value)
+            const offset = fresh_temp(state)
+            emit(state, offset + " =l mul " + index64 + ", " + $"{stride}")
+            const base = fresh_temp(state)
+            emit(state, base + " =l add " + list_value + ", 16")
+            const address = fresh_temp(state)
+            emit(state, address + " =l add " + base + ", " + offset)
+            const element = fresh_temp(state)
+            emit(state, element + " =" + qbe_type(var_ty) + " load" + qbe_type(var_ty) + " " + address)
+            store_local(state, var_local, qval(element, var_ty))
+            const ignored = emit_block(state, body)?
+            if !block_terminates(body) {
+                emit(state, "jmp " + continue_label)
+            }
+            emit(state, continue_label)
+            const next = fresh_temp(state)
+            emit(state, next + " =w add " + index_value + ", 1")
+            emit(state, "storew " + next + ", " + index_slot)
+            emit(state, "jmp " + condition_label)
+            emit(state, end_label)
+            state.break_labels = drop_last(state.break_labels)
+            state.continue_labels = drop_last(state.continue_labels)
+            pop_scope(state)
+        }
+        ForWhile(condition) => {
+            state.break_labels = state.break_labels + [end_label]
+            state.continue_labels = state.continue_labels + [continue_label]
+            emit(state, "jmp " + condition_label)
+            emit(state, condition_label)
+            const cond = emit_expr(state, condition)?
+            emit(state, "jnz " + cond.text + ", " + body_label + ", " + end_label)
+            emit(state, body_label)
+            const ignored = emit_block(state, body)?
+            if !block_terminates(body) {
+                emit(state, "jmp " + continue_label)
+            }
+            emit(state, continue_label)
+            emit(state, "jmp " + condition_label)
+            emit(state, end_label)
+            state.break_labels = drop_last(state.break_labels)
+            state.continue_labels = drop_last(state.continue_labels)
+        }
+        ForEver => {
+            state.break_labels = state.break_labels + [end_label]
+            state.continue_labels = state.continue_labels + [continue_label]
+            emit(state, "jmp " + body_label)
+            emit(state, body_label)
+            const ignored = emit_block(state, body)?
+            emit(state, continue_label)
+            emit(state, "jmp " + body_label)
+            emit(state, end_label)
+            state.break_labels = drop_last(state.break_labels)
+            state.continue_labels = drop_last(state.continue_labels)
+        }
+    }
+    return Success(true)
+}
+
+fn emit_expr(state CgState, value Expr) Result[QVal, Diagnostic] {
+    match value.kind {
+        EInt(number) => Success(qval($"{number}", TI32))
+        EString(text) => {
+            const symbol = add_string(state, text)
+            Success(qval(symbol, TStr))
+        }
+        EBool(flag) => Success(qval(if flag { "1" } else { "0" }, TBool))
+        EName(name) => emit_name(state, name, value.span)
+        EUnary(op, operand) => emit_unary(state, op, operand, value)
+        EBinary(op, left, right) => emit_binary(state, op, left, right, value)
+        ECall(callee, args) => emit_call(state, callee, args, value)
+        EField(object, field_name) => emit_field(state, object, field_name, value)
+        EIndex(object, index) => emit_index(state, object, index, value)
+        EList(items) => emit_list(state, items, value)
+        ERecord(type_name_value, fields) => emit_record(state, type_name_value, fields, value)
+        EIf(condition, then_block, else_block) => emit_if(state, condition, then_block, else_block, value)
+        EMatch(subject, arms) => emit_match(state, subject, arms, value)
+        EBlock(block) => {
+            const inner = emit_block(state, block)?
+            match inner {
+                Some(result) => Success(result)
+                None         => Success(qval("", TVoid))
+            }
+        }
+    }
+}
+
+fn emit_name(state CgState, name str, at Span) Result[QVal, Diagnostic] {
+    if lookup(state, name) is Some(local) {
+        return Success(load_local(state, local))
+    }
+    if find_variant(state, name) is Some(variant) {
+        if variant.fields.len == 0 {
+            return emit_sum(state, variant, [], at)
+        }
+    }
+    return Error(cg_error("unknown name '" + name + "'", at))
+}
+
+fn emit_unary(state CgState, op UnaryOp, operand Expr, whole Expr) Result[QVal, Diagnostic] {
+    const value = emit_expr(state, operand)?
+    const temp = fresh_temp(state)
+    if op == UnaryOp.Neg {
+        emit(state, temp + " =w sub 0, " + value.text)
+        return Success(qval(temp, TI32))
+    }
+    if op == UnaryOp.Not {
+        emit(state, temp + " =w ceqw " + value.text + ", 0")
+        return Success(qval(temp, TBool))
+    }
+    emit(state, temp + " =w xor " + value.text + ", -1")
+    return Success(qval(temp, TI32))
+}
+
+fn emit_binary(state CgState, op BinaryOp, left Expr, right Expr, whole Expr) Result[QVal, Diagnostic] {
+    if op == BinaryOp.And || op == BinaryOp.Or {
+        const result_slot = alloc_slot(state, TBool)
+        const left_value = emit_expr(state, left)?
+        const right_label = fresh_label(state)
+        const true_label = fresh_label(state)
+        const false_label = fresh_label(state)
+        const end_label = fresh_label(state)
+        if op == BinaryOp.And {
+            emit(state, "jnz " + left_value.text + ", " + right_label + ", " + false_label)
+        } else {
+            emit(state, "jnz " + left_value.text + ", " + true_label + ", " + right_label)
+        }
+        emit(state, right_label)
+        const right_value = emit_expr(state, right)?
+        emit(state, "jnz " + right_value.text + ", " + true_label + ", " + false_label)
+        emit(state, true_label)
+        emit(state, "storew 1, " + result_slot)
+        emit(state, "jmp " + end_label)
+        emit(state, false_label)
+        emit(state, "storew 0, " + result_slot)
+        emit(state, "jmp " + end_label)
+        emit(state, end_label)
+        const result = fresh_temp(state)
+        emit(state, result + " =w loadw " + result_slot)
+        return Success(qval(result, TBool))
+    }
+    const left_value = emit_expr(state, left)?
+    const right_value = emit_expr(state, right)?
+    const temp = fresh_temp(state)
+    if op == BinaryOp.Add {
+        emit(state, temp + " =w add " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TI32))
+    }
+    if op == BinaryOp.Sub {
+        emit(state, temp + " =w sub " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TI32))
+    }
+    if op == BinaryOp.Mul {
+        emit(state, temp + " =w mul " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TI32))
+    }
+    if op == BinaryOp.Div {
+        emit(state, temp + " =w div " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TI32))
+    }
+    if op == BinaryOp.Rem {
+        emit(state, temp + " =w rem " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TI32))
+    }
+    if op == BinaryOp.Eq {
+        emit(state, temp + " =w ceqw " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TBool))
+    }
+    if op == BinaryOp.Ne {
+        emit(state, temp + " =w cnew " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TBool))
+    }
+    if op == BinaryOp.Lt {
+        emit(state, temp + " =w csltw " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TBool))
+    }
+    if op == BinaryOp.Le {
+        emit(state, temp + " =w cslew " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TBool))
+    }
+    if op == BinaryOp.Gt {
+        emit(state, temp + " =w csgtw " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TBool))
+    }
+    if op == BinaryOp.Ge {
+        emit(state, temp + " =w csgew " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TBool))
+    }
+    if op == BinaryOp.BitAnd {
+        emit(state, temp + " =w and " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TI32))
+    }
+    if op == BinaryOp.BitOr {
+        emit(state, temp + " =w or " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TI32))
+    }
+    if op == BinaryOp.BitXor {
+        emit(state, temp + " =w xor " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TI32))
+    }
+    if op == BinaryOp.Shl {
+        emit(state, temp + " =w shl " + left_value.text + ", " + right_value.text)
+        return Success(qval(temp, TI32))
+    }
+    emit(state, temp + " =w sar " + left_value.text + ", " + right_value.text)
+    return Success(qval(temp, TI32))
+}
+
+fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVal, Diagnostic] {
+    var name = ""
+    if callee.kind is EName(value) {
+        name = value
+    } else {
+        return Error(cg_error("callee must be a function name", callee.span))
+    }
+    if name == "print" {
+        if args.len != 1 {
+            return Error(cg_error("print expects one argument", whole.span))
+        }
+        const arg = emit_expr(state, args[0])?
+        if arg.ty is TBool {
+            emit(state, "call $haze_print_bool(w " + arg.text + ")")
+        } else if qbe_type(arg.ty) == "w" {
+            emit(state, "call $haze_print_i32(w " + arg.text + ")")
+        } else if arg.ty is TStr {
+            emit(state, "call $haze_print_str(l " + arg.text + ")")
+        } else if arg.ty is TI64 {
+            emit(state, "call $haze_print_i64(l " + arg.text + ")")
+        } else {
+            return Error(cg_error("cannot print value of type " + type_name(arg.ty), whole.span))
+        }
+        return Success(qval("", TVoid))
+    }
+    if find_variant(state, name) is Some(variant) {
+        var values List[QVal] = []
+        for arg in args {
+            values = values + [emit_expr(state, arg)?]
+        }
+        return emit_sum(state, variant, values, whole.span)
+    }
+    const signature = find_signature(state, name)
+    if signature is Some(sig) {
+        var values List[QVal] = []
+        for arg in args {
+            values = values + [emit_expr(state, arg)?]
+        }
+        var call_text = "call $haze_" + name + "("
+        for i in 0..values.len {
+            if i > 0 {
+                call_text += ", "
+            }
+            call_text += qbe_type(sig.params[i]) + " " + values[i].text
+        }
+        call_text += ")"
+        if qbe_type(sig.ret) == "" {
+            emit(state, call_text)
+            return Success(qval("", TVoid))
+        }
+        const temp = fresh_temp(state)
+        emit(state, temp + " =" + qbe_type(sig.ret) + " " + call_text)
+        return Success(root_value(state, qval(temp, sig.ret)))
+    }
+    return Error(cg_error("unknown function '" + name + "'", whole.span))
+}
+
+fn emit_sum(state CgState, variant VariantInfo, args List[QVal], at Span) Result[QVal, Diagnostic] {
+    const layout = sum_layout(variant.fields)
+    const object = fresh_temp(state)
+    emit(state, object + " =l call $haze_alloc_slow(w " + $"{layout.size}" + ", w 0)")
+    const rooted = root_value(state, qval(object, TSum(variant.sum_name)))
+    const tag_address = fresh_temp(state)
+    emit(state, tag_address + " =l add " + object + ", 8")
+    emit(state, "storew " + $"{variant_index(state, variant.sum_name, variant.name)}" + ", " + tag_address)
+    for i in 0..args.len {
+        const address = fresh_temp(state)
+        emit(state, address + " =l add " + object + ", " + $"{layout.offsets[i]}")
+        emit(state, "store" + qbe_type(args[i].ty) + " " + args[i].text + ", " + address)
+    }
+    return Success(rooted)
+}
+
+fn emit_field(state CgState, object Expr, field_name str, whole Expr) Result[QVal, Diagnostic] {
+    const base = emit_expr(state, object)?
+    if base.ty is TRecord(record_name) {
+        const info = find_type_info(state, record_name)
+        if info is Some(definition) {
+            if definition is RecordInfo(fields) {
+                const layout = record_layout(fields)
+                for i in 0..fields.len {
+                    if fields[i].name == field_name {
+                        const address = fresh_temp(state)
+                        emit(state, address + " =l add " + base.text + ", " + $"{8 + layout.offsets[i]}")
+                        const temp = fresh_temp(state)
+                        emit(state, temp + " =" + qbe_type(fields[i].ty) + " load" + qbe_type(fields[i].ty) + " " + address)
+                        return Success(qval(temp, fields[i].ty))
+                    }
+                }
+            }
+        }
+        return Error(cg_error("record has no field '" + field_name + "'", whole.span))
+    }
+    if base.ty is TList(_) {
+        if field_name == "len" {
+            const address = fresh_temp(state)
+            emit(state, address + " =l add " + base.text + ", 8")
+            const temp = fresh_temp(state)
+            emit(state, temp + " =w loadw " + address)
+            return Success(qval(temp, TI32))
+        }
+    }
+    if base.ty is TStr {
+        if field_name == "len" {
+            const temp = fresh_temp(state)
+            emit(state, temp + " =l call $strlen(l " + base.text + ")")
+            return Success(qval(temp, TI64))
+        }
+    }
+    return Error(cg_error("cannot access field '" + field_name + "'", whole.span))
+}
+
+fn emit_index(state CgState, object Expr, index Expr, whole Expr) Result[QVal, Diagnostic] {
+    const base = emit_expr(state, object)?
+    const offset = emit_expr(state, index)?
+    if base.ty is TList(element) {
+        const length_address = fresh_temp(state)
+        emit(state, length_address + " =l add " + base.text + ", 8")
+        const length = fresh_temp(state)
+        emit(state, length + " =w loadw " + length_address)
+        const valid = fresh_temp(state)
+        emit(state, valid + " =w cultw " + offset.text + ", " + length)
+        const ok = fresh_label(state)
+        const bad = fresh_label(state)
+        emit(state, "jnz " + valid + ", " + ok + ", " + bad)
+        emit(state, bad)
+        panic_block(state, "index out of bounds")
+        emit(state, ok)
+        const offset64 = fresh_temp(state)
+        emit(state, offset64 + " =l extsw " + offset.text)
+        const stride = if slot_size(element) == 4 { 4 } else { 8 }
+        const scaled = fresh_temp(state)
+        emit(state, scaled + " =l mul " + offset64 + ", " + $"{stride}")
+        const base_address = fresh_temp(state)
+        emit(state, base_address + " =l add " + base.text + ", 16")
+        const address = fresh_temp(state)
+        emit(state, address + " =l add " + base_address + ", " + scaled)
+        const temp = fresh_temp(state)
+        emit(state, temp + " =" + qbe_type(element) + " load" + qbe_type(element) + " " + address)
+        return Success(qval(temp, element))
+    }
+    return Error(cg_error("cannot index a value of type " + type_name(base.ty), whole.span))
+}
+
+fn emit_list(state CgState, items List[Expr], whole Expr) Result[QVal, Diagnostic] {
+    var values List[QVal] = []
+    for item in items {
+        values = values + [emit_expr(state, item)?]
+    }
+    const ty = expr_type(state, whole)
+    var element = TUnknown
+    if ty is TList(inner) {
+        element = inner
+    }
+    const stride = if slot_size(element) == 4 { 4 } else { 8 }
+    const payload = 8 + items.len * stride
+    const object = fresh_temp(state)
+    emit(state, object + " =l call $haze_alloc_slow(w " + $"{payload}" + ", w 0)")
+    const rooted = root_value(state, qval(object, ty))
+    const length_address = fresh_temp(state)
+    emit(state, length_address + " =l add " + object + ", 8")
+    emit(state, "storew " + $"{items.len}" + ", " + length_address)
+    const capacity_address = fresh_temp(state)
+    emit(state, capacity_address + " =l add " + object + ", 12")
+    emit(state, "storew " + $"{items.len}" + ", " + capacity_address)
+    if is_managed(element) {
+        emit(state, "call $haze_list_set_scan(l " + object + ", w 1)")
+    }
+    for i in 0..values.len {
+        const address = fresh_temp(state)
+        emit(state, address + " =l add " + object + ", " + $"{16 + i * stride}")
+        emit(state, "store" + qbe_type(values[i].ty) + " " + values[i].text + ", " + address)
+    }
+    return Success(rooted)
+}
+
+fn emit_record(state CgState, type_name_value str, fields List[FieldInit], whole Expr) Result[QVal, Diagnostic] {
+    const definition = require_type_info(find_type_info(state, type_name_value), whole.span)?
+    if !(definition is RecordInfo(_)) {
+        return Error(cg_error("'" + type_name_value + "' is not a record", whole.span))
+    }
+    const declared = match definition {
+        RecordInfo(values) => values
+        _                  => no_fields()
+    }
+    const layout = record_layout(declared)
+    const object = fresh_temp(state)
+    emit(state, object + " =l call $haze_alloc_slow(w " + $"{layout.size}" + ", w 0)")
+    const rooted = root_value(state, qval(object, TRecord(type_name_value)))
+    for field in fields {
+        for i in 0..declared.len {
+            if declared[i].name == field.name {
+                const field_value = emit_expr(state, field.value)?
+                const address = fresh_temp(state)
+                emit(state, address + " =l add " + object + ", " + $"{8 + layout.offsets[i]}")
+                emit(state, "store" + qbe_type(declared[i].ty) + " " + field_value.text + ", " + address)
+            }
+        }
+    }
+    return Success(rooted)
+}
+
+fn emit_if(
+    state CgState,
+    condition Expr,
+    then_block Block,
+    else_block Option[Block],
+    whole Expr,
+) Result[QVal, Diagnostic] {
+    const ty = expr_type(state, whole)
+    const wants_value = !(ty is TVoid)
+    var result_slot = ""
+    if wants_value {
+        result_slot = alloc_slot(state, ty)
+    }
+    const cond = emit_expr(state, condition)?
+    const then_label = fresh_label(state)
+    const else_label = fresh_label(state)
+    const end_label = fresh_label(state)
+    emit(state, "jnz " + cond.text + ", " + then_label + ", " + else_label)
+    emit(state, then_label)
+    const then_value = emit_block(state, then_block)?
+    if !block_terminates(then_block) {
+        if wants_value {
+            if then_value is Some(inner) {
+                store_local(state, Local { slot = result_slot, ty = ty, root = -1, is_const = false }, inner)
+            }
+        }
+        emit(state, "jmp " + end_label)
+    }
+    emit(state, else_label)
+    match else_block {
+        Some(other) => {
+            const else_value = emit_block(state, other)?
+            if !block_terminates(other) {
+                if wants_value {
+                    if else_value is Some(inner) {
+                        store_local(state, Local { slot = result_slot, ty = ty, root = -1, is_const = false }, inner)
+                    }
+                }
+                emit(state, "jmp " + end_label)
+            }
+        }
+        None => {}
+    }
+    emit(state, end_label)
+    if wants_value {
+        const result = fresh_temp(state)
+        emit(state, result + " =" + qbe_type(ty) + " load" + qbe_type(ty) + " " + result_slot)
+        return Success(qval(result, ty))
+    }
+    return Success(qval("", TVoid))
+}
+
+fn emit_match(state CgState, subject Expr, arms List[MatchArm], whole Expr) Result[QVal, Diagnostic] {
+    const ty = expr_type(state, whole)
+    const wants_value = !(ty is TVoid)
+    var result_slot = ""
+    if wants_value {
+        result_slot = alloc_slot(state, ty)
+    }
+    const subject_value = emit_expr(state, subject)?
+    const tag_address = fresh_temp(state)
+    emit(state, tag_address + " =l add " + subject_value.text + ", 8")
+    const tag = fresh_temp(state)
+    emit(state, tag + " =w loadw " + tag_address)
+    const end_label = fresh_label(state)
+    var body_labels List[str] = []
+    var has_wildcard = false
+    for arm in arms {
+        const body_label = fresh_label(state)
+        body_labels = body_labels + [body_label]
+        if arm.pattern.kind is PatternCtor(variant_name, _) {
+            const compare = fresh_temp(state)
+            emit(state, compare + " =w ceqw " + tag + ", " + $"{variant_tag(state, subject_value.ty, variant_name)}")
+            const matched = fresh_label(state)
+            const next = fresh_label(state)
+            emit(state, "jnz " + compare + ", " + matched + ", " + next)
+            emit(state, matched)
+            emit(state, "jmp " + body_label)
+            emit(state, next)
+        } else {
+            has_wildcard = true
+            emit(state, "jmp " + body_label)
+        }
+    }
+    if !has_wildcard {
+        panic_block(state, "match: no arm matched")
+    }
+    for i in 0..arms.len {
+        const arm = arms[i]
+        emit(state, body_labels[i])
+        push_scope(state)
+        bind_arm(state, subject_value, arm.pattern)?
+        const arm_value = emit_expr(state, arm.body)?
+        if wants_value {
+            store_local(state, Local { slot = result_slot, ty = ty, root = -1, is_const = false }, arm_value)
+        }
+        if !expr_terminates(arm.body) {
+            emit(state, "jmp " + end_label)
+        }
+        pop_scope(state)
+    }
+    emit(state, end_label)
+    if wants_value {
+        const result = fresh_temp(state)
+        emit(state, result + " =" + qbe_type(ty) + " load" + qbe_type(ty) + " " + result_slot)
+        return Success(qval(result, ty))
+    }
+    return Success(qval("", TVoid))
+}
+
+fn variant_tag(state CgState, subject Type, variant_name str) i32 {
+    if subject is TSum(sum_name) {
+        return variant_index(state, sum_name, variant_name)
+    }
+    return 0
+}
+
+fn bind_arm(state CgState, subject QVal, pattern Pattern) Result[bool, Diagnostic] {
+    if pattern.kind is PatternCtor(variant_name, binders) {
+        if find_variant(state, variant_name) is Some(found) {
+            const layout = sum_layout(found.fields)
+            for i in 0..binders.len {
+                if binders[i] != "_" {
+                    const ty = found.fields[i].ty
+                    const local = new_local(state, ty, true)
+                    declare(state, binders[i], local)
+                    const address = fresh_temp(state)
+                    emit(state, address + " =l add " + subject.text + ", " + $"{layout.offsets[i]}")
+                    const temp = fresh_temp(state)
+                    emit(state, temp + " =" + qbe_type(ty) + " load" + qbe_type(ty) + " " + address)
+                    store_local(state, local, qval(temp, ty))
+                }
+            }
+        }
+    }
+    return Success(true)
+}
+
+fn no_fields() List[FieldInfo] {
+    const empty List[FieldInfo] = []
+    return empty
+}
+
+fn reset_function(state CgState, function FunctionDecl) {
+    state.body = []
+    state.allocs = []
+    state.entry = []
+    state.next_temp = 0
+    state.next_label = 0
+    state.next_slot = 0
+    state.next_root = 0
+    state.scopes = []
+    state.break_labels = []
+    state.continue_labels = []
+    state.current_function = function.name
+    state.current_return = TVoid
+    if find_signature(state, function.name) is Some(signature) {
+        state.current_return = signature.ret
+    }
+    state.roots_var = alloc_stack(state, "alloc16 8192")
+    state.frame_var = alloc_stack(state, "alloc16 24")
+    state.rootmap_sym = "haze_rootmap_" + $"{state.next_rootmap}"
+    state.rootoffs_sym = "haze_rootoffs_" + $"{state.next_rootmap}"
+    state.next_rootmap += 1
+}
+
+fn gen_function(state CgState, function FunctionDecl) Result[bool, Diagnostic] {
+    reset_function(state, function)
+    const signature = require_signature(find_signature(state, function.name), function.span)?
+    const is_main = function.name == "main"
+    var header = ""
+    if is_main {
+        header = "export function w $main(w %argc, l %argv) {"
+    } else {
+        var params = ""
+        for i in 0..signature.params.len {
+            if i > 0 {
+                params += ", "
+            }
+            params += qbe_type(signature.params[i]) + " %p" + $"{i}"
+        }
+        header = "function " + qbe_type(signature.ret) + " $haze_" + function.name + "(" + params + ") {"
+    }
+    push_scope(state)
+    param_setup(state, function, signature)
+    if is_main {
+        emit_entry(state, "call $haze_runtime_init()")
+        emit_entry(state, "call $haze_set_args(w %argc, l %argv)")
+    }
+    prepare_post_slots(state, function)
+    emit_preconditions(state, function)?
+    match function.body {
+        ExprBody(expr) => {
+            const result = emit_expr(state, expr)?
+            const ignored = emit_return(state, Some(result))?
+        }
+        BlockBody(block) => {
+            const result = emit_block(state, block)?
+            match result {
+                Some(inner) => {
+                    const ignored = emit_return(state, Some(inner))?
+                }
+                None => {
+                    if !block_terminates(block) {
+                        const ignored = emit_return(state, None)?
+                    }
+                }
+            }
+        }
+    }
+    pop_scope(state)
+    var zero_lines List[str] = []
+    for i in 0..state.next_root {
+        const address = fresh_temp(state)
+        zero_lines = zero_lines + [address + " =l add " + state.roots_var + ", " + $"{i * 8}"]
+        zero_lines = zero_lines + ["storel 0, " + address]
+    }
+    const frame_a = fresh_temp(state)
+    const frame_b = fresh_temp(state)
+    const frame_c = fresh_temp(state)
+    var frame_lines List[str] = []
+    frame_lines = frame_lines + [frame_a + " =l add " + state.frame_var + ", 0"]
+    frame_lines = frame_lines + ["storel 0, " + frame_a]
+    frame_lines = frame_lines + [frame_b + " =l add " + state.frame_var + ", 8"]
+    frame_lines = frame_lines + ["storel $" + state.rootmap_sym + ", " + frame_b]
+    frame_lines = frame_lines + [frame_c + " =l add " + state.frame_var + ", 16"]
+    frame_lines = frame_lines + ["storel " + state.roots_var + ", " + frame_c]
+    frame_lines = frame_lines + ["call $haze_root_enter(l " + state.frame_var + ")"]
+    var rootmap_line = "data $" + state.rootmap_sym + " = { w " + $"{state.next_root}" + ", w 24, l $" + state.rootoffs_sym + " }"
+    var offsets_line = "data $" + state.rootoffs_sym + " = { w"
+    if state.next_root == 0 {
+        offsets_line += " 0"
+    } else {
+        for i in 0..state.next_root {
+            offsets_line += " " + $"{i * 8}"
+        }
+    }
+    offsets_line += " }"
+    state.data = state.data + [rootmap_line, offsets_line]
+    var output: List[str] = []
+    output = output + [header]
+    output = output + ["@start"]
+    for line in state.allocs {
+        output = output + [line]
+    }
+    for line in zero_lines {
+        output = output + [line]
+    }
+    for line in frame_lines {
+        output = output + [line]
+    }
+    for line in state.entry {
+        output = output + [line]
+    }
+    for line in state.body {
+        output = output + [line]
+    }
+    output = output + ["}"]
+    state.functions = state.functions + [join(output, "\n")]
+    return Success(true)
+}
+
+pub fn generate(checked CheckedProgram, file_name str, options CodegenOptions) Result[str, Diagnostic] {
+    var state = CgState {
+        checked = checked,
+        file_name = file_name,
+        release = options.release,
+        data = ["# generated by haze2 from " + file_name],
+        functions = [],
+        body = [],
+        allocs = [],
+        entry = [],
+        next_temp = 0,
+        next_label = 0,
+        next_slot = 0,
+        next_root = 0,
+        next_rootmap = 0,
+        string_ids = [:],
+        string_count = 0,
+        scopes = [],
+        roots_var = "",
+        frame_var = "",
+        rootmap_sym = "",
+        rootoffs_sym = "",
+        current_return = TVoid,
+        break_labels = [],
+        continue_labels = [],
+        current_function = "",
+    }
+    for function in checked.program.functions {
+        gen_function(state, function)?
+    }
+    var out = join(state.data, "\n")
+    out += "\n\n"
+    out += join(state.functions, "\n\n")
+    return Success(out)
+}

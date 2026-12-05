@@ -1,0 +1,197 @@
+// Semantic types for the baseline subset.
+
+pub type Type =
+    | TVoid
+    | TI32
+    | TI64
+    | TU8
+    | TBool
+    | TStr
+    | TList(element Type)
+    | TRecord(name str)
+    | TSum(name str)
+    | TEnum(name str)
+    | TUnknown
+
+pub type FieldInfo {
+    name str
+    ty   Type
+}
+
+pub type VariantInfo {
+    name     str
+    sum_name str
+    fields   List[FieldInfo]
+}
+
+pub type TypeInfo =
+    | RecordInfo(fields List[FieldInfo])
+    | SumInfo(name str, variants List[VariantInfo])
+    | EnumInfo(name str, variants List[str])
+    | RefinementInfo(name str, base Type)
+
+pub type TypeTable {
+    entries Map[i32, Type]
+}
+
+pub type TypeNameTable {
+    entries Map[str, TypeInfo]
+}
+
+pub type NamedTypes {
+    entries Map[str, Type]
+}
+
+pub type Binding {
+    ty       Type
+    is_const bool
+}
+
+pub type FunctionSignature {
+    name   str
+    params List[Type]
+    ret    Type
+}
+
+pub type Scope {
+    names Map[str, Binding]
+}
+
+pub fn type_table() TypeTable => TypeTable { entries = [:] }
+
+pub fn type_name_table() TypeNameTable => TypeNameTable { entries = [:] }
+
+pub fn scope() Scope => Scope { names = [:] }
+
+pub fn scope_put(value Scope, name str, binding Binding) {
+    value.names[name] = binding
+}
+
+pub fn scope_get(value Scope, name str) Option[Binding] => value.names.get(name)
+
+pub fn t_void() Type => TVoid
+
+pub fn t_i32() Type => TI32
+
+pub fn t_i64() Type => TI64
+
+pub fn t_u8() Type => TU8
+
+pub fn t_bool() Type => TBool
+
+pub fn t_str() Type => TStr
+
+pub fn t_list(element Type) Type => TList(element)
+
+pub fn t_record(name str) Type => TRecord(name)
+
+pub fn t_sum(name str) Type => TSum(name)
+
+pub fn t_enum(name str) Type => TEnum(name)
+
+pub fn type_name(ty Type) str => match ty {
+    TVoid          => "void"
+    TI32           => "i32"
+    TI64           => "i64"
+    TU8            => "u8"
+    TBool          => "bool"
+    TStr           => "str"
+    TList(element) => "List[" + type_name(element) + "]"
+    TRecord(name)  => name
+    TSum(name)     => name
+    TEnum(name)    => name
+    TUnknown       => "?"
+}
+
+pub fn same_type(left Type, right Type) bool => match left {
+    TVoid => match right {
+        TVoid => true
+        _     => false
+    }
+    TI32 => match right {
+        TI32 => true
+        _    => false
+    }
+    TI64 => match right {
+        TI64 => true
+        _    => false
+    }
+    TU8 => match right {
+        TU8 => true
+        _   => false
+    }
+    TBool => match right {
+        TBool => true
+        _     => false
+    }
+    TStr => match right {
+        TStr => true
+        _    => false
+    }
+    TUnknown => true
+    TList(left_element) => match right {
+        TList(right_element) => same_type(left_element, right_element)
+        _                    => false
+    }
+    TRecord(left_name) => match right {
+        TRecord(right_name) => left_name == right_name
+        _                   => false
+    }
+    TSum(left_name) => match right {
+        TSum(right_name) => left_name == right_name
+        _                => false
+    }
+    TEnum(left_name) => match right {
+        TEnum(right_name) => left_name == right_name
+        _                 => false
+    }
+}
+
+pub fn is_managed(ty Type) bool => match ty {
+    TList(_)    => true
+    TRecord(_)  => true
+    TSum(_)     => true
+    _           => false
+}
+
+pub fn is_numeric(ty Type) bool => match ty {
+    TI32  => true
+    TI64  => true
+    TU8   => true
+    _     => false
+}
+
+pub fn is_integer(ty Type) bool => is_numeric(ty)
+
+pub fn is_printable(ty Type) bool => match ty {
+    TI32  => true
+    TI64  => true
+    TU8   => true
+    TBool => true
+    TStr  => true
+    _     => false
+}
+
+pub fn is_assignable(to Type, from Type) bool {
+    if same_type(to, from) {
+        return true
+    }
+    if to is TI32 && from is TU8 {
+        return true
+    }
+    if to is TI64 && (from is TI32 || from is TU8) {
+        return true
+    }
+    if to is TUnknown || from is TUnknown {
+        return true
+    }
+    return false
+}
+
+pub fn type_info_name(info TypeInfo) str => match info {
+    RecordInfo(_)          => "record"
+    SumInfo(name, _)       => name
+    EnumInfo(name, _)      => name
+    RefinementInfo(name, _) => name
+}
+

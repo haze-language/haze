@@ -1,0 +1,443 @@
+// A small hand-written lexer for the baseline language.
+
+use ../support/source {
+    Diagnostic,
+    DiagnosticKind,
+    Pos,
+    Span,
+    at,
+    diagnostic,
+    pos,
+    span,
+}
+use ./token {
+    Token,
+    TokenKind,
+    int_token,
+    string_token,
+    token,
+}
+
+type LexState {
+    source str
+    index  i32
+    line   i32
+    col    i32
+    tokens List[Token]
+}
+
+fn current(state LexState) Pos => Pos { offset = state.index, line = state.line, col = state.col }
+
+fn span_from(state LexState, start Pos) Span => Span { start = start, end = current(state) }
+
+fn at_end(state LexState) bool => state.index >= state.source.len
+
+fn peek(state LexState, ahead i32) u8 {
+    const index = state.index + ahead
+    if index >= 0 && index < state.source.len {
+        return state.source[index]
+    }
+    return 0
+}
+
+fn advance(state LexState) u8 {
+    const ch = peek(state, 0)
+    if state.index < state.source.len {
+        state.index += 1
+        if ch == 10 {
+            state.line += 1
+            state.col = 1
+        } else {
+            state.col += 1
+        }
+    }
+    return ch
+}
+
+fn starts_with(state LexState, text str) bool {
+    if state.index + text.len > state.source.len {
+        return false
+    }
+    return str::slice(state.source, state.index, state.index + text.len) == text
+}
+
+fn take_text(state LexState, text str) {
+    for _i in 0..text.len {
+        advance(state)
+    }
+}
+
+fn is_alpha(ch u8) bool =>
+    (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || ch == 95
+
+fn is_digit(ch u8) bool => ch >= 48 && ch <= 57
+
+fn is_ident(ch u8) bool => is_alpha(ch) || is_digit(ch)
+
+fn keyword(text str) Option[TokenKind] {
+    if text == "fn" {
+        return Some(TokenKind.KwFn)
+    }
+    if text == "pure" {
+        return Some(TokenKind.KwPure)
+    }
+    if text == "pub" {
+        return Some(TokenKind.KwPub)
+    }
+    if text == "type" {
+        return Some(TokenKind.KwType)
+    }
+    if text == "const" {
+        return Some(TokenKind.KwConst)
+    }
+    if text == "var" {
+        return Some(TokenKind.KwVar)
+    }
+    if text == "if" {
+        return Some(TokenKind.KwIf)
+    }
+    if text == "else" {
+        return Some(TokenKind.KwElse)
+    }
+    if text == "for" {
+        return Some(TokenKind.KwFor)
+    }
+    if text == "in" {
+        return Some(TokenKind.KwIn)
+    }
+    if text == "return" {
+        return Some(TokenKind.KwReturn)
+    }
+    if text == "break" {
+        return Some(TokenKind.KwBreak)
+    }
+    if text == "continue" {
+        return Some(TokenKind.KwContinue)
+    }
+    if text == "match" {
+        return Some(TokenKind.KwMatch)
+    }
+    if text == "pre" {
+        return Some(TokenKind.KwPre)
+    }
+    if text == "post" {
+        return Some(TokenKind.KwPost)
+    }
+    if text == "contract" {
+        return Some(TokenKind.KwContract)
+    }
+    if text == "enum" {
+        return Some(TokenKind.KwEnum)
+    }
+    if text == "invariant" {
+        return Some(TokenKind.KwInvariant)
+    }
+    if text == "is" {
+        return Some(TokenKind.KwIs)
+    }
+    if text == "true" {
+        return Some(TokenKind.KwTrue)
+    }
+    if text == "false" {
+        return Some(TokenKind.KwFalse)
+    }
+    if text == "void" {
+        return Some(TokenKind.KwVoid)
+    }
+    if text == "self" {
+        return Some(TokenKind.KwSelf)
+    }
+    return None
+}
+
+fn skip_trivia(state LexState) {
+    for !at_end(state) {
+        const ch = peek(state, 0)
+        if ch == 32 || ch == 9 || ch == 13 || ch == 10 || ch == 11 || ch == 12 {
+            advance(state)
+            continue
+        }
+        if ch == 47 && peek(state, 1) == 47 {
+            for !at_end(state) && peek(state, 0) != 10 {
+                advance(state)
+            }
+            continue
+        }
+        if ch == 47 && peek(state, 1) == 42 {
+            advance(state)
+            advance(state)
+            for !at_end(state) && !(peek(state, 0) == 42 && peek(state, 1) == 47) {
+                advance(state)
+            }
+            if !at_end(state) {
+                advance(state)
+                advance(state)
+            }
+            continue
+        }
+        break
+    }
+}
+
+fn lex_ident(state LexState, start Pos) Token {
+    var text = ""
+    for !at_end(state) && is_ident(peek(state, 0)) {
+        const index = state.index
+        advance(state)
+        text += str::slice(state.source, index, index + 1)
+    }
+    const spelling = str::slice(state.source, start.offset, state.index)
+    return match keyword(spelling) {
+        Some(kind) => token(kind, spelling, span_from(state, start))
+        None       => token(TokenKind.Ident, spelling, span_from(state, start))
+    }
+}
+
+fn lex_number(state LexState, start Pos) Token {
+    var value i64 = 0
+    var any = false
+    for !at_end(state) && (is_digit(peek(state, 0)) || peek(state, 0) == 95) {
+        const ch = advance(state)
+        if ch != 95 {
+            value = value * 10 + cast[i64](ch - 48)
+            any = true
+        }
+    }
+    const spelling = str::slice(state.source, start.offset, state.index)
+    if !any {
+        return int_token(0, spelling, span_from(state, start))
+    }
+    return int_token(value, spelling, span_from(state, start))
+}
+
+fn lex_string(state LexState, start Pos) Result[Token, Diagnostic] {
+    advance(state)
+    var value = ""
+    for !at_end(state) {
+        const index = state.index
+        const ch = advance(state)
+        if ch == 34 {
+            const spelling = str::slice(state.source, start.offset, state.index)
+            return Success(string_token(value, spelling, span_from(state, start)))
+        }
+        if ch == 92 {
+            if at_end(state) {
+                return Error(at(DiagnosticKind.Lex, "unterminated string", start))
+            }
+            const escaped = advance(state)
+            if escaped == 110 {
+                value += "\n"
+            } else if escaped == 116 {
+                value += "\t"
+            } else if escaped == 114 {
+                value += "\r"
+            } else if escaped == 92 {
+                value += "\\"
+            } else if escaped == 34 {
+                value += "\""
+            } else if escaped == 48 {
+                value += "\0"
+            } else {
+                const at_index = state.index - 1
+                value += str::slice(state.source, at_index, at_index + 1)
+            }
+            continue
+        }
+        value += str::slice(state.source, index, index + 1)
+    }
+    return Error(at(DiagnosticKind.Lex, "unterminated string", start))
+}
+
+fn operator_at(state LexState, start Pos) Option[Token] {
+    const pairs = [
+        "..", "=>", "==", "!=", "<=", ">=", ">>", "&&", "||", "<<",
+        "+=", "-=", "*=", "/=", "%=", "++", "--",
+    ]
+    for text in pairs {
+        if starts_with(state, text) {
+            take_text(state, text)
+            return Some(token(operator_kind(text), text, span_from(state, start)))
+        }
+    }
+    const ch = peek(state, 0)
+    const text = str::slice(state.source, state.index, state.index + 1)
+    const kind = single_operator(ch)
+    if kind is Some(_) {
+        advance(state)
+        return Some(token(kind_or_none(kind), text, span_from(state, start)))
+    }
+    return None
+}
+
+fn kind_or_none(value Option[TokenKind]) TokenKind => match value {
+    Some(kind) => kind
+    None       => TokenKind.End
+}
+
+fn operator_kind(text str) TokenKind {
+    if text == ".." {
+        return TokenKind.DotDot
+    }
+    if text == "=>" {
+        return TokenKind.Arrow
+    }
+    if text == "==" {
+        return TokenKind.EqEq
+    }
+    if text == "!=" {
+        return TokenKind.NotEq
+    }
+    if text == "<=" {
+        return TokenKind.Le
+    }
+    if text == ">=" {
+        return TokenKind.Ge
+    }
+    if text == ">>" {
+        return TokenKind.Shr
+    }
+    if text == "&&" {
+        return TokenKind.AndAnd
+    }
+    if text == "||" {
+        return TokenKind.OrOr
+    }
+    if text == "<<" {
+        return TokenKind.Shl
+    }
+    if text == "+=" {
+        return TokenKind.PlusEq
+    }
+    if text == "-=" {
+        return TokenKind.MinusEq
+    }
+    if text == "*=" {
+        return TokenKind.StarEq
+    }
+    if text == "/=" {
+        return TokenKind.SlashEq
+    }
+    if text == "%=" {
+        return TokenKind.PercentEq
+    }
+    if text == "++" {
+        return TokenKind.PlusPlus
+    }
+    return TokenKind.MinusMinus
+}
+
+fn single_operator(ch u8) Option[TokenKind] {
+    if ch == 40 {
+        return Some(TokenKind.LParen)
+    }
+    if ch == 41 {
+        return Some(TokenKind.RParen)
+    }
+    if ch == 123 {
+        return Some(TokenKind.LBrace)
+    }
+    if ch == 125 {
+        return Some(TokenKind.RBrace)
+    }
+    if ch == 91 {
+        return Some(TokenKind.LBracket)
+    }
+    if ch == 93 {
+        return Some(TokenKind.RBracket)
+    }
+    if ch == 44 {
+        return Some(TokenKind.Comma)
+    }
+    if ch == 46 {
+        return Some(TokenKind.Dot)
+    }
+    if ch == 58 {
+        return Some(TokenKind.Colon)
+    }
+    if ch == 124 {
+        return Some(TokenKind.Pipe)
+    }
+    if ch == 43 {
+        return Some(TokenKind.Plus)
+    }
+    if ch == 45 {
+        return Some(TokenKind.Minus)
+    }
+    if ch == 42 {
+        return Some(TokenKind.Star)
+    }
+    if ch == 47 {
+        return Some(TokenKind.Slash)
+    }
+    if ch == 37 {
+        return Some(TokenKind.Percent)
+    }
+    if ch == 38 {
+        return Some(TokenKind.Amp)
+    }
+    if ch == 94 {
+        return Some(TokenKind.Caret)
+    }
+    if ch == 126 {
+        return Some(TokenKind.Tilde)
+    }
+    if ch == 61 {
+        return Some(TokenKind.Eq)
+    }
+    if ch == 60 {
+        return Some(TokenKind.Lt)
+    }
+    if ch == 62 {
+        return Some(TokenKind.Gt)
+    }
+    if ch == 33 {
+        return Some(TokenKind.Bang)
+    }
+    if ch == 63 {
+        return Some(TokenKind.Question)
+    }
+    if ch == 64 {
+        return Some(TokenKind.At)
+    }
+    return None
+}
+
+pub fn lex(source str) Result[List[Token], Diagnostic] {
+    var state = LexState { source = source, index = 0, line = 1, col = 1, tokens = [] }
+    for !at_end(state) {
+        skip_trivia(state)
+        if at_end(state) {
+            break
+        }
+        const start = current(state)
+        const ch = peek(state, 0)
+        if is_alpha(ch) {
+            state.tokens = state.tokens + [lex_ident(state, start)]
+            continue
+        }
+        if is_digit(ch) {
+            state.tokens = state.tokens + [lex_number(state, start)]
+            continue
+        }
+        if ch == 34 {
+            state.tokens = state.tokens + [lex_string(state, start)?]
+            continue
+        }
+        const op = operator_at(state, start)
+        if op is None {
+            return Error(diagnostic(
+                DiagnosticKind.Lex,
+                "unexpected character '" + str::slice(source, start.offset, start.offset + 1) + "'",
+                span_from(state, start),
+            ))
+        }
+        state.tokens = state.tokens + [kind_or_none_token(op, start, state)]
+    }
+    state.tokens = state.tokens + [token(TokenKind.End, "", span(current(state), current(state)))]
+    return Success(state.tokens)
+}
+
+fn kind_or_none_token(value Option[Token], start Pos, state LexState) Token => match value {
+    Some(value) => value
+    None        => token(TokenKind.End, "", span_from(state, start))
+}

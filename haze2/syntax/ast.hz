@@ -1,0 +1,258 @@
+// The surface syntax tree. Nodes carry stable ids so later phases can
+// annotate them without mutating the tree.
+
+use ../support/source {Span}
+
+pub type Expr {
+    id   i32
+    span Span
+    kind ExprKind
+}
+
+pub type ExprKind =
+    | EInt(value i32)
+    | EString(value str)
+    | EBool(value bool)
+    | EName(name str)
+    | EUnary(op UnaryOp, operand Expr)
+    | EBinary(op BinaryOp, left Expr, right Expr)
+    | ECall(callee Expr, args List[Expr])
+    | EField(object Expr, field str)
+    | EIndex(object Expr, index Expr)
+    | EList(items List[Expr])
+    | ERecord(type_name str, fields List[FieldInit])
+    | EIf(condition Expr, then_block Block, else_block Option[Block])
+    | EMatch(subject Expr, arms List[MatchArm])
+    | EBlock(block Block)
+
+pub type UnaryOp enum {
+    Neg
+    Not
+    BitNot
+}
+
+pub type BinaryOp enum {
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    And
+    Or
+    BitAnd
+    BitOr
+    BitXor
+    Shl
+    Shr
+}
+
+pub type FieldInit {
+    name  str
+    value Expr
+    span  Span
+}
+
+pub type Block {
+    span       Span
+    statements List[Stmt]
+}
+
+pub type Stmt {
+    id   i32
+    span Span
+    kind StmtKind
+}
+
+pub type StmtKind =
+    | SLet(is_const bool, name str, annotation Option[TypeExpr], value Expr)
+    | SAssign(target Expr, op AssignOp, value Expr)
+    | SExpr(expr Expr)
+    | SFor(kind ForKind, body Block)
+    | SReturn(value Option[Expr])
+    | SBreak
+    | SContinue
+    | SBlock(block Block)
+
+pub type AssignOp enum {
+    Assign
+    Add
+    Sub
+    Mul
+    Div
+    Rem
+}
+
+pub type ForKind =
+    | ForRange(name str, lower Expr, upper Expr)
+    | ForEach(name str, iterable Expr)
+    | ForWhile(condition Expr)
+    | ForEver
+
+pub type MatchArm {
+    id      i32
+    pattern Pattern
+    body    Expr
+}
+
+pub type Pattern {
+    span Span
+    kind PatternKind
+}
+
+pub type PatternKind =
+    | PatternWild
+    | PatternCtor(name str, binders List[str])
+
+pub type TypeExpr {
+    span Span
+    kind TypeExprKind
+}
+
+pub type TypeExprKind =
+    | TypeName(name str)
+    | TypeApply(name str, args List[TypeExpr])
+
+pub type Param {
+    name str
+    ty   TypeExpr
+    span Span
+}
+
+pub type FunctionDecl {
+    name        str
+    is_pure     bool
+    is_pub      bool
+    params      List[Param]
+    return_type Option[TypeExpr]
+    clauses     List[ContractClause]
+    body        FunctionBody
+    span        Span
+}
+
+pub type FunctionBody =
+    | ExprBody(value Expr)
+    | BlockBody(value Block)
+
+pub type ContractClause =
+    | PreClause(value Expr)
+    | PostClause(result_name Option[str], value Expr)
+    | NamedClause(name str, args List[Expr], span Span)
+
+pub type TypeDecl {
+    name   str
+    is_pub bool
+    span   Span
+    kind   TypeDeclKind
+}
+
+pub type TypeDeclKind =
+    | RecordDecl(fields List[FieldDecl])
+    | SumDecl(variants List[VariantDecl])
+    | EnumDecl(variants List[str])
+    | RefinementDecl(base TypeExpr, invariants List[Expr])
+
+pub type FieldDecl {
+    name str
+    ty   TypeExpr
+    span Span
+}
+
+pub type VariantDecl {
+    name   str
+    fields List[FieldDecl]
+    span   Span
+}
+
+pub type ContractDecl {
+    name    str
+    is_pub  bool
+    params  List[Param]
+    clauses List[ContractClause]
+    span    Span
+}
+
+pub type ConstDecl {
+    name       str
+    is_pub     bool
+    annotation Option[TypeExpr]
+    value      Expr
+    span       Span
+}
+
+pub type Program {
+    functions List[FunctionDecl]
+    types     List[TypeDecl]
+    contracts List[ContractDecl]
+    constants List[ConstDecl]
+}
+
+pub fn expr(id i32, span Span, kind ExprKind) Expr => Expr { id = id, span = span, kind = kind }
+
+pub fn stmt(id i32, span Span, kind StmtKind) Stmt => Stmt { id = id, span = span, kind = kind }
+
+pub fn block(span Span, statements List[Stmt]) Block => Block { span = span, statements = statements }
+
+pub fn empty_block(span Span) Block => Block { span = span, statements = [] }
+
+pub fn type_name(span Span, name str) TypeExpr =>
+    TypeExpr { span = span, kind = TypeName(name) }
+
+pub fn type_apply(span Span, name str, args List[TypeExpr]) TypeExpr =>
+    TypeExpr { span = span, kind = TypeApply(name, args) }
+
+pub fn pattern(span Span, kind PatternKind) Pattern => Pattern { span = span, kind = kind }
+
+pub fn program(
+    functions List[FunctionDecl],
+    types List[TypeDecl],
+    contracts List[ContractDecl],
+    constants List[ConstDecl],
+) Program =>
+    Program {
+        functions = functions,
+        types = types,
+        contracts = contracts,
+        constants = constants,
+    }
+
+pub fn binary(op BinaryOp, left Expr, right Expr, id i32, span Span) Expr =>
+    expr(id, span, EBinary(op, left, right))
+
+pub fn unary(op UnaryOp, operand Expr, id i32, span Span) Expr =>
+    expr(id, span, EUnary(op, operand))
+
+pub fn int_literal(value i32, id i32, span Span) Expr => expr(id, span, EInt(value))
+
+pub fn bool_literal(value bool, id i32, span Span) Expr => expr(id, span, EBool(value))
+
+pub fn string_literal(value str, id i32, span Span) Expr => expr(id, span, EString(value))
+
+pub fn name(name str, id i32, span Span) Expr => expr(id, span, EName(name))
+
+pub fn call(callee Expr, args List[Expr], id i32, span Span) Expr =>
+    expr(id, span, ECall(callee, args))
+
+pub fn field(object Expr, field str, id i32, span Span) Expr =>
+    expr(id, span, EField(object, field))
+
+pub fn index(object Expr, index Expr, id i32, span Span) Expr =>
+    expr(id, span, EIndex(object, index))
+
+pub fn list(items List[Expr], id i32, span Span) Expr => expr(id, span, EList(items))
+
+pub fn record(type_name str, fields List[FieldInit], id i32, span Span) Expr =>
+    expr(id, span, ERecord(type_name, fields))
+
+pub fn if_expr(condition Expr, then_block Block, else_block Option[Block], id i32, span Span) Expr =>
+    expr(id, span, EIf(condition, then_block, else_block))
+
+pub fn match_expr(subject Expr, arms List[MatchArm], id i32, span Span) Expr =>
+    expr(id, span, EMatch(subject, arms))
+
+pub fn block_expr(value Block, id i32, span Span) Expr => expr(id, span, EBlock(value))

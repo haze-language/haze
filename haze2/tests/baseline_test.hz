@@ -1,0 +1,57 @@
+use ../driver/pipeline {CompileOptions, options, unoptimized_options}
+use ./harness {
+    expected,
+    run_baseline,
+}
+
+fn check(name str, flags CompileOptions) bool => match run_baseline(name, flags) {
+    Success(result) => result.code == 0 && result.stdout == expected(name)
+    Error(_) => false
+}
+
+fn check_both(name str) bool =>
+    check(name, options()) && check(name, unoptimized_options())
+
+test "01 hello" {
+    assert check_both("01_hello.hz")
+}
+
+test "02 values" {
+    assert check_both("02_values.hz")
+}
+
+test "03 functions" {
+    assert check_both("03_functions.hz")
+}
+
+test "04 conditionals" {
+    assert check_both("04_conditionals.hz")
+}
+
+test "05 loops" {
+    assert check_both("05_loops.hz")
+}
+
+test "06 lists" {
+    assert check_both("06_lists.hz")
+}
+
+test "07 records" {
+    assert check_both("07_records.hz")
+}
+
+test "08 sum types" {
+    assert check_both("08_sum_types.hz")
+}
+
+test "09 contracts" {
+    assert check_both("09_contracts.hz")
+}
+
+test "10 named contracts" {
+    assert check_both("10_named_contracts.hz")
+}
+
+test "11 for idt" {
+    assert check_both("11_for_idt.hz")
+}

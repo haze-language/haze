@@ -1630,6 +1630,44 @@ private:
         return needed == 4 ? t_i64() : t_i32();
     }
 
+    // Combine two compatible types so that concrete information replaces
+    // Unknown in each position.  Arm unification may otherwise keep a
+    // partial Result/Option type such as Result[T, Unknown], which codegen
+    // then treats as a word payload.
+    TypePtr merge_unknown(const TypePtr& a, const TypePtr& b) {
+        if (!a)
+            return b;
+        if (!b)
+            return a;
+        if (a->kind == Type::Kind::Unknown)
+            return b;
+        if (b->kind == Type::Kind::Unknown)
+            return a;
+        if (a->kind == Type::Kind::List && b->kind == Type::Kind::List)
+            return t_list(merge_unknown(a->elem, b->elem));
+        if (a->kind == Type::Kind::Map && b->kind == Type::Kind::Map)
+            return t_map(merge_unknown(a->key, b->key), merge_unknown(a->value, b->value));
+        if (a->kind == Type::Kind::Option && b->kind == Type::Kind::Option)
+            return t_option(merge_unknown(a->elem, b->elem));
+        if (a->kind == Type::Kind::Result && b->kind == Type::Kind::Result)
+            return t_result(merge_unknown(a->elem, b->elem), merge_unknown(a->err, b->err));
+        if (a->kind == Type::Kind::GenericRef && b->kind == Type::Kind::GenericRef &&
+            a->name == b->name && a->params.size() == b->params.size()) {
+            std::vector<TypePtr> params;
+            for (size_t i = 0; i < a->params.size(); i++)
+                params.push_back(merge_unknown(a->params[i], b->params[i]));
+            return t_generic_ref(a->name, std::move(params));
+        }
+        if (a->kind == Type::Kind::Function && b->kind == Type::Kind::Function &&
+            a->params.size() == b->params.size()) {
+            std::vector<TypePtr> params;
+            for (size_t i = 0; i < a->params.size(); i++)
+                params.push_back(merge_unknown(a->params[i], b->params[i]));
+            return t_function(std::move(params), merge_unknown(a->ret, b->ret));
+        }
+        return a;
+    }
+
     static void numeric_pair(const TypePtr& a, const TypePtr& b, TypePtr& out, Pos p) {
         if (is_float(a) || is_float(b)) {
             if ((is_float(a) || is_int(a)) && (is_float(b) || is_int(b))) {
@@ -3567,9 +3605,9 @@ private:
                 throw Error(e.pos, "both branches of an if expression must produce "
                                    "a value");
             } else if (assignable(a, b)) {
-                t = a;
+                t = merge_unknown(a, b);
             } else if (assignable(b, a)) {
-                t = b;
+                t = merge_unknown(b, a);
             } else {
                 throw Error(e.pos, "if branches have incompatible types " + type_name(a) + " and " +
                                        type_name(b));
@@ -3605,9 +3643,9 @@ private:
                 } else if (result->kind == Type::Kind::Void || bt->kind == Type::Kind::Void) {
                     throw Error(arm.body->pos, "all match arms must produce a value or none may");
                 } else if (assignable(result, bt)) {
-                    /* keep result */
+                    result = merge_unknown(result, bt);
                 } else if (assignable(bt, result)) {
-                    result = bt;
+                    result = merge_unknown(bt, result);
                 } else {
                     throw Error(arm.body->pos, "match arms have incompatible types " +
                                                    type_name(result) + " and " + type_name(bt));

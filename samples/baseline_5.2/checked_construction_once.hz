@@ -1,0 +1,52 @@
+// Regression: checked construction with '?' must evaluate its argument once.
+
+type Counter {
+    hits i32
+}
+
+type Positive = i32 : invariant self > 0
+
+fn tick(counter Counter, value i32) i32 {
+    counter.hits += 1
+    return value
+}
+
+fn positive(counter Counter, value i32) Result[Positive, str] {
+    const checked = Positive { tick(counter, value) }?
+    return Success(checked)
+}
+
+fn main() {
+    var counter = Counter { hits = 0 }
+    print(match positive(counter, 5) {
+        Success(value) => value
+        Error(_)       => -1
+    })
+    print(counter.hits)
+
+    print(match positive(counter, 0) {
+        Success(value) => value
+        Error(_)       => -1
+    })
+    print(counter.hits)
+}
+
+test "checked construction evaluates its argument once on success" {
+    var counter = Counter { hits = 0 }
+    const result = positive(counter, 5)
+    assert counter.hits == 1
+    assert match result {
+        Success(value) => value == 5
+        Error(_)       => false
+    }
+}
+
+test "checked construction evaluates its argument once on failure" {
+    var counter = Counter { hits = 0 }
+    const result = positive(counter, 0)
+    assert counter.hits == 1
+    assert match result {
+        Success(_) => false
+        Error(_)   => true
+    }
+}

@@ -1,0 +1,114 @@
+use ../syntax/ast {BlockBody}
+use ../driver/pipeline {options, unoptimized_options}
+use ./harness {
+    compile_il,
+    contains,
+    optimized_checked,
+    run_optimized,
+    run_unoptimized,
+}
+
+fn il(source str, name str, optimized bool) str => match compile_il(
+    source,
+    name,
+    if optimized { options() } else { unoptimized_options() },
+) {
+    Success(value) => value
+    Error(_) => ""
+}
+
+fn output_of(source str, name str, optimized bool) str {
+    if optimized {
+        return match run_optimized(source, name, name + "_o1") {
+            Success(result) => result.stdout
+            Error(message) => message
+        }
+    }
+    return match run_unoptimized(source, name, name + "_o0") {
+        Success(result) => result.stdout
+        Error(message) => message
+    }
+}
+
+test "folds constant arithmetic" {
+    const source = "fn main() {\n    print(2 + 3 * 4)\n}\n"
+    const optimized = il(source, "fold_arith", true)
+    assert contains(optimized, "print_i32(w 14)")
+}
+
+test "propagates constants through immutable locals" {
+    const source = "fn main() {\n    const a = 2\n    const b = 3\n    print(a * b)\n}\n"
+    const optimized = il(source, "fold_consts", true)
+    assert contains(optimized, "print_i32(w 6)")
+}
+
+test "applies algebraic identities" {
+    const source = "fn main() {\n    const x = 4\n    print(0 + x * 1)\n    print(x + 0)\n    print(x * 0)\n}\n"
+    const optimized = il(source, "fold_algebra", true)
+    assert contains(optimized, "print_i32(w 4)")
+    assert contains(optimized, "print_i32(w 0)")
+}
+
+test "folds pure function calls" {
+    const source = "pure fn double(n i32) i32 => n * 2\nfn main() {\n    print(double(21))\n}\n"
+    const optimized = il(source, "fold_pure", true)
+    const unoptimized = il(source, "fold_pure", false)
+    assert contains(optimized, "print_i32(w 42)")
+    assert !contains(optimized, "call $haze_double")
+    assert contains(unoptimized, "call $haze_double")
+}
+
+test "folds known record fields" {
+    const source = "type Point {\n    x i32\n    y i32\n}\nfn main() {\n    const p = Point { x = 3, y = 4 }\n    print(p.x + p.y)\n}\n"
+    const optimized = il(source, "fold_record", true)
+    assert contains(optimized, "print_i32(w 7)")
+}
+
+test "reduces matches on known constructors" {
+    const source = "type Shape =\n    | Square(side i32)\n    | Rect(w i32, h i32)\n    | Dot\nfn area(s Shape) i32 => match s {\n    Square(side) => side * side\n    Rect(w, h) => w * h\n    Dot => 0\n}\nfn main() {\n    print(area(Square(5)))\n    print(area(Rect(2, 3)))\n    print(area(Dot))\n}\n"
+    const optimized = il(source, "fold_match", true)
+    assert contains(optimized, "print_i32(w 25)")
+    assert contains(optimized, "print_i32(w 6)")
+    assert contains(optimized, "print_i32(w 0)")
+}
+
+test "eliminates constant false branches" {
+    const source = "fn main() {\n    if true {\n        print(1)\n    } else {\n        print(2)\n    }\n}\n"
+    const optimized = il(source, "fold_if", true)
+    assert contains(optimized, "print_i32(w 1)")
+    assert !contains(optimized, "print_i32(w 2)")
+}
+
+test "removes unreachable statements" {
+    const source = "fn dead() i32 {\n    return 1\n    print(99)\n}\nfn main() {\n    print(dead())\n}\n"
+    const result = optimized_checked(source, "dce")
+    if result is Success(checked) {
+        for function in checked.program.functions {
+            if function.name == "dead" {
+                if function.body is BlockBody(block) {
+                    assert block.statements.len == 1
+                } else {
+                    assert false
+                }
+            }
+        }
+    } else {
+        assert false
+    }
+}
+
+test "inlines small expression-bodied functions" {
+    const source = "fn double(n i32) i32 => n * 2\nfn apply(x i32) i32 => double(x)\nfn main() {\n    var x = 3\n    for i in 0..2 {\n        x = apply(x)\n    }\n    print(x)\n}\n"
+    const optimized = il(source, "inline", true)
+    const unoptimized = il(source, "inline", false)
+    assert !contains(optimized, "call $haze_double")
+    assert contains(unoptimized, "call $haze_double")
+}
+
+test "optimized and unoptimized programs agree" {
+    const source = "fn add(a i32, b i32) i32 => a + b\nfn main() {\n    for i in 0..4 {\n        print(add(i, 10))\n    }\n}\n"
+    const fast = output_of(source, "agree", true)
+    const slow = output_of(source, "agree", false)
+    assert fast == "10\n11\n12\n13\n"
+    assert slow == fast
+}

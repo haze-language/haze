@@ -1,0 +1,145 @@
+// Compilation pipeline and native execution helper.
+
+use ../support/source {Diagnostic, DiagnosticKind, diagnostic, zero_span}
+use ../syntax/lexer {lex}
+use ../syntax/parser {parse_program}
+use ../sema/contracts {expand_contracts}
+use ../sema/check {check}
+use ../sema/verify {verify}
+use ../sema/optimize {optimize, default_options}
+use ../codegen/qbe {CodegenOptions, generate, default_codegen_options}
+use std/env {get, get_or, pid}
+use std/fs {exists, make_dir, read_file, write_file}
+use std/process {run}
+
+pub type CompileOptions {
+    optimize bool
+    release  bool
+}
+
+pub type RunOutput {
+    code   i32
+    stdout str
+    stderr str
+}
+
+pub fn options() CompileOptions => CompileOptions { optimize = true, release = false }
+
+pub fn unoptimized_options() CompileOptions => CompileOptions { optimize = false, release = false }
+
+pub fn compile_source(source str, file_name str, flags CompileOptions) Result[str, Diagnostic] {
+    const tokens = lex(source)?
+    const program = parse_program(tokens)?
+    const expanded = expand_contracts(program)?
+    const checked = check(expanded)?
+    const verified = verify(checked)?
+    if !verified {
+        return Error(diagnostic(DiagnosticKind.Contract, "contract verification failed", zero_span()))
+    }
+    if flags.optimize {
+        const optimized = optimize(checked, default_options())
+        const rechecked = check(optimized)?
+        return generate(rechecked, file_name, codegen_options(flags))
+    }
+    return generate(checked, file_name, codegen_options(flags))
+}
+
+fn codegen_options(flags CompileOptions) CodegenOptions => CodegenOptions { release = flags.release }
+
+pub fn compile_file(path str, flags CompileOptions) Result[str, Diagnostic] {
+    const source = match read_file(path) {
+        Success(text) => text
+        Error(err) => ""
+    }
+    return compile_source(source, path, flags)
+}
+
+fn io_error(message str) Diagnostic =>
+    diagnostic(DiagnosticKind.Io, message, zero_span())
+
+fn quote(text str) str => "'" + text + "'"
+
+fn work_dir(label str) Result[str, Diagnostic] {
+    const base = "/tmp/opencode/haze2-" + $"{pid()}"
+    const made_base = make_dir(base)
+    const dir = base + "/" + label
+    const made = make_dir(dir)
+    if exists(dir) {
+        return Success(dir)
+    }
+    return Error(io_error("could not create work directory '" + dir + "'"))
+}
+
+fn find_runtime() Result[str, Diagnostic] {
+    const from_env = get("HAZE_RUNTIME")
+    if from_env is Success(value) {
+        return Success(value)
+    }
+    const candidates = ["build/libhazert.a", "../build/libhazert.a", "../../build/libhazert.a"]
+    for candidate in candidates {
+        if exists(candidate) {
+            return Success(candidate)
+        }
+    }
+    return Error(io_error("could not find libhazert.a (use HAZE_RUNTIME)"))
+}
+
+fn qbe_path() str => get_or("QBE", "qbe")
+
+fn cc_path() str => get_or("CC", "cc")
+
+fn run_tool(command str, log_path str) Result[bool, Diagnostic] {
+    const status = run(command + " > " + quote(log_path) + " 2>&1")
+    const code = match status {
+        Success(value) => value
+        Error(_) => 255
+    }
+    if code != 0 {
+        const text = match read_file(log_path) {
+            Success(value) => value
+            Error(_) => ""
+        }
+        return Error(io_error("tool failed (" + $"{code}" + "): " + text))
+    }
+    return Success(true)
+}
+
+pub fn run_il(il str, label str) Result[RunOutput, Diagnostic] {
+    const dir = work_dir(label)?
+    const ssa = dir + "/unit.ssa"
+    const asm = dir + "/unit.s"
+    const exe = dir + "/unit"
+    const out = dir + "/stdout.txt"
+    const err = dir + "/stderr.txt"
+    const tool_log = dir + "/tool.log"
+    if write_file(ssa, il) is Error(_) {
+        return Error(io_error("could not write " + ssa))
+    }
+    const qbe = qbe_path()
+    const qbe_command = qbe + " -o " + quote(asm) + " " + quote(ssa)
+    const ignored_qbe = run_tool(qbe_command, tool_log)?
+    const runtime = find_runtime()?
+    const cc = cc_path()
+    const cc_command = cc + " -static -pthread " + quote(asm) + " " + quote(runtime) + " -lm -o " + quote(exe)
+    const ignored_cc = run_tool(cc_command, tool_log)?
+    const execute = quote(exe) + " > " + quote(out) + " 2> " + quote(err)
+    const status = run(execute)
+    const code = match status {
+        Success(value) => value
+        Error(_) => 255
+    }
+    const stdout = match read_file(out) {
+        Success(value) => value
+        Error(_) => ""
+    }
+    const stderr = match read_file(err) {
+        Success(value) => value
+        Error(_) => ""
+    }
+    return Success(RunOutput { code = code, stdout = stdout, stderr = stderr })
+}
+
+pub fn compile_and_run(source str, file_name str, label str, flags CompileOptions) Result[RunOutput, Diagnostic] {
+    const il = compile_source(source, file_name, flags)?
+    return run_il(il, label)
+}

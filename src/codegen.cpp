@@ -1588,7 +1588,7 @@ private:
     int expr_calls_count(const Expr& e, const std::string& name) {
         int count = 0;
         if (e.kind == Expr::Kind::Call && e.lhs && e.lhs->kind == Expr::Kind::Var &&
-            e.lhs->text == name)
+            (name.empty() || e.lhs->text == name))
             count++;
         if (e.lhs)
             count += expr_calls_count(*e.lhs, name);
@@ -1680,7 +1680,8 @@ private:
             return false;
         if (f.is_lambda || f.name == "main" || !f.ret || f.ret->kind == Type::Kind::Void ||
             !f.contracts.empty() || function_has_managed(f) || !f.body ||
-            block_has_defer(*f.body) || block_may_alloc(*f.body, f.name))
+            block_has_defer(*f.body) || block_may_alloc(*f.body, f.name) ||
+            block_calls_count(*f.body, "") > 0)
             return false;
         int budget = 32;
         return block_fits(*f.body, budget);
@@ -1728,11 +1729,11 @@ private:
         if (f.body) {
             // Do not turn a recursive function into one expanded copy followed
             // by non-inlined calls: the existing self-inline path is better.
-            if (block_has_defer(*f.body) || block_calls_name(*f.body, f.name) ||
+            if (block_has_defer(*f.body) || block_calls_count(*f.body, "") > 0 ||
                 block_may_alloc(*f.body, f.name) || !block_fits(*f.body, budget))
                 return false;
         } else if (f.arrow) {
-            if (expr_calls_name(*f.arrow, f.name) || expr_may_alloc(*f.arrow, f.name) ||
+            if (expr_calls_count(*f.arrow, "") > 0 || expr_may_alloc(*f.arrow, f.name) ||
                 !expr_fits(*f.arrow, budget))
                 return false;
         } else {
@@ -2368,7 +2369,10 @@ private:
             }
             Local* l = lookup_local(e.text);
             if (l) {
-                if (l->cached_value)
+                // Cached values that live in a QBE temporary are caller-clobbered
+                // by any intervening call.  Only literals/globals are safe to
+                // reuse; everything else must be reloaded from its stack slot.
+                if (l->cached_value && !l->cached.s.empty() && l->cached.s[0] != '%')
                     return l->cached;
                 return load_slot(l->slot, l->ty);
             }
@@ -2568,8 +2572,8 @@ private:
         return finish_invariant_check(built, cond, rt);
     }
 
-    Value gen_wrapped(Expr& e, const std::string& name) {
-        Value arg = gen_expr(*e.args[0]);
+    Value gen_wrapped(Expr& e, const std::string& name, std::vector<Value> args) {
+        Value arg = args[0];
         std::vector<size_t> offsets;
         if (trace_slot(arg.ty))
             offsets.push_back(kObjectHeader + 8);
@@ -3781,6 +3785,8 @@ private:
         Value obj{t_list(elem), new_temp(), true};
         emit(obj.s + " =l call $haze_alloc_slow(w " + payload + ", w 0)");
         obj = root_temp(obj);
+        if (trace_slot(elem))
+            store_at(obj, 5, Value{t_u8(), std::to_string(1u << 3), true}, t_u8());
         store_at(obj, kObjectHeader, Value{t_i32(), total, true}, t_i32());
         store_at(obj, kObjectHeader + 4, Value{t_i32(), total, true}, t_i32());
 
@@ -4631,7 +4637,7 @@ private:
 
         std::vector<Value> args;
         for (auto& a : e.args)
-            args.push_back(gen_expr(*a));
+            args.push_back(root_temp(gen_expr(*a)));
 
         if (e.builtin_map_get)
             return gen_map_get(e, args);
@@ -4651,7 +4657,7 @@ private:
             return gen_construct_expr(e, std::move(args));
 
         if (!ctors_.count(name) && (name == "Some" || name == "Success" || name == "Error"))
-            return gen_wrapped(e, name);
+            return gen_wrapped(e, name, std::move(args));
 
         if (ctors_.count(name))
             return gen_construct(name, std::move(args));
@@ -4979,11 +4985,6 @@ private:
             Local& local = declare_local(s.name, ty, v);
             if (builder)
                 local.str_builder = true;
-            if (s.kind == Stmt::Kind::Let && !builder && !is_managed(ty) &&
-                ty->kind != Type::Kind::ExternRecord) {
-                local.cached_value = true;
-                local.cached = v;
-            }
             break;
         }
         case Stmt::Kind::Assign: {

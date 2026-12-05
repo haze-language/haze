@@ -1,0 +1,62 @@
+// Regression: call arguments and wrapper arguments keep source order and
+// are evaluated exactly once.
+
+type Log {
+    entries List[str]
+}
+
+fn note(log Log, text str, value i32) i32 {
+    log.entries = log.entries + [text]
+    return value
+}
+
+fn combine(first i32, second i32) i32 => first * 10 + second
+
+fn main() {
+    var log = Log { entries = [] }
+    const value = combine(note(log, "a", 1), note(log, "b", 2))
+    print(value)
+    print(log.entries[0])
+    print(log.entries[1])
+
+    var wrapped = Log { entries = [] }
+    const nested Result[Option[i32], str] = Success(Some(note(wrapped, "x", 3)))
+    print(wrapped.entries.len)
+}
+
+test "ordinary call arguments evaluate left to right once" {
+    var log = Log { entries = [] }
+    const value = combine(note(log, "a", 1), note(log, "b", 2))
+    assert value == 12
+    assert log.entries.len == 2
+    assert log.entries[0] == "a"
+    assert log.entries[1] == "b"
+}
+
+test "nested wrappers evaluate the innermost argument once" {
+    var log = Log { entries = [] }
+    const nested Result[Option[i32], str] = Success(Some(note(log, "x", 3)))
+    assert log.entries.len == 1
+    assert log.entries[0] == "x"
+    assert match nested {
+        Success(inner) => match inner {
+            Some(value) => value == 3
+            None        => false
+        }
+        Error(_) => false
+    }
+}
+
+test "Error wrapping a nested value evaluates once" {
+    var log = Log { entries = [] }
+    const nested Result[i32, Option[i32]] = Error(Some(note(log, "e", 5)))
+    assert log.entries.len == 1
+    assert log.entries[0] == "e"
+    assert match nested {
+        Success(_) => false
+        Error(inner) => match inner {
+            Some(value) => value == 5
+            None        => false
+        }
+    }
+}

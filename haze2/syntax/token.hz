@@ -1,0 +1,188 @@
+// Lexical tokens and their spelling.
+
+use ../support/source {Span}
+
+pub type TokenKind enum {
+    End
+    Ident
+    Int
+    Str
+
+    LParen
+    RParen
+    LBrace
+    RBrace
+    LBracket
+    RBracket
+    Comma
+    Dot
+    DotDot
+    Colon
+    Pipe
+
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    Amp
+    Caret
+    Tilde
+    Shl
+    Shr
+
+    Eq
+    EqEq
+    NotEq
+    Lt
+    Le
+    Gt
+    Ge
+    AndAnd
+    OrOr
+    Bang
+
+    Arrow
+    Question
+    At
+
+    PlusEq
+    MinusEq
+    StarEq
+    SlashEq
+    PercentEq
+    PlusPlus
+    MinusMinus
+
+    KwFn
+    KwPure
+    KwPub
+    KwType
+    KwConst
+    KwVar
+    KwIf
+    KwElse
+    KwFor
+    KwIn
+    KwReturn
+    KwBreak
+    KwContinue
+    KwMatch
+    KwPre
+    KwPost
+    KwContract
+    KwEnum
+    KwInvariant
+    KwIs
+    KwTrue
+    KwFalse
+    KwVoid
+    KwSelf
+}
+
+pub type Token {
+    kind         TokenKind
+    text         str
+    string_value str
+    int_value    i64
+    span         Span
+}
+
+pub fn token(kind TokenKind, text str, span Span) Token =>
+    Token {
+        kind = kind,
+        text = text,
+        string_value = "",
+        int_value = 0,
+        span = span,
+    }
+
+pub fn int_token(value i64, text str, span Span) Token =>
+    Token {
+        kind = TokenKind.Int,
+        text = text,
+        string_value = "",
+        int_value = value,
+        span = span,
+    }
+
+pub fn string_token(value str, text str, span Span) Token =>
+    Token {
+        kind = TokenKind.Str,
+        text = text,
+        string_value = value,
+        int_value = 0,
+        span = span,
+    }
+
+pub fn token_name(kind TokenKind) str => match kind {
+    TokenKind.End        => "end of file"
+    TokenKind.Ident      => "identifier"
+    TokenKind.Int        => "integer"
+    TokenKind.Str        => "string"
+    TokenKind.LParen     => "("
+    TokenKind.RParen     => ")"
+    TokenKind.LBrace     => "{"
+    TokenKind.RBrace     => "}"
+    TokenKind.LBracket   => "["
+    TokenKind.RBracket   => "]"
+    TokenKind.Comma      => ","
+    TokenKind.Dot        => "."
+    TokenKind.DotDot     => ".."
+    TokenKind.Colon      => ":"
+    TokenKind.Pipe       => "|"
+    TokenKind.Plus       => "+"
+    TokenKind.Minus      => "-"
+    TokenKind.Star       => "*"
+    TokenKind.Slash      => "/"
+    TokenKind.Percent    => "%"
+    TokenKind.Amp        => "&"
+    TokenKind.Caret      => "^"
+    TokenKind.Tilde      => "~"
+    TokenKind.Shl        => "<<"
+    TokenKind.Shr        => ">>"
+    TokenKind.Eq         => "="
+    TokenKind.EqEq       => "=="
+    TokenKind.NotEq      => "!="
+    TokenKind.Lt         => "<"
+    TokenKind.Le         => "<="
+    TokenKind.Gt         => ">"
+    TokenKind.Ge         => ">="
+    TokenKind.AndAnd     => "&&"
+    TokenKind.OrOr       => "||"
+    TokenKind.Bang       => "!"
+    TokenKind.Arrow      => "=>"
+    TokenKind.Question   => "?"
+    TokenKind.At         => "@"
+    TokenKind.PlusEq     => "+="
+    TokenKind.MinusEq    => "-="
+    TokenKind.StarEq     => "*="
+    TokenKind.SlashEq    => "/="
+    TokenKind.PercentEq  => "%="
+    TokenKind.PlusPlus   => "++"
+    TokenKind.MinusMinus => "--"
+    TokenKind.KwFn       => "fn"
+    TokenKind.KwPure     => "pure"
+    TokenKind.KwPub      => "pub"
+    TokenKind.KwType     => "type"
+    TokenKind.KwConst    => "const"
+    TokenKind.KwVar      => "var"
+    TokenKind.KwIf       => "if"
+    TokenKind.KwElse     => "else"
+    TokenKind.KwFor      => "for"
+    TokenKind.KwIn       => "in"
+    TokenKind.KwReturn   => "return"
+    TokenKind.KwBreak    => "break"
+    TokenKind.KwContinue => "continue"
+    TokenKind.KwMatch    => "match"
+    TokenKind.KwPre      => "pre"
+    TokenKind.KwPost     => "post"
+    TokenKind.KwContract => "contract"
+    TokenKind.KwEnum     => "enum"
+    TokenKind.KwInvariant => "invariant"
+    TokenKind.KwIs       => "is"
+    TokenKind.KwTrue     => "true"
+    TokenKind.KwFalse    => "false"
+    TokenKind.KwVoid     => "void"
+    TokenKind.KwSelf     => "self"
+}

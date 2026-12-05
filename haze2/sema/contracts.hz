@@ -1,0 +1,471 @@
+// Expands named contract applications into inline pre/post clauses.
+
+use ../support/source {Diagnostic, DiagnosticKind, Span, at, diagnostic}
+use ../syntax/ast {
+    Block,
+    ContractClause,
+    ContractDecl,
+    Expr,
+    FieldInit,
+    FunctionBody,
+    FunctionDecl,
+    MatchArm,
+    Pattern,
+    Program,
+    Stmt,
+    EBool,
+    EBinary,
+    EBlock,
+    ECall,
+    EField,
+    EIf,
+    EIndex,
+    EInt,
+    EList,
+    EMatch,
+    EName,
+    ERecord,
+    EString,
+    EUnary,
+    ExprBody,
+    BlockBody,
+    ForEver,
+    ForEach,
+    ForRange,
+    ForWhile,
+    NamedClause,
+    PatternCtor,
+    PatternWild,
+    PostClause,
+    PreClause,
+    SAssign,
+    SBlock,
+    SBreak,
+    SContinue,
+    SExpr,
+    SFor,
+    SLet,
+    SReturn,
+}
+
+type ExpandState {
+    next_id i32
+}
+
+type Substitution {
+    name  str
+    value Expr
+}
+
+fn fresh(state ExpandState) i32 {
+    state.next_id += 1
+    return state.next_id
+}
+
+fn contains_name(names List[str], wanted str) bool {
+    for name in names {
+        if name == wanted {
+            return true
+        }
+    }
+    return false
+}
+
+fn subst_get(mapping List[Substitution], name str) Option[Expr] {
+    for entry in mapping {
+        if entry.name == name {
+            return Some(entry.value)
+        }
+    }
+    return None
+}
+
+fn without_keys(mapping List[Substitution], names List[str]) List[Substitution] {
+    var out List[Substitution] = []
+    for entry in mapping {
+        if !contains_name(names, entry.name) {
+            out = out + [entry]
+        }
+    }
+    return out
+}
+
+fn clone_expr(state ExpandState, value Expr) Expr => subst_expr(state, value, [])
+
+fn clone_block(state ExpandState, value Block) Block {
+    const statements = subst_statements(state, value.statements, [])
+    return Block { span = value.span, statements = statements }
+}
+
+fn subst_expr(state ExpandState, value Expr, mapping List[Substitution]) Expr {
+    const kind = match value.kind {
+        EInt(number) => EInt(number)
+        EString(text) => EString(text)
+        EBool(flag) => EBool(flag)
+        EName(name) => {
+            if subst_get(mapping, name) is Some(replacement) {
+                return clone_expr(state, replacement)
+            }
+            EName(name)
+        }
+
+        EUnary(op, operand) => EUnary(op, subst_expr(state, operand, mapping))
+        EBinary(op, left, right) => EBinary(
+            op,
+            subst_expr(state, left, mapping),
+            subst_expr(state, right, mapping),
+        )
+        ECall(callee, args) => {
+            var new_args List[Expr] = []
+            for arg in args {
+                new_args = new_args + [subst_expr(state, arg, mapping)]
+            }
+            ECall(subst_expr(state, callee, mapping), new_args)
+        }
+        EField(object, field) => EField(subst_expr(state, object, mapping), field)
+        EIndex(object, index) => EIndex(
+            subst_expr(state, object, mapping),
+            subst_expr(state, index, mapping),
+        )
+        EList(items) => {
+            var new_items List[Expr] = []
+            for item in items {
+                new_items = new_items + [subst_expr(state, item, mapping)]
+            }
+            EList(new_items)
+        }
+        ERecord(type_name, fields) => {
+            var new_fields List[FieldInit] = []
+            for field in fields {
+                new_fields = new_fields + [FieldInit {
+                    name = field.name,
+                    value = subst_expr(state, field.value, mapping),
+                    span = field.span,
+                }]
+            }
+            ERecord(type_name, new_fields)
+        }
+        EIf(condition, then_block, else_block) => EIf(
+            subst_expr(state, condition, mapping),
+            subst_block_with(state, then_block, mapping),
+            match else_block {
+                Some(value) => Some(subst_block_with(state, value, mapping))
+                None        => None
+            },
+        )
+        EMatch(subject, arms) => {
+            var new_arms List[MatchArm] = []
+            for arm in arms {
+                const binders = pattern_binders(arm.pattern)
+                const arm_mapping = without_keys(mapping, binders)
+                new_arms = new_arms + [MatchArm {
+                    id = fresh(state),
+                    pattern = arm.pattern,
+                    body = subst_expr(state, arm.body, arm_mapping),
+                }]
+            }
+            EMatch(subst_expr(state, subject, mapping), new_arms)
+        }
+        EBlock(block) => EBlock(subst_block_with(state, block, mapping))
+    }
+    return Expr { id = fresh(state), span = value.span, kind = kind }
+}
+
+fn no_binders() List[str] {
+    const empty List[str] = []
+    return empty
+}
+
+fn pattern_binders(value Pattern) List[str] => match value.kind {
+    PatternWild           => no_binders()
+    PatternCtor(_, names) => names
+}
+
+fn subst_block_with(state ExpandState, value Block, mapping List[Substitution]) Block {
+    const statements = subst_statements(state, value.statements, mapping)
+    return Block { span = value.span, statements = statements }
+}
+
+fn subst_statements(state ExpandState, values List[Stmt], mapping List[Substitution]) List[Stmt] {
+    var out List[Stmt] = []
+    var current = mapping
+    for value in values {
+        const new_stmt = subst_stmt(state, value, current)
+        out = out + [new_stmt]
+        if new_stmt.kind is SLet(_, declared, _, _) {
+            current = without_keys(current, [declared])
+        }
+    }
+    return out
+}
+
+fn subst_stmt(state ExpandState, value Stmt, mapping List[Substitution]) Stmt {
+    const kind = match value.kind {
+        SLet(is_const, name, annotation, initial) => SLet(
+            is_const,
+            name,
+            annotation,
+            subst_expr(state, initial, mapping),
+        )
+        SAssign(target, op, operand) => SAssign(
+            subst_expr(state, target, mapping),
+            op,
+            subst_expr(state, operand, mapping),
+        )
+        SExpr(expr) => SExpr(subst_expr(state, expr, mapping))
+        SFor(kind, body) => {
+            const for_kind = match kind {
+                ForRange(name, lower, upper) => ForRange(
+                    name,
+                    subst_expr(state, lower, mapping),
+                    subst_expr(state, upper, mapping),
+                )
+                ForEach(name, iterable) => ForEach(name, subst_expr(state, iterable, mapping))
+                ForWhile(condition) => ForWhile(subst_expr(state, condition, mapping))
+                ForEver => ForEver
+            }
+            const binders List[str] = match kind {
+                ForRange(name, _, _) => [name]
+                ForEach(name, _)     => [name]
+                ForWhile(_)          => no_binders()
+                ForEver              => no_binders()
+            }
+            SFor(for_kind, subst_block_with(state, body, without_keys(mapping, binders)))
+        }
+        SReturn(value) => SReturn(match value {
+            Some(expr) => Some(subst_expr(state, expr, mapping))
+            None       => None
+        })
+        SBreak => SBreak
+        SContinue => SContinue
+        SBlock(block) => SBlock(subst_block_with(state, block, mapping))
+    }
+    return Stmt { id = fresh(state), span = value.span, kind = kind }
+}
+
+fn subst_clause(state ExpandState, value ContractClause, mapping List[Substitution]) ContractClause =>
+    match value {
+        PreClause(expr) => PreClause(subst_expr(state, expr, mapping))
+        PostClause(result_name, expr) => PostClause(
+            result_name,
+            subst_expr(state, expr, mapping),
+        )
+        NamedClause(name, args, span) => NamedClause(name, args, span)
+    }
+
+fn max_expr_id(program Program) i32 {
+    var highest = 0
+    for function in program.functions {
+        for clause in function.clauses {
+            highest = highest_expr_in_clause(clause, highest)
+        }
+        highest = match function.body {
+            ExprBody(expr)    => highest_expr(expr, highest)
+            BlockBody(block)  => highest_block(block, highest)
+        }
+    }
+    for value in program.constants {
+        highest = highest_expr(value.value, highest)
+    }
+    for value in program.types {
+        match value.kind {
+            RefinementDecl(_, invariants) => {
+                for invariant in invariants {
+                    highest = highest_expr(invariant, highest)
+                }
+            }
+            _ => {}
+        }
+    }
+    return highest
+}
+
+fn highest_expr_in_clause(value ContractClause, highest i32) i32 => match value {
+    PreClause(expr)             => highest_expr(expr, highest)
+    PostClause(_, expr)         => highest_expr(expr, highest)
+    NamedClause(_, args, _)     => highest_exprs(args, highest)
+}
+
+fn highest_exprs(values List[Expr], highest i32) i32 {
+    var result = highest
+    for value in values {
+        result = highest_expr(value, result)
+    }
+    return result
+}
+
+fn highest_block(value Block, highest i32) i32 {
+    var result = highest
+    for statement in value.statements {
+        result = highest_stmt(statement, result)
+    }
+    return result
+}
+
+fn highest_stmt(value Stmt, highest i32) i32 {
+    var result = highest
+    if value.id > result {
+        result = value.id
+    }
+    return match value.kind {
+        SLet(_, _, _, initial) => highest_expr(initial, result)
+        SAssign(target, _, operand) => highest_expr(operand, highest_expr(target, result))
+        SExpr(expr) => highest_expr(expr, result)
+        SFor(kind, body) => {
+            const after_kind = match kind {
+                ForRange(_, lower, upper) => highest_expr(upper, highest_expr(lower, result))
+                ForEach(_, iterable)      => highest_expr(iterable, result)
+                ForWhile(condition)       => highest_expr(condition, result)
+                ForEver                   => result
+            }
+            highest_block(body, after_kind)
+        }
+        SReturn(value) => match value {
+            Some(expr) => highest_expr(expr, result)
+            None       => result
+        }
+        SBreak => result
+        SContinue => result
+        SBlock(block) => highest_block(block, result)
+    }
+}
+
+fn highest_expr(value Expr, highest i32) i32 {
+    var result = highest
+    if value.id > result {
+        result = value.id
+    }
+    return match value.kind {
+        EInt(_) => result
+        EString(_) => result
+        EBool(_) => result
+        EName(_) => result
+        EUnary(_, operand) => highest_expr(operand, result)
+        EBinary(_, left, right) => highest_expr(right, highest_expr(left, result))
+        ECall(callee, args) => highest_exprs(args, highest_expr(callee, result))
+        EField(object, _) => highest_expr(object, result)
+        EIndex(object, index) => highest_expr(index, highest_expr(object, result))
+        EList(items) => highest_exprs(items, result)
+        ERecord(_, fields) => {
+            var current = result
+            for field in fields {
+                current = highest_expr(field.value, current)
+            }
+            current
+        }
+        EIf(condition, then_block, else_block) => {
+            const after_condition = highest_expr(condition, result)
+            const after_then = highest_block(then_block, after_condition)
+            match else_block {
+                Some(value) => highest_block(value, after_then)
+                None        => after_then
+            }
+        }
+        EMatch(subject, arms) => {
+            var current = highest_expr(subject, result)
+            for arm in arms {
+                if arm.id > current {
+                    current = arm.id
+                }
+                current = highest_expr(arm.body, current)
+            }
+            current
+        }
+        EBlock(block) => highest_block(block, result)
+    }
+}
+
+fn find_contract(contracts List[ContractDecl], name str) Option[ContractDecl] {
+    for contract in contracts {
+        if contract.name == name {
+            return Some(contract)
+        }
+    }
+    return None
+}
+
+fn require_contract(
+    name str,
+    at Span,
+    contracts List[ContractDecl],
+) Result[ContractDecl, Diagnostic] => match find_contract(contracts, name) {
+    Some(value) => Success(value)
+    None        => Error(diagnostic(
+        DiagnosticKind.Contract,
+        "unknown contract '" + name + "'",
+        at,
+    ))
+}
+
+fn expand_function(
+    state ExpandState,
+    function FunctionDecl,
+    contracts List[ContractDecl],
+) Result[FunctionDecl, Diagnostic] {
+    var clauses List[ContractClause] = []
+    for clause in function.clauses {
+        match clause {
+            NamedClause(name, args, span) => {
+                const found = require_contract(name, span, contracts)?
+                if args.len != found.params.len {
+                    return Error(diagnostic(
+                        DiagnosticKind.Contract,
+                        "contract '" + name + "' expects " + $"{found.params.len}" + " argument(s), got " + $"{args.len}",
+                        span,
+                    ))
+                }
+                var mapping List[Substitution] = []
+                for i in 0..found.params.len {
+                    mapping = mapping + [Substitution {
+                        name = found.params[i].name,
+                        value = args[i],
+                    }]
+                }
+                for inner in found.clauses {
+                    clauses = clauses + [subst_clause(state, inner, mapping)]
+                }
+            }
+            PreClause(expr) => {
+                clauses = clauses + [PreClause(subst_expr(state, expr, []))]
+            }
+            PostClause(result_name, expr) => {
+                clauses = clauses + [PostClause(result_name, subst_expr(state, expr, []))]
+            }
+        }
+    }
+    return Success(FunctionDecl {
+        name = function.name,
+        is_pure = function.is_pure,
+        is_pub = function.is_pub,
+        params = function.params,
+        return_type = function.return_type,
+        clauses = clauses,
+        body = function.body,
+        span = function.span,
+    })
+}
+
+pub fn expand_contracts(program Program) Result[Program, Diagnostic] {
+    var contracts List[ContractDecl] = []
+    for contract in program.contracts {
+        if find_contract(contracts, contract.name) is Some(_) {
+            return Error(diagnostic(
+                DiagnosticKind.Contract,
+                "duplicate contract '" + contract.name + "'",
+                contract.span,
+            ))
+        }
+        contracts = contracts + [contract]
+    }
+    var state = ExpandState { next_id = max_expr_id(program) }
+    var functions List[FunctionDecl] = []
+    for function in program.functions {
+        functions = functions + [expand_function(state, function, contracts)?]
+    }
+    return Success(Program {
+        functions = functions,
+        types = program.types,
+        contracts = program.contracts,
+        constants = program.constants,
+    })
+}

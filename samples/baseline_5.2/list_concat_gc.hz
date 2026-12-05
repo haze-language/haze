@@ -1,0 +1,35 @@
+// Regression: list concatenation must preserve the managed-element scan
+// flag on the result, otherwise the collector reclaims live elements.
+
+type Item {
+    name    str
+    payload List[i32]
+}
+
+fn make_item(index i32) Item => Item {
+    name = "item"
+    payload = [index, index + 1, index + 2]
+}
+
+fn build(n i32) List[Item] {
+    var out List[Item] = []
+    for i in 0..n {
+        out = out + [make_item(i)]
+    }
+    return out
+}
+
+fn main() {
+    const items = build(20)
+    print(items.len)
+    print(items[19].payload.len)
+}
+
+test "concatenation keeps managed elements alive" {
+    for round in 0..300 {
+        const items = build(20)
+        assert items.len == 20
+        assert items[19].name == "item"
+        assert items[19].payload.len == 3
+    }
+}

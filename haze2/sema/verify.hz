@@ -1,0 +1,339 @@
+// Compile-time contract verification and constant-call diagnostics.
+
+use ../support/source {Diagnostic, DiagnosticKind, Span, diagnostic}
+use ../syntax/ast {
+    Block,
+    Expr,
+    FunctionDecl,
+    Stmt,
+    EBool,
+    EBinary,
+    EBlock,
+    ECall,
+    EField,
+    EIf,
+    EIndex,
+    EInt,
+    EList,
+    EMatch,
+    EName,
+    ERecord,
+    EString,
+    EUnary,
+    ExprBody,
+    BlockBody,
+    ForEver,
+    ForEach,
+    ForRange,
+    ForWhile,
+    PostClause,
+    PreClause,
+    SAssign,
+    SBlock,
+    SBreak,
+    SContinue,
+    SExpr,
+    SFor,
+    SLet,
+    SReturn,
+}
+use ./check {CheckedProgram}
+use ./fold {
+    ConstValue,
+    EnvEntry,
+    EvalState,
+    VBool,
+    Value,
+    eval_constant,
+    eval_expr,
+}
+
+fn no_env() List[EnvEntry] {
+    const empty List[EnvEntry] = []
+    return empty
+}
+
+fn find_function(values List[FunctionDecl], name str) Option[FunctionDecl] {
+    for function in values {
+        if function.name == name {
+            return Some(function)
+        }
+    }
+    return None
+}
+
+fn build_eval_state(checked CheckedProgram) EvalState {
+    var constants List[ConstValue] = []
+    var state = EvalState {
+        functions = checked.program.functions,
+        constants = constants,
+        variants = checked.variants,
+        stack = [],
+        depth = 0,
+    }
+    for constant in checked.constants {
+        match eval_constant(state, constant.value) {
+            Success(value) => {
+                constants = constants + [ConstValue { name = constant.name, value = value }]
+                state.constants = constants
+            }
+            Error(_) => {}
+        }
+    }
+    return state
+}
+
+fn contract_error(message str, at Span) Diagnostic =>
+    diagnostic(DiagnosticKind.Contract, message, at)
+
+fn eval_false(state EvalState, expr Expr, env List[EnvEntry]) bool {
+    const result = eval_expr(state, expr, env)
+    if result is Success(value) {
+        if value is VBool(flag) {
+            return !flag
+        }
+    }
+    return false
+}
+
+fn check_static_clauses(state EvalState, function FunctionDecl) Result[bool, Diagnostic] {
+    for clause in function.clauses {
+        if clause is PreClause(expr) {
+            if eval_false(state, expr, no_env()) {
+                return Error(contract_error(
+                    "precondition of '" + function.name + "' is always false",
+                    expr.span,
+                ))
+            }
+        } else if clause is PostClause(result_name, expr) {
+            if result_name is None {
+                if eval_false(state, expr, no_env()) {
+                    return Error(contract_error(
+                        "postcondition of '" + function.name + "' is always false",
+                        expr.span,
+                    ))
+                }
+            }
+        }
+    }
+    return Success(true)
+}
+
+fn check_call_site(
+    state EvalState,
+    callee Expr,
+    args List[Expr],
+    at Span,
+) Result[bool, Diagnostic] {
+    if callee.kind is EName(name) {
+        const function = find_function(state.functions, name)
+        if function is Some(found) {
+            if args.len != found.params.len {
+                return Success(true)
+            }
+            var values List[Value] = []
+            for arg in args {
+                const value = eval_constant(state, arg)
+                if value is Success(inner) {
+                    values = values + [inner]
+                } else {
+                    return Success(true)
+                }
+            }
+            var env List[EnvEntry] = []
+            for i in 0..values.len {
+                env = env + [EnvEntry { name = found.params[i].name, value = values[i] }]
+            }
+            for clause in found.clauses {
+                if clause is PreClause(expr) {
+                    if eval_false(state, expr, env) {
+                        return Error(contract_error(
+                            "precondition of '" + found.name + "' is not satisfied at this call",
+                            at,
+                        ))
+                    }
+                }
+            }
+        }
+    }
+    return Success(true)
+}
+
+fn walk_block(state EvalState, block Block, next i32) Result[bool, Diagnostic] {
+    for statement in block.statements {
+        const walked = walk_stmt(state, statement, next)?
+        if !walked {
+            return Success(false)
+        }
+    }
+    return Success(true)
+}
+
+fn walk_stmt(state EvalState, statement Stmt, next i32) Result[bool, Diagnostic] {
+    if statement.kind is SLet(_, _, _, initial) {
+        const w1 = walk_expr(state, initial, next)?
+        if !w1 {
+            return Success(false)
+        }
+    } else if statement.kind is SAssign(target, _, operand) {
+        const w1 = walk_expr(state, target, next)?
+        if !w1 {
+            return Success(false)
+        }
+        const w2 = walk_expr(state, operand, next)?
+        if !w2 {
+            return Success(false)
+        }
+    } else if statement.kind is SExpr(expr) {
+        const w1 = walk_expr(state, expr, next)?
+        if !w1 {
+            return Success(false)
+        }
+    } else if statement.kind is SFor(kind, body) {
+        if kind is ForRange(_, lower, upper) {
+            const w1 = walk_expr(state, lower, next)?
+            if !w1 {
+                return Success(false)
+            }
+            const w2 = walk_expr(state, upper, next)?
+            if !w2 {
+                return Success(false)
+            }
+        } else if kind is ForEach(_, iterable) {
+            const w1 = walk_expr(state, iterable, next)?
+            if !w1 {
+                return Success(false)
+            }
+        } else if kind is ForWhile(condition) {
+            const w1 = walk_expr(state, condition, next)?
+            if !w1 {
+                return Success(false)
+            }
+        }
+        const w3 = walk_block(state, body, next)?
+        if !w3 {
+            return Success(false)
+        }
+    } else if statement.kind is SReturn(value) {
+        if value is Some(expr) {
+            const w1 = walk_expr(state, expr, next)?
+            if !w1 {
+                return Success(false)
+            }
+        }
+    } else if statement.kind is SBlock(inner) {
+        const w1 = walk_block(state, inner, next)?
+        if !w1 {
+            return Success(false)
+        }
+    }
+    return Success(true)
+}
+
+fn walk_expr(state EvalState, value Expr, next i32) Result[bool, Diagnostic] {
+    if value.kind is EUnary(_, operand) {
+        const w1 = walk_expr(state, operand, next)?
+        if !w1 {
+            return Success(false)
+        }
+    } else if value.kind is EBinary(_, left, right) {
+        const w1 = walk_expr(state, left, next)?
+        if !w1 {
+            return Success(false)
+        }
+        const w2 = walk_expr(state, right, next)?
+        if !w2 {
+            return Success(false)
+        }
+    } else if value.kind is ECall(callee, args) {
+        for arg in args {
+            const w1 = walk_expr(state, arg, next)?
+            if !w1 {
+                return Success(false)
+            }
+        }
+        const checked = check_call_site(state, callee, args, value.span)?
+        if !checked {
+            return Success(false)
+        }
+    } else if value.kind is EField(object, _) {
+        const w1 = walk_expr(state, object, next)?
+        if !w1 {
+            return Success(false)
+        }
+    } else if value.kind is EIndex(object, index) {
+        const w1 = walk_expr(state, object, next)?
+        if !w1 {
+            return Success(false)
+        }
+        const w2 = walk_expr(state, index, next)?
+        if !w2 {
+            return Success(false)
+        }
+    } else if value.kind is EList(items) {
+        for item in items {
+            const w1 = walk_expr(state, item, next)?
+            if !w1 {
+                return Success(false)
+            }
+        }
+    } else if value.kind is ERecord(_, fields) {
+        for field in fields {
+            const w1 = walk_expr(state, field.value, next)?
+            if !w1 {
+                return Success(false)
+            }
+        }
+    } else if value.kind is EIf(condition, then_block, else_block) {
+        const w1 = walk_expr(state, condition, next)?
+        if !w1 {
+            return Success(false)
+        }
+        const w2 = walk_block(state, then_block, next)?
+        if !w2 {
+            return Success(false)
+        }
+        if else_block is Some(other) {
+            const w3 = walk_block(state, other, next)?
+            if !w3 {
+                return Success(false)
+            }
+        }
+    } else if value.kind is EMatch(subject, arms) {
+        const w1 = walk_expr(state, subject, next)?
+        if !w1 {
+            return Success(false)
+        }
+        for arm in arms {
+            const w2 = walk_expr(state, arm.body, next)?
+            if !w2 {
+                return Success(false)
+            }
+        }
+    } else if value.kind is EBlock(block) {
+        const w1 = walk_block(state, block, next)?
+        if !w1 {
+            return Success(false)
+        }
+    }
+    return Success(true)
+}
+
+pub fn verify(checked CheckedProgram) Result[bool, Diagnostic] {
+    const state = build_eval_state(checked)
+    for function in checked.program.functions {
+        check_static_clauses(state, function)?
+        if function.body is ExprBody(expr) {
+            const w1 = walk_expr(state, expr, 0)?
+            if !w1 {
+                return Success(false)
+            }
+        } else if function.body is BlockBody(block) {
+            const w1 = walk_block(state, block, 0)?
+            if !w1 {
+                return Success(false)
+            }
+        }
+    }
+    return Success(true)
+}

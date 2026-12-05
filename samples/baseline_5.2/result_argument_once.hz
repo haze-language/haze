@@ -1,0 +1,47 @@
+// Regression: Success(...) and Error(...) must evaluate their arguments once.
+
+type Counter {
+    hits i32
+}
+
+fn tick(counter Counter, value i32) i32 {
+    counter.hits += 1
+    return value
+}
+
+fn main() {
+    var counter = Counter { hits = 0 }
+    const ok Result[i32, str] = Success(tick(counter, 11))
+    print(counter.hits)
+    print(match ok {
+        Success(value) => value
+        Error(reason)  => -1
+    })
+
+    const failed Result[i32, i32] = Error(tick(counter, 13))
+    print(counter.hits)
+    print(match failed {
+        Success(value) => value
+        Error(reason)  => reason
+    })
+}
+
+test "Success evaluates its argument once" {
+    var counter = Counter { hits = 0 }
+    const value Result[i32, str] = Success(tick(counter, 11))
+    assert counter.hits == 1
+    assert match value {
+        Success(inner) => inner == 11
+        Error(_)       => false
+    }
+}
+
+test "Error evaluates its argument once" {
+    var counter = Counter { hits = 5 }
+    const value Result[i32, i32] = Error(tick(counter, 13))
+    assert counter.hits == 6
+    assert match value {
+        Success(inner) => false
+        Error(reason)  => reason == 13
+    }
+}
