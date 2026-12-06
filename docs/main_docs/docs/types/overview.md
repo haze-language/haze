@@ -10,7 +10,7 @@ Haze is statically typed and nominal. Every declared type has an identity; two r
 | Category   | Examples                                                              | Managed                                             | Nominal              |
 | ---------- | --------------------------------------------------------------------- | --------------------------------------------------- | -------------------- |
 | Scalar     | `i8` through `i64`, `u8` through `u64`, `f64`, `bool`, `rune`, `enum` | No                                                  | Built-in or declared |
-| Text       | `str`, `cstr`                                                         | `str` is immutable and runtime-owned; `cstr` is raw | Built-in             |
+| Text       | `str`, `cstr`                                                         | `str` is immutable and collector-managed; `cstr` is raw | Built-in             |
 | Buffer     | `bytes`                                                               | Yes                                                 | Built-in             |
 | Pointer    | `ptr`                                                                 | Root value; points to unmanaged memory              | Built-in             |
 | Collection | `List[T]`, `Map[K, V]`                                                | Yes                                                 | Built-in generic     |

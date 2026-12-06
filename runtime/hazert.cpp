@@ -91,6 +91,7 @@ constexpr uint32_t MAP_KEY_BITS = 0;
 constexpr uint32_t MAP_KEY_STR = 1;
 constexpr uint32_t MAP_KEY_F64 = 2;
 constexpr uint32_t MAP_VALUE_SCAN = 1u;
+constexpr uint32_t MAP_KEY_SCAN = 2u;
 constexpr uint32_t MARK_STACK = 1u << 20;
 constexpr uint64_t DEFAULT_HEAP = 64ull << 30;
 constexpr uint64_t MIN_HEAP = 16ull << 20;
@@ -275,7 +276,39 @@ enum HeaderFlags : uint8_t {
     LIST_PTR = 1u << 3,
     BUSY = 1u << 4,
     FORWARDED = 1u << 5,
+    STR_BUILDER = 1u << 6,
 };
+
+// Managed string layout: header (8), byte length (8), data + NUL.  Builder
+// strings insert an 8-byte capacity after the length, so their data starts at
+// offset 24.  Literals in .rodata use the ordinary layout with a zero header.
+static inline bool str_is_builder(const char* value) {
+    return value && (reinterpret_cast<const Header*>(value)->flags & STR_BUILDER);
+}
+
+static inline const char* str_data(const char* value) {
+    if (!value)
+        return "";
+    return value + (str_is_builder(value) ? 24 : 16);
+}
+
+static inline char* str_data_mut(char* value) {
+    return value + (str_is_builder(value) ? 24 : 16);
+}
+
+static inline uint64_t str_len(const char* value) {
+    return value ? *reinterpret_cast<const uint64_t*>(value + 8) : 0;
+}
+
+static const struct {
+    uint64_t header;
+    uint64_t length;
+    char terminator;
+} g_empty_str = {0, 0, 0};
+
+static const char* empty_str() {
+    return reinterpret_cast<const char*>(&g_empty_str);
+}
 
 enum MutatorFlags : uint32_t {
     IN_NATIVE = 1u << 0,
@@ -3264,30 +3297,50 @@ void haze_print_f64(double value) {
 }
 
 uint64_t haze_str_len(const char* value) {
-    return value ? static_cast<uint64_t>(std::strlen(value)) : 0;
+    return str_len(value);
 }
 
-const char* haze_str_concat(const char* a, const char* b) {
-    size_t an = a ? std::strlen(a) : 0;
-    size_t bn = b ? std::strlen(b) : 0;
-    char* out = static_cast<char*>(std::malloc(an + bn + 1));
-    if (!out)
+static const char* alloc_str(uint64_t len) {
+    if (len == 0)
+        return empty_str();
+    if (len > 0xffffffffull - 16)
         std::abort();
-    if (an)
-        std::memcpy(out, a, an);
-    if (bn)
-        std::memcpy(out + an, b, bn);
-    out[an + bn] = '\0';
+    char* out = static_cast<char*>(
+        haze_alloc_slow(static_cast<uint32_t>(8 + len + 1), 0));
+    *reinterpret_cast<uint64_t*>(out + 8) = len;
+    out[16 + len] = '\0';
     return out;
 }
 
-struct StrBuilder {
-    uint64_t len;
-    uint64_t cap;
-};
+const char* haze_str_data(const char* value) {
+    return str_data(value);
+}
 
-static StrBuilder* str_builder_header(const char* data) {
-    return reinterpret_cast<StrBuilder*>(const_cast<char*>(data)) - 1;
+int32_t haze_str_cmp(const char* a, const char* b) {
+    uint64_t an = str_len(a);
+    uint64_t bn = str_len(b);
+    uint64_t n = an < bn ? an : bn;
+    if (n) {
+        int cmp = std::memcmp(str_data(a), str_data(b), static_cast<size_t>(n));
+        if (cmp)
+            return cmp < 0 ? -1 : 1;
+    }
+    if (an == bn)
+        return 0;
+    return an < bn ? -1 : 1;
+}
+
+const char* haze_str_concat(const char* a, const char* b) {
+    uint64_t an = str_len(a);
+    uint64_t bn = str_len(b);
+    const char* out = alloc_str(an + bn);
+    char* data = str_data_mut(const_cast<char*>(out));
+    if (an)
+        std::memcpy(data, str_data(a), static_cast<size_t>(an));
+    if (bn)
+        std::memcpy(data + an, str_data(b), static_cast<size_t>(bn));
+    data[an + bn] = '\0';
+    return out;
 }
 
 static size_t str_builder_capacity(size_t needed) {
@@ -3300,57 +3353,62 @@ static size_t str_builder_capacity(size_t needed) {
     return cap;
 }
 
-const char* haze_str_builder_new(const char* init) {
-    size_t len = init ? std::strlen(init) : 0;
-    size_t cap = str_builder_capacity(len + 1);
-    StrBuilder* header =
-        static_cast<StrBuilder*>(std::malloc(sizeof(StrBuilder) + cap));
-    if (!header)
+static const char* alloc_builder(uint64_t len, uint64_t cap) {
+    if (cap > 0xffffffffull - 24)
         std::abort();
-    header->len = len;
-    header->cap = cap;
-    char* data = reinterpret_cast<char*>(header + 1);
+    char* out = static_cast<char*>(
+        haze_alloc_slow(static_cast<uint32_t>(16 + cap), 0));
+    reinterpret_cast<Header*>(out)->flags |= STR_BUILDER;
+    *reinterpret_cast<uint64_t*>(out + 8) = len;
+    *reinterpret_cast<uint64_t*>(out + 16) = cap;
+    out[24 + len] = '\0';
+    return out;
+}
+
+const char* haze_str_builder_new(const char* init) {
+    uint64_t len = str_len(init);
+    size_t cap = str_builder_capacity(static_cast<size_t>(len) + 1);
+    const char* out = alloc_builder(len, cap);
     if (len)
-        std::memcpy(data, init, len);
-    data[len] = '\0';
-    return data;
+        std::memcpy(str_data_mut(const_cast<char*>(out)), str_data(init),
+                    static_cast<size_t>(len));
+    return out;
 }
 
 const char* haze_str_builder_append(const char* value, const char* suffix) {
-    StrBuilder* header = str_builder_header(value);
-    size_t n = suffix ? std::strlen(suffix) : 0;
-    size_t needed = static_cast<size_t>(header->len) + n + 1;
-    char* data = const_cast<char*>(value);
-    size_t suffix_offset = 0;
-    bool suffix_in_buffer = suffix && suffix >= data && suffix < data + header->len + 1;
-    if (suffix_in_buffer)
-        suffix_offset = static_cast<size_t>(suffix - data);
-    if (needed > header->cap) {
-        size_t cap = header->cap;
-        while (cap < needed) {
-            if (cap > static_cast<size_t>(-1) / 2)
+    if (!str_is_builder(value))
+        return haze_str_concat(value, suffix);
+    char* header = const_cast<char*>(value);
+    uint64_t len = *reinterpret_cast<uint64_t*>(header + 8);
+    uint64_t cap = *reinterpret_cast<uint64_t*>(header + 16);
+    uint64_t n = str_len(suffix);
+    uint64_t needed = len + n + 1;
+    if (needed > cap) {
+        uint64_t next = cap ? cap : 64;
+        while (next < needed) {
+            if (next > 0x7fffffffull)
                 std::abort();
-            cap *= 2;
+            next *= 2;
         }
-        StrBuilder* grown = static_cast<StrBuilder*>(
-            std::realloc(header, sizeof(StrBuilder) + cap));
-        if (!grown)
-            std::abort();
-        header = grown;
-        header->cap = cap;
-        data = reinterpret_cast<char*>(header + 1);
+        const char* grown = alloc_builder(len, next);
+        if (len)
+            std::memcpy(str_data_mut(const_cast<char*>(grown)), str_data(value),
+                        static_cast<size_t>(len));
+        header = const_cast<char*>(grown);
+        len = *reinterpret_cast<uint64_t*>(header + 8);
+        cap = *reinterpret_cast<uint64_t*>(header + 16);
     }
-    if (suffix_in_buffer)
-        suffix = data + suffix_offset;
+    char* data = str_data_mut(header);
+    const char* src = str_data(suffix);
     if (n)
-        std::memcpy(data + header->len, suffix, n);
-    header->len += n;
-    data[header->len] = '\0';
-    return data;
+        std::memmove(data + len, src, static_cast<size_t>(n));
+    *reinterpret_cast<uint64_t*>(header + 8) = len + n;
+    data[len + n] = '\0';
+    return header;
 }
 
 const char* haze_str_slice(const char* value, uint64_t start, uint64_t end) {
-    uint64_t len = haze_str_len(value);
+    uint64_t len = str_len(value);
     if (start > len)
         start = len;
     if (end > len)
@@ -3358,12 +3416,10 @@ const char* haze_str_slice(const char* value, uint64_t start, uint64_t end) {
     if (end < start)
         end = start;
     uint64_t n = end - start;
-    char* out = static_cast<char*>(std::malloc(static_cast<size_t>(n) + 1));
-    if (!out)
-        std::abort();
+    const char* out = alloc_str(n);
     if (n)
-        std::memcpy(out, value + start, static_cast<size_t>(n));
-    out[n] = '\0';
+        std::memcpy(str_data_mut(const_cast<char*>(out)), str_data(value) + start,
+                    static_cast<size_t>(n));
     return out;
 }
 
@@ -3381,21 +3437,19 @@ void* haze_bytes_new(uint64_t len) {
 }
 
 void* haze_bytes_from_str(const char* value) {
-    uint64_t len = haze_str_len(value);
+    uint64_t len = str_len(value);
     uint8_t* object = static_cast<uint8_t*>(haze_bytes_new(len));
     if (len)
-        std::memcpy(haze_bytes_data(object), value, static_cast<size_t>(len));
+        std::memcpy(haze_bytes_data(object), str_data(value), static_cast<size_t>(len));
     return object;
 }
 
 const char* haze_bytes_to_str(void* object) {
     uint64_t len = *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(object) + 8);
-    char* out = static_cast<char*>(std::malloc(static_cast<size_t>(len) + 1));
-    if (!out)
-        std::abort();
+    const char* out = alloc_str(len);
     if (len)
-        std::memcpy(out, haze_bytes_data(object), static_cast<size_t>(len));
-    out[len] = '\0';
+        std::memcpy(str_data_mut(const_cast<char*>(out)), haze_bytes_data(object),
+                    static_cast<size_t>(len));
     return out;
 }
 
@@ -3712,8 +3766,8 @@ uint32_t haze_rune_to_u32(uint32_t rune) {
 void* haze_str_rune_count(const char* text) {
     if (!text)
         return haze_result_ok_l(0);
-    const uint8_t* s = reinterpret_cast<const uint8_t*>(text);
-    size_t len = std::strlen(text);
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(str_data(text));
+    size_t len = str_len(text);
     size_t index = 0;
     uint64_t count = 0;
     while (index < len) {
@@ -3728,8 +3782,8 @@ void* haze_str_rune_count(const char* text) {
 uint64_t haze_str_rune_count_lossy(const char* text) {
     if (!text)
         return 0;
-    const uint8_t* s = reinterpret_cast<const uint8_t*>(text);
-    size_t len = std::strlen(text);
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(str_data(text));
+    size_t len = str_len(text);
     size_t index = 0;
     uint64_t count = 0;
     while (index < len) {
@@ -3744,8 +3798,8 @@ uint64_t haze_str_rune_count_lossy(const char* text) {
 void* haze_str_rune_at(const char* text, uint64_t target) {
     if (!text)
         return haze_result_error(1);
-    const uint8_t* s = reinterpret_cast<const uint8_t*>(text);
-    size_t len = std::strlen(text);
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(str_data(text));
+    size_t len = str_len(text);
     size_t index = 0;
     uint64_t ordinal = 0;
     while (index < len) {
@@ -3808,8 +3862,8 @@ static void* haze_rune_list(const uint8_t* s, size_t len, bool lossy) {
 }
 
 void* haze_str_runes(const char* text) {
-    const uint8_t* s = reinterpret_cast<const uint8_t*>(text ? text : "");
-    size_t len = text ? std::strlen(text) : 0;
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(str_data(text));
+    size_t len = text ? str_len(text) : 0;
     void* list = haze_rune_list(s, len, false);
     if (!list)
         return haze_result_error(0);
@@ -3817,14 +3871,14 @@ void* haze_str_runes(const char* text) {
 }
 
 void* haze_str_runes_lossy(const char* text) {
-    const uint8_t* s = reinterpret_cast<const uint8_t*>(text ? text : "");
-    size_t len = text ? std::strlen(text) : 0;
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(str_data(text));
+    size_t len = text ? str_len(text) : 0;
     return haze_rune_list(s, len, true);
 }
 
 void* haze_str_slice_runes(const char* text, uint64_t start, uint64_t end) {
-    const uint8_t* s = reinterpret_cast<const uint8_t*>(text ? text : "");
-    size_t len = text ? std::strlen(text) : 0;
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(str_data(text));
+    size_t len = text ? str_len(text) : 0;
     size_t index = 0;
     uint64_t count = 0;
     while (index < len) {
@@ -3855,15 +3909,14 @@ void* haze_str_slice_runes(const char* text, uint64_t start, uint64_t end) {
         begin_byte = index;
     if (ordinal == end)
         end_byte = index;
-    return haze_result_ok_l(
-        reinterpret_cast<uint64_t>(haze_str_slice(text ? text : "", begin_byte, end_byte)));
+    return haze_result_ok_managed(const_cast<char*>(haze_str_slice(text, begin_byte, end_byte)));
 }
 
 const char* haze_str_slice_runes_lossy(const char* text, uint64_t start, uint64_t end) {
-    const uint8_t* s = reinterpret_cast<const uint8_t*>(text ? text : "");
-    size_t len = text ? std::strlen(text) : 0;
+    const uint8_t* s = reinterpret_cast<const uint8_t*>(str_data(text));
+    size_t len = text ? str_len(text) : 0;
     if (start > end)
-        return "";
+        return empty_str();
     size_t index = 0;
     uint64_t ordinal = 0;
     size_t begin_byte = len;
@@ -3886,7 +3939,7 @@ const char* haze_str_slice_runes_lossy(const char* text, uint64_t start, uint64_
         end_byte = index;
     if (begin_byte > end_byte)
         begin_byte = end_byte;
-    return haze_str_slice(text ? text : "", begin_byte, end_byte);
+    return haze_str_slice(text ? text : empty_str(), begin_byte, end_byte);
 }
 
 void* haze_cstr_to_str(const char* value) {
@@ -3900,17 +3953,19 @@ void* haze_cstr_to_str(const char* value) {
         if (!haze_utf8_next(s, len, index, cp))
             return haze_result_error(1);
     }
-    char* copy = static_cast<char*>(std::malloc(len + 1));
-    if (!copy)
-        std::abort();
-    std::memcpy(copy, value, len + 1);
-    return haze_result_ok_l(reinterpret_cast<uint64_t>(copy));
+    const char* copy = alloc_str(len);
+    std::memcpy(str_data_mut(const_cast<char*>(copy)), value, len);
+    return haze_result_ok_managed(const_cast<char*>(copy));
 }
 
 void* haze_cstr_to_bytes(const char* value) {
     if (!value)
         return haze_result_error(0);
-    return haze_result_ok_managed(haze_bytes_from_str(value));
+    size_t len = std::strlen(value);
+    uint8_t* object = static_cast<uint8_t*>(haze_bytes_new(len));
+    if (len)
+        std::memcpy(haze_bytes_data(object), value, len);
+    return haze_result_ok_managed(object);
 }
 
 uint64_t haze_hash_u64(uint64_t value) {
@@ -3924,11 +3979,11 @@ uint64_t haze_hash_u64(uint64_t value) {
 
 uint64_t haze_hash_str(const char* text) {
     uint64_t hash = 1469598103934665603ULL;
-    if (text) {
-        for (const unsigned char* p = reinterpret_cast<const unsigned char*>(text); *p; p++) {
-            hash ^= *p;
-            hash *= 1099511628211ULL;
-        }
+    const unsigned char* p = reinterpret_cast<const unsigned char*>(str_data(text));
+    uint64_t n = str_len(text);
+    for (uint64_t i = 0; i < n; i++) {
+        hash ^= p[i];
+        hash *= 1099511628211ULL;
     }
     return hash;
 }
@@ -3978,7 +4033,7 @@ static bool map_key_equal(uint64_t a, uint64_t b, uint32_t kind) {
         const char* right = reinterpret_cast<const char*>(b);
         if (!left || !right)
             return left == right;
-        return std::strcmp(left, right) == 0;
+        return haze_str_cmp(left, right) == 0;
     }
     if (kind == MAP_KEY_F64) {
         double left = 0.0;
@@ -4054,8 +4109,9 @@ static void map_grow_entries(void* map, uint32_t needed) {
     if (capacity <= old_capacity)
         return;
 
+    bool key_scan = (map_u32(map, MAP_FLAGS_OFF) & MAP_KEY_SCAN) != 0;
     uint8_t* old_keys = static_cast<uint8_t*>(map_ptr(map, MAP_KEYS_OFF));
-    uint8_t* new_keys = static_cast<uint8_t*>(map_alloc_slots(capacity, 8, false));
+    uint8_t* new_keys = static_cast<uint8_t*>(map_alloc_slots(capacity, 8, key_scan));
     if (old_keys && used)
         std::memcpy(new_keys + 16, old_keys + 16, static_cast<size_t>(used) * 8);
     map_store_ptr(map, MAP_KEYS_OFF, new_keys);
@@ -4127,10 +4183,15 @@ static void map_ensure_table(void* map, uint32_t extra) {
     map_rehash(map, next);
 }
 
-void* haze_map_new(uint32_t value_scan) {
+void* haze_map_new(uint32_t value_scan, uint32_t key_scan) {
     static const uint32_t offsets[] = {MAP_KEYS_OFF, MAP_VALUES_OFF, MAP_HASHES_OFF, MAP_TABLE_OFF};
     uint8_t* map = static_cast<uint8_t*>(haze_alloc_typed(MAP_PAYLOAD, 4, offsets));
-    map_store_u32(map, MAP_FLAGS_OFF, value_scan ? MAP_VALUE_SCAN : 0);
+    uint32_t flags = 0;
+    if (value_scan)
+        flags |= MAP_VALUE_SCAN;
+    if (key_scan)
+        flags |= MAP_KEY_SCAN;
+    map_store_u32(map, MAP_FLAGS_OFF, flags);
     return map;
 }
 
@@ -4162,6 +4223,8 @@ void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t kind) {
     keys[used] = key;
     values[used] = value;
     hashes[used] = hash;
+    if ((map_u32(map, MAP_FLAGS_OFF) & MAP_KEY_SCAN) != 0)
+        note_store(map_ptr(map, MAP_KEYS_OFF));
     map_store_u32(map, MAP_USED_OFF, used + 1);
     map_store_u32(map, MAP_LEN_OFF, map_u32(map, MAP_LEN_OFF) + 1);
 
@@ -4387,14 +4450,25 @@ char* copy_cstr(const char* text) {
     return out;
 }
 
+char* copy_str(const char* text) {
+    uint64_t len = str_len(text);
+    char* out = static_cast<char*>(std::malloc(static_cast<size_t>(len) + 1));
+    if (!out)
+        return nullptr;
+    if (len)
+        std::memcpy(out, str_data(text), static_cast<size_t>(len));
+    out[len] = '\0';
+    return out;
+}
+
 } // namespace
 
 void haze_define(const char* name, const char* value) {
     if (!name || !value)
         return;
     for (size_t i = 0; i < g_define_count; i++) {
-        if (std::strcmp(g_defines[i].name, name) == 0) {
-            char* copy = copy_cstr(value);
+        if (std::strcmp(g_defines[i].name, str_data(name)) == 0) {
+            char* copy = copy_str(value);
             if (!copy)
                 return;
             std::free(g_defines[i].value);
@@ -4411,8 +4485,8 @@ void haze_define(const char* name, const char* value) {
         g_defines = next;
         g_define_cap = cap;
     }
-    char* name_copy = copy_cstr(name);
-    char* value_copy = copy_cstr(value);
+    char* name_copy = copy_str(name);
+    char* value_copy = copy_str(value);
     if (!name_copy || !value_copy) {
         std::free(name_copy);
         std::free(value_copy);
@@ -4498,8 +4572,9 @@ static FmtSpec haze_parse_fmt_spec(const char* spec) {
     FmtSpec out;
     if (!spec)
         return out;
+    size_t n = static_cast<size_t>(str_len(spec));
+    spec = str_data(spec);
     size_t i = 0;
-    size_t n = std::strlen(spec);
     auto align = [](char c) { return c == '<' || c == '^' || c == '>'; };
     if (i + 1 < n && align(spec[i + 1])) {
         out.fill = spec[i];
@@ -4650,7 +4725,7 @@ void* haze_fmt_new(void) {
 
 void haze_fmt_text(void* handle, const char* text, uint64_t len) {
     FmtBuilder* b = static_cast<FmtBuilder*>(handle);
-    haze_fmt_append_n(b, text ? text : "", static_cast<size_t>(len));
+    haze_fmt_append_n(b, str_data(text), static_cast<size_t>(len));
 }
 
 void haze_fmt_i64(void* handle, int64_t value, const char* spec) {
@@ -4674,8 +4749,8 @@ void haze_fmt_f64(void* handle, double value, const char* spec) {
 
 void haze_fmt_str(void* handle, const char* value, const char* spec) {
     FmtBuilder* b = static_cast<FmtBuilder*>(handle);
-    const char* text = value ? value : "";
-    haze_fmt_padded(b, text, std::strlen(text), haze_parse_fmt_spec(spec), false);
+    haze_fmt_padded(b, str_data(value), static_cast<size_t>(str_len(value)),
+                    haze_parse_fmt_spec(spec), false);
 }
 
 void haze_fmt_rune(void* handle, uint32_t value, const char* spec) {
@@ -4711,15 +4786,19 @@ void haze_fmt_rune(void* handle, uint32_t value, const char* spec) {
 void haze_fmt_enum(void* handle, uint32_t tag, const char** names, uint32_t count,
                    const char* spec) {
     FmtBuilder* b = static_cast<FmtBuilder*>(handle);
-    const char* name = tag < count && names[tag] ? names[tag] : "?";
-    haze_fmt_padded(b, name, std::strlen(name), haze_parse_fmt_spec(spec), false);
+    const char* name = tag < count && names[tag] ? names[tag] : empty_str();
+    haze_fmt_padded(b, str_data(name), static_cast<size_t>(str_len(name)),
+                    haze_parse_fmt_spec(spec), false);
 }
 
 const char* haze_fmt_finish(void* handle) {
     FmtBuilder* b = static_cast<FmtBuilder*>(handle);
     haze_fmt_reserve(b, 0);
     b->data[b->len] = '\0';
-    const char* result = b->data;
+    const char* result = alloc_str(b->len);
+    if (b->len)
+        std::memcpy(str_data_mut(const_cast<char*>(result)), b->data, static_cast<size_t>(b->len));
+    std::free(b->data);
     std::free(b);
     return result;
 }
@@ -4729,22 +4808,28 @@ void haze_print_bool(int32_t value) {
 }
 
 void haze_print_str(const char* value) {
-    std::fputs(value ? value : "", stdout);
+    uint64_t len = str_len(value);
+    if (len)
+        std::fwrite(str_data(value), 1, static_cast<size_t>(len), stdout);
     std::fputc('\n', stdout);
 }
 
 void haze_test_ok(const char* name) {
-    print_test_line(name, true);
+    print_test_line(str_data(name), true);
 }
 
 void haze_test_fail(const char* name) {
-    print_test_line(name, false);
+    print_test_line(str_data(name), false);
 }
 
 void haze_panic(const char* message) {
     std::fprintf(stderr, "haze: %s\n", message ? message : "panic");
     std::fflush(stderr);
     std::exit(1);
+}
+
+void haze_panic_str(const char* message) {
+    haze_panic(str_data(message));
 }
 
 } // extern "C"

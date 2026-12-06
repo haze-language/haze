@@ -458,11 +458,11 @@ bool int_constant_fits(long long v, const TypePtr& t) {
 }
 
 bool is_managed(const TypePtr& t) {
-    return t && (t->kind == Type::Kind::Ptr || t->kind == Type::Kind::List ||
-                 t->kind == Type::Kind::Map || t->kind == Type::Kind::Bytes ||
-                 t->kind == Type::Kind::Record || t->kind == Type::Kind::Sum ||
-                 t->kind == Type::Kind::Option || t->kind == Type::Kind::Result ||
-                 t->kind == Type::Kind::Function);
+    return t && (t->kind == Type::Kind::Ptr || t->kind == Type::Kind::Str ||
+                 t->kind == Type::Kind::List || t->kind == Type::Kind::Map ||
+                 t->kind == Type::Kind::Bytes || t->kind == Type::Kind::Record ||
+                 t->kind == Type::Kind::Sum || t->kind == Type::Kind::Option ||
+                 t->kind == Type::Kind::Result || t->kind == Type::Kind::Function);
 }
 
 std::string type_name(const TypePtr& t) {

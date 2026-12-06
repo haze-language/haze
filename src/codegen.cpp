@@ -1073,7 +1073,7 @@ private:
         if (it != string_syms_.end())
             return it->second;
         std::string sym = "haze_str_" + std::to_string(string_counter_++);
-        data_ << "data $" << sym << " = { b";
+        data_ << "data $" << sym << " = { l 0, l " << s.size() << ", b";
         if (s.empty()) {
             data_ << " 0";
         } else {
@@ -1101,7 +1101,7 @@ private:
 
     void panic_block(const std::string& message) {
         std::string sym = intern_string(message);
-        emit("call $haze_panic(l $" + sym + ")");
+        emit("call $haze_panic_str(l $" + sym + ")");
         emit("hlt");
         blocks_[cur_].terminated = true;
     }
@@ -2534,7 +2534,7 @@ private:
         }
         std::string result = new_temp();
         emit(result + " =l call $haze_fmt_finish(l " + builder + ")");
-        return Value{t_str(), result, true};
+        return root_temp(Value{t_str(), result, true});
     }
 
     Value gen_expr(Expr& e) {
@@ -2836,7 +2836,8 @@ private:
             std::string equal = new_temp();
             if (field_type->kind == Type::Kind::Str) {
                 std::string ordering = new_temp();
-                emit(ordering + " =w call $strcmp(l " + value.s + ", l " + literal_value.s + ")");
+                emit(ordering + " =w call $haze_str_cmp(l " + value.s + ", l " +
+                     literal_value.s + ")");
                 emit(equal + " =w ceqw " + ordering + ", 0");
             } else if (field_type->kind == Type::Kind::F64) {
                 emit(equal + " =w ceqd " + value.s + ", " + literal_value.s);
@@ -3760,8 +3761,11 @@ private:
             gen_index_bounds_check(base, wide, e.pos);
         if (base.ty->kind == Type::Kind::Str || base.ty->kind == Type::Kind::Bytes) {
             std::string addr = new_temp();
-            size_t data_offset = base.ty->kind == Type::Kind::Bytes ? kObjectHeader + 16 : 0;
-            emit(addr + " =l add " + base.s + ", " + std::to_string(data_offset));
+            if (base.ty->kind == Type::Kind::Bytes) {
+                emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 16));
+            } else {
+                emit(addr + " =l call $haze_str_data(l " + base.s + ")");
+            }
             std::string final_addr = new_temp();
             emit(final_addr + " =l add " + addr + ", " + wide.s);
             std::string t = new_temp();
@@ -4060,7 +4064,7 @@ private:
             b.ty->kind == Type::Kind::Str) {
             std::string t = new_temp();
             emit(t + " =l call $haze_str_concat(l " + a.s + ", l " + b.s + ")");
-            return Value{t_str(), t, true};
+            return root_temp(Value{t_str(), t, true});
         }
 
         if (e.op == "+" || e.op == "-" || e.op == "*" || e.op == "/" || e.op == "%") {
@@ -4122,7 +4126,7 @@ private:
             }
             if (a.ty && b.ty && a.ty->kind == Type::Kind::Str && b.ty->kind == Type::Kind::Str) {
                 std::string t = new_temp();
-                emit(t + " =w call $strcmp(l " + a.s + ", l " + b.s + ")");
+                emit(t + " =w call $haze_str_cmp(l " + a.s + ", l " + b.s + ")");
                 std::string q = new_temp();
                 emit(q + " =w " + (e.op == "==" ? "ceqw " : "cnew ") + t + ", 0");
                 return Value{t_bool(), q, true};
@@ -4642,8 +4646,10 @@ private:
 
     Value gen_map_new(const TypePtr& map_type) {
         bool scan = trace_slot(map_type->value);
+        bool key_scan = trace_slot(map_type->key);
         std::string object = new_temp();
-        emit(object + " =l call $haze_map_new(w " + std::to_string(scan ? 1 : 0) + ")");
+        emit(object + " =l call $haze_map_new(w " + std::to_string(scan ? 1 : 0) + ", w " +
+             std::to_string(key_scan ? 1 : 0) + ")");
         return root_temp(Value{map_type, object, true});
     }
 
@@ -4790,7 +4796,7 @@ private:
             } else if (value_type->kind == Type::Kind::Str && s.op == "+=") {
                 std::string joined = new_temp();
                 emit(joined + " =l call $haze_str_concat(l " + old.s + ", l " + rhs.s + ")");
-                value = Value{t_str(), joined, true};
+                value = root_temp(Value{t_str(), joined, true});
             } else {
                 std::string ins = s.op == "+="   ? "add"
                                   : s.op == "-=" ? "sub"
@@ -4802,6 +4808,8 @@ private:
                 value = Value{value_type, result, true};
             }
         }
+        key = root_temp(key);
+        value = root_temp(value);
         std::string key_bits = map_bits(key, map_type->key);
         std::string value_bits = map_bits(value, value_type);
         emit("call $haze_map_put(l " + map.s + ", l " + key_bits + ", l " + value_bits + ", w " +
@@ -4909,7 +4917,9 @@ private:
 
         if (name == "cstr::from_str") {
             Value value = coerce(args[0], t_str());
-            return Value{t_cstr(), value.s, true};
+            std::string data = new_temp();
+            emit(data + " =l call $haze_str_data(l " + value.s + ")");
+            return Value{t_cstr(), data, true};
         }
         if (name == "cstr::from_ptr") {
             Value value = coerce(args[0], t_ptr());
@@ -5127,15 +5137,15 @@ private:
         if (!literal) {
             std::string t = new_temp();
             emit(t + " =l call $haze_str_builder_append(l " + old.s + ", l " + rhs.s + ")");
-            store_local(l, Value{l.ty, t, true});
+            store_local(l, root_temp(Value{l.ty, t, true}));
             return;
         }
 
         size_t n = literal->size();
         std::string lenaddr = new_temp();
-        emit(lenaddr + " =l sub " + old.s + ", 16");
+        emit(lenaddr + " =l add " + old.s + ", 8");
         std::string capaddr = new_temp();
-        emit(capaddr + " =l sub " + old.s + ", 8");
+        emit(capaddr + " =l add " + old.s + ", 16");
         std::string len = new_temp();
         emit(len + " =l loadl " + lenaddr);
         std::string cap = new_temp();
@@ -5151,7 +5161,10 @@ private:
 
         start_block(fast);
         std::string cur = new_temp();
-        emit(cur + " =l add " + old.s + ", " + len);
+        emit(cur + " =l add " + old.s + ", 24");
+        std::string cur2 = new_temp();
+        emit(cur2 + " =l add " + cur + ", " + len);
+        cur = cur2;
         for (size_t i = 0; i < n; i++) {
             emit("storeb " + std::to_string(static_cast<unsigned char>((*literal)[i])) + ", " +
                  cur);
@@ -5168,7 +5181,7 @@ private:
         start_block(slow);
         std::string t = new_temp();
         emit(t + " =l call $haze_str_builder_append(l " + old.s + ", l " + rhs.s + ")");
-        store_local(l, Value{l.ty, t, true});
+        store_local(l, root_temp(Value{l.ty, t, true}));
         jump(done);
         start_block(done);
     }
@@ -5184,7 +5197,7 @@ private:
             if (builder) {
                 std::string t = new_temp();
                 emit(t + " =l call $haze_str_builder_new(l " + v.s + ")");
-                v = Value{t_str(), t, true};
+                v = root_temp(Value{t_str(), t, true});
             }
             Local& local = declare_local(s.name, ty, v);
             if (builder)
@@ -5218,7 +5231,12 @@ private:
                     Value rhs = coerce(gen_expr(*s.rhs), s.expr->ty);
                     std::string t = new_temp();
                     emit(t + " =l call $haze_str_concat(l " + old.s + ", l " + rhs.s + ")");
-                    emit(store + " " + t + ", " + addr.s);
+                    Value joined = root_temp(Value{t_str(), t, true});
+                    if (program_.immix_real && owner.valid)
+                        emit("call $haze_wb(l " + owner.s + ", l " + addr.s + ", l " + joined.s +
+                             ")");
+                    else
+                        emit(store + " " + joined.s + ", " + addr.s);
                 } else {
                     Value old = load_at(addr, 0, s.expr->ty);
                     Value rhs = coerce(gen_expr(*s.rhs), s.expr->ty);
@@ -5243,7 +5261,7 @@ private:
                 if (l->str_builder) {
                     std::string t = new_temp();
                     emit(t + " =l call $haze_str_builder_new(l " + v.s + ")");
-                    v = Value{t_str(), t, true};
+                    v = root_temp(Value{t_str(), t, true});
                 }
                 store_local(*l, v);
             } else {
@@ -5281,7 +5299,7 @@ private:
                     } else {
                         std::string t = new_temp();
                         emit(t + " =l call $haze_str_concat(l " + old.s + ", l " + rhs.s + ")");
-                        store_local(*l, Value{l->ty, t, true});
+                        store_local(*l, root_temp(Value{l->ty, t, true}));
                     }
                     index_cache_.clear();
                     break;

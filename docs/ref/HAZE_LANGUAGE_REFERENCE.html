@@ -3847,7 +3847,7 @@ fn main() {
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Text</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>str</code>, <code>cstr</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>str</code> is immutable and runtime-owned; <code>cstr</code> is raw</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>str</code> is immutable and collector-managed; <code>cstr</code> is raw</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Built-in</p></td>
 </tr>
 <tr>
@@ -4463,6 +4463,9 @@ const rounded = cast[i32](3.9)      // 3</code></pre>
 <h4 id="_strings"><a class="anchor" href="#_strings"></a>Strings</h4>
 <div class="paragraph">
 <p>A <code>str</code> is an immutable sequence of UTF-8 bytes. <code>len</code> is the number of bytes, not scalar values.</p>
+</div>
+<div class="paragraph">
+<p>Strings are managed values. Concatenation, slicing, formatting, and conversion allocate immutable string objects in the traced heap, which the collector reclaims when they are unreachable. String literals live in read-only data and are effectively immortal.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -10812,6 +10815,9 @@ fn sum(pair Pair) i32 =&gt; pair.left + pair.right</code></pre>
 <div class="paragraph">
 <p><code>cstr</code> is a nullable pointer to a null-terminated byte sequence. <code>cstr::from_str</code> creates a view of a Haze string, <code>cstr::to_str</code> returns <code>Result[str, CStrError]</code>, and <code>cstr::is_null</code> tests for null.</p>
 </div>
+<div class="paragraph">
+<p><code>cstr::from_str</code> returns a view into the string&#8217;s managed storage. It remains valid only while the original <code>str</code> is still reachable; do not retain it across a collection point or after the source binding is gone.</p>
+</div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlight"><code class="language-haze" data-lang="haze">const value = getenv(cstr::from_str("HOME"))
@@ -12645,13 +12651,8 @@ fn withdraw(account Account, amount i64) Account
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Managed</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>List[T]</code>, <code>Map[K, V]</code>, <code>bytes</code>, records, sum types, <code>Option</code>, <code>Result</code>, closures, <code>ptr</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Traced by the collector; <code>ptr</code> is traced as a root but its pointee is not</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime-owned text</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>str</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Immutable; storage is owned by the runtime; not reclaimed by the collector</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>str</code>, <code>List[T]</code>, <code>Map[K, V]</code>, <code>bytes</code>, records, sum types, <code>Option</code>, <code>Result</code>, closures, <code>ptr</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Traced by the collector; <code>ptr</code> is traced as a root but its pointee is not. String literals are static and immortal.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Unmanaged scalar</p></td>
@@ -12747,10 +12748,10 @@ print(values[0])     // 9</code></pre>
 <div class="sect3">
 <h4 id="_ffi_boundary"><a class="anchor" href="#_ffi_boundary"></a>FFI Boundary</h4>
 <div class="paragraph">
-<p>String concatenation and slicing create immutable runtime-owned storage that is not part of the traced heap.</p>
+<p>String concatenation, slicing, formatting, and byte-to-text conversion create managed immutable strings that are traced and reclaimed by the collector. String literals are emitted into read-only data and are effectively immortal.</p>
 </div>
 <div class="paragraph">
-<p>A <code>cstr</code> points to unmanaged memory. A <code>ptr</code> is an opaque address. An extern record has C layout and is copied by value. None carries a Haze lifetime, and the collector does not trace through them.</p>
+<p>A <code>cstr</code> points to unmanaged memory. A <code>ptr</code> is an opaque address. An extern record has C layout and is copied by value. None carries a Haze lifetime, and the collector does not trace through them. Converting a <code>str</code> to a <code>cstr</code> exposes the byte data only for the duration of the call; foreign code must not retain it.</p>
 </div>
 <div class="paragraph">
 <p>A managed value should not be passed to C as an opaque pointer unless the runtime explicitly supports it. The supported bridge types are <code>cstr</code>, <code>bytes::ptr</code>, and extern records. Foreign code must not retain a pointer beyond the call unless the pointee is kept valid. See <a href="#hlr-reference-extern-and-ffi">Extern and C FFI</a>.</p>
@@ -13718,7 +13719,7 @@ test "checked construction boundary" {
 </div>
 <div id="footer">
 <div id="footer-text">
-Last updated 2026-12-06 15:26:30 UTC
+Last updated 2026-12-06 15:43:00 UTC
 </div>
 </div>
 </body>
