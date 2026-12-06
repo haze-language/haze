@@ -684,6 +684,8 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i, int initial_brack
     }
     if (prev == ":")
         return true;
+    if (prev == ",")
+        return true;
     if (cur == "(") {
         if (is_control_keyword(prev) || prev == "var" || prev == "const")
             return true;
@@ -700,8 +702,6 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i, int initial_brack
         return prev != "{";
     if (prev == "{")
         return cur != "}";
-    if (prev == ",")
-        return true;
     if (cur == ".." || prev == "..")
         return false;
     if (cur == "++" || cur == "--" || prev == "++" || prev == "--")

@@ -508,7 +508,7 @@ fn nat_generate_prime(bits u64) Result[List[u32], RsaError]
 
 /// Return a minimal big-endian encoding of a natural number.
 fn nat_min_bytes(value List[u32]) bytes =>
-    nat_to_bytes(value,(nat_bitlen(value) + 7) / 8)
+    nat_to_bytes(value, (nat_bitlen(value) + 7) / 8)
 
 /// Normalize a key component to its minimal big-endian encoding.
 fn normalize_component(data bytes) bytes => nat_min_bytes(nat_from_bytes(data))

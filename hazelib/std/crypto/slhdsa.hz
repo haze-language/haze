@@ -244,7 +244,7 @@ fn sha256_seeded(seeded List[u32], adrs bytes, input bytes) bytes {
         copy_into(block, 0, adrs)
         copy_into(block, adrs.len, input)
         block[prefix_len] = 128
-        block = write_u64_be(block, 56,(64 + prefix_len) * 8)
+        block = write_u64_be(block, 56, (64 + prefix_len) * 8)
         return sha256_words_to_digest(sha256_block(seeded, block))
     }
 
@@ -268,7 +268,7 @@ fn sha256_seeded(seeded List[u32], adrs bytes, input bytes) bytes {
         state = sha256_block(state, last)
         last = bytes::new(64)
     }
-    last = write_u64_be(last, 56,(64 + prefix_len) * 8)
+    last = write_u64_be(last, 56, (64 + prefix_len) * 8)
     state = sha256_block(state, last)
     return sha256_words_to_digest(state)
 }

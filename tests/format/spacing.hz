@@ -7,6 +7,8 @@ fn arithmetic(x i32) i32 {
 
 fn lambda() fn(i32) i32 =>(fn(a i32) => a + 1)
 
+fn comma_paren(value i32) i32 => choose(value,(value + 1))
+
 use std/whatever
 use std / crypto / random { bytes , u32 }
 use ../lib/foo

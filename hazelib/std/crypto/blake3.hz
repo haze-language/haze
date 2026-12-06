@@ -1,0 +1,558 @@
+//! BLAKE3 hashing as specified by the BLAKE3 paper and reference
+//! implementation. The module provides the default 32-byte hash, extendable
+//! output, keyed hashing, context-based key derivation, and an incremental
+//! hasher that accepts data in several updates.
+//!
+//! All tree nodes use the standard 1024-byte chunk size. The incremental
+//! hasher buffers input until `finalize`, so a one-shot hash and a sequence of
+//! updates over the same bytes always agree.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding {read_u32_le, hex_encode}
+
+/// The number of bytes in a default BLAKE3 hash.
+pub const HASH_BYTES u64 = 32
+
+/// The number of bytes in a BLAKE3 key.
+pub const KEY_BYTES u64 = 32
+
+/// The number of bytes in one BLAKE3 compression block.
+pub const BLOCK_BYTES u64 = 64
+
+/// The number of bytes in one BLAKE3 chunk.
+pub const CHUNK_BYTES u64 = 1024
+
+/// The BLAKE3 initialization vector.
+const IV List[u32] = [
+    u32c(0x6a09e667), u32c(0xbb67ae85), u32c(0x3c6ef372), u32c(0xa54ff53a),
+    u32c(0x510e527f), u32c(0x9b05688c), u32c(0x1f83d9ab), u32c(0x5be0cd19)
+]
+
+/// The message-word permutation applied between rounds.
+const PERMUTATION List[i32] = [
+    2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8
+]
+
+/// The flag marking the first block of a chunk.
+const CHUNK_START u32 = 1
+
+/// The flag marking the last block of a chunk.
+const CHUNK_END u32 = 2
+
+/// The flag marking a parent node.
+const PARENT u32 = 4
+
+/// The flag marking the root node.
+const ROOT u32 = 8
+
+/// The flag selecting keyed hashing.
+const KEYED_HASH u32 = 16
+
+/// The flag selecting the first stage of key derivation.
+const DERIVE_KEY_CONTEXT u32 = 32
+
+/// The flag selecting the second stage of key derivation.
+const DERIVE_KEY_MATERIAL u32 = 64
+
+/// The bit width of a BLAKE3 word.
+const WORD_BITS u32 = 32
+
+/// Return the low 32 bits of an integer literal.
+pure fn u32c(value i64) u32 => trunc[u32](value)
+
+/// Return the smaller of two unsigned values.
+pure fn min_u64(a u64, b u64) u64 => if a < b { a } else { b }
+
+/// Rotate a 32-bit value right by `bits` positions.
+pure fn rotr32(value u32, bits u32) u32 =>
+    (value >> bits) | (value << (WORD_BITS - bits))
+
+/// Return the first eight words of a compression output.
+pure fn first_eight(words List[u32]) List[u32] =>
+    [words[0], words[1], words[2], words[3],
+        words[4], words[5], words[6], words[7]]
+
+/// Concatenate two word lists.
+pure fn concat_words(first List[u32], second List[u32]) List[u32] {
+    var out List[u32] = []
+    for word in first
+        out += [word]
+    for word in second
+        out += [word]
+    return out
+}
+
+/// Append two byte buffers.
+fn append_bytes(first bytes, second bytes) bytes {
+    var out = bytes::new(first.len + second.len)
+    for i in 0..first.len
+        out[i] = first[i]
+    for i in 0..second.len
+        out[first.len + i] = second[i]
+    return out
+}
+
+/// Apply the BLAKE3 mixing function to four state words.
+pure fn g(state List[u32], a i32, b i32, c i32, d i32, mx u32, my u32) {
+    state[a] = state[a] + state[b] + mx
+    state[d] = rotr32(state[d] ^ state[a], cast[u32](16))
+    state[c] = state[c] + state[d]
+    state[b] = rotr32(state[b] ^ state[c], cast[u32](12))
+    state[a] = state[a] + state[b] + my
+    state[d] = rotr32(state[d] ^ state[a], cast[u32](8))
+    state[c] = state[c] + state[d]
+    state[b] = rotr32(state[b] ^ state[c], cast[u32](7))
+}
+
+/// Apply one BLAKE3 round to the state.
+pure fn round(state List[u32], message List[u32]) {
+    g(state, 0, 4, 8, 12, message[0], message[1])
+    g(state, 1, 5, 9, 13, message[2], message[3])
+    g(state, 2, 6, 10, 14, message[4], message[5])
+    g(state, 3, 7, 11, 15, message[6], message[7])
+    g(state, 0, 5, 10, 15, message[8], message[9])
+    g(state, 1, 6, 11, 12, message[10], message[11])
+    g(state, 2, 7, 8, 13, message[12], message[13])
+    g(state, 3, 4, 9, 14, message[14], message[15])
+}
+
+/// Apply the message-word permutation.
+pure fn permute(message List[u32]) List[u32] {
+    var out List[u32] = []
+    for i in 0..16
+        out += [message[PERMUTATION[i]]]
+    return out
+}
+
+/// Compress one block into sixteen output words.
+pure fn compress(chaining List[u32], block List[u32], counter u64,
+    block_len u32, flags u32) List[u32] {
+    var state List[u32] = [
+        chaining[0], chaining[1], chaining[2], chaining[3],
+        chaining[4], chaining[5], chaining[6], chaining[7],
+        IV[0], IV[1], IV[2], IV[3],
+        trunc[u32](counter), trunc[u32](counter >> 32),
+        block_len, flags
+    ]
+    var message = block
+    for i in 0..7 {
+        round(state, message)
+        if i < 6
+            message = permute(message)
+    }
+    var out List[u32] = []
+    for i in 0..8
+        out += [state[i] ^ state[i + 8]]
+    for i in 0..8
+        out += [state[i + 8] ^ chaining[i]]
+    return out
+}
+
+/// Read one block from `data`, zero-padding its final partial word.
+pure fn block_words(data bytes, offset u64, length u64) List[u32] {
+    var words List[u32] = []
+    var word_index u64 = 0
+    for word_index < 16 {
+        var word u32 = 0
+        var byte_index u64 = 0
+        for byte_index < 4 {
+            const at = word_index * 4 + byte_index
+            if at < length
+                word = word |
+                (cast[u32](data[offset + at]) << trunc[u32](byte_index * 8))
+            byte_index += 1
+        }
+        words += [word]
+        word_index += 1
+    }
+    return words
+}
+
+/// Compute the chaining value of one chunk.
+fn chunk_cv(data bytes, offset u64, length u64, chunk_index u64,
+    key List[u32], flags u32) List[u32] {
+    const blocks = if length == 0 {
+        cast[u64](1)
+    } else {
+        (length + BLOCK_BYTES - 1) / BLOCK_BYTES
+    }
+    var chaining = key
+    var block_index u64 = 0
+    for block_index < blocks {
+        const block_start = block_index * BLOCK_BYTES
+        const block_len = if length == 0 {
+            cast[u64](0)
+        } else {
+            min_u64(BLOCK_BYTES, length - block_start)
+        }
+        const block = block_words(data, offset + block_start, block_len)
+        var block_flags = flags
+        if block_index == 0
+            block_flags = block_flags | CHUNK_START
+        if block_index + 1 == blocks
+            block_flags = block_flags | CHUNK_END
+        const output = compress(
+            chaining, block, chunk_index, trunc[u32](block_len), block_flags)
+        if block_index + 1 == blocks
+            return first_eight(output)
+        chaining = first_eight(output)
+        block_index += 1
+    }
+    return chaining
+}
+
+/// Produce root output from a chaining value and a final block.
+fn root_output(chaining List[u32], block List[u32], block_len u32,
+    flags u32, length u64) bytes {
+    var out = bytes::new(length)
+    var written u64 = 0
+    var output_block u64 = 0
+    for written < length {
+        const words = compress(
+            chaining, block, output_block, block_len, flags | ROOT)
+        var word_index u64 = 0
+        for word_index < 16 {
+            var byte_index u64 = 0
+            for byte_index < 4 {
+                if written < length {
+                    out[written] = trunc[u8](
+                        words[word_index] >> trunc[u32](byte_index * 8))
+                    written += 1
+                }
+                byte_index += 1
+            }
+            word_index += 1
+        }
+        output_block += 1
+    }
+    return out
+}
+
+/// Produce root output for a chunk that is itself the root of the tree.
+fn chunk_root_output(data bytes, offset u64, length u64, chunk_index u64,
+    key List[u32], flags u32, out_len u64) bytes {
+    const blocks = if length == 0 {
+        cast[u64](1)
+    } else {
+        (length + BLOCK_BYTES - 1) / BLOCK_BYTES
+    }
+    var chaining = key
+    var block_index u64 = 0
+    for block_index < blocks {
+        const block_start = block_index * BLOCK_BYTES
+        const block_len = if length == 0 {
+            cast[u64](0)
+        } else {
+            min_u64(BLOCK_BYTES, length - block_start)
+        }
+        const block = block_words(data, offset + block_start, block_len)
+        var block_flags = flags
+        if block_index == 0
+            block_flags = block_flags | CHUNK_START
+        if block_index + 1 == blocks
+            block_flags = block_flags | CHUNK_END
+        if block_index + 1 == blocks
+            return root_output(
+                chaining, block, trunc[u32](block_len), block_flags, out_len)
+        const output = compress(chaining, block, chunk_index,
+            trunc[u32](block_len), block_flags)
+        chaining = first_eight(output)
+        block_index += 1
+    }
+    return bytes::new(0)
+}
+
+/// Compute the chaining value of a parent node.
+fn parent_cv(key List[u32], left List[u32], right List[u32], flags u32) List[u32] =>
+    first_eight(compress(
+            key, concat_words(left, right), 0, trunc[u32](BLOCK_BYTES), flags | PARENT))
+
+/// Hash `data` to `length` output bytes using a key and flag set.
+fn hash_output(data bytes, key List[u32], flags u32, length u64) bytes {
+    if data.len <= CHUNK_BYTES
+        return chunk_root_output(data, 0, data.len, 0, key, flags, length)
+
+    var leaves List[List[u32]] = []
+    var offset u64 = 0
+    var chunk_index u64 = 0
+    for offset < data.len {
+        const length_now = min_u64(CHUNK_BYTES, data.len - offset)
+        leaves += [chunk_cv(data, offset, length_now, chunk_index, key, flags)]
+        offset += CHUNK_BYTES
+        chunk_index += 1
+    }
+
+    for leaves.len > 2 {
+        var next List[List[u32]] = []
+        var i u64 = 0
+        for i + 1 < leaves.len {
+            next += [parent_cv(key, leaves[i], leaves[i + 1], flags)]
+            i += 2
+        }
+        if i < leaves.len
+            next += [leaves[i]]
+        leaves = next
+    }
+
+    const block = concat_words(leaves[0], leaves[1])
+    return root_output(key, block, trunc[u32](BLOCK_BYTES), flags | PARENT, length)
+}
+
+/// Convert a 32-byte key into eight little-endian words.
+fn key_words(key bytes) List[u32] {
+    var words List[u32] = []
+    for i in 0..8
+        words += [read_u32_le(key, cast[u64](i) * 4)]
+    return words
+}
+
+/// Compute the default 32-byte BLAKE3 hash of `data`.
+pub fn blake3(data bytes) bytes => hash_output(data, IV, 0, HASH_BYTES)
+
+/// Compute `length` bytes of BLAKE3 extendable output for `data`.
+pub fn blake3_xof(data bytes, length u64) bytes =>
+    hash_output(data, IV, 0, length)
+
+/// Compute the default BLAKE3 hash of the UTF-8 encoding of `text`.
+pub fn blake3_str(text str) bytes => blake3(bytes::from_str(text))
+
+/// Return the BLAKE3 hash of `data` as lowercase hexadecimal.
+pub fn blake3_hex(data bytes) str => hex_encode(blake3(data))
+
+/// Return the BLAKE3 hash of a UTF-8 string as lowercase hexadecimal.
+pub fn blake3_str_hex(text str) str => blake3_hex(bytes::from_str(text))
+
+/// Compute a 32-byte keyed BLAKE3 hash; `key` must be exactly 32 bytes.
+pub fn blake3_keyed(key bytes, data bytes) bytes
+    : pre key.len == KEY_BYTES
+    => hash_output(data, key_words(key), KEYED_HASH, HASH_BYTES)
+
+/// Compute `length` bytes of keyed BLAKE3 extendable output.
+pub fn blake3_keyed_xof(key bytes, data bytes, length u64) bytes
+    : pre key.len == KEY_BYTES
+    => hash_output(data, key_words(key), KEYED_HASH, length)
+
+/// Return a keyed BLAKE3 hash as lowercase hexadecimal.
+pub fn blake3_keyed_hex(key bytes, data bytes) str
+    : pre key.len == KEY_BYTES
+    => hex_encode(blake3_keyed(key, data))
+
+/// Derive a 32-byte key from a context string and key material.
+pub fn blake3_derive_key(context str, material bytes) bytes =>
+    blake3_derive_key_xof(context, material, HASH_BYTES)
+
+/// Derive `length` bytes from a context string and key material.
+pub fn blake3_derive_key_xof(context str, material bytes, length u64) bytes {
+    const context_key = hash_output(
+        bytes::from_str(context), IV, DERIVE_KEY_CONTEXT, HASH_BYTES)
+    return hash_output(
+        material, key_words(context_key), DERIVE_KEY_MATERIAL, length)
+}
+
+/// Return a derived key as lowercase hexadecimal.
+pub fn blake3_derive_key_hex(context str, material bytes) str =>
+    hex_encode(blake3_derive_key(context, material))
+
+/// An incremental BLAKE3 hasher.
+pub type Blake3Hasher {
+    key   List[u32]
+    flags u32
+    data  bytes
+}
+
+/// Create an incremental hasher for the default BLAKE3 hash.
+pub fn hasher() Blake3Hasher =>
+    Blake3Hasher { key = IV, flags = 0, data = bytes::new(0) }
+
+/// Create an incremental hasher for the default BLAKE3 hash.
+pub fn blake3_hasher() Blake3Hasher => hasher()
+
+/// Create an incremental keyed hasher; `key` must be exactly 32 bytes.
+pub fn keyed_hasher(key bytes) Blake3Hasher
+    : pre key.len == KEY_BYTES
+    => Blake3Hasher {
+    key = key_words(key),
+    flags = KEYED_HASH,
+    data = bytes::new(0)
+}
+
+/// Create an incremental keyed hasher; `key` must be exactly 32 bytes.
+pub fn blake3_keyed_hasher(key bytes) Blake3Hasher
+    : pre key.len == KEY_BYTES
+    => keyed_hasher(key)
+
+/// Create an incremental key-derivation hasher for `context`.
+pub fn derive_key_hasher(context str) Blake3Hasher {
+    const context_key = hash_output(
+        bytes::from_str(context), IV, DERIVE_KEY_CONTEXT, HASH_BYTES)
+    return Blake3Hasher {
+        key = key_words(context_key),
+        flags = DERIVE_KEY_MATERIAL,
+        data = bytes::new(0)
+    }
+}
+
+/// Create an incremental key-derivation hasher for `context`.
+pub fn blake3_derive_key_hasher(context str) Blake3Hasher =>
+    derive_key_hasher(context)
+
+/// Append `data` to an incremental hasher.
+pub fn update(state Blake3Hasher, data bytes) {
+    state.data = append_bytes(state.data, data)
+}
+
+/// Append `data` to an incremental hasher.
+pub fn blake3_update(state Blake3Hasher, data bytes) {
+    update(state, data)
+}
+
+/// Append `data` to an incremental hasher and return the hasher.
+pub fn updated(state Blake3Hasher, data bytes) Blake3Hasher {
+    update(state, data)
+    return state
+}
+
+/// Finish an incremental hasher with a 32-byte digest.
+pub fn finalize(state Blake3Hasher) bytes =>
+    hash_output(state.data, state.key, state.flags, HASH_BYTES)
+
+/// Finish an incremental hasher with a 32-byte digest.
+pub fn blake3_finalize(state Blake3Hasher) bytes => finalize(state)
+
+/// Finish an incremental hasher with `length` bytes of extendable output.
+pub fn finalize_xof(state Blake3Hasher, length u64) bytes =>
+    hash_output(state.data, state.key, state.flags, length)
+
+/// Finish an incremental hasher with `length` bytes of extendable output.
+pub fn blake3_finalize_xof(state Blake3Hasher, length u64) bytes =>
+    finalize_xof(state, length)
+
+/// Return the finished digest as lowercase hexadecimal.
+pub fn finalize_hex(state Blake3Hasher) str => hex_encode(finalize(state))
+
+/// Return the finished digest as lowercase hexadecimal.
+pub fn blake3_finalize_hex(state Blake3Hasher) str => finalize_hex(state)
+
+/// Reset an incremental hasher, discarding all data already supplied.
+pub fn reset(state Blake3Hasher) {
+    state.data = bytes::new(0)
+}
+
+/// Compute the default BLAKE3 hash of `data`.
+pub fn hash(data bytes) bytes => blake3(data)
+
+/// Compute `length` bytes of BLAKE3 extendable output.
+pub fn xof(data bytes, length u64) bytes => blake3_xof(data, length)
+
+/// Compute a 32-byte keyed BLAKE3 hash.
+pub fn keyed(key bytes, data bytes) bytes
+    : pre key.len == KEY_BYTES
+    => blake3_keyed(key, data)
+
+/// Derive a 32-byte key from a context string and key material.
+pub fn derive_key(context str, material bytes) bytes =>
+    blake3_derive_key(context, material)
+
+/// Return `length` bytes with values `0, 1, 2, ...` modulo 256.
+pure fn pattern(length u64) bytes {
+    var out = bytes::new(length)
+    for i in 0..length
+        out[i] = trunc[u8](i % 256)
+    return out
+}
+
+/// Return a 32-byte key whose bytes are `0, 1, 2, ... 31`.
+pure fn pattern_key() bytes => pattern(KEY_BYTES)
+
+test "BLAKE3 default vectors" {
+    assert blake3_hex(bytes::new(0)) ==
+    "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
+    assert blake3_str_hex("abc") ==
+    "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85"
+    assert blake3_hex(pattern(1)) ==
+    "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"
+    assert blake3_hex(pattern(3)) ==
+    "e1be4d7a8ab5560aa4199eea339849ba8e293d55ca0a81006726d184519e647f"
+    assert blake3_hex(pattern(1024)) ==
+    "882179b8dbccd285cda241d968cfcccb3156c5edac2fa3761bb6eda7ff8cb172"
+    assert blake3_hex(pattern(1025)) ==
+    "3e85e5a7ffcd07c23794c079d43ebb27372d06bb1f75e4b47732fcaaf1a8cf3d"
+    assert blake3_hex(pattern(2048)) ==
+    "1bdccfde0210a8ca178be19c6777cdb4b9a8fd24e7fe2b6b259b98e7aaaa0bb6"
+    assert blake3_hex(pattern(3072)) ==
+    "a10998beb5193c47a0c1cf19aa8daaa8dede3d9e5c53f78ecfe5d22e20f7f9bd"
+    assert blake3_hex(pattern(4096)) ==
+    "0b3dda6fbfe01c93d79388632f66c5c1fa7813828ca8f62ef86304ee31036897"
+    assert blake3_hex(pattern(5000)) ==
+    "8d7514975db1b0ec1b2f3118fbe41826ae215ea58c6ff84915a86ba67479f111"
+    assert blake3_hex(pattern(10000)) ==
+    "c42ef5e27e44665797a9a6717a16b391657b61469fb4b46d9a7b8568512de831"
+    assert blake3_hex(pattern(12345)) ==
+    "6ee685b7783504351a9c07f2eaecaad1afc62f903527d5a213091296755dbbc9"
+}
+
+test "BLAKE3 extendable output" {
+    assert hex_encode(blake3_xof(bytes::new(0), 64)) ==
+    "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" +
+    "e00f03e7b69af26b7faaf09fcd333050338ddfe085b8cc869ca98b206c08243a"
+    assert hex_encode(blake3_xof(bytes::from_str("abc"), 64)) ==
+    "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85" +
+    "1fb250ae7393f5d02813b65d521a0d492d9ba09cf7ce7f4cffd900f23374bf0b"
+    assert blake3_xof(bytes::new(0), 0).len == 0
+    assert hex_encode(blake3_xof(pattern(5000), 100)) ==
+    "8d7514975db1b0ec1b2f3118fbe41826ae215ea58c6ff84915a86ba67479f111" +
+    "8a502100186e168ad53f32d992b2ea80be1e38799cc3ff18285bc856edf2d15e" +
+    "844e3b0e143b41c21564dcabe02fdc570beb27d6e179e3cc8030a3e0a4cda2e9" +
+    "7dd11761"
+}
+
+test "BLAKE3 keyed and derived hashes" {
+    assert blake3_keyed_hex(pattern_key(), bytes::from_str("abc")) ==
+    "6da54495d8152f2bcba87bd7282df70901cdb66b4448ed5f4c7bd2852b8b5532"
+    assert blake3_derive_key_hex("example context", bytes::from_str("material")) ==
+    "acc1a2b7fb446685374f6b01b73ce1547e468fcf126324180f1d00f3f1563ae6"
+    assert hex_encode(blake3_derive_key_xof(
+            "example context", bytes::from_str("material"), 64)) ==
+    "acc1a2b7fb446685374f6b01b73ce1547e468fcf126324180f1d00f3f1563ae6" +
+    "5af71324837460528932ef97fce4566dfb5146f40a537444f3465530ab203523"
+    assert hex_encode(blake3_keyed_xof(
+            pattern_key(), bytes::new(0), 64)) ==
+    "73492b19995d71cdb1e9d74decc09809eb732f1b00bc95c27cb15f9dd4d6478f" +
+    "097a9b78582396441e22930e5c7c98fd07f896796c81420f14eb9812f0482857"
+    assert blake3_keyed_hex(pattern_key(), pattern(3000)) ==
+    "e64bdfe37e3f0e3558c8f3b7fd89d2cb47f650d923aab47503e29fed596ddd7d"
+    assert blake3_derive_key_hex("example context", pattern(3000)) ==
+    "19a533c8acba4d4f7f0f41f020f33af31dd8884e661c11e572e455f7a85c1b9f"
+}
+
+test "BLAKE3 incremental hashing" {
+    const data = pattern(5000)
+    const expected = blake3_hex(data)
+    const incremental = hasher()
+    update(incremental, bytes::slice(data, 0, 17))
+    update(incremental, bytes::slice(data, 17, 1000))
+    update(incremental, bytes::slice(data, 1000, 4096))
+    update(incremental, bytes::slice(data, 4096, data.len))
+    assert finalize_hex(incremental) == expected
+    assert hex_encode(finalize_xof(incremental, 64)) ==
+    hex_encode(blake3_xof(data, 64))
+    reset(incremental)
+    assert finalize_hex(incremental) == blake3_hex(bytes::new(0))
+}
+
+test "BLAKE3 incremental keyed and derivation modes" {
+    const data = pattern(3000)
+    const keyed_state = keyed_hasher(pattern_key())
+    update(keyed_state, data)
+    assert finalize_hex(keyed_state) == blake3_keyed_hex(pattern_key(), data)
+
+    const derive_state = derive_key_hasher("example context")
+    update(derive_state, bytes::from_str("material"))
+    assert finalize_hex(derive_state) ==
+    blake3_derive_key_hex("example context", bytes::from_str("material"))
+    assert finalize_hex(updated(derive_key_hasher("example context"),
+            bytes::from_str("material"))) ==
+    blake3_derive_key_hex("example context", bytes::from_str("material"))
+}
