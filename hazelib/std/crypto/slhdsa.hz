@@ -1,7 +1,6 @@
 //! SLH-DSA-SHA2-128s signatures (FIPS 205).
 //!
-//! This is a Haze port of the single-file `slh-dsa.h` implementation by Frank
-//! Denis. It exposes deterministic stateless hash-based signatures with the
+//! This exposes deterministic stateless hash-based signatures with the
 //! `SLH-DSA-SHA2-128s` parameter set: 32-byte public keys, 64-byte secret
 //! keys, and 7856-byte signatures.
 //!
