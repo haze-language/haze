@@ -12298,6 +12298,14 @@ fn withdraw(account Account, amount i64) Account
 <td class="tableblock halign-left valign-top"><p class="tableblock">Omit runtime contract and invariant checks</p></td>
 </tr>
 <tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-immix:real</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Use the Immix mark-region collector (default)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-immix:ms</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Use the parallel mark-and-sweep collector</p></td>
+</tr>
+<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>-d</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Link dynamically; the default is static</p></td>
 </tr>
@@ -12550,8 +12558,28 @@ fn withdraw(account Account, amount i64) Account
 <td class="tableblock halign-left valign-top"><p class="tableblock">Runtime heap size for the generated program</p></td>
 </tr>
 <tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_MODE</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Override the collector: <code>real</code> or <code>ms</code></p></td>
+</tr>
+<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_WORKERS</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Number of collector workers</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_NURSERY</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Nursery size in bytes before a minor collection</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_GENERATIONAL</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Set to <code>0</code> to disable nursery/minor collections</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_HEAP_BUDGET</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Minimum full-collection byte budget</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_EVAC</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Enable experimental opportunistic evacuation (<code>1</code>)</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_LOG</code></p></td>
@@ -12560,6 +12588,10 @@ fn withdraw(account Account, amount i64) Account
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_VERIFY</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Enable collector verification</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_POISON</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Poison reclaimed memory</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>HAZE_GC_STRESS</code></p></td>
@@ -12694,7 +12726,13 @@ print(values[0])     // 9</code></pre>
 <div class="sect3">
 <h4 id="_collection"><a class="anchor" href="#_collection"></a>Collection</h4>
 <div class="paragraph">
-<p>The runtime is a precise tracing collector. Collection is triggered by allocation pressure and by safepoint polls at function entry and at loop back edges in loops that can allocate. A collection marks reachable objects from the roots, then sweeps unreachable storage. The repository’s design specification describes the intended Immix mark-region collector; the current runtime implements a parallel mark-and-sweep subset. A managed value remains valid while reachable; the program does not control when reclamation happens.</p>
+<p>The runtime is a precise tracing collector with two selectable strategies. The default, <code>-immix:real</code>, is an Immix-style mark-region collector: blocks and lines, inline bump allocation, a nursery with sticky minor collections, a remembered set for mutable old-to-young stores, block-based large-object allocation, and a persistent collector worker pool. A full collection runs when the old generation grows, when fragmentation warrants it, or after a configured number of minor collections. Opportunistic evacuation of fragmented blocks is implemented but experimental; enable it with <code>HAZE_GC_EVAC=1</code>.</p>
+</div>
+<div class="paragraph">
+<p><code>-immix:ms</code> selects the previous parallel mark-and-sweep collector. It is retained for comparison and as a fallback, and does not use the nursery, remembered set, or inline allocation path.</p>
+</div>
+<div class="paragraph">
+<p>Both strategies are precise: the compiler emits root frames and safepoint polls, and the runtime traces from those roots. A managed value remains valid while reachable; the program does not control when reclamation happens.</p>
 </div>
 <div class="paragraph">
 <p>There are no finalizers, weak references, or prompt reclamation. Do not use memory pressure or destructor timing as part of a program’s semantics.</p>
@@ -13680,7 +13718,7 @@ test "checked construction boundary" {
 </div>
 <div id="footer">
 <div id="footer-text">
-Last updated 2026-12-06 00:03:46 UTC
+Last updated 2026-12-06 15:26:30 UTC
 </div>
 </div>
 </body>
