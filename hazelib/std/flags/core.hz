@@ -1,7 +1,8 @@
 //! Command-line flag parsing. The default syntax is Plan 9 style: `-name`,
 //! `-name:value`, or `-name value`. GNU-style `--name` long flags are opt-in
-//! with `with_gnu`. A single-dash `-name` is always preferred, so `-help` is
-//! recognized even when `--help` is enabled.
+//! with `with_gnu`, and Plan 9 syntax may be disabled with `with_plan9` or
+//! `without_plan9`. When both syntaxes are enabled, `-help` remains preferred
+//! over `--help`.
 //!
 //! SPDX-License-Identifier: GPL-3.0-only
 //! (C) Navid Momtahen - 2026
@@ -37,6 +38,7 @@ pub type FlagDef {
 pub type FlagSet {
     program   str
     defs      List[FlagDef]
+    plan9     bool
     allow_gnu bool
 }
 
@@ -53,6 +55,7 @@ pub type FlagErrorKind =
     | FlagMissingValue(name str)
     | FlagInvalidValue(name str, value str)
     | FlagGnuStyleDisabled(name str)
+    | FlagPlan9StyleDisabled(name str)
     | FlagBadDefinition(name str)
 
 /// A parsing failure carrying the offending argument and its zero-based index.
@@ -73,23 +76,51 @@ type RawOption {
 pub fn new(program str) FlagSet
     : post r => r.program == program
     : post r => r.defs.len == 0
+    : post r => r.plan9
     : post r => !r.allow_gnu
 =>
-    FlagSet { program = program, defs = [], allow_gnu = false }
+    FlagSet { program = program, defs = [], plan9 = true, allow_gnu = false }
 
-/// Enable or disable GNU-style `--name` long flags. Plan 9 style is always
-/// enabled.
+/// Enable or disable GNU-style `--name` long flags.
 pub fn with_gnu(set FlagSet, enabled bool) FlagSet
     : post r => r.allow_gnu == enabled
+    : post r => r.plan9 == set.plan9
     : post r => r.defs.len == set.defs.len
 =>
-    FlagSet { program = set.program, defs = set.defs, allow_gnu = enabled }
+    FlagSet {
+        program = set.program,
+        defs = set.defs,
+        plan9 = set.plan9,
+        allow_gnu = enabled
+    }
+
+/// Enable or disable Plan 9-style single-dash flags and colon-separated
+/// values.
+pub fn with_plan9(set FlagSet, enabled bool) FlagSet
+    : post r => r.plan9 == enabled
+    : post r => r.allow_gnu == set.allow_gnu
+    : post r => r.defs.len == set.defs.len
+=>
+    FlagSet {
+        program = set.program,
+        defs = set.defs,
+        plan9 = enabled,
+        allow_gnu = set.allow_gnu
+    }
+
+/// Disable Plan 9-style single-dash flags and colon-separated values.
+pub fn without_plan9(set FlagSet) FlagSet => with_plan9(set, false)
 
 /// Add a low-level flag definition.
 pub fn define(set FlagSet, def FlagDef) FlagSet
     : post r => r.defs.len == set.defs.len + 1
 =>
-    FlagSet { program = set.program, defs = set.defs + [def], allow_gnu = set.allow_gnu }
+    FlagSet {
+        program = set.program,
+        defs = set.defs + [def],
+        plan9 = set.plan9,
+        allow_gnu = set.allow_gnu
+    }
 
 /// Add a boolean flag defaulting to `false`.
 pub fn bool_flag(set FlagSet, name str, help str) FlagSet
@@ -172,7 +203,12 @@ pub fn alias(set FlagSet, name str, alternate str) FlagSet
             defs += [def]
         }
     }
-    return FlagSet { program = set.program, defs = defs, allow_gnu = set.allow_gnu }
+    return FlagSet {
+        program = set.program,
+        defs = defs,
+        plan9 = set.plan9,
+        allow_gnu = set.allow_gnu
+    }
 }
 
 /// Return the definition for a primary name or alias.
@@ -253,7 +289,7 @@ fn default_values(set FlagSet) Map[str, FlagValue] {
 }
 
 /// Split `arg` into a flag name and an optional attached value.
-fn split_option(arg str, dashes i32, allow_equals bool) RawOption {
+fn split_option(arg str, dashes i32, allow_colon bool, allow_equals bool) RawOption {
     const start = cast[u64](dashes)
     var separator i64 = -1
     for i in start..arg.len
@@ -261,7 +297,7 @@ fn split_option(arg str, dashes i32, allow_equals bool) RawOption {
         : invariant i <= arg.len
     {
         const ch = arg[i]
-        if ch == 58 || (allow_equals && ch == 61) {
+        if (ch == 58 && allow_colon) || (ch == 61 && allow_equals) {
             separator = cast[i64](i)
             break
         }
@@ -359,14 +395,22 @@ pub fn parse(set FlagSet, argv List[str]) Result[Parsed, FlagError]
         if arg.len >= 2 && arg[1] == 45 {
             dashes = 2
         }
+        const negative_number = dashes == 1 && arg.len > 1 &&
+            ((arg[1] >= 48 && arg[1] <= 57) || arg[1] == 46)
+        if dashes == 1 && !set.plan9 {
+            if negative_number {
+                positionals += [arg]
+                i += 1
+                continue
+            }
+            return Error(make_error(FlagPlan9StyleDisabled(arg), arg, i))
+        }
         if dashes == 2 && !set.allow_gnu {
             return Error(make_error(FlagGnuStyleDisabled(arg), arg, i))
         }
-        const raw = split_option(arg, dashes, set.allow_gnu)
+        const raw = split_option(arg, dashes, set.plan9, set.allow_gnu)
         const found = find_def(set.defs, raw.name)
         if found is None {
-            const negative_number = dashes == 1 && arg.len > 1 &&
-                ((arg[1] >= 48 && arg[1] <= 57) || arg[1] == 46)
             if negative_number {
                 positionals += [arg]
                 i += 1
@@ -517,13 +561,25 @@ fn value_text(value FlagValue) str => match value {
     FlagFloatValue(inner)   => $"{inner}"
 }
 
+/// Return the preferred prefix for option names in help output.
+fn option_prefix(set FlagSet) str {
+    if set.plan9 {
+        return "-"
+    }
+    if set.allow_gnu {
+        return "--"
+    }
+    return "-"
+}
+
 /// Build the option list shown by `usage`.
 fn options_text(set FlagSet) str {
+    const prefix = option_prefix(set)
     var out = ""
     for def in set.defs {
-        out += "  -" + def.name
+        out += "  " + prefix + def.name
         for alternate in def.aliases {
-            out += ", -" + alternate
+            out += ", " + prefix + alternate
         }
         if (def.kind != FlagKind.FlagBool) {
             out += " value"
@@ -544,6 +600,9 @@ pub fn usage(set FlagSet) str {
         out += "\noptions:\n"
         out += options_text(set)
     }
+    if !set.plan9 {
+        out += "\nPlan 9-style flags are disabled.\n"
+    }
     if set.allow_gnu {
         out += "\nGNU-style --long flags are enabled.\n"
     }
@@ -552,11 +611,12 @@ pub fn usage(set FlagSet) str {
 
 /// Format a parse error as a human-readable message.
 pub fn message(reason FlagError) str => match reason.kind {
-    FlagUnknown(name)          => "unknown flag '-" + name + "'"
-    FlagMissingValue(name)     => "missing value for flag '-" + name + "'"
-    FlagInvalidValue(name, raw) => "invalid value '" + raw + "' for flag '-" + name + "'"
-    FlagGnuStyleDisabled(name) => "GNU-style flag '" + name + "' is disabled"
-    FlagBadDefinition(name)    => "invalid or duplicate flag definition '" + name + "'"
+    FlagUnknown(name)              => "unknown flag '-" + name + "'"
+    FlagMissingValue(name)         => "missing value for flag '-" + name + "'"
+    FlagInvalidValue(name, raw)    => "invalid value '" + raw + "' for flag '-" + name + "'"
+    FlagGnuStyleDisabled(name)     => "GNU-style flag '" + name + "' is disabled"
+    FlagPlan9StyleDisabled(name)   => "Plan 9-style flag '" + name + "' is disabled"
+    FlagBadDefinition(name)        => "invalid or duplicate flag definition '" + name + "'"
 }
 
 fn sample_set() FlagSet {
@@ -588,6 +648,7 @@ test "parses plan 9 flags and positionals" {
 
 test "uses defaults and supports aliases" {
     const set = sample_set()
+    assert set.plan9
     const parsed = must_parse(set, [])
     assert !get_bool(parsed, "verbose", false)
     assert get_string(parsed, "target", "") == "native"
@@ -607,6 +668,24 @@ test "gnu style is opt in" {
     assert get_int(parsed, "jobs", 0) == 3
     const single = must_parse(gnu, ["-help"])
     assert positional_count(single) == 0
+}
+
+test "plan 9 style can be disabled" {
+    const set = with_gnu(without_plan9(sample_set()), true)
+    assert !set.plan9
+    assert parse(set, ["-verbose"]) is Error(_)
+    assert parse(set, ["-target:wasm"]) is Error(_)
+    assert parse(set, ["--target:wasm"]) is Error(_)
+    const parsed = must_parse(set,
+        ["--verbose", "--target=wasm", "--jobs", "3", "file.hz"])
+    assert get_bool(parsed, "verbose", false)
+    assert get_string(parsed, "target", "") == "wasm"
+    assert get_int(parsed, "jobs", 0) == 3
+    assert positional_count(parsed) == 1
+    const negative = must_parse(set, ["-3", "--verbose"])
+    assert positional_count(negative) == 1
+    assert get_bool(negative, "verbose", false)
+    assert text_index(usage(set), "--target") >= 0
 }
 
 test "double dash ends options and negatives are positionals" {
