@@ -52,6 +52,9 @@ struct Options {
     bool format_write = false;
     bool format_check = false;
     bool format_stdin = false;
+    bool doc_markdown = false;
+    bool doc_asciidoc = false;
+    std::string dependency_vcs;
     std::vector<std::string> link_dirs;
     std::vector<std::string> link_libs;
 };
@@ -73,6 +76,13 @@ void usage(FILE* f) {
                     "                    run tests in a file or directory\n"
                     "  lsp               run the language server on stdio\n"
                     "  ref               write HAZE_LANGUAGE_REFERENCE.adoc here\n"
+                    "  init [name]       create a new haze project\n"
+                    "  add <url>         add a git, veins, or svn dependency to ./lib\n"
+                    "  remove <name>     remove a dependency\n"
+                    "  restore [name]    restore dependencies from haze.lock\n"
+                    "  upgrade [name]    upgrade dependencies and refresh haze.lock\n"
+                    "  doc [-md|-adoc]\n"
+                    "        <path>    generate module documentation (HTML by default)\n"
                     "  version           print version\n"
                     "  about             print more information about haze\n"
                     "  uqbe              emit UQBE IL\n"
@@ -89,6 +99,9 @@ void usage(FILE* f) {
                     "  -w                write formatted output back to the file\n"
                     "  -fcheck           fail if the file is not formatted\n"
                     "  -stdin            read source from standard input (fmt)\n"
+                    "  -md               emit Markdown documentation (doc only)\n"
+                    "  -adoc             emit AsciiDoc documentation (doc only)\n"
+                    "  -vcs:name         override dependency vcs (git, vn, svn)\n"
                     "  -keep             keep temporary files\n"
                     "  -cc:path          compiler used for assembly/linking\n"
                     "  -runtime:path     path to libhazert.a\n"
@@ -536,6 +549,29 @@ fs::path executable_dir(const char* argv0) {
         p = fs::path(argv0 ? argv0 : "haze");
     p = fs::weakly_canonical(p, ec);
     return p.parent_path();
+}
+
+fs::path find_project_root(const fs::path& start) {
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::absolute(start, ec), ec);
+    if (ec)
+        p = fs::absolute(start);
+    if (!fs::is_directory(p, ec))
+        p = p.parent_path();
+    for (;;) {
+        if (fs::is_regular_file(p / "haze.toml", ec))
+            return p;
+        if (p == p.parent_path())
+            break;
+        p = p.parent_path();
+    }
+    return {};
+}
+
+void apply_project_root(const fs::path& input) {
+    fs::path root = find_project_root(input);
+    if (!root.empty())
+        haze::set_project_root(root.string());
 }
 
 std::string find_runtime(const Options& o, const fs::path& exe_dir, const fs::path& tmp) {
@@ -1227,6 +1263,7 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
         }
     }
     haze::set_stdlib_root(stdlib_root.string());
+    apply_project_root(probe);
 
     if (opt.parallel && files.size() > 1)
         return run_tests_parallel(files, opt, path, argv0);
@@ -1340,6 +1377,14 @@ int main(int argc, char** argv) {
             opt.format_stdin = true;
             continue;
         }
+        if (a == "-md") {
+            opt.doc_markdown = true;
+            continue;
+        }
+        if (a == "-adoc") {
+            opt.doc_asciidoc = true;
+            continue;
+        }
         if (a == "-verbose") {
             opt.verbose = true;
             continue;
@@ -1352,7 +1397,8 @@ int main(int argc, char** argv) {
             opt.output = argv[++i];
             continue;
         }
-        if (a == "-target" || a == "-cc" || a == "-runtime" || a == "-l" || a == "-L") {
+        if (a == "-target" || a == "-cc" || a == "-runtime" || a == "-l" || a == "-L" ||
+            a == "-vcs") {
             std::fprintf(stderr, "haze: flag '%s' requires a value; use %s:<value>\n", a.c_str(),
                          a.c_str());
             return 1;
@@ -1382,6 +1428,15 @@ int main(int argc, char** argv) {
                 return 1;
             }
             opt.cc = v;
+            continue;
+        }
+        if (a.rfind("-vcs:", 0) == 0) {
+            std::string v = a.substr(5);
+            if (v.empty()) {
+                std::fprintf(stderr, "haze: missing value after -vcs:\n");
+                return 1;
+            }
+            opt.dependency_vcs = v;
             continue;
         }
         if (a.rfind("-runtime:", 0) == 0) {
@@ -1537,6 +1592,88 @@ int main(int argc, char** argv) {
             std::puts("Source: https://veinsforge.top/navid/haze");
             return 0;
         }
+        if (first == "init") {
+            if (positional.size() > 2) {
+                std::fprintf(stderr, "haze: init expects at most one project name\n");
+                return 2;
+            }
+            try {
+                return haze::project_init(positional.size() == 2 ? positional[1] : "");
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "haze: %s\n", e.what());
+                return 1;
+            }
+        }
+        if (first == "add") {
+            if (positional.size() < 2 || positional.size() > 3) {
+                std::fprintf(stderr, "haze: add expects a repository URL\n");
+                return 2;
+            }
+            try {
+                std::string name = positional.size() == 3 ? positional[2] : "";
+                return haze::project_add(positional[1], opt.dependency_vcs, name);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "haze: %s\n", e.what());
+                return 1;
+            }
+        }
+        if (first == "remove") {
+            if (positional.size() != 2) {
+                std::fprintf(stderr, "haze: remove expects a dependency name\n");
+                return 2;
+            }
+            try {
+                return haze::project_remove(positional[1]);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "haze: %s\n", e.what());
+                return 1;
+            }
+        }
+        if (first == "restore") {
+            if (positional.size() > 2) {
+                std::fprintf(stderr, "haze: restore expects at most one dependency name\n");
+                return 2;
+            }
+            try {
+                return haze::project_restore(positional.size() == 2 ? positional[1] : "");
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "haze: %s\n", e.what());
+                return 1;
+            }
+        }
+        if (first == "upgrade") {
+            if (positional.size() > 2) {
+                std::fprintf(stderr, "haze: upgrade expects at most one dependency name\n");
+                return 2;
+            }
+            try {
+                return haze::project_upgrade(positional.size() == 2 ? positional[1] : "");
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "haze: %s\n", e.what());
+                return 1;
+            }
+        }
+        if (first == "doc") {
+            if (positional.size() != 2) {
+                std::fprintf(stderr, "haze: doc expects one .hz file or directory\n");
+                return 2;
+            }
+            if (opt.doc_markdown && opt.doc_asciidoc) {
+                std::fprintf(stderr, "haze: -md and -adoc cannot be used together\n");
+                return 2;
+            }
+            haze::DocFormat format = haze::DocFormat::Html;
+            if (opt.doc_markdown)
+                format = haze::DocFormat::Markdown;
+            else if (opt.doc_asciidoc)
+                format = haze::DocFormat::AsciiDoc;
+            try {
+                return haze::generate_docs(positional[1], opt.output, format);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "haze: %s\n", e.what());
+                return 1;
+            }
+        }
         if (first == "version") {
             std::printf("haze v%s", HAZE_VERSION);
             if (HAZE_VEINS_HASH[0])
@@ -1602,6 +1739,7 @@ int main(int argc, char** argv) {
 
         fs::path exe_dir = executable_dir(argv[0]);
         haze::set_stdlib_root((exe_dir / "hazelib").string());
+        apply_project_root(input);
 
         source = read_file(input);
         haze::Program program = haze::load_program(input.string());

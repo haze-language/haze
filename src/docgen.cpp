@@ -1,0 +1,1360 @@
+#include "haze.h"
+#include "haze_version.h"
+
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace haze {
+namespace {
+
+namespace fs = std::filesystem;
+
+std::string read_file(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("cannot read '" + path.string() + "'");
+    std::ostringstream out;
+    out << in.rdbuf();
+    return out.str();
+}
+
+void write_file(const fs::path& path, const std::string& text) {
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    std::ofstream out(path, std::ios::binary);
+    if (!out)
+        throw std::runtime_error("cannot write '" + path.string() + "'");
+    out << text;
+}
+
+std::string trim(const std::string& s) {
+    size_t b = 0;
+    size_t e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b])))
+        b++;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
+        e--;
+    return s.substr(b, e - b);
+}
+
+std::vector<std::string> split_lines(const std::string& source) {
+    std::vector<std::string> lines;
+    std::string current;
+    for (char c : source) {
+        if (c == '\n') {
+            if (!current.empty() && current.back() == '\r')
+                current.pop_back();
+            lines.push_back(current);
+            current.clear();
+        } else {
+            current.push_back(c);
+        }
+    }
+    if (!current.empty()) {
+        if (current.back() == '\r')
+            current.pop_back();
+        lines.push_back(current);
+    }
+    return lines;
+}
+
+std::string doc_before(const std::vector<std::string>& lines, int line) {
+    if (line < 2)
+        return {};
+    std::vector<std::string> parts;
+    for (int i = line - 2; i >= 0; i--) {
+        std::string t = trim(lines[static_cast<size_t>(i)]);
+        if (t.empty())
+            break;
+        if (t.rfind("///", 0) == 0) {
+            std::string text = t.substr(3);
+            if (!text.empty() && text.front() == ' ')
+                text.erase(text.begin());
+            parts.push_back(text);
+            continue;
+        }
+        if (t.rfind("//!", 0) == 0) {
+            std::string text = t.substr(3);
+            if (!text.empty() && text.front() == ' ')
+                text.erase(text.begin());
+            parts.push_back(text);
+            continue;
+        }
+        break;
+    }
+    std::reverse(parts.begin(), parts.end());
+    std::ostringstream out;
+    for (size_t i = 0; i < parts.size(); i++) {
+        if (i)
+            out << '\n';
+        out << parts[i];
+    }
+    return out.str();
+}
+
+std::string module_doc(const std::vector<std::string>& lines) {
+    std::vector<std::string> parts;
+    for (auto& line : lines) {
+        std::string t = trim(line);
+        if (t.empty())
+            continue;
+        if (t.rfind("//!", 0) != 0)
+            break;
+        std::string text = t.substr(3);
+        if (!text.empty() && text.front() == ' ')
+            text.erase(text.begin());
+        parts.push_back(text);
+    }
+    std::ostringstream out;
+    for (size_t i = 0; i < parts.size(); i++) {
+        if (i)
+            out << '\n';
+        out << parts[i];
+    }
+    return out.str();
+}
+
+std::string escape_html(const std::string& text) {
+    std::string out;
+    for (char c : text) {
+        switch (c) {
+        case '&':
+            out += "&amp;";
+            break;
+        case '<':
+            out += "&lt;";
+            break;
+        case '>':
+            out += "&gt;";
+            break;
+        case '"':
+            out += "&quot;";
+            break;
+        default:
+            out.push_back(c);
+            break;
+        }
+    }
+    return out;
+}
+
+std::string escape_json(const std::string& text) {
+    std::string out;
+    for (char c : text) {
+        switch (c) {
+        case '\\':
+            out += "\\\\";
+            break;
+        case '"':
+            out += "\\\"";
+            break;
+        case '\n':
+            out += "\\n";
+            break;
+        case '\r':
+            out += "\\r";
+            break;
+        case '\t':
+            out += "\\t";
+            break;
+        default:
+            if (static_cast<unsigned char>(c) < 0x20) {
+                char buf[8];
+                std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
+                out += buf;
+            } else {
+                out.push_back(c);
+            }
+            break;
+        }
+    }
+    return out;
+}
+
+std::string slugify(const std::string& text) {
+    std::string out;
+    bool dash = false;
+    for (char c : text) {
+        if (std::isalnum(static_cast<unsigned char>(c))) {
+            out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+            dash = false;
+        } else if (!dash && !out.empty()) {
+            out.push_back('-');
+            dash = true;
+        }
+    }
+    while (!out.empty() && out.back() == '-')
+        out.pop_back();
+    return out.empty() ? "item" : out;
+}
+
+struct DocField {
+    std::string name;
+    std::string type;
+    std::string doc;
+};
+
+struct DocVariant {
+    std::string name;
+    std::vector<DocField> fields;
+    std::string doc;
+};
+
+struct DocItem {
+    std::string id;
+    std::string kind;
+    std::string name;
+    std::string signature;
+    std::string doc;
+    std::vector<std::string> notes;
+    std::vector<DocField> fields;
+    std::vector<DocVariant> variants;
+    std::vector<DocItem> methods;
+};
+
+struct DocModule {
+    std::string name;
+    std::string label;
+    fs::path source;
+    std::string doc;
+    std::vector<DocItem> items;
+    std::string outfile;
+};
+
+std::string params_text(const std::vector<Param>& params, bool skip_self = false) {
+    std::ostringstream out;
+    bool first = true;
+    for (auto& param : params) {
+        if (skip_self && param.name == "self")
+            continue;
+        if (!first)
+            out << ", ";
+        first = false;
+        if (!param.name.empty())
+            out << param.name << " ";
+        out << type_name(param.type);
+    }
+    return out.str();
+}
+
+std::string type_params_text(const std::vector<std::string>& names) {
+    if (names.empty())
+        return {};
+    std::string out = "[";
+    for (size_t i = 0; i < names.size(); i++) {
+        if (i)
+            out += ", ";
+        out += names[i];
+    }
+    out += "]";
+    return out;
+}
+
+std::string function_signature(const Function& fn) {
+    std::ostringstream out;
+    if (fn.pub)
+        out << "pub ";
+    if (fn.pure)
+        out << "pure ";
+    if (fn.is_extern) {
+        out << "extern (C) " << fn.name;
+    } else {
+        out << "fn " << fn.name;
+    }
+    out << type_params_text(fn.type_params);
+    out << "(" << params_text(fn.params) << ")";
+    if (fn.ret && fn.ret->kind != Type::Kind::Void)
+        out << " " << type_name(fn.ret);
+    if (fn.is_extern)
+        out << " = \"" << fn.extern_symbol << "\"";
+    return out.str();
+}
+
+std::string trait_method_signature(const TraitMethod& method) {
+    std::ostringstream out;
+    if (method.pub)
+        out << "pub ";
+    if (method.pure)
+        out << "pure ";
+    out << "fn " << method.name << "(" << params_text(method.params) << ")";
+    if (method.ret && method.ret->kind != Type::Kind::Void)
+        out << " " << type_name(method.ret);
+    return out.str();
+}
+
+std::string contract_params(const std::vector<Param>& params) {
+    std::ostringstream out;
+    out << "(" << params_text(params) << ")";
+    return out.str();
+}
+
+std::string contract_expression(const Contract& c) {
+    if (!c.expr)
+        return {};
+    std::string text = expr_to_string(*c.expr);
+    if (c.kind == Contract::Kind::Post) {
+        if (!c.result_name.empty())
+            return c.result_name + " => " + text;
+        return text;
+    }
+    return text;
+}
+
+std::string type_signature(const TypePtr& t) {
+    std::ostringstream out;
+    if (t->pub)
+        out << "pub ";
+    out << "type " << t->name << type_params_text(t->type_params);
+    if (t->refinement && t->base) {
+        out << " = " << type_name(t->base);
+        for (auto& inv : t->invariants) {
+            if (inv)
+                out << " : invariant " << expr_to_string(*inv);
+        }
+        return out.str();
+    }
+    switch (t->kind) {
+    case Type::Kind::Enum:
+        out << " enum";
+        break;
+    case Type::Kind::ExternRecord:
+        out << " extern";
+        break;
+    case Type::Kind::Sum:
+        out << " =";
+        for (auto& variant : t->variants) {
+            out << " | " << variant.name;
+            if (!variant.fields.empty()) {
+                out << "(";
+                for (size_t i = 0; i < variant.fields.size(); i++) {
+                    if (i)
+                        out << ", ";
+                    out << variant.fields[i].name << " " << type_name(variant.fields[i].type);
+                }
+                out << ")";
+            }
+        }
+        break;
+    default:
+        break;
+    }
+    return out.str();
+}
+
+std::string type_kind(const TypePtr& t) {
+    if (t->refinement)
+        return "type";
+    switch (t->kind) {
+    case Type::Kind::Enum:
+        return "enum";
+    case Type::Kind::ExternRecord:
+        return "extern";
+    case Type::Kind::Sum:
+        return "sum";
+    default:
+        return "type";
+    }
+}
+
+std::string type_group(const TypePtr& t) {
+    switch (t->kind) {
+    case Type::Kind::Enum:
+        return "Enums";
+    case Type::Kind::ExternRecord:
+        return "Extern types";
+    case Type::Kind::Sum:
+        return "Sum types";
+    default:
+        return "Types";
+    }
+}
+
+std::string item_group(const DocItem& item) {
+    if (item.kind == "const")
+        return "Constants";
+    if (item.kind == "fn" || item.kind == "externfn")
+        return "Functions";
+    if (item.kind == "trait")
+        return "Traits";
+    if (item.kind == "contract")
+        return "Contracts";
+    if (item.kind == "impl")
+        return "Implementations";
+    if (item.kind == "enum")
+        return "Enums";
+    if (item.kind == "extern")
+        return "Extern types";
+    if (item.kind == "sum")
+        return "Sum types";
+    return "Types";
+}
+
+std::vector<std::string> group_order() {
+    return {"Constants", "Types", "Enums", "Sum types", "Extern types", "Traits", "Contracts",
+            "Functions", "Implementations"};
+}
+
+DocItem function_item(const Function& fn, const std::vector<std::string>& lines) {
+    DocItem item;
+    item.kind = fn.is_extern ? "externfn" : "fn";
+    item.name = fn.name;
+    item.signature = function_signature(fn);
+    item.doc = doc_before(lines, fn.pos.line);
+    for (auto& contract : fn.contracts) {
+        if (contract.kind == Contract::Kind::Pre) {
+            std::string text = contract_expression(contract);
+            if (!text.empty())
+                item.notes.push_back("pre " + text);
+        } else {
+            std::string text = contract_expression(contract);
+            if (!text.empty())
+                item.notes.push_back("post " + text);
+        }
+    }
+    return item;
+}
+
+DocField field_item(const Field& field, const std::vector<std::string>& lines) {
+    DocField out;
+    out.name = field.name;
+    out.type = type_name(field.type);
+    out.doc = doc_before(lines, field.pos.line);
+    return out;
+}
+
+DocModule build_module(const fs::path& path, const std::string& name) {
+    DocModule module;
+    module.name = name;
+    module.source = path;
+    size_t slash = name.find_last_of('/');
+    module.label = slash == std::string::npos ? name : name.substr(slash + 1);
+
+    std::string source = read_file(path);
+    std::vector<std::string> lines = split_lines(source);
+    module.doc = module_doc(lines);
+    Program program = parse_program(source);
+
+    for (auto& global : program.globals) {
+        DocItem item;
+        item.kind = "const";
+        item.name = global.name;
+        std::ostringstream sig;
+        if (global.pub)
+            sig << "pub ";
+        sig << "const " << global.name;
+        if (global.type)
+            sig << " " << type_name(global.type);
+        if (global.expr)
+            sig << " = " << expr_to_string(*global.expr);
+        item.signature = sig.str();
+        item.doc = doc_before(lines, global.pos.line);
+        module.items.push_back(std::move(item));
+    }
+
+    for (auto& type : program.types) {
+        DocItem item;
+        item.kind = type_kind(type);
+        item.name = type->name;
+        item.signature = type_signature(type);
+        item.doc = doc_before(lines, type->pos.line);
+        for (auto& field : type->fields) {
+            DocField out;
+            out.name = field.name;
+            out.type = type_name(field.type);
+            if (field.pos.line > type->pos.line)
+                out.doc = doc_before(lines, field.pos.line);
+            item.fields.push_back(std::move(out));
+        }
+        for (auto& variant : type->variants) {
+            DocVariant out;
+            out.name = variant.name;
+            if (variant.pos.line > type->pos.line)
+                out.doc = doc_before(lines, variant.pos.line);
+            for (auto& field : variant.fields) {
+                DocField f;
+                f.name = field.name;
+                f.type = type_name(field.type);
+                if (field.pos.line > variant.pos.line)
+                    f.doc = doc_before(lines, field.pos.line);
+                out.fields.push_back(std::move(f));
+            }
+            item.variants.push_back(std::move(out));
+        }
+        module.items.push_back(std::move(item));
+    }
+
+    for (auto& trait : program.traits) {
+        DocItem item;
+        item.kind = "trait";
+        item.name = trait->name;
+        std::ostringstream sig;
+        if (trait->pub)
+            sig << "pub ";
+        sig << "trait " << trait->name << type_params_text(trait->type_params);
+        if (!trait->bases.empty()) {
+            sig << " : ";
+            for (size_t i = 0; i < trait->bases.size(); i++) {
+                if (i)
+                    sig << ", ";
+                sig << trait->bases[i].name;
+                if (!trait->bases[i].args.empty()) {
+                    sig << "[";
+                    for (size_t k = 0; k < trait->bases[i].args.size(); k++) {
+                        if (k)
+                            sig << ", ";
+                        sig << type_name(trait->bases[i].args[k]);
+                    }
+                    sig << "]";
+                }
+            }
+        }
+        item.signature = sig.str();
+        item.doc = doc_before(lines, trait->pos.line);
+        for (auto& method : trait->methods) {
+            DocItem m;
+            m.kind = "fn";
+            m.name = trait->name + "." + method.name;
+            m.signature = trait_method_signature(method);
+            m.doc = doc_before(lines, method.pos.line);
+            for (auto& contract : method.contracts) {
+                std::string text = contract_expression(contract);
+                if (!text.empty())
+                    m.notes.push_back(contract.kind == Contract::Kind::Pre ? "pre " + text
+                                                                          : "post " + text);
+            }
+            item.methods.push_back(std::move(m));
+        }
+        module.items.push_back(std::move(item));
+    }
+
+    for (auto& contract : program.contracts) {
+        DocItem item;
+        item.kind = "contract";
+        item.name = contract->name;
+        std::ostringstream sig;
+        if (contract->pub)
+            sig << "pub ";
+        sig << "contract " << contract->name << contract_params(contract->params);
+        if (!contract->bases.empty()) {
+            sig << " : ";
+            for (size_t i = 0; i < contract->bases.size(); i++) {
+                if (i)
+                    sig << ", ";
+                sig << contract->bases[i].name << "(";
+                for (size_t k = 0; k < contract->bases[i].args.size(); k++) {
+                    if (k)
+                        sig << ", ";
+                    if (contract->bases[i].args[k])
+                        sig << expr_to_string(*contract->bases[i].args[k]);
+                }
+                sig << ")";
+            }
+        }
+        item.signature = sig.str();
+        item.doc = doc_before(lines, contract->pos.line);
+        for (auto& clause : contract->clauses) {
+            std::string text = contract_expression(clause);
+            if (!text.empty())
+                item.notes.push_back(clause.kind == Contract::Kind::Pre ? "pre " + text
+                                                                        : "post " + text);
+        }
+        module.items.push_back(std::move(item));
+    }
+
+    for (auto& fn : program.functions)
+        module.items.push_back(function_item(*fn, lines));
+
+    for (auto& impl : program.impls) {
+        DocItem item;
+        item.kind = "impl";
+        item.name = type_name(impl->target) + "." + impl->trait_name;
+        std::ostringstream sig;
+        sig << "impl " << type_name(impl->target) << " of " << impl->trait_name;
+        if (!impl->trait_args.empty()) {
+            sig << "[";
+            for (size_t i = 0; i < impl->trait_args.size(); i++) {
+                if (i)
+                    sig << ", ";
+                sig << type_name(impl->trait_args[i]);
+            }
+            sig << "]";
+        }
+        item.signature = sig.str();
+        item.doc = doc_before(lines, impl->pos.line);
+        for (auto& method : impl->methods) {
+            DocItem m = function_item(*method, lines);
+            m.name = type_name(impl->target) + "." + method->name;
+            item.methods.push_back(std::move(m));
+        }
+        module.items.push_back(std::move(item));
+    }
+
+    std::set<std::string> used;
+    for (auto& item : module.items) {
+        std::string base = slugify(item.kind + "-" + item.name);
+        std::string id = base;
+        int suffix = 1;
+        while (!used.insert(id).second)
+            id = base + "-" + std::to_string(++suffix);
+        item.id = id;
+        for (auto& method : item.methods) {
+            std::string mbase = slugify(item.kind + "-" + method.name);
+            std::string mid = mbase;
+            suffix = 1;
+            while (!used.insert(mid).second)
+                mid = mbase + "-" + std::to_string(++suffix);
+            method.id = mid;
+        }
+    }
+    return module;
+}
+
+std::string module_output_name(const std::string& name, const std::string& ext) {
+    std::string out = name;
+    for (char& c : out)
+        if (c == '/' || c == '\\')
+            c = '.';
+    return out + "." + ext;
+}
+
+struct NavNode {
+    std::string label;
+    std::string url;
+    std::map<std::string, NavNode> children;
+};
+
+void build_nav(NavNode& root, const std::vector<DocModule>& modules) {
+    for (auto& module : modules) {
+        NavNode* node = &root;
+        std::istringstream in(module.name);
+        std::string part;
+        std::vector<std::string> parts;
+        while (std::getline(in, part, '/'))
+            parts.push_back(part);
+        for (size_t i = 0; i < parts.size(); i++) {
+            if (parts[i].empty())
+                continue;
+            if (!node->children.count(parts[i])) {
+                NavNode child;
+                child.label = parts[i];
+                node->children[parts[i]] = std::move(child);
+            }
+            node = &node->children[parts[i]];
+        }
+        node->url = module.outfile;
+    }
+}
+
+std::string render_nav(const NavNode& node) {
+    std::ostringstream out;
+    for (auto& entry : node.children) {
+        const NavNode& child = entry.second;
+        out << "<li>";
+        if (!child.url.empty())
+            out << "<a href=\"" << escape_html(child.url) << "\">" << escape_html(child.label)
+                << "</a>";
+        else
+            out << "<span class=\"section\">" << escape_html(child.label) << "</span>";
+        if (!child.children.empty())
+            out << "<ul>" << render_nav(child) << "</ul>";
+        out << "</li>";
+    }
+    return out.str();
+}
+
+std::string join_notes(const std::vector<std::string>& notes) {
+    std::ostringstream out;
+    for (size_t i = 0; i < notes.size(); i++) {
+        if (i)
+            out << '\n';
+        out << notes[i];
+    }
+    return out.str();
+}
+
+std::string render_fields_html(const std::vector<DocField>& fields) {
+    if (fields.empty())
+        return {};
+    std::ostringstream out;
+    out << "<table class=\"fields\"><thead><tr><th>Field</th><th>Type</th>"
+           "<th>Description</th></tr></thead><tbody>";
+    for (auto& field : fields) {
+        out << "<tr><td><code>" << escape_html(field.name) << "</code></td><td><code>"
+            << escape_html(field.type) << "</code></td><td>" << escape_html(field.doc)
+            << "</td></tr>";
+    }
+    out << "</tbody></table>";
+    return out.str();
+}
+
+std::string render_variants_html(const std::vector<DocVariant>& variants) {
+    if (variants.empty())
+        return {};
+    std::ostringstream out;
+    out << "<table class=\"fields\"><thead><tr><th>Variant</th><th>Fields</th>"
+           "<th>Description</th></tr></thead><tbody>";
+    for (auto& variant : variants) {
+        std::string fields;
+        for (size_t i = 0; i < variant.fields.size(); i++) {
+            if (i)
+                fields += ", ";
+            fields += variant.fields[i].name + " " + variant.fields[i].type;
+        }
+        out << "<tr><td><code>" << escape_html(variant.name) << "</code></td><td><code>"
+            << escape_html(fields) << "</code></td><td>" << escape_html(variant.doc)
+            << "</td></tr>";
+    }
+    out << "</tbody></table>";
+    return out.str();
+}
+
+std::string render_item_html(const DocItem& item, int level) {
+    std::ostringstream out;
+    std::string heading = level <= 2 ? "h2" : (level == 3 ? "h3" : "h4");
+    out << "<section id=\"" << escape_html(item.id) << "\" class=\"doc-node "
+        << escape_html(item.kind) << "\">";
+    out << "<div class=\"title\"><" << heading << ">" << escape_html(item.name) << "</" << heading
+        << "><a class=\"link\" href=\"#" << escape_html(item.id) << "\">#</a></div>";
+    out << "<pre class=\"signature\"><code>" << escape_html(item.signature) << "</code></pre>";
+    if (!item.doc.empty()) {
+        std::istringstream in(item.doc);
+        std::string line;
+        while (std::getline(in, line))
+            out << "<p>" << escape_html(line) << "</p>";
+    }
+    if (!item.notes.empty())
+        out << "<pre class=\"notes\"><code>" << escape_html(join_notes(item.notes))
+            << "</code></pre>";
+    out << render_fields_html(item.fields);
+    out << render_variants_html(item.variants);
+    if (!item.methods.empty()) {
+        out << "<div class=\"methods\">";
+        for (auto& method : item.methods)
+            out << render_item_html(method, level + 1);
+        out << "</div>";
+    }
+    out << "</section>";
+    return out.str();
+}
+
+std::string render_module_html(const DocModule& module, const std::vector<DocModule>& all) {
+    std::ostringstream out;
+    out << "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+           "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">";
+    out << "<title>" << escape_html(module.name) << " | haze docs</title>";
+    out << "<link rel=\"stylesheet\" href=\"doc.css\"><script src=\"dark-mode.js\"></script>"
+           "</head><body><div id=\"page\">";
+
+    NavNode root;
+    build_nav(root, all);
+    out << "<header class=\"doc-nav\"><div class=\"heading-container\"><div class=\"heading\">"
+           "<div class=\"info\"><div class=\"module\">haze docs</div>"
+           "<div class=\"toggle-version-container\"><span>v" HAZE_VERSION "</span>"
+           "<div id=\"dark-mode-toggle\" role=\"switch\" aria-checked=\"false\" "
+           "title=\"Toggle dark mode\">&#9788;</div></div></div>";
+    out << "<div id=\"search\"><input id=\"search-input\" type=\"text\" "
+           "placeholder=\"Search...\" autocomplete=\"off\">"
+           "<div id=\"search-results\" class=\"search-results\"></div></div>";
+    out << "</div></div><nav class=\"content\"><ul><li><a href=\"index.html\">Modules</a></li>"
+        << render_nav(root) << "</ul></nav></header>";
+
+    out << "<div class=\"doc-scrollview\" tabindex=\"-1\" id=\"main-content\">"
+           "<div class=\"doc-container\"><div class=\"doc-content\">";
+    out << "<section class=\"doc-node module\"><div class=\"title\"><h1>"
+        << escape_html(module.name) << "</h1></div>";
+    if (!module.doc.empty()) {
+        std::istringstream in(module.doc);
+        std::string line;
+        while (std::getline(in, line))
+            out << "<p>" << escape_html(line) << "</p>";
+    }
+    out << "<p class=\"source\">Source: <code>" << escape_html(module.source.generic_string())
+        << "</code></p></section>";
+
+    for (auto& group : group_order()) {
+        bool any = false;
+        for (auto& item : module.items)
+            if (item_group(item) == group)
+                any = true;
+        if (!any)
+            continue;
+        out << "<h2 class=\"group\">" << escape_html(group) << "</h2>";
+        for (auto& item : module.items)
+            if (item_group(item) == group)
+                out << render_item_html(item, 3);
+    }
+
+    out << "<div class=\"footer\">Generated by <code>haze doc</code>.</div>"
+           "</div></div></div></div>";
+    out << "<script src=\"search_index.js\"></script><script src=\"search.js\"></script>"
+           "</body></html>\n";
+    return out.str();
+}
+
+std::string render_index_html(const std::vector<DocModule>& modules) {
+    std::ostringstream out;
+    out << "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
+           "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">";
+    out << "<title>haze docs</title><link rel=\"stylesheet\" href=\"doc.css\">"
+           "<script src=\"dark-mode.js\"></script></head><body><div id=\"page\">";
+    NavNode root;
+    build_nav(root, modules);
+    out << "<header class=\"doc-nav\"><div class=\"heading-container\"><div class=\"heading\">"
+           "<div class=\"info\"><div class=\"module\">haze docs</div>"
+           "<div class=\"toggle-version-container\"><span>v" HAZE_VERSION "</span>"
+           "<div id=\"dark-mode-toggle\" role=\"switch\" aria-checked=\"false\" "
+           "title=\"Toggle dark mode\">&#9788;</div></div></div>";
+    out << "<div id=\"search\"><input id=\"search-input\" type=\"text\" "
+           "placeholder=\"Search...\" autocomplete=\"off\">"
+           "<div id=\"search-results\" class=\"search-results\"></div></div>";
+    out << "</div></div><nav class=\"content\"><ul><li><a class=\"active\" "
+           "href=\"index.html\">Modules</a></li>"
+        << render_nav(root) << "</ul></nav></header>";
+    out << "<div class=\"doc-scrollview\" tabindex=\"-1\" id=\"main-content\">"
+           "<div class=\"doc-container\"><div class=\"doc-content\">";
+    out << "<section class=\"doc-node module\"><div class=\"title\"><h1>Haze modules</h1></div>"
+           "<p>Documentation generated by <code>haze doc</code>.</p></section>";
+    out << "<table class=\"fields\"><thead><tr><th>Module</th><th>Source</th></tr></thead><tbody>";
+    for (auto& module : modules) {
+        out << "<tr><td><a href=\"" << escape_html(module.outfile) << "\">"
+            << escape_html(module.name) << "</a></td><td><code>"
+            << escape_html(module.source.generic_string()) << "</code></td></tr>";
+    }
+    out << "</tbody></table>";
+    out << "<div class=\"footer\">Generated by <code>haze doc</code>.</div>"
+           "</div></div></div></div>";
+    out << "<script src=\"search_index.js\"></script><script src=\"search.js\"></script>"
+           "</body></html>\n";
+    return out.str();
+}
+
+std::string render_search_index(const std::vector<DocModule>& modules) {
+    std::ostringstream out;
+    out << "window.HAZE_SEARCH_INDEX = [\n";
+    bool first = true;
+    auto emit = [&](const DocModule& module, const DocItem& item) {
+        if (!first)
+            out << ",\n";
+        first = false;
+        std::string desc = item.doc;
+        std::replace(desc.begin(), desc.end(), '\n', ' ');
+        out << "{\"name\":\"" << escape_json(item.name) << "\",\"kind\":\""
+            << escape_json(item.kind) << "\",\"module\":\"" << escape_json(module.name)
+            << "\",\"url\":\"" << escape_json(module.outfile + "#" + item.id)
+            << "\",\"description\":\"" << escape_json(desc) << "\"}";
+    };
+    for (auto& module : modules) {
+        for (auto& item : module.items) {
+            emit(module, item);
+            for (auto& method : item.methods)
+                emit(module, method);
+        }
+    }
+    out << "\n];\n";
+    return out.str();
+}
+
+const char* kDocCss = R"CSS(:root {
+    --background-color: #fff;
+    --text-color: #000;
+    --link-color: #2779bd;
+    --menu-background-color: #4b6c88;
+    --menu-text-color: #fff;
+    --menu-indent-line-color: #3b3b3b66;
+    --code-background-color: #edf2f7;
+    --code-signature-border-color: #a0aec0;
+    --title-bottom-line-color: #f1f5f8;
+    --footer-text-color: #616161;
+    --search-result-hover: #00000021;
+}
+html.dark {
+    --background-color: #1a202c;
+    --text-color: #fff;
+    --link-color: #90cdf4;
+    --menu-background-color: #2d3748;
+    --menu-text-color: #fff;
+    --menu-indent-line-color: #4a5568;
+    --code-background-color: #2d3748;
+    --code-signature-border-color: #4a5568;
+    --title-bottom-line-color: #2d3748;
+    --footer-text-color: #bbd3e1;
+    --search-result-hover: #ffffff14;
+}
+* { box-sizing: border-box; }
+html { height: 100%; }
+body {
+    margin: 0;
+    height: 100%;
+    font-family: Jost, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+    background: var(--background-color);
+    color: var(--text-color);
+}
+#page { height: 100%; }
+a { color: var(--link-color); }
+.doc-nav {
+    position: fixed;
+    width: 300px;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    background: var(--menu-background-color);
+    color: var(--menu-text-color);
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+    z-index: 10;
+}
+.doc-nav ul { list-style: none; padding: 0; margin: 0; }
+.doc-nav .heading-container {
+    position: sticky;
+    top: 0;
+    background: var(--menu-background-color);
+    z-index: 10;
+}
+.doc-nav .info { display: flex; align-items: center; padding: 1rem 2rem 0.4rem 2rem; }
+.doc-nav .info .module { font-size: 1.6rem; font-weight: 500; }
+.doc-nav .toggle-version-container {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 0.8rem;
+    font-size: 0.8rem;
+    opacity: 0.9;
+}
+#dark-mode-toggle { cursor: pointer; font-size: 1.2rem; user-select: none; }
+.doc-nav #search { position: relative; margin: 0.6rem 1.2rem 1rem 1.2rem; }
+.doc-nav #search input {
+    width: 100%;
+    border: none;
+    border-radius: 0.2rem;
+    padding: 0.5rem 1rem;
+    outline: none;
+    background: #00000044;
+    color: #fff;
+}
+.doc-nav #search input::placeholder { color: #edf2f7; text-transform: uppercase; font-size: 12px; font-weight: 600; }
+.search-results { display: none; margin-top: 0.4rem; max-height: 50vh; overflow-y: auto; }
+.search-results.open { display: block; }
+.search-results a {
+    display: block;
+    padding: 0.4rem 0.6rem;
+    color: #fff;
+    text-decoration: none;
+    border-radius: 0.2rem;
+}
+.search-results a:hover, .search-results a.selected { background: var(--search-result-hover); }
+.search-results .badge {
+    float: right;
+    font-size: 0.7rem;
+    padding: 0 0.4rem;
+    background: #00000044;
+    border-radius: 9999px;
+}
+.search-results .desc { display: block; font-size: 0.7rem; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.doc-nav .content { padding: 0 1.4rem 2rem 1.4rem; }
+.doc-nav .content li { line-height: 1.8; }
+.doc-nav .content a { color: var(--menu-text-color); text-decoration: none; user-select: none; }
+.doc-nav .content a:hover { text-decoration: underline; }
+.doc-nav .content a.active { font-weight: 700; }
+.doc-nav .content .section { opacity: 0.85; }
+.doc-nav .content ul ul { margin: 0.2rem 0; }
+.doc-nav .content ul ul li {
+    border-left: 1.7px solid var(--menu-indent-line-color);
+    padding-left: 0.7rem;
+}
+.doc-scrollview { height: 100%; overflow-y: auto; margin-left: 300px; }
+.doc-container { display: flex; }
+.doc-content { flex: 1; padding: 1rem 3rem 3rem 3rem; max-width: 1100px; }
+.doc-content p { line-height: 1.6; max-width: 100ch; }
+.doc-content .source { font-size: 0.8rem; color: var(--footer-text-color); }
+.doc-node { padding-top: 1rem; overflow: hidden; word-break: break-word; }
+.doc-node .title {
+    display: flex;
+    align-items: center;
+    padding: 0.3rem;
+    margin-bottom: 0.6rem;
+    border-bottom: 1px solid var(--title-bottom-line-color);
+}
+.doc-node .title h1, .doc-node .title h2, .doc-node .title h3 { margin: 0; font-weight: 500; }
+.doc-node .title h1 { font-size: 2rem; }
+.doc-node .title h2 { font-size: 1.3rem; }
+.doc-node .title h3 { font-size: 1.1rem; }
+.doc-node .title h4 { font-size: 1rem; }
+.doc-node .title .link { margin-left: auto; color: var(--code-signature-border-color); text-decoration: none; }
+.doc-node .title .link:hover { color: var(--link-color); }
+.doc-node .signature, .doc-node .notes {
+    border-left: 3px solid var(--code-signature-border-color);
+    background: var(--code-background-color);
+    border-radius: 0 0.25rem 0.25rem 0;
+    padding: 0.6rem 0.8rem;
+    overflow-x: auto;
+}
+.doc-node .notes { border-left-style: dashed; font-size: 0.9rem; }
+pre, code { font-family: "JetBrains Mono", "Fira Code", monospace; }
+pre { margin: 0.4rem 0; }
+code { background: var(--code-background-color); border-radius: 0.2rem; padding: 0 0.2rem; }
+pre code { padding: 0; background: transparent; }
+.doc-node .methods { margin-left: 1.2rem; border-left: 1px solid var(--title-bottom-line-color); padding-left: 1rem; }
+table { border-collapse: collapse; width: 100%; margin: 0.8rem 0 1.4rem; }
+table th, table td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--title-bottom-line-color); }
+table th { border-bottom: 2px solid var(--code-signature-border-color); }
+.doc-content .group { margin-top: 2.4rem; font-size: 1.1rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7; }
+.doc-content .footer {
+    margin-top: 3rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--title-bottom-line-color);
+    color: var(--footer-text-color);
+    font-size: 0.8rem;
+}
+@media (max-width: 900px) {
+    .doc-nav { position: static; width: 100%; height: auto; }
+    .doc-scrollview { margin-left: 0; }
+    .doc-content { padding: 1rem; }
+}
+)CSS";
+
+const char* kDarkModeJs = R"JS((function () {
+    var root = document.documentElement;
+    var saved = null;
+    try { saved = localStorage.getItem('haze-doc-theme'); } catch (e) {}
+    if (saved === 'dark') root.classList.add('dark');
+    function updateButton() {
+        var button = document.getElementById('dark-mode-toggle');
+        if (!button) return;
+        var dark = root.classList.contains('dark');
+        button.setAttribute('aria-checked', dark ? 'true' : 'false');
+    }
+    document.addEventListener('DOMContentLoaded', function () {
+        var button = document.getElementById('dark-mode-toggle');
+        if (button) {
+            button.addEventListener('click', function () {
+                root.classList.toggle('dark');
+                try {
+                    localStorage.setItem('haze-doc-theme',
+                        root.classList.contains('dark') ? 'dark' : 'light');
+                } catch (e) {}
+                updateButton();
+            });
+        }
+        updateButton();
+    });
+})();
+)JS";
+
+const char* kSearchJs = R"JS((function () {
+    var input = document.getElementById('search-input');
+    var results = document.getElementById('search-results');
+    if (!input || !results) return;
+    var index = window.HAZE_SEARCH_INDEX || [];
+    var selected = -1;
+    var links = [];
+    function escapeHtml(value) {
+        return String(value).replace(/[&<>"]/g, function (c) {
+            return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c];
+        });
+    }
+    function close() {
+        results.classList.remove('open');
+        results.innerHTML = '';
+        links = [];
+        selected = -1;
+    }
+    function render() {
+        var query = input.value.trim().toLowerCase();
+        if (!query) { close(); return; }
+        var matches = [];
+        for (var i = 0; i < index.length; i++) {
+            var entry = index[i];
+            var haystack = (entry.name + ' ' + entry.module + ' ' + entry.description).toLowerCase();
+            if (haystack.indexOf(query) === -1) continue;
+            matches.push(entry);
+            if (matches.length >= 60) break;
+        }
+        selected = matches.length ? 0 : -1;
+        links = [];
+        if (!matches.length) {
+            results.innerHTML = '<a style="opacity:.7">No matches</a>';
+            results.classList.add('open');
+            return;
+        }
+        var html = '';
+        for (var k = 0; k < matches.length; k++) {
+            var entry = matches[k];
+            html += '<a href="' + entry.url + '" data-index="' + k + '"' +
+                    (k === selected ? ' class="selected"' : '') + '>' +
+                    '<span class="badge">' + escapeHtml(entry.kind) + '</span>' +
+                    escapeHtml(entry.name) +
+                    '<span class="desc">' + escapeHtml(entry.module + ' - ' + entry.description) +
+                    '</span></a>';
+        }
+        results.innerHTML = html;
+        results.classList.add('open');
+        links = Array.prototype.slice.call(results.querySelectorAll('a[href]'));
+    }
+    input.addEventListener('input', render);
+    input.addEventListener('keydown', function (event) {
+        if (!links.length) return;
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            links[selected].classList.remove('selected');
+            selected += event.key === 'ArrowDown' ? 1 : -1;
+            if (selected < 0) selected = links.length - 1;
+            if (selected >= links.length) selected = 0;
+            links[selected].classList.add('selected');
+            links[selected].scrollIntoView({block: 'nearest'});
+        } else if (event.key === 'Enter' && selected >= 0) {
+            event.preventDefault();
+            window.location.href = links[selected].getAttribute('href');
+        } else if (event.key === 'Escape') {
+            close();
+        }
+    });
+    document.addEventListener('click', function (event) {
+        if (!results.contains(event.target) && event.target !== input) close();
+    });
+})();
+)JS";
+
+std::string render_module_markdown(const DocModule& module) {
+    std::ostringstream out;
+    out << "# " << module.name << "\n\n";
+    if (!module.doc.empty())
+        out << module.doc << "\n\n";
+    out << "> Source: `" << module.source.generic_string() << "`\n\n";
+    for (auto& group : group_order()) {
+        bool any = false;
+        for (auto& item : module.items)
+            if (item_group(item) == group)
+                any = true;
+        if (!any)
+            continue;
+        out << "## " << group << "\n\n";
+        for (auto& item : module.items) {
+            if (item_group(item) != group)
+                continue;
+            out << "### `" << item.signature << "`\n\n";
+            if (!item.doc.empty())
+                out << item.doc << "\n\n";
+            if (!item.notes.empty())
+                out << "```\n" << join_notes(item.notes) << "\n```\n\n";
+            if (!item.fields.empty()) {
+                out << "| Field | Type | Description |\n| --- | --- | --- |\n";
+                for (auto& field : item.fields)
+                    out << "| `" << field.name << "` | `" << field.type << "` | " << field.doc
+                        << " |\n";
+                out << "\n";
+            }
+            if (!item.variants.empty()) {
+                out << "| Variant | Fields | Description |\n| --- | --- | --- |\n";
+                for (auto& variant : item.variants) {
+                    std::string fields;
+                    for (size_t i = 0; i < variant.fields.size(); i++) {
+                        if (i)
+                            fields += ", ";
+                        fields += variant.fields[i].name + " " + variant.fields[i].type;
+                    }
+                    out << "| `" << variant.name << "` | `" << fields << "` | " << variant.doc
+                        << " |\n";
+                }
+                out << "\n";
+            }
+            for (auto& method : item.methods) {
+                out << "#### `" << method.signature << "`\n\n";
+                if (!method.doc.empty())
+                    out << method.doc << "\n\n";
+                if (!method.notes.empty())
+                    out << "```\n" << join_notes(method.notes) << "\n```\n\n";
+            }
+        }
+    }
+    return out.str();
+}
+
+std::string render_module_asciidoc(const DocModule& module) {
+    std::ostringstream out;
+    out << "= " << module.name << "\n\n";
+    if (!module.doc.empty())
+        out << module.doc << "\n\n";
+    out << "Source: `" << module.source.generic_string() << "`\n\n";
+    for (auto& group : group_order()) {
+        bool any = false;
+        for (auto& item : module.items)
+            if (item_group(item) == group)
+                any = true;
+        if (!any)
+            continue;
+        out << "== " << group << "\n\n";
+        for (auto& item : module.items) {
+            if (item_group(item) != group)
+                continue;
+            out << "=== `" << item.signature << "`\n\n";
+            if (!item.doc.empty())
+                out << item.doc << "\n\n";
+            if (!item.notes.empty())
+                out << "----\n" << join_notes(item.notes) << "\n----\n\n";
+            if (!item.fields.empty()) {
+                out << "[cols=\"1,1,2\",options=\"header\"]\n|===\n| Field | Type | Description\n";
+                for (auto& field : item.fields)
+                    out << "| `" << field.name << "` | `" << field.type << "` | " << field.doc
+                        << "\n";
+                out << "|===\n\n";
+            }
+            if (!item.variants.empty()) {
+                out << "[cols=\"1,1,2\",options=\"header\"]\n|===\n| Variant | Fields | Description\n";
+                for (auto& variant : item.variants) {
+                    std::string fields;
+                    for (size_t i = 0; i < variant.fields.size(); i++) {
+                        if (i)
+                            fields += ", ";
+                        fields += variant.fields[i].name + " " + variant.fields[i].type;
+                    }
+                    out << "| `" << variant.name << "` | `" << fields << "` | " << variant.doc
+                        << "\n";
+                }
+                out << "|===\n\n";
+            }
+            for (auto& method : item.methods) {
+                out << "==== `" << method.signature << "`\n\n";
+                if (!method.doc.empty())
+                    out << method.doc << "\n\n";
+                if (!method.notes.empty())
+                    out << "----\n" << join_notes(method.notes) << "\n----\n\n";
+            }
+        }
+    }
+    return out.str();
+}
+
+std::string render_index_markdown(const std::vector<DocModule>& modules, const std::string& ext) {
+    std::ostringstream out;
+    out << "# Haze modules\n\nDocumentation generated by `haze doc`.\n\n";
+    for (auto& module : modules) {
+        out << "- [" << module.name << "](" << module_output_name(module.name, ext) << ")\n";
+    }
+    return out.str();
+}
+
+bool has_hz_extension(const fs::path& path) {
+    std::string ext = path.extension().string();
+    for (char& c : ext)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return ext == ".hz";
+}
+
+std::vector<fs::path> collect_files(const fs::path& input) {
+    std::vector<fs::path> files;
+    std::error_code ec;
+    if (fs::is_regular_file(input, ec)) {
+        if (!has_hz_extension(input))
+            throw std::runtime_error("haze doc expects a .hz file or directory");
+        files.push_back(input);
+        return files;
+    }
+    if (!fs::is_directory(input, ec))
+        throw std::runtime_error("input not found: " + input.string());
+    for (fs::recursive_directory_iterator it(input, fs::directory_options::skip_permission_denied,
+                                             ec),
+         end;
+         it != end; it.increment(ec)) {
+        if (ec)
+            break;
+        if (!it->is_regular_file())
+            continue;
+        std::string filename = it->path().filename().string();
+        if (!filename.empty() && filename.front() == '.')
+            continue;
+        if (has_hz_extension(it->path()))
+            files.push_back(it->path());
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+std::string module_name_for(const fs::path& file, const fs::path& root, bool from_dir) {
+    fs::path rel;
+    std::error_code ec;
+    if (from_dir)
+        rel = fs::relative(file, root, ec);
+    else
+        rel = file.filename();
+    if (ec)
+        rel = file.filename();
+    if (rel.filename() == "core.hz")
+        rel = rel.parent_path();
+    else
+        rel.replace_extension();
+    std::string name = rel.generic_string();
+    if (name.empty())
+        name = file.stem().string();
+    return name;
+}
+
+} // namespace
+
+int generate_docs(const std::string& input, const std::string& output, DocFormat format) {
+    fs::path source = input;
+    std::error_code ec;
+    bool from_dir = fs::is_directory(source, ec);
+    std::vector<fs::path> files = collect_files(source);
+    if (files.empty())
+        throw std::runtime_error("no .hz files found in " + input);
+
+    std::vector<DocModule> modules;
+    for (auto& file : files) {
+        std::string name = module_name_for(file, source, from_dir);
+        modules.push_back(build_module(file, name));
+    }
+
+    std::string ext = format == DocFormat::Markdown ? "md"
+                      : format == DocFormat::AsciiDoc ? "adoc"
+                                                      : "html";
+    for (auto& module : modules)
+        module.outfile = module_output_name(module.name, ext);
+
+    fs::path output_path = output.empty() ? fs::path("doc") : fs::path(output);
+    bool single_file = format != DocFormat::Html && !output.empty() &&
+                       output_path.extension() == ("." + ext);
+    if (single_file) {
+        std::ostringstream out;
+        for (size_t i = 0; i < modules.size(); i++) {
+            if (i)
+                out << (format == DocFormat::Markdown ? "\n\n---\n\n" : "\n\n<<<\n\n");
+            out << (format == DocFormat::Markdown ? render_module_markdown(modules[i])
+                                                  : render_module_asciidoc(modules[i]));
+        }
+        write_file(output_path, out.str());
+        std::printf("haze: wrote %s\n", output_path.string().c_str());
+        return 0;
+    }
+
+    fs::create_directories(output_path, ec);
+    if (format == DocFormat::Html) {
+        write_file(output_path / "doc.css", kDocCss);
+        write_file(output_path / "dark-mode.js", kDarkModeJs);
+        write_file(output_path / "search.js", kSearchJs);
+        write_file(output_path / "search_index.js", render_search_index(modules));
+        write_file(output_path / "index.html", render_index_html(modules));
+        for (auto& module : modules)
+            write_file(output_path / module.outfile, render_module_html(module, modules));
+    } else if (format == DocFormat::Markdown) {
+        write_file(output_path / ("index." + ext), render_index_markdown(modules, ext));
+        for (auto& module : modules)
+            write_file(output_path / module.outfile, render_module_markdown(module));
+    } else {
+        write_file(output_path / ("index." + ext), render_index_markdown(modules, ext));
+        for (auto& module : modules)
+            write_file(output_path / module.outfile, render_module_asciidoc(module));
+    }
+    std::printf("haze: wrote documentation for %zu module(s) to %s\n", modules.size(),
+                output_path.string().c_str());
+    return 0;
+}
+
+} // namespace haze

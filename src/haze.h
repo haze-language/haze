@@ -543,6 +543,17 @@ std::string expr_to_string(const Expr& expr);
 bool color_enabled(FILE* stream);
 void run_lsp_server();
 
+void set_project_root(const std::string& path);
+
+int project_init(const std::string& name);
+int project_add(const std::string& url, const std::string& vcs, const std::string& name);
+int project_remove(const std::string& name);
+int project_restore(const std::string& name);
+int project_upgrade(const std::string& name);
+
+enum class DocFormat { Html, Markdown, AsciiDoc };
+int generate_docs(const std::string& input, const std::string& output, DocFormat format);
+
 struct FuncSig {
     TypePtr ret;
     std::vector<TypePtr> params;
