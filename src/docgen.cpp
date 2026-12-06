@@ -1538,6 +1538,19 @@ const char* kSearchJs = R"JS((function () {
     document.addEventListener('click', function (event) {
         if (!results.contains(event.target) && event.target !== input) close();
     });
+    document.addEventListener('keydown', function (event) {
+        if (event.repeat || event.altKey || event.shiftKey) return;
+        if (!(event.ctrlKey || event.metaKey)) return;
+        if (!event.key || event.key.toLowerCase() !== 'k') return;
+        event.preventDefault();
+        if (document.activeElement === input) {
+            input.blur();
+            close();
+        } else {
+            input.focus();
+            input.select();
+        }
+    });
 })();
 )JS";
 
