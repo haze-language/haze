@@ -12513,7 +12513,7 @@ fn withdraw(account Account, amount i64) Account
 <div class="sect3">
 <h4 id="_formatting"><a class="anchor" href="#_formatting"></a>Formatting</h4>
 <div class="paragraph">
-<p><code>haze fmt</code> uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into <code>&#8658;</code> bodies. <code>-w</code> writes the result back; <code>-fcheck</code> exits non-zero when the file is not formatted.</p>
+<p><code>haze fmt</code> uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into <code>&#8658;</code> bodies. It also rewrites an exhaustive two-arm <code>match</code> with an empty <code>Success</code>/<code>Error</code> or <code>Some</code>/<code>None</code> arm into an equivalent <code>if ... is ...</code> expression. <code>-w</code> writes the result back; <code>-fcheck</code> exits non-zero when the file is not formatted.</p>
 </div>
 <div class="paragraph">
 <p>The formatter does not type-check and does not evaluate <code>@cfg</code>. A malformed token stream fails to format.</p>

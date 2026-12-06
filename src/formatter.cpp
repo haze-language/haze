@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -961,6 +962,264 @@ void expand_inline_blocks(std::vector<FmtLine>& lines) {
     lines = std::move(result);
 }
 
+int brace_delta(const FmtLine& line) {
+    int delta = 0;
+    for (auto& token : line.tokens) {
+        if (token.kind == FmtToken::Kind::Comment)
+            continue;
+        if (token.text == "{")
+            delta++;
+        else if (token.text == "}")
+            delta--;
+    }
+    return delta;
+}
+
+bool has_top_level_arrow(const FmtLine& line, size_t& arrow) {
+    int parens = 0;
+    int brackets = 0;
+    int braces = 0;
+    for (size_t i = 0; i < line.tokens.size(); i++) {
+        const FmtToken& token = line.tokens[i];
+        if (token.kind == FmtToken::Kind::Comment)
+            break;
+        if (token.text == "(")
+            parens++;
+        else if (token.text == ")")
+            parens--;
+        else if (token.text == "[")
+            brackets++;
+        else if (token.text == "]")
+            brackets--;
+        else if (token.text == "{")
+            braces++;
+        else if (token.text == "}")
+            braces--;
+        else if (token.text == "=>" && parens == 0 && brackets == 0 && braces == 0) {
+            arrow = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+enum class SimpleVariant { Other, Success, Error, Some, None };
+
+SimpleVariant classify_variant(const std::vector<FmtToken>& pattern) {
+    if (pattern.size() == 1 && pattern[0].text == "None")
+        return SimpleVariant::None;
+    if (pattern.size() < 3 || pattern[1].text != "(" || pattern.back().text != ")")
+        return SimpleVariant::Other;
+    if (pattern[0].text == "Success")
+        return SimpleVariant::Success;
+    if (pattern[0].text == "Error")
+        return SimpleVariant::Error;
+    if (pattern[0].text == "Some")
+        return SimpleVariant::Some;
+    return SimpleVariant::Other;
+}
+
+bool variants_are_complementary(SimpleVariant a, SimpleVariant b) {
+    return (a == SimpleVariant::Success && b == SimpleVariant::Error) ||
+           (a == SimpleVariant::Error && b == SimpleVariant::Success) ||
+           (a == SimpleVariant::Some && b == SimpleVariant::None) ||
+           (a == SimpleVariant::None && b == SimpleVariant::Some);
+}
+
+void collapse_empty_match_arms(std::vector<FmtLine>& lines) {
+    struct Arm {
+        size_t line = 0;
+        size_t arrow = 0;
+        size_t body_begin = 0;
+        size_t body_end = 0;
+        bool empty = false;
+        SimpleVariant variant = SimpleVariant::Other;
+    };
+
+    for (size_t match = lines.size(); match-- > 0;) {
+        if (lines[match].removed || lines[match].raw)
+            continue;
+        if (first_code_text(lines[match]) != "match")
+            continue;
+        if (line_has_comment(lines[match]) || last_code_text(lines[match]) != "{")
+            continue;
+
+        int depth = 0;
+        size_t close = lines.size();
+        bool raw_inside = false;
+        for (size_t i = match; i < lines.size(); i++) {
+            if (lines[i].removed)
+                continue;
+            if (lines[i].raw) {
+                if (i > match) {
+                    raw_inside = true;
+                    break;
+                }
+                continue;
+            }
+            depth += brace_delta(lines[i]);
+            if (i > match && depth <= 0) {
+                close = i;
+                break;
+            }
+        }
+        if (raw_inside || close == lines.size() || close == match)
+            continue;
+
+        std::vector<int> depth_before(close - match + 1, 0);
+        depth = 0;
+        for (size_t i = match; i <= close; i++) {
+            depth_before[i - match] = depth;
+            if (!lines[i].removed && !lines[i].raw)
+                depth += brace_delta(lines[i]);
+        }
+        if (depth != 0)
+            continue;
+
+        std::vector<Arm> arms;
+        for (size_t i = match + 1; i < close; i++) {
+            if (lines[i].removed || lines[i].raw || !has_code(lines[i]))
+                continue;
+            if (depth_before[i - match] != 1)
+                continue;
+            size_t arrow = 0;
+            if (!has_top_level_arrow(lines[i], arrow))
+                continue;
+            Arm arm;
+            arm.line = i;
+            arm.arrow = arrow;
+            arms.push_back(arm);
+        }
+        if (arms.size() != 2)
+            continue;
+
+        bool bad = false;
+        for (size_t a = 0; a < arms.size() && !bad; a++) {
+            Arm& arm = arms[a];
+            size_t end = a + 1 < arms.size() ? arms[a + 1].line : close;
+            size_t closing_brace = end;
+            for (size_t i = arm.line + 1; i < end; i++) {
+                if (lines[i].removed || lines[i].raw)
+                    continue;
+                int delta = brace_delta(lines[i]);
+                if (depth_before[i - match] == 2 && depth_before[i - match] + delta <= 1) {
+                    closing_brace = i;
+                    break;
+                }
+            }
+            if (closing_brace == end) {
+                bad = true;
+                break;
+            }
+
+            if (last_code_index(lines[arm.line]) != arm.arrow + 1 ||
+                lines[arm.line].tokens[arm.arrow + 1].text != "{" || line_has_comment(lines[arm.line])) {
+                bad = true;
+                break;
+            }
+
+            arm.body_begin = arm.line + 1;
+            arm.body_end = closing_brace;
+            arm.empty = true;
+            for (size_t i = arm.body_begin; i < arm.body_end; i++) {
+                if (lines[i].removed)
+                    continue;
+                if (lines[i].raw || has_code(lines[i]) || line_has_comment(lines[i])) {
+                    arm.empty = false;
+                    break;
+                }
+            }
+
+            std::vector<FmtToken> pattern(lines[arm.line].tokens.begin(),
+                                          lines[arm.line].tokens.begin() + arm.arrow);
+            arm.variant = classify_variant(pattern);
+
+            if (arm.variant == SimpleVariant::Other) {
+                bad = true;
+                break;
+            }
+        }
+        if (bad)
+            continue;
+
+        const Arm* empty_arm = arms[0].empty ? &arms[0] : (arms[1].empty ? &arms[1] : nullptr);
+        const Arm* full_arm = !arms[0].empty ? &arms[0] : (!arms[1].empty ? &arms[1] : nullptr);
+        if (!empty_arm || !full_arm || !variants_are_complementary(empty_arm->variant, full_arm->variant))
+            continue;
+
+        bool in_nonempty_body = false;
+        for (size_t i = match; i <= close && !bad; i++) {
+            if (lines[i].removed)
+                continue;
+            if (lines[i].raw) {
+                bad = true;
+                break;
+            }
+            in_nonempty_body = i >= full_arm->body_begin && i < full_arm->body_end;
+            if (line_has_comment(lines[i]) && !in_nonempty_body) {
+                bad = true;
+                break;
+            }
+            if (i != match && i != close && depth_before[i - match] == 1 && has_code(lines[i])) {
+                bool is_arm_header = false;
+                for (auto& arm : arms)
+                    if (arm.line == i) {
+                        is_arm_header = true;
+                        break;
+                    }
+                if (!is_arm_header) {
+                    bad = true;
+                    break;
+                }
+            }
+        }
+        if (bad)
+            continue;
+
+        size_t open = last_code_index(lines[match]);
+        std::vector<FmtToken> expression(lines[match].tokens.begin() + 1,
+                                         lines[match].tokens.begin() + open);
+        std::vector<FmtToken> pattern(lines[full_arm->line].tokens.begin(),
+                                      lines[full_arm->line].tokens.begin() + full_arm->arrow);
+        if (expression.empty() || pattern.empty())
+            continue;
+
+        FmtLine header;
+        header.orig_col = lines[match].orig_col;
+        header.tokens.push_back(FmtToken{FmtToken::Kind::Word, "if"});
+        header.tokens.insert(header.tokens.end(), expression.begin(), expression.end());
+        header.tokens.push_back(FmtToken{FmtToken::Kind::Word, "is"});
+        header.tokens.insert(header.tokens.end(), pattern.begin(), pattern.end());
+        header.tokens.push_back(FmtToken{FmtToken::Kind::Punct, "{"});
+
+        int shift = static_cast<int>(lines[full_arm->line].orig_col) -
+                    static_cast<int>(lines[match].orig_col);
+        if (shift < 0)
+            shift = 0;
+
+        std::vector<FmtLine> replacement;
+        int if_orig_col = header.orig_col;
+        replacement.push_back(std::move(header));
+        for (size_t i = full_arm->body_begin; i < full_arm->body_end; i++) {
+            FmtLine body = std::move(lines[i]);
+            body.orig_col -= shift;
+            if (body.orig_col < 0)
+                body.orig_col = 0;
+            replacement.push_back(std::move(body));
+        }
+        FmtLine footer;
+        footer.orig_col = if_orig_col;
+        footer.tokens.push_back(FmtToken{FmtToken::Kind::Punct, "}"});
+        replacement.push_back(std::move(footer));
+
+        lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(match),
+                    lines.begin() + static_cast<std::ptrdiff_t>(close + 1));
+        lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(match),
+                     std::make_move_iterator(replacement.begin()),
+                     std::make_move_iterator(replacement.end()));
+    }
+}
+
 void wrap_long_arrow_lines(std::vector<FmtLine>& lines) {
     int depth = 0;
     int bracket_depth = 0;
@@ -1682,6 +1941,7 @@ std::string format_source(const std::string& source) {
     collapse_for_true(lines);
     move_braces_after_chains(lines);
     expand_inline_blocks(lines);
+    collapse_empty_match_arms(lines);
     flatten_single_return_functions(lines);
     fold_long_function_signatures(lines);
     add_function_parameter_commas(lines);

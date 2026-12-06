@@ -95,7 +95,7 @@ Platform aliases such as `linux/amd64`, `darwin/arm64`, and `windows/amd64` are 
 
 ## Formatting
 
-`haze fmt` uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into `=>` bodies. `-w` writes the result back; `-fcheck` exits non-zero when the file is not formatted.
+`haze fmt` uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into `=>` bodies. It also rewrites an exhaustive two-arm `match` with an empty `Success`/`Error` or `Some`/`None` arm into an equivalent `if ... is ...` expression. `-w` writes the result back; `-fcheck` exits non-zero when the file is not formatted.
 
 The formatter does not type-check and does not evaluate `@cfg`. A malformed token stream fails to format.
 
