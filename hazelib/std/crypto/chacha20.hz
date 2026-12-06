@@ -1,0 +1,191 @@
+//! ChaCha20 stream cipher as specified by RFC 8439. The module exposes the
+//! block function, one-shot encryption and decryption, and the key and nonce
+//! sizes used by the IETF construction.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding {
+    read_u32_le, write_u32_le, hex_encode, hex_decode
+}
+
+/// The size of a ChaCha20 key in bytes.
+pub const CHACHA20_KEY_SIZE u64 = 32
+
+/// The size of a ChaCha20 nonce in bytes.
+pub const CHACHA20_NONCE_SIZE u64 = 12
+
+/// The size of a ChaCha20 keystream block in bytes.
+pub const CHACHA20_BLOCK_SIZE u64 = 64
+
+/// Truncate a 64-bit integer to `u32`, keeping the low 32 bits.
+fn u32c(value i64) u32 => trunc[u32](value)
+
+/// Rotate a 32-bit value left by `count` bits.
+fn rotl(value u32, count u32) u32 =>
+    (value << count) | (value >> (32 - count))
+
+/// Apply one ChaCha quarter round to four positions in `state`.
+fn quarter_round(state List[u32], a i32, b i32, c i32, d i32) {
+    state[a] = state[a] + state[b]
+    state[d] = rotl(state[d] ^ state[a], 16)
+    state[c] = state[c] + state[d]
+    state[b] = rotl(state[b] ^ state[c], 12)
+    state[a] = state[a] + state[b]
+    state[d] = rotl(state[d] ^ state[a], 8)
+    state[c] = state[c] + state[d]
+    state[b] = rotl(state[b] ^ state[c], 7)
+}
+
+/// Run the eight quarter rounds that make one ChaCha20 double round.
+fn inner_block(state List[u32]) {
+    quarter_round(state, 0, 4, 8, 12)
+    quarter_round(state, 1, 5, 9, 13)
+    quarter_round(state, 2, 6, 10, 14)
+    quarter_round(state, 3, 7, 11, 15)
+    quarter_round(state, 0, 5, 10, 15)
+    quarter_round(state, 1, 6, 11, 12)
+    quarter_round(state, 2, 7, 8, 13)
+    quarter_round(state, 3, 4, 9, 14)
+}
+
+/// Copy a byte buffer.
+fn copy_bytes(data bytes) bytes {
+    var out = bytes::new(data.len)
+    for i in 0..data.len
+        out[i] = data[i]
+    return out
+}
+
+/// Produce one 64-byte ChaCha20 keystream block.
+pub fn chacha20_block(key bytes, counter u32, nonce_bytes bytes) bytes
+    : pre key.len == CHACHA20_KEY_SIZE
+    : pre(nonce_bytes.len == CHACHA20_NONCE_SIZE)
+{
+    var state List[u32] = [
+        u32c(0x61707865), u32c(0x3320646e),
+        u32c(0x79622d32), u32c(0x6b206574)
+    ]
+    for i in 0..8
+        state += [read_u32_le(key, cast[u64](i) * 4)]
+    state += [counter]
+    for i in 0..3
+        state += [read_u32_le(nonce_bytes, cast[u64](i) * 4)]
+
+    var working List[u32] = []
+    for i in 0..16
+        working += [state[i]]
+    for round in 0..10
+        inner_block(working)
+
+    var out = bytes::new(CHACHA20_BLOCK_SIZE)
+    for i in 0..16
+        out = write_u32_le(out, cast[u64](i) * 4, working[i] + state[i])
+    return out
+}
+
+/// XOR `data` with the ChaCha20 keystream starting at `counter`.
+pub fn chacha20_encrypt(key bytes, counter u32, nonce_bytes bytes,
+    data bytes) bytes
+    : pre key.len == CHACHA20_KEY_SIZE
+    : pre nonce_bytes.len == CHACHA20_NONCE_SIZE
+    : pre(cast[u64](counter) + (data.len + 63) / 64 <= 4294967296)
+{
+    var out = bytes::new(data.len)
+    var offset u64 = 0
+    var block_counter = counter
+    for offset < data.len {
+        const stream = chacha20_block(key, block_counter, nonce_bytes)
+        var i u64 = 0
+        for i < CHACHA20_BLOCK_SIZE && offset + i < data.len {
+            out[offset + i] = trunc[u8](
+                cast[u32](data[offset + i]) ^ cast[u32](stream[i]))
+            i += 1
+        }
+        block_counter += 1
+        offset += CHACHA20_BLOCK_SIZE
+    }
+    return out
+}
+
+/// Decrypt ChaCha20 data. The operation is identical to encryption.
+pub fn chacha20_decrypt(key bytes, counter u32, nonce_bytes bytes,
+    data bytes) bytes
+    : pre key.len == CHACHA20_KEY_SIZE
+    : pre nonce_bytes.len == CHACHA20_NONCE_SIZE
+    => chacha20_encrypt(key, counter, nonce_bytes, data)
+
+/// XOR `data` with the ChaCha20 keystream starting at `counter`.
+pub fn chacha20_xor(key bytes, counter u32, nonce_bytes bytes, data bytes) bytes
+    : pre key.len == CHACHA20_KEY_SIZE
+    : pre nonce_bytes.len == CHACHA20_NONCE_SIZE
+    => chacha20_encrypt(key, counter, nonce_bytes, data)
+
+/// Return the first 32 bytes of the zero-counter block, the Poly1305 key used
+/// by ChaCha20-Poly1305.
+pub fn poly1305_key(key bytes, nonce_bytes bytes) bytes
+    : pre key.len == CHACHA20_KEY_SIZE
+    : pre nonce_bytes.len == CHACHA20_NONCE_SIZE
+    => copy_bytes(bytes::slice(chacha20_block(key, 0, nonce_bytes), 0, 32))
+
+test "quarter round vector" {
+    var state List[u32] = [
+        u32c(0x11111111), u32c(0x01020304),
+        u32c(0x9b8d6f43), u32c(0x01234567)
+    ]
+    quarter_round(state, 0, 1, 2, 3)
+    assert state[0] == u32c(0xea2a92f4)
+    assert state[1] == u32c(0xcb1cf8ce)
+    assert state[2] == u32c(0x4581472e)
+    assert state[3] == u32c(0x5881c4bb)
+}
+
+test "block vector" {
+    const key = hex_value(
+        "000102030405060708090a0b0c0d0e0f" +
+        "101112131415161718191a1b1c1d1e1f")
+    const nonce_bytes = hex_value("000000090000004a00000000")
+    assert hex_encode(chacha20_block(key, 1, nonce_bytes)) ==
+    "10f1e7e4d13b5915500fdd1fa32071c4" +
+    "c7d1f4c733c068030422aa9ac3d46c4e" +
+    "d2826446079faa0914c2d705d98b02a2" +
+    "b5129cd1de164eb9cbd083e8a2503c4e"
+}
+
+test "encryption vector" {
+    const key = hex_value(
+        "000102030405060708090a0b0c0d0e0f" +
+        "101112131415161718191a1b1c1d1e1f")
+    const nonce_bytes = hex_value("000000000000004a00000000")
+    const plaintext = bytes::from_str(
+        "Ladies and Gentlemen of the class of '99: If I could offer you only " +
+        "one tip for the future, sunscreen would be it.")
+    const expected =
+    "6e2e359a2568f98041ba0728dd0d6981" +
+    "e97e7aec1d4360c20a27afccfd9fae0b" +
+    "f91b65c5524733ab8f593dabcd62b357" +
+    "1639d624e65152ab8f530c359f0861d8" +
+    "07ca0dbf500d6a6156a38e088a22b65e" +
+    "52bc514d16ccf806818ce91ab7793736" +
+    "5af90bbf74a35be6b40b8eedf2785e42" +
+    "874d"
+    assert hex_encode(chacha20_encrypt(key, 1, nonce_bytes, plaintext)) ==
+    expected
+    assert hex_encode(chacha20_decrypt(
+            key, 1, nonce_bytes, hex_value(expected))) == hex_encode(plaintext)
+}
+
+test "poly1305 key generation vector" {
+    const key = hex_value(
+        "808182838485868788898a8b8c8d8e8f" +
+        "909192939495969798999a9b9c9d9e9f")
+    const nonce_bytes = hex_value("000000000001020304050607")
+    assert hex_encode(poly1305_key(key, nonce_bytes)) ==
+    "8ad5a08b905f81cc815040274ab29471" +
+    "a833b637e3fd0da508dbb8e2fdd1a646"
+}
+
+fn hex_value(text str) bytes => match hex_decode(text) {
+    Success(value) => value
+    Error(_)       => bytes::new(0)
+}
