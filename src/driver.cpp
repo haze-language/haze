@@ -5,9 +5,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -19,7 +21,21 @@
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <process.h>
+#include <windows.h>
+#include <winreg.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <mach/mach_host.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #else
 #include <sys/wait.h>
 #include <unistd.h>
@@ -31,6 +47,10 @@ extern "C" const char haze_embedded_hlr[];
 extern "C" const unsigned long long haze_embedded_hlr_size;
 
 namespace fs = std::filesystem;
+
+#ifndef HAZE_UQBE_REV
+#define HAZE_UQBE_REV ""
+#endif
 
 namespace {
 
@@ -86,6 +106,7 @@ void usage(FILE* f) {
                     "  upgrade [name]    upgrade dependencies and refresh haze.lock\n"
                     "  doc     [path]    generate module documentation\n"
                     "  version           print version\n"
+                    "  doctor            show information about this installation\n"
                     "  about             print more information about haze\n"
                     "  uqbe              emit UQBE IL\n"
                     "  help    [cmd]     show help for a command\n"
@@ -230,6 +251,12 @@ int command_help(const std::string& name) {
     }
     if (name == "version") {
         std::fprintf(f, "usage: haze version\n\nPrint the compiler version.\n");
+        return 0;
+    }
+    if (name == "doctor") {
+        std::fprintf(f, "usage: haze doctor\n\n"
+                        "Show information about the haze installation, toolchain,\n"
+                        "runtime, and current project.\n");
         return 0;
     }
     if (name == "about") {
@@ -581,6 +608,222 @@ std::string shell_quote(const std::string& s) {
 #endif
 }
 
+std::string capture_command(const std::string& command) {
+#if defined(_WIN32)
+    std::FILE* pipe = _popen(command.c_str(), "r");
+#else
+    std::FILE* pipe = popen(command.c_str(), "r");
+#endif
+    if (!pipe)
+        return {};
+    std::string out;
+    char buffer[256];
+    size_t count = 0;
+    while ((count = std::fread(buffer, 1, sizeof(buffer), pipe)) > 0)
+        out.append(buffer, count);
+#if defined(_WIN32)
+    _pclose(pipe);
+#else
+    pclose(pipe);
+#endif
+    while (!out.empty() && std::isspace(static_cast<unsigned char>(out.back())))
+        out.pop_back();
+    return out;
+}
+
+std::string first_line(const std::string& text) {
+    size_t end = text.find('\n');
+    std::string line = end == std::string::npos ? text : text.substr(0, end);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t'))
+        line.pop_back();
+    return line;
+}
+
+std::string tool_version(const std::string& tool) {
+    if (tool.empty())
+        return {};
+    return first_line(capture_command(shell_quote(tool) + " --version 2>&1"));
+}
+
+std::string host_os() {
+#if defined(_WIN32)
+    std::string info = first_line(trim_copy(capture_command("ver")));
+    return info.empty() ? "Windows" : info;
+#else
+    std::string info = trim_copy(capture_command("uname -srm"));
+    if (!info.empty())
+        return info;
+#if defined(__linux__)
+    return "Linux";
+#elif defined(__APPLE__)
+    return "macOS";
+#elif defined(__FreeBSD__)
+    return "FreeBSD";
+#else
+    return "unknown";
+#endif
+#endif
+}
+
+std::string host_arch() {
+#if defined(__x86_64__) || defined(_M_X64)
+    return "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return "aarch64";
+#elif defined(__riscv) && __riscv_xlen == 64
+    return "riscv64";
+#else
+    return "unknown";
+#endif
+}
+
+std::string format_file_time(const fs::path& path) {
+    std::error_code ec;
+    auto stamp = fs::last_write_time(path, ec);
+    if (ec)
+        return "unknown";
+    auto system_stamp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+        stamp - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+    std::time_t seconds = std::chrono::system_clock::to_time_t(system_stamp);
+    std::tm local{};
+#if defined(_WIN32)
+    localtime_s(&local, &seconds);
+#else
+    localtime_r(&seconds, &local);
+#endif
+    char buffer[64];
+    if (std::strftime(buffer, sizeof(buffer), "%a %d %b %H:%M:%S %Y", &local) == 0)
+        return "unknown";
+    return buffer;
+}
+
+std::string cpu_model() {
+#if defined(_WIN32)
+    char buffer[512];
+    DWORD size = sizeof(buffer);
+    LONG result =
+        RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                     "ProcessorNameString", RRF_RT_REG_SZ, nullptr, buffer, &size);
+    if (result == ERROR_SUCCESS) {
+        std::string name = trim_copy(buffer);
+        if (!name.empty())
+            return name;
+    }
+    if (const char* identifier = std::getenv("PROCESSOR_IDENTIFIER"); identifier && *identifier)
+        return identifier;
+    return "unknown";
+#elif defined(__APPLE__)
+    std::string name = trim_copy(capture_command("sysctl -n machdep.cpu.brand_string"));
+    if (!name.empty())
+        return name;
+    name = trim_copy(capture_command("sysctl -n hw.model"));
+    return name.empty() ? "unknown" : name;
+#else
+    std::ifstream info("/proc/cpuinfo");
+    std::string line;
+    std::string fallback;
+    while (std::getline(info, line)) {
+        size_t colon = line.find(':');
+        if (colon == std::string::npos)
+            continue;
+        std::string key = trim_copy(line.substr(0, colon));
+        std::string value = trim_copy(line.substr(colon + 1));
+        if (value.empty())
+            continue;
+        if (key == "model name")
+            return value;
+        if ((key == "Hardware" || key == "Model") && fallback.empty())
+            fallback = value;
+    }
+    return fallback.empty() ? "unknown" : fallback;
+#endif
+}
+
+struct MemoryInfo {
+    double available_gb = 0.0;
+    double total_gb = 0.0;
+    bool valid = false;
+};
+
+MemoryInfo memory_info() {
+    constexpr double bytes_per_gb = 1073741824.0;
+    constexpr double kb_per_gb = 1048576.0;
+#if defined(_WIN32)
+    MEMORYSTATUSEX status{};
+    status.dwLength = sizeof(status);
+    if (GlobalMemoryStatusEx(&status)) {
+        MemoryInfo info;
+        info.available_gb = static_cast<double>(status.ullAvailPhys) / bytes_per_gb;
+        info.total_gb = static_cast<double>(status.ullTotalPhys) / bytes_per_gb;
+        info.valid = info.total_gb > 0.0;
+        return info;
+    }
+#elif defined(__APPLE__)
+    uint64_t total_bytes = 0;
+    size_t size = sizeof(total_bytes);
+    if (sysctlbyname("hw.memsize", &total_bytes, &size, nullptr, 0) == 0 && total_bytes > 0) {
+        uint64_t available_bytes = 0;
+        vm_statistics64_data_t vm{};
+        mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+        if (host_statistics64(mach_host_self(), HOST_VM_INFO64,
+                              reinterpret_cast<host_info64_t>(&vm), &count) == KERN_SUCCESS) {
+            vm_size_t page_size = 0;
+            if (host_page_size(mach_host_self(), &page_size) == KERN_SUCCESS) {
+                uint64_t free_pages = static_cast<uint64_t>(vm.free_count) +
+                                      static_cast<uint64_t>(vm.inactive_count) +
+                                      static_cast<uint64_t>(vm.speculative_count);
+                available_bytes = free_pages * static_cast<uint64_t>(page_size);
+            }
+        }
+        MemoryInfo info;
+        info.available_gb = static_cast<double>(available_bytes) / bytes_per_gb;
+        info.total_gb = static_cast<double>(total_bytes) / bytes_per_gb;
+        info.valid = true;
+        return info;
+    }
+#else
+    std::ifstream in("/proc/meminfo");
+    std::string key;
+    uint64_t value = 0;
+    std::string unit;
+    uint64_t total_kb = 0;
+    uint64_t available_kb = 0;
+    uint64_t free_kb = 0;
+    uint64_t buffers_kb = 0;
+    uint64_t cached_kb = 0;
+    while (in >> key >> value >> unit) {
+        if (key == "MemTotal:")
+            total_kb = value;
+        else if (key == "MemAvailable:")
+            available_kb = value;
+        else if (key == "MemFree:")
+            free_kb = value;
+        else if (key == "Buffers:")
+            buffers_kb = value;
+        else if (key == "Cached:")
+            cached_kb = value;
+        std::string rest;
+        std::getline(in, rest);
+    }
+    if (available_kb == 0)
+        available_kb = free_kb + buffers_kb + cached_kb;
+    if (total_kb > 0) {
+        MemoryInfo info;
+        info.available_gb = static_cast<double>(available_kb) / kb_per_gb;
+        info.total_gb = static_cast<double>(total_kb) / kb_per_gb;
+        info.valid = true;
+        return info;
+    }
+#endif
+    return {};
+}
+
+std::string format_gb(double gigabytes) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%.2fGB", gigabytes);
+    return buffer;
+}
+
 int run_tool(const std::vector<std::string>& argv, bool verbose) {
     std::ostringstream cmd;
     for (size_t i = 0; i < argv.size(); i++) {
@@ -647,7 +890,7 @@ std::string find_in_path(const std::string& name) {
     return {};
 }
 
-fs::path executable_dir(const char* argv0) {
+fs::path executable_path(const char* argv0) {
     std::error_code ec;
     fs::path p = argv0 && *argv0 ? fs::path(argv0) : fs::path("haze");
     if (!p.has_parent_path()) {
@@ -659,7 +902,11 @@ fs::path executable_dir(const char* argv0) {
     if (ec)
         p = fs::path(argv0 ? argv0 : "haze");
     p = fs::weakly_canonical(p, ec);
-    return p.parent_path();
+    return p;
+}
+
+fs::path executable_dir(const char* argv0) {
+    return executable_path(argv0).parent_path();
 }
 
 fs::path find_project_root(const fs::path& start) {
@@ -781,6 +1028,97 @@ std::string find_cc(const Options& o) {
             return p;
     }
     throw std::runtime_error("no C compiler found; pass -cc:path");
+}
+
+std::string doctor_runtime(const fs::path& exe_dir) {
+    if (const char* env = std::getenv("HAZE_RUNTIME"); env && *env && is_executable_file(env))
+        return fs::absolute(env).string();
+    std::vector<fs::path> dirs = {exe_dir, exe_dir / ".." / "lib", exe_dir / ".." / "lib" / "haze",
+                                  fs::current_path()};
+    const char* names[] = {"libhazert.a", "hazert.lib", "libhazert.lib", "hazert.o"};
+    for (auto& dir : dirs) {
+        for (const char* name : names) {
+            fs::path candidate = dir / name;
+            std::error_code ec;
+            if (fs::is_regular_file(candidate, ec))
+                return fs::weakly_canonical(candidate, ec).string();
+        }
+    }
+    return "embedded";
+}
+
+int run_doctor(const char* argv0) {
+    fs::path binary = executable_path(argv0);
+    fs::path exe_dir = binary.parent_path();
+
+    auto line = [](const char* key, const std::string& value) {
+        std::printf("%-16s%s\n", key, value.c_str());
+    };
+
+    std::string version = "v" HAZE_VERSION;
+    if (HAZE_VEINS_HASH[0]) {
+        version += " ";
+        version += HAZE_VEINS_HASH;
+    }
+    line("haze", version);
+    line("os", host_os());
+    line("arch", host_arch());
+    line("cpu", cpu_model());
+    unsigned cores = std::thread::hardware_concurrency();
+    line("cores", cores ? std::to_string(cores) + " logical" : "unknown");
+    MemoryInfo memory = memory_info();
+    line("memory", memory.valid ? format_gb(memory.available_gb) + " available / " +
+                                      format_gb(memory.total_gb) + " total"
+                                : "unknown");
+
+    std::string uqbe_rev = HAZE_UQBE_REV;
+    if (uqbe_rev.size() > 12)
+        uqbe_rev.resize(12);
+    line("uqbe", "embedded" + std::string(uqbe_rev.empty() ? "" : " (" + uqbe_rev + ")"));
+    line("uqbe target", qbe_default_target());
+    line("uqbe targets", qbe_target_list());
+
+    std::string cc = "not found";
+    try {
+        std::string cc_path = find_cc(Options{});
+        std::string cc_version = tool_version(cc_path);
+        cc = cc_version.empty() ? cc_path : cc_version;
+    } catch (const std::exception&) {
+    }
+    line("cc", cc);
+
+    std::string clang = tool_version(find_in_path("clang"));
+    line("clang", clang.empty() ? "not found" : clang);
+
+    line("runtime", doctor_runtime(exe_dir));
+
+    fs::path hazelib = exe_dir / "hazelib";
+    std::error_code ec;
+    line("hazelib",
+         fs::is_directory(hazelib, ec) ? hazelib.string() : "not found (" + hazelib.string() + ")");
+
+    line("install", exe_dir.string());
+    line("binary", binary.string());
+    line("modified", format_file_time(binary));
+
+    std::string git = capture_command("git --version");
+    line("git", git.empty() ? "not found" : git);
+
+    std::string svn_path = find_in_path("svn");
+    std::string svn =
+        svn_path.empty() ? "" : first_line(capture_command(shell_quote(svn_path) + " --version"));
+    line("svn", svn.empty() ? "not found" : svn);
+
+    std::string vn_path = find_in_path("vn");
+    std::string vn =
+        vn_path.empty() ? "" : first_line(capture_command(shell_quote(vn_path) + " version"));
+    line("vn", vn.empty() ? "not found" : vn);
+
+    line("cwd", fs::current_path().string());
+
+    fs::path project = find_project_root(fs::current_path());
+    line("project", project.empty() ? "not found" : project.string());
+    return 0;
 }
 
 std::string default_output(const std::string& input, const char* ext) {
@@ -1716,6 +2054,13 @@ int main(int argc, char** argv) {
             std::puts("Docs: https://www.haze-lang.cc/guide/site/index.html");
             std::puts("Source: https://veinsforge.top/navid/haze");
             return 0;
+        }
+        if (first == "doctor") {
+            if (positional.size() != 1) {
+                std::fprintf(stderr, "haze: doctor takes no arguments\n");
+                return 2;
+            }
+            return run_doctor(argv[0]);
         }
         if (first == "init") {
             if (positional.size() > 2) {

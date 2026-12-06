@@ -26,6 +26,7 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 | `haze test -parallel path` | Run test files concurrently                                |
 | `haze lsp`                 | Run the language server on standard input and output       |
 | `haze ref`                 | Write `HAZE_LANGUAGE_REFERENCE.adoc` to the current directory |
+| `haze doctor`              | Print installation, toolchain, VCS, CPU, memory, runtime, and project diagnostics |
 
 ## Flags
 
