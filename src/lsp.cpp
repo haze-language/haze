@@ -324,12 +324,136 @@ std::string read_file(const fs::path& path) {
     return ss.str();
 }
 
+std::vector<std::string> split_text_lines(const std::string& text) {
+    std::vector<std::string> lines;
+    std::string current;
+    for (char c : text) {
+        if (c == '\n') {
+            if (!current.empty() && current.back() == '\r')
+                current.pop_back();
+            lines.push_back(current);
+            current.clear();
+        } else {
+            current.push_back(c);
+        }
+    }
+    if (!current.empty() && current.back() == '\r')
+        current.pop_back();
+    lines.push_back(current);
+    return lines;
+}
+
+std::string trim_doc_text(const std::string& text) {
+    size_t begin = 0;
+    size_t end = text.size();
+    while (begin < end && std::isspace(static_cast<unsigned char>(text[begin])))
+        begin++;
+    while (end > begin && std::isspace(static_cast<unsigned char>(text[end - 1])))
+        end--;
+    return text.substr(begin, end - begin);
+}
+
+std::string doc_comment_before(const std::string& source, int line) {
+    if (source.empty() || line < 2)
+        return {};
+    std::vector<std::string> lines = split_text_lines(source);
+    if (line - 2 >= static_cast<int>(lines.size()))
+        return {};
+    std::vector<std::string> parts;
+    for (int i = line - 2; i >= 0; i--) {
+        std::string text = trim_doc_text(lines[static_cast<size_t>(i)]);
+        if (text.empty())
+            break;
+        if (text.rfind("///", 0) != 0 && text.rfind("//!", 0) != 0)
+            break;
+        std::string body = text.substr(3);
+        if (!body.empty() && body.front() == ' ')
+            body.erase(body.begin());
+        parts.push_back(body);
+    }
+    std::reverse(parts.begin(), parts.end());
+    std::string out;
+    for (size_t i = 0; i < parts.size(); i++) {
+        if (i)
+            out += '\n';
+        out += parts[i];
+    }
+    return out;
+}
+
+std::string normalize_doc_markdown(const std::string& doc) {
+    std::istringstream in(doc);
+    std::string line;
+    std::ostringstream out;
+    bool first = true;
+    while (std::getline(in, line)) {
+        std::string text = trim_doc_text(line);
+        if (!first)
+            out << '\n';
+        first = false;
+        if (text.rfind("- ", 0) == 0 || text.rfind("* ", 0) == 0 || text.rfind("+ ", 0) == 0)
+            out << "- " << text.substr(2);
+        else
+            out << text;
+    }
+    return out.str();
+}
+
+std::string contract_clause_text(const Contract& clause) {
+    if (!clause.name.empty()) {
+        std::string text = clause.name;
+        if (!clause.args.empty()) {
+            text += "(";
+            for (size_t i = 0; i < clause.args.size(); i++) {
+                if (i)
+                    text += ", ";
+                if (clause.args[i])
+                    text += expr_to_string(*clause.args[i]);
+            }
+            text += ")";
+        }
+        return text;
+    }
+    if (!clause.expr)
+        return {};
+    std::string text = clause.kind == Contract::Kind::Pre ? "pre " : "post ";
+    if (clause.kind == Contract::Kind::Post && !clause.result_name.empty())
+        text += clause.result_name + " => ";
+    text += expr_to_string(*clause.expr);
+    return text;
+}
+
+std::string contract_bullets(const std::vector<std::string>& clauses, const char* heading) {
+    if (clauses.empty())
+        return {};
+    std::string out = std::string("\n\n**") + heading + "**\n\n";
+    for (size_t i = 0; i < clauses.size(); i++) {
+        if (i)
+            out += '\n';
+        out += "- `" + clauses[i] + "`";
+    }
+    return out;
+}
+
+std::string invariant_block(const std::vector<std::string>& invariants) {
+    if (invariants.empty())
+        return {};
+    std::string out = "\n\n**Invariants**\n\n```haze\n";
+    for (auto& invariant : invariants)
+        out += ": invariant " + invariant + "\n";
+    out += "```";
+    return out;
+}
+
 struct DeclInfo {
     enum class Kind { Function, Type, Contract, Global, Field, Method, Trait };
     Kind kind = Kind::Global;
     std::string name;
     std::string signature;
     std::string detail;
+    std::string doc;
+    std::vector<std::string> contracts;
+    std::vector<std::string> invariants;
     bool pub = false;
     fs::path file;
     Pos pos;
@@ -370,13 +494,20 @@ std::string params_text(const std::vector<Param>& params) {
     return s;
 }
 
-DeclInfo make_function_decl(const Function& fn, const fs::path& path) {
+DeclInfo make_function_decl(const Function& fn, const fs::path& path,
+                            const std::string& source = {}) {
     DeclInfo d;
     d.kind = DeclInfo::Kind::Function;
     d.name = fn.name;
     d.pub = fn.pub;
     d.file = path;
     d.pos = fn.pos;
+    d.doc = doc_comment_before(source, fn.pos.line);
+    for (auto& clause : fn.contracts) {
+        std::string text = contract_clause_text(clause);
+        if (!text.empty())
+            d.contracts.push_back(std::move(text));
+    }
     std::string sig = "fn " + fn.name + "(" + params_text(fn.params) + ")";
     if (fn.ret)
         sig += " " + type_text(fn.ret);
@@ -389,18 +520,36 @@ DeclInfo make_function_decl(const Function& fn, const fs::path& path) {
     return d;
 }
 
-DeclInfo make_type_decl(const Type& type, const fs::path& path) {
+DeclInfo make_type_decl(const Type& type, const fs::path& path,
+                        const std::string& source = {}) {
     DeclInfo d;
     d.kind = DeclInfo::Kind::Type;
     d.name = type.name;
     d.pub = type.pub;
     d.file = path;
-    d.pos = Pos{};
+    d.pos = type.pos;
     d.type = &type;
-    if (type.kind == Type::Kind::Record) {
+    d.doc = doc_comment_before(source, type.pos.line);
+    for (auto& invariant : type.invariants) {
+        if (invariant)
+            d.invariants.push_back(expr_to_string(*invariant));
+    }
+    if (type.refinement && type.base) {
+        d.signature = "type " + type.name + " = " + type_text(type.base);
+    } else if (type.kind == Type::Kind::Record) {
         d.signature = "type " + type.name + " {";
         for (auto& f : type.fields)
             d.signature += "\n    " + f.name + " " + type_text(f.type);
+        d.signature += "\n}";
+    } else if (type.kind == Type::Kind::ExternRecord) {
+        d.signature = "type " + type.name + " extern {";
+        for (auto& f : type.fields)
+            d.signature += "\n    " + f.name + " " + type_text(f.type);
+        d.signature += "\n}";
+    } else if (type.kind == Type::Kind::Enum) {
+        d.signature = "type " + type.name + " enum {";
+        for (auto& v : type.variants)
+            d.signature += "\n    " + v.name;
         d.signature += "\n}";
     } else {
         d.signature = "type " + type.name + " =";
@@ -837,6 +986,7 @@ private:
                     size_t b = rest.find_first_of(" \t:{=", a);
                     d.signature += " " + rest.substr(a, b == std::string::npos ? b : b - a);
                 }
+                d.doc = doc_comment_before(module.text, static_cast<int>(i) + 1);
                 d.detail = d.signature;
                 module.decls.push_back(std::move(d));
             }
@@ -850,6 +1000,7 @@ private:
                 d.pos = Pos{static_cast<int>(i) + 1,
                             at == std::string::npos ? 1 : static_cast<int>(at) + 1};
                 d.signature = "contract " + d.name + "(" + m[3].str() + ")";
+                d.doc = doc_comment_before(module.text, static_cast<int>(i) + 1);
                 d.detail = d.signature;
                 module.decls.push_back(std::move(d));
             }
@@ -869,6 +1020,7 @@ private:
                             at == std::string::npos ? 1 : static_cast<int>(at) + 1};
                 d.type = type.get();
                 d.signature = "type " + type->name;
+                d.doc = doc_comment_before(module.text, static_cast<int>(i) + 1);
                 d.detail = d.signature;
                 module.decls.push_back(std::move(d));
                 module.owned_types.push_back(type);
@@ -900,6 +1052,7 @@ private:
                 d.pos = Pos{static_cast<int>(i) + 1,
                             at == std::string::npos ? 1 : static_cast<int>(at) + 1};
                 d.signature = "const " + d.name + " " + m[3].str();
+                d.doc = doc_comment_before(module.text, static_cast<int>(i) + 1);
                 d.detail = d.signature;
                 module.decls.push_back(std::move(d));
             }
@@ -933,12 +1086,11 @@ private:
         module->program.module = module_relative_name(path, base);
 
         for (auto& fn : module->program.functions) {
-            DeclInfo d = make_function_decl(*fn, path);
+            DeclInfo d = make_function_decl(*fn, path, module->text);
             module->decls.push_back(std::move(d));
         }
         for (auto& type : module->program.types) {
-            DeclInfo d = make_type_decl(*type, path);
-            d.pos = Pos{};
+            DeclInfo d = make_type_decl(*type, path, module->text);
             module->decls.push_back(std::move(d));
             for (auto& f : type->fields) {
                 DeclInfo field;
@@ -949,6 +1101,8 @@ private:
                 field.pos = f.pos;
                 field.type = type.get();
                 field.value_type = f.type;
+                if (f.pos.line > type->pos.line)
+                    field.doc = doc_comment_before(module->text, f.pos.line);
                 field.signature = f.name + " " + type_text(f.type);
                 field.detail = field.signature;
                 module->fields.push_back(std::move(field));
@@ -961,8 +1115,25 @@ private:
             d.pub = c->pub;
             d.file = path;
             d.pos = c->pos;
+            d.doc = doc_comment_before(module->text, c->pos.line);
             d.signature = "contract " + c->name + "(" + params_text(c->params) + ")";
             d.detail = d.signature;
+            for (auto& base : c->bases) {
+                std::string text = "base " + base.name + "(";
+                for (size_t i = 0; i < base.args.size(); i++) {
+                    if (i)
+                        text += ", ";
+                    if (base.args[i])
+                        text += expr_to_string(*base.args[i]);
+                }
+                text += ")";
+                d.contracts.push_back(std::move(text));
+            }
+            for (auto& clause : c->clauses) {
+                std::string text = contract_clause_text(clause);
+                if (!text.empty())
+                    d.contracts.push_back(std::move(text));
+            }
             module->decls.push_back(std::move(d));
         }
         for (auto& g : module->program.globals) {
@@ -972,6 +1143,7 @@ private:
             d.pub = g.pub;
             d.file = path;
             d.pos = g.pos;
+            d.doc = doc_comment_before(module->text, g.pos.line);
             d.value_type = g.type;
             d.signature = "const " + g.name;
             if (g.type)
@@ -986,6 +1158,7 @@ private:
             d.pub = trait->pub;
             d.file = path;
             d.pos = trait->pos;
+            d.doc = doc_comment_before(module->text, trait->pos.line);
             d.signature = "trait " + trait->name;
             for (auto& method : trait->methods)
                 d.signature += "\n    fn " + method.name + "(" + params_text(method.params) + ") " +
@@ -995,7 +1168,7 @@ private:
         }
         for (auto& impl : module->program.impls) {
             for (auto& method : impl->methods) {
-                DeclInfo d = make_function_decl(*method, path);
+                DeclInfo d = make_function_decl(*method, path, module->text);
                 d.kind = DeclInfo::Kind::Method;
                 d.receiver_type = impl->target;
                 d.signature = method_signature_for(d, impl->target);
@@ -1489,6 +1662,8 @@ private:
         std::string detail;
         int kind = 3;
         TypePtr type;
+        std::string doc;
+        std::vector<std::string> contracts;
     };
 
     static std::vector<Member> collect_members(Index& index, ModuleInfo* current,
@@ -1557,6 +1732,8 @@ private:
                 member.detail = method_signature_for(decl, base);
                 member.kind = 3;
                 member.type = substitute_type_params(decl.ret, subst);
+                member.doc = decl.doc;
+                member.contracts = decl.contracts;
                 add_unique(functions, std::move(member));
             }
         }
@@ -2787,9 +2964,30 @@ private:
         return env;
     }
 
-    static std::string function_markdown(const Function& fn) {
-        DeclInfo decl = make_function_decl(fn, fs::path());
+    static std::string decl_markdown(const DeclInfo& decl) {
+        std::string value = decl.detail.empty() ? decl.signature : decl.detail;
+        std::string markdown = "```haze\n" + value + "\n```";
+        if (!decl.doc.empty())
+            markdown += "\n\n" + normalize_doc_markdown(decl.doc);
+        markdown += contract_bullets(decl.contracts, "Contracts");
+        markdown += invariant_block(decl.invariants);
+        return markdown;
+    }
+
+    static std::string member_markdown(const Member& member) {
+        std::string markdown = "```haze\n" + member.detail + "\n```";
+        if (!member.doc.empty())
+            markdown += "\n\n" + normalize_doc_markdown(member.doc);
+        markdown += contract_bullets(member.contracts, "Contracts");
+        return markdown;
+    }
+
+    static std::string function_markdown(const Function& fn, const std::string& source) {
+        DeclInfo decl = make_function_decl(fn, fs::path(), source);
         std::string markdown = "**function**\n\n```haze\n" + decl.signature + "\n```";
+        if (!decl.doc.empty())
+            markdown += "\n\n" + normalize_doc_markdown(decl.doc);
+        markdown += contract_bullets(decl.contracts, "Contracts");
         if (fn.is_extern)
             markdown += "\n\nExtern symbol: `" + fn.extern_symbol + "`";
         if (fn.pure)
@@ -2797,26 +2995,37 @@ private:
         return markdown;
     }
 
-    static std::string trait_method_markdown(const TraitMethod& method) {
+    static std::string trait_method_markdown(const TraitMethod& method,
+                                             const std::string& source) {
         std::string markdown = "**trait method**\n\n```haze\nfn " + method.name + "(" +
                                params_text(method.params) + ") " + type_text(method.ret) + "\n```";
+        std::string doc = doc_comment_before(source, method.pos.line);
+        if (!doc.empty())
+            markdown += "\n\n" + normalize_doc_markdown(doc);
+        std::vector<std::string> contracts;
+        for (auto& clause : method.contracts) {
+            std::string text = contract_clause_text(clause);
+            if (!text.empty())
+                contracts.push_back(std::move(text));
+        }
+        markdown += contract_bullets(contracts, "Contracts");
         if (method.pure)
             markdown += "\n\nMarked `pure`.";
         return markdown;
     }
 
     static std::string type_markdown(Index& index, ModuleInfo* current, const Type& type) {
-        DeclInfo decl = make_type_decl(type, current ? current->path : fs::path());
-        std::string signature = decl.signature;
-        for (auto& invariant : type.invariants)
-            if (invariant)
-                signature += "\n    : invariant " + expr_to_string(*invariant);
-        std::string markdown = "**type**\n\n```haze\n" + signature + "\n```";
+        DeclInfo decl = make_type_decl(type, current ? current->path : fs::path(),
+                                       current ? current->text : std::string());
+        std::string markdown = "**type**\n\n```haze\n" + decl.signature + "\n```";
+        if (!decl.doc.empty())
+            markdown += "\n\n" + normalize_doc_markdown(decl.doc);
+        markdown += invariant_block(decl.invariants);
         markdown += type_size_note(index, current, borrow_type(&type));
         return markdown;
     }
 
-    static std::string trait_markdown(const TraitDecl& trait) {
+    static std::string trait_markdown(const TraitDecl& trait, const std::string& source) {
         std::string signature = "trait " + trait.name;
         if (!trait.bases.empty()) {
             signature += " : ";
@@ -2833,10 +3042,14 @@ private:
             signature += "fn " + method.name + "(" + params_text(method.params) + ") " +
                          type_text(method.ret);
         }
-        return "**trait**\n\n```haze\n" + signature + "\n```";
+        std::string markdown = "**trait**\n\n```haze\n" + signature + "\n```";
+        std::string doc = doc_comment_before(source, trait.pos.line);
+        if (!doc.empty())
+            markdown += "\n\n" + normalize_doc_markdown(doc);
+        return markdown;
     }
 
-    static std::string impl_markdown(const ImplDecl& impl) {
+    static std::string impl_markdown(const ImplDecl& impl, const std::string& source) {
         std::string signature = "impl " + type_text(impl.target) + " of " + impl.trait_name;
         if (!impl.trait_args.empty()) {
             signature += "[";
@@ -2850,30 +3063,44 @@ private:
         for (auto& method : impl.methods)
             signature += "\n    fn " + method->name + "(" + params_text(method->params) + ") " +
                          type_text(method->ret);
-        return "**impl block**\n\n```haze\n" + signature + "\n```";
+        std::string markdown = "**impl block**\n\n```haze\n" + signature + "\n```";
+        std::string doc = doc_comment_before(source, impl.pos.line);
+        if (!doc.empty())
+            markdown += "\n\n" + normalize_doc_markdown(doc);
+        return markdown;
     }
 
-    static std::string contract_markdown(const ContractDecl& contract) {
+    static std::string contract_markdown(const ContractDecl& contract, const std::string& source) {
         std::string signature =
             "contract " + contract.name + "(" + params_text(contract.params) + ")";
+        std::vector<std::string> clauses;
         for (auto& base : contract.bases) {
             signature += "\n    : " + base.name + "(";
+            std::string text = "base " + base.name + "(";
             for (size_t i = 0; i < base.args.size(); i++) {
-                if (i)
+                if (i) {
                     signature += ", ";
-                signature += expr_to_string(*base.args[i]);
+                    text += ", ";
+                }
+                std::string arg = base.args[i] ? expr_to_string(*base.args[i]) : "";
+                signature += arg;
+                text += arg;
             }
             signature += ")";
+            text += ")";
+            clauses.push_back(std::move(text));
         }
         for (auto& clause : contract.clauses) {
-            signature += "\n    ";
-            signature += clause.kind == Contract::Kind::Pre ? "pre " : "post ";
-            if (clause.kind == Contract::Kind::Post && !clause.result_name.empty())
-                signature += clause.result_name + " => ";
-            if (clause.expr)
-                signature += expr_to_string(*clause.expr);
+            std::string text = contract_clause_text(clause);
+            if (!text.empty())
+                clauses.push_back(std::move(text));
         }
-        return "**contract**\n\n```haze\n" + signature + "\n```";
+        std::string markdown = "**contract**\n\n```haze\n" + signature + "\n```";
+        std::string doc = doc_comment_before(source, contract.pos.line);
+        if (!doc.empty())
+            markdown += "\n\n" + normalize_doc_markdown(doc);
+        markdown += contract_bullets(clauses, "Contracts");
+        return markdown;
     }
 
     static std::string function_contract_markdown(const Function& fn, int line1) {
@@ -2995,11 +3222,11 @@ private:
         if (word == "fn" || word == "extern") {
             if (Function* fn = find_function_at(current, target)) {
                 if (word != "extern" || fn->is_extern)
-                    return function_markdown(*fn);
+                    return function_markdown(*fn, current->text);
             }
             if (word == "fn") {
                 if (const TraitMethod* method = find_trait_method_at(current, target))
-                    return trait_method_markdown(*method);
+                    return trait_method_markdown(*method, current->text);
             }
             return keyword_doc(word);
         }
@@ -3010,17 +3237,17 @@ private:
         }
         if (word == "trait") {
             if (TraitDecl* trait = find_trait_at(current, target))
-                return trait_markdown(*trait);
+                return trait_markdown(*trait, current->text);
             return keyword_doc(word);
         }
         if (word == "impl") {
             if (ImplDecl* impl = find_impl_at(current, target))
-                return impl_markdown(*impl);
+                return impl_markdown(*impl, current->text);
             return keyword_doc(word);
         }
         if (word == "contract") {
             if (ContractDecl* contract = find_contract_decl_at(current, target))
-                return contract_markdown(*contract);
+                return contract_markdown(*contract, current->text);
             return keyword_doc(word);
         }
         if (word == "use") {
@@ -3083,7 +3310,7 @@ private:
             Function* fn = find_function_containing(current, line0, line1);
             if (fn) {
                 if (line1 == fn->pos.line)
-                    markdown += "\n\n" + function_markdown(*fn);
+                    markdown += "\n\n" + function_markdown(*fn, current->text);
             }
             return markdown;
         }
@@ -3236,11 +3463,11 @@ private:
             }
             for (auto& contract : current->program.contracts) {
                 if (contract->pos.line == line1) {
-                    return contract_markdown(*contract);
+                    return contract_markdown(*contract, current->text);
                 }
                 for (auto& clause : contract->clauses) {
                     if (clause.pos.line == line1 || (clause.expr && clause.expr->pos.line == line1))
-                        return contract_markdown(*contract);
+                        return contract_markdown(*contract, current->text);
                 }
             }
             return keyword_doc(word);
@@ -3322,7 +3549,9 @@ private:
             if (receiver) {
                 Member found = find_member(*index, ctx.module, receiver, name);
                 if (!found.label.empty()) {
-                    respond_value(found.detail + type_size_note(*index, ctx.module, found.type));
+                    std::string markdown = member_markdown(found);
+                    markdown += type_size_note(*index, ctx.module, found.type);
+                    respond_markdown(markdown);
                     return;
                 }
             }
@@ -3347,12 +3576,12 @@ private:
                 for (auto& decl : mod->decls) {
                     if (decl.name != name || !decl.pub)
                         continue;
-                    std::string value = decl.detail.empty() ? decl.signature : decl.detail;
+                    std::string markdown = decl_markdown(decl);
                     if (decl.kind == DeclInfo::Kind::Type && decl.type)
-                        value += type_size_note(*index, ctx.module, borrow_type(decl.type));
+                        markdown += type_size_note(*index, ctx.module, borrow_type(decl.type));
                     else if (decl.kind == DeclInfo::Kind::Global)
-                        value += type_size_note(*index, ctx.module, decl.value_type);
-                    respond_value(value);
+                        markdown += type_size_note(*index, ctx.module, decl.value_type);
+                    respond_markdown(markdown);
                     return;
                 }
             }
@@ -3374,12 +3603,12 @@ private:
         }
 
         for (auto* d : lookup(*index, name, ctx.module)) {
-            std::string value = d->detail.empty() ? d->signature : d->detail;
+            std::string markdown = decl_markdown(*d);
             if (d->kind == DeclInfo::Kind::Type && d->type)
-                value += type_size_note(*index, ctx.module, borrow_type(d->type));
+                markdown += type_size_note(*index, ctx.module, borrow_type(d->type));
             else if (d->kind == DeclInfo::Kind::Global || d->kind == DeclInfo::Kind::Field)
-                value += type_size_note(*index, ctx.module, d->value_type);
-            respond_value(value);
+                markdown += type_size_note(*index, ctx.module, d->value_type);
+            respond_markdown(markdown);
             return;
         }
 

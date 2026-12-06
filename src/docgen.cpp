@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -42,6 +43,20 @@ std::string trim(const std::string& s) {
     while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1])))
         e--;
     return s.substr(b, e - b);
+}
+
+std::string generated_timestamp() {
+    std::time_t now = std::time(nullptr);
+    std::tm local{};
+#if defined(_WIN32)
+    localtime_s(&local, &now);
+#else
+    localtime_r(&now, &local);
+#endif
+    char buffer[64];
+    if (std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &local) == 0)
+        return "unknown time";
+    return buffer;
 }
 
 std::vector<std::string> split_lines(const std::string& source) {
@@ -103,15 +118,24 @@ std::string module_doc(const std::vector<std::string>& lines) {
     std::vector<std::string> parts;
     for (auto& line : lines) {
         std::string t = trim(line);
-        if (t.empty())
+        if (t.empty()) {
+            if (!parts.empty())
+                parts.push_back("");
             continue;
-        if (t.rfind("//!", 0) != 0)
-            break;
-        std::string text = t.substr(3);
-        if (!text.empty() && text.front() == ' ')
-            text.erase(text.begin());
-        parts.push_back(text);
+        }
+        if (t.rfind("//!", 0) == 0) {
+            std::string text = t.substr(3);
+            if (!text.empty() && text.front() == ' ')
+                text.erase(text.begin());
+            parts.push_back(text);
+            continue;
+        }
+        if (t.rfind("//", 0) == 0)
+            continue;
+        break;
     }
+    while (!parts.empty() && parts.back().empty())
+        parts.pop_back();
     std::ostringstream out;
     for (size_t i = 0; i < parts.size(); i++) {
         if (i)
@@ -143,6 +167,109 @@ std::string escape_html(const std::string& text) {
         }
     }
     return out;
+}
+
+std::string render_inline_html(const std::string& text) {
+    std::string out;
+    size_t i = 0;
+    while (i < text.size()) {
+        if (text[i] == '`') {
+            size_t end = text.find('`', i + 1);
+            if (end != std::string::npos && end > i + 1) {
+                out += "<code>" + escape_html(text.substr(i + 1, end - i - 1)) + "</code>";
+                i = end + 1;
+                continue;
+            }
+            out += '`';
+            i++;
+            continue;
+        }
+        size_t end = text.find('`', i);
+        if (end == std::string::npos)
+            end = text.size();
+        out += escape_html(text.substr(i, end - i));
+        i = end;
+    }
+    return out;
+}
+
+std::string render_doc_html(const std::string& doc) {
+    std::istringstream in(doc);
+    std::string line;
+    std::ostringstream out;
+    std::string paragraph;
+    bool in_list = false;
+    auto flush_paragraph = [&]() {
+        if (paragraph.empty())
+            return;
+        out << "<p>" << render_inline_html(paragraph) << "</p>";
+        paragraph.clear();
+    };
+    auto flush_list = [&]() {
+        if (in_list)
+            out << "</ul>";
+        in_list = false;
+    };
+    while (std::getline(in, line)) {
+        std::string text = trim(line);
+        if (text.empty()) {
+            flush_paragraph();
+            flush_list();
+            continue;
+        }
+        if (text.rfind("- ", 0) == 0 || text.rfind("* ", 0) == 0 || text.rfind("+ ", 0) == 0) {
+            flush_paragraph();
+            if (!in_list) {
+                out << "<ul>";
+                in_list = true;
+            }
+            out << "<li>" << render_inline_html(trim(text.substr(2))) << "</li>";
+            continue;
+        }
+        flush_list();
+        if (!paragraph.empty())
+            paragraph += ' ';
+        paragraph += text;
+    }
+    flush_paragraph();
+    flush_list();
+    return out.str();
+}
+
+std::string render_doc_markdown(const std::string& doc) {
+    std::istringstream in(doc);
+    std::string line;
+    std::ostringstream out;
+    bool first = true;
+    while (std::getline(in, line)) {
+        std::string text = trim(line);
+        if (!first)
+            out << '\n';
+        first = false;
+        if (text.rfind("- ", 0) == 0 || text.rfind("* ", 0) == 0 || text.rfind("+ ", 0) == 0)
+            out << "- " << trim(text.substr(2));
+        else
+            out << text;
+    }
+    return out.str();
+}
+
+std::string render_doc_asciidoc(const std::string& doc) {
+    std::istringstream in(doc);
+    std::string line;
+    std::ostringstream out;
+    bool first = true;
+    while (std::getline(in, line)) {
+        std::string text = trim(line);
+        if (!first)
+            out << '\n';
+        first = false;
+        if (text.rfind("- ", 0) == 0 || text.rfind("* ", 0) == 0 || text.rfind("+ ", 0) == 0)
+            out << "* " << trim(text.substr(2));
+        else
+            out << text;
+    }
+    return out.str();
 }
 
 std::string escape_json(const std::string& text) {
@@ -687,7 +814,7 @@ std::string render_fields_html(const std::vector<DocField>& fields) {
            "<th>Description</th></tr></thead><tbody>";
     for (auto& field : fields) {
         out << "<tr><td><code>" << escape_html(field.name) << "</code></td><td><code>"
-            << escape_html(field.type) << "</code></td><td>" << escape_html(field.doc)
+            << escape_html(field.type) << "</code></td><td>" << render_inline_html(field.doc)
             << "</td></tr>";
     }
     out << "</tbody></table>";
@@ -708,7 +835,7 @@ std::string render_variants_html(const std::vector<DocVariant>& variants) {
             fields += variant.fields[i].name + " " + variant.fields[i].type;
         }
         out << "<tr><td><code>" << escape_html(variant.name) << "</code></td><td><code>"
-            << escape_html(fields) << "</code></td><td>" << escape_html(variant.doc)
+            << escape_html(fields) << "</code></td><td>" << render_inline_html(variant.doc)
             << "</td></tr>";
     }
     out << "</tbody></table>";
@@ -723,12 +850,8 @@ std::string render_item_html(const DocItem& item, int level) {
     out << "<div class=\"title\"><" << heading << ">" << escape_html(item.name) << "</" << heading
         << "><a class=\"link\" href=\"#" << escape_html(item.id) << "\">#</a></div>";
     out << "<pre class=\"signature\"><code>" << escape_html(item.signature) << "</code></pre>";
-    if (!item.doc.empty()) {
-        std::istringstream in(item.doc);
-        std::string line;
-        while (std::getline(in, line))
-            out << "<p>" << escape_html(line) << "</p>";
-    }
+    if (!item.doc.empty())
+        out << render_doc_html(item.doc);
     if (!item.notes.empty())
         out << "<pre class=\"notes\"><code>" << escape_html(join_notes(item.notes))
             << "</code></pre>";
@@ -745,7 +868,8 @@ std::string render_item_html(const DocItem& item, int level) {
 }
 
 std::string render_module_html(const DocModule& module, const std::vector<DocModule>& all,
-                               const std::string& project_name) {
+                               const std::string& project_name,
+                               const std::string& generated_at) {
     std::ostringstream out;
     out << "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">";
@@ -773,12 +897,8 @@ std::string render_module_html(const DocModule& module, const std::vector<DocMod
            "<div class=\"doc-container\"><div class=\"doc-content\">";
     out << "<section class=\"doc-node module\"><div class=\"title\"><h1>"
         << escape_html(module.name) << "</h1></div>";
-    if (!module.doc.empty()) {
-        std::istringstream in(module.doc);
-        std::string line;
-        while (std::getline(in, line))
-            out << "<p>" << escape_html(line) << "</p>";
-    }
+    if (!module.doc.empty())
+        out << render_doc_html(module.doc);
     out << "<p class=\"source\">Source: <code>" << escape_html(module.source.generic_string())
         << "</code></p></section>";
 
@@ -795,7 +915,8 @@ std::string render_module_html(const DocModule& module, const std::vector<DocMod
                 out << render_item_html(item, 3);
     }
 
-    out << "<div class=\"footer\">Generated by <code>haze doc</code>.</div>"
+    out << "<div class=\"footer\">Generated by <code>haze doc</code> on "
+        << escape_html(generated_at) << ".</div>"
            "</div></div></div></div>";
     out << "<script src=\"highlight.js\"></script>"
            "<script src=\"search_index.js\"></script><script src=\"search.js\"></script>"
@@ -804,7 +925,8 @@ std::string render_module_html(const DocModule& module, const std::vector<DocMod
 }
 
 std::string render_index_html(const std::vector<DocModule>& modules,
-                              const std::string& project_name) {
+                              const std::string& project_name,
+                              const std::string& generated_at) {
     std::ostringstream out;
     out << "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
            "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">";
@@ -837,7 +959,8 @@ std::string render_index_html(const std::vector<DocModule>& modules,
             << escape_html(module.source.generic_string()) << "</code></td></tr>";
     }
     out << "</tbody></table>";
-    out << "<div class=\"footer\">Generated by <code>haze doc</code>.</div>"
+    out << "<div class=\"footer\">Generated by <code>haze doc</code> on "
+        << escape_html(generated_at) << ".</div>"
            "</div></div></div></div>";
     out << "<script src=\"highlight.js\"></script>"
            "<script src=\"search_index.js\"></script><script src=\"search.js\"></script>"
@@ -1263,11 +1386,11 @@ const char* kSearchJs = R"JS((function () {
 })();
 )JS";
 
-std::string render_module_markdown(const DocModule& module) {
+std::string render_module_markdown(const DocModule& module, const std::string& generated_at) {
     std::ostringstream out;
     out << "# " << module.name << "\n\n";
     if (!module.doc.empty())
-        out << module.doc << "\n\n";
+        out << render_doc_markdown(module.doc) << "\n\n";
     out << "> Source: `" << module.source.generic_string() << "`\n\n";
     for (auto& group : group_order()) {
         bool any = false;
@@ -1282,7 +1405,7 @@ std::string render_module_markdown(const DocModule& module) {
                 continue;
             out << "### `" << item.signature << "`\n\n";
             if (!item.doc.empty())
-                out << item.doc << "\n\n";
+                out << render_doc_markdown(item.doc) << "\n\n";
             if (!item.notes.empty())
                 out << "```\n" << join_notes(item.notes) << "\n```\n\n";
             if (!item.fields.empty()) {
@@ -1309,20 +1432,21 @@ std::string render_module_markdown(const DocModule& module) {
             for (auto& method : item.methods) {
                 out << "#### `" << method.signature << "`\n\n";
                 if (!method.doc.empty())
-                    out << method.doc << "\n\n";
+                    out << render_doc_markdown(method.doc) << "\n\n";
                 if (!method.notes.empty())
                     out << "```\n" << join_notes(method.notes) << "\n```\n\n";
             }
         }
     }
+    out << "---\n\nGenerated on " << generated_at << ".\n";
     return out.str();
 }
 
-std::string render_module_asciidoc(const DocModule& module) {
+std::string render_module_asciidoc(const DocModule& module, const std::string& generated_at) {
     std::ostringstream out;
     out << "= " << module.name << "\n\n";
     if (!module.doc.empty())
-        out << module.doc << "\n\n";
+        out << render_doc_asciidoc(module.doc) << "\n\n";
     out << "Source: `" << module.source.generic_string() << "`\n\n";
     for (auto& group : group_order()) {
         bool any = false;
@@ -1337,7 +1461,7 @@ std::string render_module_asciidoc(const DocModule& module) {
                 continue;
             out << "=== `" << item.signature << "`\n\n";
             if (!item.doc.empty())
-                out << item.doc << "\n\n";
+                out << render_doc_asciidoc(item.doc) << "\n\n";
             if (!item.notes.empty())
                 out << "----\n" << join_notes(item.notes) << "\n----\n\n";
             if (!item.fields.empty()) {
@@ -1364,21 +1488,35 @@ std::string render_module_asciidoc(const DocModule& module) {
             for (auto& method : item.methods) {
                 out << "==== `" << method.signature << "`\n\n";
                 if (!method.doc.empty())
-                    out << method.doc << "\n\n";
+                    out << render_doc_asciidoc(method.doc) << "\n\n";
                 if (!method.notes.empty())
                     out << "----\n" << join_notes(method.notes) << "\n----\n\n";
             }
         }
     }
+    out << "Generated on " << generated_at << ".\n";
     return out.str();
 }
 
-std::string render_index_markdown(const std::vector<DocModule>& modules, const std::string& ext) {
+std::string render_index_markdown(const std::vector<DocModule>& modules, const std::string& ext,
+                                  const std::string& generated_at) {
     std::ostringstream out;
     out << "# Haze modules\n\nDocumentation generated by `haze doc`.\n\n";
     for (auto& module : modules) {
         out << "- [" << module.name << "](" << module_output_name(module.name, ext) << ")\n";
     }
+    out << "\n---\n\nGenerated on " << generated_at << ".\n";
+    return out.str();
+}
+
+std::string render_index_asciidoc(const std::vector<DocModule>& modules, const std::string& ext,
+                                  const std::string& generated_at) {
+    std::ostringstream out;
+    out << "= Haze modules\n\nDocumentation generated by `haze doc`.\n\n";
+    for (auto& module : modules) {
+        out << "* [" << module.name << "](" << module_output_name(module.name, ext) << ")\n";
+    }
+    out << "\nGenerated on " << generated_at << ".\n";
     return out.str();
 }
 
@@ -1502,14 +1640,17 @@ int generate_docs(const std::string& input, const std::string& output, DocFormat
         module.outfile = module_output_name(module.name, ext);
 
     fs::path output_path = output.empty() ? fs::path("doc") : fs::path(output);
+    std::string generated_at = generated_timestamp();
     bool single_file = format != DocFormat::Html && !output.empty() &&
                        output_path.extension() == ("." + ext);
-    if (single_file) {        std::ostringstream out;
+    if (single_file) {
+        std::ostringstream out;
         for (size_t i = 0; i < modules.size(); i++) {
             if (i)
                 out << (format == DocFormat::Markdown ? "\n\n---\n\n" : "\n\n<<<\n\n");
-            out << (format == DocFormat::Markdown ? render_module_markdown(modules[i])
-                                                  : render_module_asciidoc(modules[i]));
+            out << (format == DocFormat::Markdown
+                        ? render_module_markdown(modules[i], generated_at)
+                        : render_module_asciidoc(modules[i], generated_at));
         }
         write_file(output_path, out.str());
         std::printf("haze: wrote %s\n", output_path.string().c_str());
@@ -1524,18 +1665,23 @@ int generate_docs(const std::string& input, const std::string& output, DocFormat
         write_file(output_path / "highlight.js", kHighlightJs);
         write_file(output_path / "search.js", kSearchJs);
         write_file(output_path / "search_index.js", render_search_index(modules));
-        write_file(output_path / "index.html", render_index_html(modules, project_name));
+        write_file(output_path / "index.html",
+                   render_index_html(modules, project_name, generated_at));
         for (auto& module : modules)
             write_file(output_path / module.outfile,
-                       render_module_html(module, modules, project_name));
+                       render_module_html(module, modules, project_name, generated_at));
     } else if (format == DocFormat::Markdown) {
-        write_file(output_path / ("index." + ext), render_index_markdown(modules, ext));
+        write_file(output_path / ("index." + ext),
+                   render_index_markdown(modules, ext, generated_at));
         for (auto& module : modules)
-            write_file(output_path / module.outfile, render_module_markdown(module));
+            write_file(output_path / module.outfile,
+                       render_module_markdown(module, generated_at));
     } else {
-        write_file(output_path / ("index." + ext), render_index_markdown(modules, ext));
+        write_file(output_path / ("index." + ext),
+                   render_index_asciidoc(modules, ext, generated_at));
         for (auto& module : modules)
-            write_file(output_path / module.outfile, render_module_asciidoc(module));
+            write_file(output_path / module.outfile,
+                       render_module_asciidoc(module, generated_at));
     }
     std::printf("haze: wrote documentation for %zu module(s) to %s\n", modules.size(),
                 output_path.string().c_str());
