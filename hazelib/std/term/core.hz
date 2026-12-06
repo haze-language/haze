@@ -1,0 +1,711 @@
+//! Terminal styling and control sequences. Styles cover the standard 16
+//! colours, indexed 256-colour values, and 24-bit RGB, together with the common
+//! text attributes. Control helpers cover clearing, cursor movement, titles,
+//! alternate screens, and OSC-8 hyperlinks. Colour detection honours
+//! `NO_COLOR`, `FORCE_COLOR`, `CLICOLOR`, `CLICOLOR_FORCE`, and `TERM`.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/env {get_or}
+use std/io {IoError, STDOUT, write_str}
+use std/string {to_lower}
+
+/// A terminal colour.
+pub type Color =
+    | ColorDefault
+    | ColorBlack
+    | ColorRed
+    | ColorGreen
+    | ColorYellow
+    | ColorBlue
+    | ColorMagenta
+    | ColorCyan
+    | ColorWhite
+    | ColorBrightBlack
+    | ColorBrightRed
+    | ColorBrightGreen
+    | ColorBrightYellow
+    | ColorBrightBlue
+    | ColorBrightMagenta
+    | ColorBrightCyan
+    | ColorBrightWhite
+    | ColorIndexed(index u8)
+    | ColorRgb(red u8, green u8, blue u8)
+
+/// Text attributes, foreground/background colours, and their enable flags.
+pub type Style {
+    foreground    Option[Color]
+    background    Option[Color]
+    bold          bool
+    dim           bool
+    italic        bool
+    underline     bool
+    blink         bool
+    reverse       bool
+    hidden        bool
+    strikethrough bool
+}
+
+/// Escape character.
+pub const ESC str = "\x1b"
+
+/// Control sequence introducer.
+pub const CSI str = "\x1b["
+
+/// Reset all attributes.
+pub const RESET str = "\x1b[0m"
+
+/// Clear the whole screen and move the cursor home.
+pub const CLEAR_SCREEN str = "\x1b[2J\x1b[H"
+
+/// Clear the current line.
+pub const CLEAR_LINE str = "\x1b[2K"
+
+/// Hide the cursor.
+pub const HIDE_CURSOR str = "\x1b[?25l"
+
+/// Show the cursor.
+pub const SHOW_CURSOR str = "\x1b[?25h"
+
+/// Save the cursor position.
+pub const SAVE_CURSOR str = "\x1b[s"
+
+/// Restore the cursor position.
+pub const RESTORE_CURSOR str = "\x1b[u"
+
+/// Sound the terminal bell.
+pub const BELL str = "\x07"
+
+/// Enter the alternate screen buffer.
+pub const ALT_SCREEN_ON str = "\x1b[?1049h"
+
+/// Leave the alternate screen buffer.
+pub const ALT_SCREEN_OFF str = "\x1b[?1049l"
+
+/// Report whether `fd` refers to a terminal on Unix.
+@cfg(family == unix)
+extern (C) isatty(fd i32) i32 = "isatty"
+
+/// Report whether `fd` refers to a terminal on Windows.
+@cfg(family == windows)
+extern (C) _isatty(fd i32) i32 = "_isatty"
+
+/// Return the ANSI foreground sequence body for `color`.
+pub pure fn foreground_code(color Color) str => match color {
+    ColorDefault       => "39"
+    ColorBlack         => "30"
+    ColorRed           => "31"
+    ColorGreen         => "32"
+    ColorYellow        => "33"
+    ColorBlue          => "34"
+    ColorMagenta       => "35"
+    ColorCyan          => "36"
+    ColorWhite         => "37"
+    ColorBrightBlack   => "90"
+    ColorBrightRed     => "91"
+    ColorBrightGreen   => "92"
+    ColorBrightYellow  => "93"
+    ColorBrightBlue    => "94"
+    ColorBrightMagenta => "95"
+    ColorBrightCyan    => "96"
+    ColorBrightWhite   => "97"
+    ColorIndexed(index) => "38;5;" + $"{index}"
+    ColorRgb(red, green, blue) => "38;2;" + $"{red}" + ";" + $"{green}" + ";" + $"{blue}"
+}
+
+/// Return the ANSI background sequence body for `color`.
+pub pure fn background_code(color Color) str => match color {
+    ColorDefault       => "49"
+    ColorBlack         => "40"
+    ColorRed           => "41"
+    ColorGreen         => "42"
+    ColorYellow        => "43"
+    ColorBlue          => "44"
+    ColorMagenta       => "45"
+    ColorCyan          => "46"
+    ColorWhite         => "47"
+    ColorBrightBlack   => "100"
+    ColorBrightRed     => "101"
+    ColorBrightGreen   => "102"
+    ColorBrightYellow  => "103"
+    ColorBrightBlue    => "104"
+    ColorBrightMagenta => "105"
+    ColorBrightCyan    => "106"
+    ColorBrightWhite   => "107"
+    ColorIndexed(index) => "48;5;" + $"{index}"
+    ColorRgb(red, green, blue) => "48;2;" + $"{red}" + ";" + $"{green}" + ";" + $"{blue}"
+}
+
+/// Construct an indexed 256-colour value.
+pub pure fn indexed(index u8) Color => ColorIndexed(index)
+
+/// Construct a 24-bit RGB colour.
+pub pure fn rgb(red u8, green u8, blue u8) Color => ColorRgb(red, green, blue)
+
+/// Create a style with no attributes or colours.
+pub pure fn new_style() Style => Style {
+    foreground = None,
+    background = None,
+    bold = false,
+    dim = false,
+    italic = false,
+    underline = false,
+    blink = false,
+    reverse = false,
+    hidden = false,
+    strikethrough = false
+}
+
+/// Return a copy of `value` with the foreground colour set.
+pub pure fn foreground(value Style, color Color) Style
+    : post r => r.foreground is Some(_)
+=>
+    Style {
+        foreground = Some(color),
+        background = value.background,
+        bold = value.bold,
+        dim = value.dim,
+        italic = value.italic,
+        underline = value.underline,
+        blink = value.blink,
+        reverse = value.reverse,
+        hidden = value.hidden,
+        strikethrough = value.strikethrough
+    }
+
+/// Return a copy of `value` with the background colour set.
+pub pure fn background(value Style, color Color) Style
+    : post r => r.background is Some(_)
+=>
+    Style {
+        foreground = value.foreground,
+        background = Some(color),
+        bold = value.bold,
+        dim = value.dim,
+        italic = value.italic,
+        underline = value.underline,
+        blink = value.blink,
+        reverse = value.reverse,
+        hidden = value.hidden,
+        strikethrough = value.strikethrough
+    }
+
+/// Return a copy of `value` with bold enabled.
+pub pure fn bold(value Style) Style
+    : post r => r.bold
+=>
+    Style {
+        foreground = value.foreground,
+        background = value.background,
+        bold = true,
+        dim = value.dim,
+        italic = value.italic,
+        underline = value.underline,
+        blink = value.blink,
+        reverse = value.reverse,
+        hidden = value.hidden,
+        strikethrough = value.strikethrough
+    }
+
+/// Return a copy of `value` with dim enabled.
+pub pure fn dim(value Style) Style
+    : post r => r.dim
+=>
+    Style {
+        foreground = value.foreground,
+        background = value.background,
+        bold = value.bold,
+        dim = true,
+        italic = value.italic,
+        underline = value.underline,
+        blink = value.blink,
+        reverse = value.reverse,
+        hidden = value.hidden,
+        strikethrough = value.strikethrough
+    }
+
+/// Return a copy of `value` with italic enabled.
+pub pure fn italic(value Style) Style
+    : post r => r.italic
+=>
+    Style {
+        foreground = value.foreground,
+        background = value.background,
+        bold = value.bold,
+        dim = value.dim,
+        italic = true,
+        underline = value.underline,
+        blink = value.blink,
+        reverse = value.reverse,
+        hidden = value.hidden,
+        strikethrough = value.strikethrough
+    }
+
+/// Return a copy of `value` with underline enabled.
+pub pure fn underline(value Style) Style
+    : post r => r.underline
+=>
+    Style {
+        foreground = value.foreground,
+        background = value.background,
+        bold = value.bold,
+        dim = value.dim,
+        italic = value.italic,
+        underline = true,
+        blink = value.blink,
+        reverse = value.reverse,
+        hidden = value.hidden,
+        strikethrough = value.strikethrough
+    }
+
+/// Return a copy of `value` with blink enabled.
+pub pure fn blink(value Style) Style
+    : post r => r.blink
+=>
+    Style {
+        foreground = value.foreground,
+        background = value.background,
+        bold = value.bold,
+        dim = value.dim,
+        italic = value.italic,
+        underline = value.underline,
+        blink = true,
+        reverse = value.reverse,
+        hidden = value.hidden,
+        strikethrough = value.strikethrough
+    }
+
+/// Return a copy of `value` with reverse video enabled.
+pub pure fn reverse(value Style) Style
+    : post r => r.reverse
+=>
+    Style {
+        foreground = value.foreground,
+        background = value.background,
+        bold = value.bold,
+        dim = value.dim,
+        italic = value.italic,
+        underline = value.underline,
+        blink = value.blink,
+        reverse = true,
+        hidden = value.hidden,
+        strikethrough = value.strikethrough
+    }
+
+/// Return a copy of `value` with hidden text enabled.
+pub pure fn hidden(value Style) Style
+    : post r => r.hidden
+=>
+    Style {
+        foreground = value.foreground,
+        background = value.background,
+        bold = value.bold,
+        dim = value.dim,
+        italic = value.italic,
+        underline = value.underline,
+        blink = value.blink,
+        reverse = value.reverse,
+        hidden = true,
+        strikethrough = value.strikethrough
+    }
+
+/// Return a copy of `value` with strikethrough enabled.
+pub pure fn strikethrough(value Style) Style
+    : post r => r.strikethrough
+=>
+    Style {
+        foreground = value.foreground,
+        background = value.background,
+        bold = value.bold,
+        dim = value.dim,
+        italic = value.italic,
+        underline = value.underline,
+        blink = value.blink,
+        reverse = value.reverse,
+        hidden = value.hidden,
+        strikethrough = true
+    }
+
+/// Render the SGR escape sequence for `value`, or the empty string when the
+/// style has no attributes.
+pub pure fn ansi(value Style) str {
+    var codes List[str] = []
+    if value.bold {
+        codes += ["1"]
+    }
+    if value.dim {
+        codes += ["2"]
+    }
+    if value.italic {
+        codes += ["3"]
+    }
+    if value.underline {
+        codes += ["4"]
+    }
+    if value.blink {
+        codes += ["5"]
+    }
+    if value.reverse {
+        codes += ["7"]
+    }
+    if value.hidden {
+        codes += ["8"]
+    }
+    if value.strikethrough {
+        codes += ["9"]
+    }
+    if value.foreground is Some(color) {
+        codes += [foreground_code(color)]
+    }
+    if value.background is Some(color) {
+        codes += [background_code(color)]
+    }
+    if codes.len == 0 {
+        return ""
+    }
+    var out = CSI
+    for i in 0..codes.len
+        : invariant i >= 0
+        : invariant i <= codes.len
+    {
+        if i > 0 {
+            out += ";"
+        }
+        out += codes[i]
+    }
+    return out + "m"
+}
+
+/// Wrap `text` in the escape sequence for `value` and a reset.
+pub pure fn paint(text str, value Style) str
+    : post r => r.len >= text.len
+{
+    const code = ansi(value)
+    if code.len == 0 {
+        return text
+    }
+    return code + text + RESET
+}
+
+/// Wrap `text` only when `enabled` is true.
+pub pure fn paint_when(text str, value Style, enabled bool) str =>
+    if enabled { paint(text, value) } else { text }
+
+/// Wrap `text` in `color` as a foreground colour.
+pub pure fn paint_color(text str, color Color) str =>
+    paint(text, foreground(new_style(), color))
+
+/// Remove ANSI CSI and OSC escape sequences from `text`.
+pub fn strip_ansi(text str) str
+    : post r => r.len <= text.len
+{
+    var out = ""
+    var i u64 = 0
+    for i < text.len
+        : invariant i <= text.len
+        : invariant out.len <= i
+    {
+        const ch = text[i]
+        if ch == 27 && i + 1 < text.len {
+            const next = text[i + 1]
+            if next == 91 {
+                i += 2
+                for i < text.len
+                    : invariant i <= text.len
+                {
+                    const code = text[i]
+                    i += 1
+                    if code >= 64 && code <= 126 {
+                        break
+                    }
+                }
+                continue
+            }
+            if next == 93 {
+                i += 2
+                for i < text.len
+                    : invariant i <= text.len
+                {
+                    if text[i] == 7 {
+                        i += 1
+                        break
+                    }
+                    if text[i] == 27 && i + 1 < text.len && text[i + 1] == 92 {
+                        i += 2
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+        }
+        out += str::slice(text, i, i + 1)
+        i += 1
+    }
+    return out
+}
+
+/// Return the visible byte length of `text` after removing escape sequences.
+pub fn plain_length(text str) i32 => trunc[i32](strip_ansi(text).len)
+
+/// Return the escape sequence that clears the screen and homes the cursor.
+pub fn clear_screen() str => CLEAR_SCREEN
+
+/// Return the escape sequence that clears the current line.
+pub fn clear_line() str => CLEAR_LINE
+
+/// Return the escape sequence that clears from the cursor to the end of screen.
+pub fn clear_to_end() str => "\x1b[0J"
+
+/// Return the escape sequence that clears from the start of screen to the cursor.
+pub fn clear_to_start() str => "\x1b[1J"
+
+/// Return the escape sequence that clears from the cursor to the end of line.
+pub fn clear_line_to_end() str => "\x1b[0K"
+
+/// Return the escape sequence that clears from the start of line to the cursor.
+pub fn clear_line_to_start() str => "\x1b[1K"
+
+/// Return the escape sequence that moves the cursor home.
+pub fn home() str => "\x1b[H"
+
+/// Return the escape sequence that moves the cursor to a one-based row and
+/// column.
+pub fn move_to(row i32, column i32) str
+    : pre row > 0
+    : pre column > 0
+    : post r => r.len >= 4
+=>
+    CSI + $"{row}" + ";" + $"{column}" + "H"
+
+/// Return the escape sequence that moves the cursor to a one-based column.
+pub fn move_to_column(column i32) str
+    : pre column > 0
+=>
+    CSI + $"{column}" + "G"
+
+/// Return the escape sequence that moves the cursor up by `count` rows.
+pub fn move_up(count i32) str
+    : pre count > 0
+{
+    if count == 1 {
+        return "\x1b[A"
+    }
+    return CSI + $"{count}" + "A"
+}
+
+/// Return the escape sequence that moves the cursor down by `count` rows.
+pub fn move_down(count i32) str
+    : pre count > 0
+{
+    if count == 1 {
+        return "\x1b[B"
+    }
+    return CSI + $"{count}" + "B"
+}
+
+/// Return the escape sequence that moves the cursor right by `count` columns.
+pub fn move_right(count i32) str
+    : pre count > 0
+{
+    if count == 1 {
+        return "\x1b[C"
+    }
+    return CSI + $"{count}" + "C"
+}
+
+/// Return the escape sequence that moves the cursor left by `count` columns.
+pub fn move_left(count i32) str
+    : pre count > 0
+{
+    if count == 1 {
+        return "\x1b[D"
+    }
+    return CSI + $"{count}" + "D"
+}
+
+/// Return the escape sequence that saves the cursor position.
+pub fn save_cursor() str => SAVE_CURSOR
+
+/// Return the escape sequence that restores the cursor position.
+pub fn restore_cursor() str => RESTORE_CURSOR
+
+/// Return the escape sequence that hides the cursor.
+pub fn hide_cursor() str => HIDE_CURSOR
+
+/// Return the escape sequence that shows the cursor.
+pub fn show_cursor() str => SHOW_CURSOR
+
+/// Return the bell character.
+pub fn bell() str => BELL
+
+/// Remove characters that would terminate or confuse an operating-system
+/// command sequence.
+fn safe_osc(text str) str
+    : post r => r.len <= text.len
+{
+    var out = ""
+    for i in 0..text.len
+        : invariant i >= 0
+        : invariant i <= text.len
+        : invariant out.len <= i
+    {
+        const ch = text[i]
+        if ch != 27 && ch != 7 {
+            out += str::slice(text, i, i + 1)
+        }
+    }
+    return out
+}
+
+/// Return the escape sequence that sets the window title.
+pub fn set_title(title str) str =>
+    "\x1b]2;" + safe_osc(title) + BELL
+
+/// Wrap `text` in an OSC-8 hyperlink to `url`. An empty URL returns `text`
+/// unchanged.
+pub fn hyperlink(text str, url str) str {
+    if url.len == 0 {
+        return text
+    }
+    const target = safe_osc(url)
+    return "\x1b]8;;" + target + "\x1b\\" + text + "\x1b]8;;\x1b\\"
+}
+
+/// Return the sequence that enters or leaves the alternate screen buffer.
+pub fn alternate_screen(enabled bool) str =>
+    if enabled { ALT_SCREEN_ON } else { ALT_SCREEN_OFF }
+
+/// Report whether `fd` is attached to a terminal.
+pub fn is_terminal(fd i32) bool {
+    @cfg(family == unix) {
+        return isatty(fd) != 0
+    }
+    @cfg(family == windows) {
+        return _isatty(fd) != 0
+    }
+    return false
+}
+
+/// Report whether colour should be used for `fd`, following the usual
+/// environment overrides.
+pub fn color_enabled(fd i32) bool {
+    if get_or("NO_COLOR", "").len > 0 {
+        return false
+    }
+    const force = get_or("FORCE_COLOR", "")
+    if force.len > 0 && force != "0" {
+        return true
+    }
+    const clicolor_force = get_or("CLICOLOR_FORCE", "")
+    if clicolor_force.len > 0 && clicolor_force != "0" {
+        return true
+    }
+    if get_or("CLICOLOR", "") == "0" {
+        return false
+    }
+    if to_lower(get_or("TERM", "")) == "dumb" {
+        return false
+    }
+    return is_terminal(fd)
+}
+
+/// Alias for `color_enabled`.
+pub fn supports_color(fd i32) bool => color_enabled(fd)
+
+/// Write a control sequence to `fd`.
+pub fn write_sequence(fd i32, sequence str) Result[u64, IoError] =>
+    write_str(fd, sequence)
+
+/// Write styled text to `fd`.
+pub fn write_painted(fd i32, text str, value Style) Result[u64, IoError] =>
+    write_str(fd, paint(text, value))
+
+/// Write styled text to standard output.
+pub fn print_painted(text str, value Style) Result[u64, IoError] =>
+    write_painted(STDOUT, text, value)
+
+/// Write text in a foreground colour to standard output.
+pub fn print_color(text str, color Color) Result[u64, IoError] =>
+    write_painted(STDOUT, text, foreground(new_style(), color))
+
+/// Clear the terminal attached to `fd`.
+pub fn clear(fd i32) Result[bool, IoError]
+    : post r => match r {
+        Success(value) => value
+        Error(_)       => true
+    }
+{
+    write_sequence(fd, CLEAR_SCREEN)?
+    return Success(true)
+}
+
+/// Clear the current line on `fd`.
+pub fn clear_line_at(fd i32) Result[bool, IoError] {
+    write_sequence(fd, CLEAR_LINE)?
+    return Success(true)
+}
+
+/// Move the cursor on `fd` to a one-based row and column.
+pub fn move_cursor_to(fd i32, row i32, column i32) Result[bool, IoError]
+    : pre row > 0
+    : pre column > 0
+{
+    write_sequence(fd, move_to(row, column))?
+    return Success(true)
+}
+
+test "renders foreground and background codes" {
+    assert foreground_code(ColorRed) == "31"
+    assert foreground_code(ColorBrightCyan) == "96"
+    assert foreground_code(ColorIndexed(123)) == "38;5;123"
+    assert foreground_code(ColorRgb(1, 2, 3)) == "38;2;1;2;3"
+    assert background_code(ColorBlue) == "44"
+    assert background_code(ColorBrightWhite) == "107"
+    assert background_code(ColorIndexed(42)) == "48;5;42"
+    assert background_code(ColorRgb(4, 5, 6)) == "48;2;4;5;6"
+}
+
+test "builds styles and paints text" {
+    const value = bold(foreground(new_style(), ColorRed))
+    assert ansi(value) == "\x1b[1;31m"
+    assert paint("hello", value) == "\x1b[1;31mhello\x1b[0m"
+    assert paint("hello", new_style()) == "hello"
+    assert paint_when("hello", value, false) == "hello"
+    assert paint_color("x", ColorGreen) == "\x1b[32mx\x1b[0m"
+    const many = strikethrough(underline(background(bold(new_style()), ColorBlue)))
+    assert ansi(many) == "\x1b[1;4;9;44m"
+}
+
+test "control sequences" {
+    assert clear_screen() == "\x1b[2J\x1b[H"
+    assert clear_line() == "\x1b[2K"
+    assert home() == "\x1b[H"
+    assert move_to(2, 3) == "\x1b[2;3H"
+    assert move_to_column(7) == "\x1b[7G"
+    assert move_up(1) == "\x1b[A"
+    assert move_down(2) == "\x1b[2B"
+    assert move_right(3) == "\x1b[3C"
+    assert move_left(4) == "\x1b[4D"
+    assert hide_cursor() == "\x1b[?25l"
+    assert show_cursor() == "\x1b[?25h"
+    assert alternate_screen(true) == "\x1b[?1049h"
+    assert alternate_screen(false) == "\x1b[?1049l"
+}
+
+test "titles and hyperlinks" {
+    assert set_title("haze") == "\x1b]2;haze\x07"
+    assert set_title("a\x1b\x07b") == "\x1b]2;ab\x07"
+    assert hyperlink("docs", "https://example.com") ==
+        "\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\"
+    assert hyperlink("plain", "") == "plain"
+}
+
+test "strips escapes" {
+    const text = "\x1b[1;31mred\x1b[0m [\x1b[32mok\x1b[0m] \x1b]8;;https://x\x1b\\link\x1b]8;;\x1b\\"
+    assert strip_ansi(text) == "red [ok] link"
+    assert plain_length(text) == 13
+    assert strip_ansi("plain") == "plain"
+    assert strip_ansi("\x1b[31m") == ""
+}
