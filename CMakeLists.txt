@@ -141,6 +141,7 @@ add_executable(haze
     ${EMBEDDED_RUNTIME}
     ${EMBEDDED_HLR})
 add_dependencies(haze haze-version)
+target_compile_definitions(haze PRIVATE "HAZE_UQBE_REV=\"${UQBE_REV}\"")
 add_custom_target(haze-hazelib ALL
     COMMAND "${CMAKE_COMMAND}" -E remove_directory
         "${CMAKE_CURRENT_BINARY_DIR}/hazelib"
@@ -153,6 +154,9 @@ target_include_directories(haze PRIVATE
     src
     "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(haze PRIVATE hazert qbe)
+if(WIN32)
+    target_link_libraries(haze PRIVATE advapi32)
+endif()
 
 find_package(Threads REQUIRED)
 add_executable(hazert_test tests/runtime_test.cpp)
