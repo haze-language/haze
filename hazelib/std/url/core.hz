@@ -1,0 +1,701 @@
+//! URL references: the `Url` record, parsing of absolute and relative
+//! references, RFC 3986 reference resolution, and normalization.
+//!
+//! Components are kept in their encoded form. `encode_component` and
+//! `decode_component` convert one component at a time and never treat `+` as a
+//! space. A query or fragment is `None` when its delimiter is absent and
+//! `Some("")` when the delimiter is present with an empty value. User
+//! information before `@` is accepted while parsing but is not retained.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding/percent {percent_decode, percent_encode}
+use std/string {to_lower}
+
+/// A URL reference. Absolute URLs set `scheme` and usually `host`; relative
+/// references leave the missing components empty.
+pub type Url {
+    scheme   str
+    host     str
+    port     Option[u16]
+    path     str
+    query    Option[str]
+    fragment Option[str]
+}
+
+/// Describe why a URL could not be parsed or decoded.
+pub type UrlError =
+    | UrlInvalidScheme(scheme str)
+    | UrlInvalidHost(host str)
+    | UrlInvalidPort(port str)
+    | UrlInvalidPercentEncoding
+
+/// The host and optional port parsed from an authority.
+type Authority {
+    host str
+    port Option[u16]
+}
+
+/// Return whether `ch` is an ASCII letter.
+fn is_alpha(ch u8) bool => (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+
+/// Return whether `ch` is an ASCII digit.
+fn is_digit(ch u8) bool => ch >= 48 && ch <= 57
+
+/// Return whether `text` is a syntactically valid URI scheme.
+fn valid_scheme(text str) bool {
+    if text.len == 0
+        return false
+    if !is_alpha(text[0])
+        return false
+    for i in 1..text.len {
+        const ch = text[i]
+        if !(is_alpha(ch) || is_digit(ch) || ch == 43 || ch == 45 || ch == 46)
+            return false
+    }
+    return true
+}
+
+/// Return whether `ch` is an RFC 3986 unreserved character.
+fn is_unreserved(ch u8) bool =>
+    is_alpha(ch) || is_digit(ch) || ch == 45 || ch == 46 || ch == 95 || ch == 126
+
+/// Return whether `ch` is an RFC 3986 sub-delimiter.
+fn is_sub_delim(ch u8) bool =>
+    ch == 33 || ch == 36 || ch == 38 || ch == 39 || ch == 40 || ch == 41 ||
+    ch == 42 || ch == 43 || ch == 44 || ch == 59 || ch == 61
+
+/// Return whether `ch` may appear unescaped in a path.
+fn is_path_char(ch u8) bool =>
+    is_unreserved(ch) || is_sub_delim(ch) || ch == 58 || ch == 64 || ch == 47
+
+/// Return whether `ch` may appear unescaped in a query or fragment.
+fn is_query_char(ch u8) bool =>
+    is_path_char(ch) || ch == 63
+
+/// Map a 4-bit value to its uppercase hexadecimal ASCII character.
+fn hex_digit(value u8) u8 {
+    const nibble = cast[u32](value) & cast[u32](15)
+    if nibble < 10
+        return trunc[u8](48 + nibble)
+    return trunc[u8](55 + nibble)
+}
+
+/// Decode an ASCII hex digit, returning `-1` for invalid input.
+fn hex_value(ch u8) i32 {
+    const ch32 = cast[u32](ch)
+    if ch32 >= 48 && ch32 <= 57
+        return trunc[i32](ch32 - 48)
+    if ch32 >= 97 && ch32 <= 102
+        return trunc[i32](ch32 - 87)
+    if ch32 >= 65 && ch32 <= 70
+        return trunc[i32](ch32 - 55)
+    return -1
+}
+
+/// Return a one-byte text value.
+fn byte_text(ch u8) str {
+    var out = bytes::new(1)
+    out[0] = ch
+    return bytes::to_str(out)
+}
+
+/// Percent-encode a single byte.
+fn escape_byte(ch u8) str {
+    var out = bytes::new(1)
+    out[0] = ch
+    return percent_encode(out)
+}
+
+/// Return the two uppercase hexadecimal digits for `value`.
+fn hex_text(value u8) str {
+    var out = bytes::new(2)
+    out[0] = hex_digit(trunc[u8](cast[u32](value) >> 4))
+    out[1] = hex_digit(value)
+    return bytes::to_str(out)
+}
+
+/// Encode one path segment or query value, preserving only RFC 3986
+/// unreserved characters.
+pub fn encode_component(text str) str {
+    var out = ""
+    for i in 0..text.len {
+        const ch = text[i]
+        if is_unreserved(ch)
+            out += str::slice(text, i, i + 1)
+        else
+            out += escape_byte(ch)
+    }
+    return out
+}
+
+/// Decode percent escapes in one component, returning
+/// `UrlInvalidPercentEncoding` for malformed escapes.
+pub fn decode_component(text str) Result[str, UrlError] =>
+    match percent_decode(text) {
+        Success(value) => Success(bytes::to_str(value))
+        Error(_)       => Error(UrlInvalidPercentEncoding)
+    }
+
+/// Normalize the percent escapes in a component: decode unreserved octets,
+/// uppercase the remaining escapes, and escape bytes that may not appear raw.
+fn normalize_component(text str, path bool) str {
+    var out = ""
+    var i u64 = 0
+    for i < text.len {
+        const ch = text[i]
+        if ch == 37 && i + 2 < text.len {
+            const high = hex_value(text[i + 1])
+            const low = hex_value(text[i + 2])
+            if high >= 0 && low >= 0 {
+                const value = trunc[u8](high * 16 + low)
+                if is_unreserved(value)
+                    out += byte_text(value)
+                else
+                    out += "%" + hex_text(value)
+                i += 3
+                continue
+            }
+        }
+        if ch == 37 {
+            out += escape_byte(ch)
+            i += 1
+            continue
+        }
+        const allowed = if path {
+            is_path_char(ch)
+        } else {
+            is_query_char(ch)
+        }
+        if allowed
+            out += str::slice(text, i, i + 1)
+        else
+            out += escape_byte(ch)
+        i += 1
+    }
+    return out
+}
+
+/// Parse the authority component into a host and optional port.
+fn parse_authority(text str) Result[Authority, UrlError] {
+    var host_port = text
+    var at i64 = -1
+    for i in 0..text.len {
+        if text[i] == 64
+            at = cast[i64](i)
+    }
+    if at >= 0
+        host_port = str::slice(text, cast[u64](at) + 1, text.len)
+
+    var host = host_port
+    var port_text = ""
+    var has_port = false
+    if host_port.len > 0 && host_port[0] == 91 {
+        var close i64 = -1
+        for i in 0..host_port.len {
+            if host_port[i] == 93 {
+                close = cast[i64](i)
+                break
+            }
+        }
+        if close < 0
+            return Error(UrlInvalidHost(host_port))
+        host = str::slice(host_port, 0, cast[u64](close) + 1)
+        const rest = str::slice(host_port, cast[u64](close) + 1, host_port.len)
+        if rest.len > 0 {
+            if rest[0] != 58
+                return Error(UrlInvalidHost(host_port))
+            port_text = str::slice(rest, 1, rest.len)
+            has_port = true
+        }
+    } else {
+        var colon i64 = -1
+        var colons i32 = 0
+        for i in 0..host_port.len {
+            if host_port[i] == 58 {
+                colon = cast[i64](i)
+                colons += 1
+            }
+        }
+        if colons > 1
+            return Error(UrlInvalidHost(host_port))
+        if colon >= 0 {
+            host = str::slice(host_port, 0, cast[u64](colon))
+            port_text = str::slice(host_port, cast[u64](colon) + 1, host_port.len)
+            has_port = true
+        }
+    }
+
+    var port Option[u16] = None
+    if has_port && port_text.len > 0 {
+        var value u32 = 0
+        for i in 0..port_text.len {
+            const ch = port_text[i]
+            if !is_digit(ch)
+                return Error(UrlInvalidPort(port_text))
+            value = value * cast[u32](10) + cast[u32](ch - 48)
+            if value > 65535
+                return Error(UrlInvalidPort(port_text))
+        }
+        port = Some(trunc[u16](value))
+    }
+    return Success(Authority { host = host, port = port })
+}
+
+/// Parse an absolute or relative URL reference.
+pub fn parse(text str) Result[Url, UrlError] {
+    var rest = text
+    var fragment Option[str] = None
+    var hash_at i64 = -1
+    for i in 0..rest.len {
+        if rest[i] == 35 {
+            hash_at = cast[i64](i)
+            break
+        }
+    }
+    if hash_at >= 0 {
+        const at = cast[u64](hash_at)
+        fragment = Some(str::slice(rest, at + 1, rest.len))
+        rest = str::slice(rest, 0, at)
+    }
+
+    var query Option[str] = None
+    var query_at i64 = -1
+    for i in 0..rest.len {
+        if rest[i] == 63 {
+            query_at = cast[i64](i)
+            break
+        }
+    }
+    if query_at >= 0 {
+        const at = cast[u64](query_at)
+        query = Some(str::slice(rest, at + 1, rest.len))
+        rest = str::slice(rest, 0, at)
+    }
+
+    var scheme = ""
+    var body = rest
+    var colon_at i64 = -1
+    for i in 0..rest.len {
+        const ch = rest[i]
+        if ch == 47
+            break
+        if ch == 58 {
+            colon_at = cast[i64](i)
+            break
+        }
+    }
+    if colon_at >= 0 {
+        const at = cast[u64](colon_at)
+        const candidate = str::slice(rest, 0, at)
+        if !valid_scheme(candidate)
+            return Error(UrlInvalidScheme(candidate))
+        scheme = candidate
+        body = str::slice(rest, at + 1, rest.len)
+    }
+
+    var host = ""
+    var port Option[u16] = None
+    var path = body
+    if body.len >= 2 && body[0] == 47 && body[1] == 47 {
+        const after = str::slice(body, 2, body.len)
+        var slash_at i64 = -1
+        for i in 0..after.len {
+            if after[i] == 47 {
+                slash_at = cast[i64](i)
+                break
+            }
+        }
+        var authority = after
+        if slash_at >= 0 {
+            const at = cast[u64](slash_at)
+            authority = str::slice(after, 0, at)
+            path = str::slice(after, at, after.len)
+        } else {
+            path = ""
+        }
+        const parsed = parse_authority(authority)?
+        host = parsed.host
+        port = parsed.port
+    }
+
+    return Success(Url {
+            scheme = scheme,
+            host = host,
+            port = port,
+            path = path,
+            query = query,
+            fragment = fragment
+        })
+}
+
+/// Return whether the components describe a location with an authority.
+fn has_authority(host str, port Option[u16], scheme str, path str) bool {
+    if host.len > 0
+        return true
+    return match port {
+        Some(_) => true
+        None    => to_lower(scheme) == "file" && (path.len == 0 || path[0] == 47)
+    }
+}
+
+/// Return `path` without `.` and `..` segments, preserving repeated and
+/// trailing slashes. Leading parent segments are retained on relative paths.
+fn remove_dot_segments(path str) str {
+    if path.len == 0
+        return ""
+    const absolute = path[0] == 47
+    var parts List[str] = []
+    var start u64 = 0
+    if absolute
+        start = 1
+    var i u64 = start
+    for i <= path.len {
+        if i == path.len || path[i] == 47 {
+            const segment = str::slice(path, start, i)
+            const last = i == path.len
+            if segment == "." {
+                if last && start > 0
+                    parts += [""]
+            } else if segment == ".." {
+                if parts.len > 0 && (absolute || parts[parts.len - 1] != "..")
+                    parts = drop_last(parts)
+                else if !absolute
+                    parts += [".."]
+                if last && start > 0
+                    parts += [""]
+            } else {
+                parts += [segment]
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if parts.len == 0 {
+        if absolute
+            return "/"
+        return ""
+    }
+    var out = if absolute {
+        "/"
+    } else {
+        ""
+    }
+    for i in 0..parts.len {
+        if i > 0
+            out += "/"
+        out += parts[i]
+    }
+    return out
+}
+
+/// Return `parts` without its final element.
+fn drop_last(parts List[str]) List[str] {
+    var out List[str] = []
+    if parts.len == 0
+        return out
+    for i in 0..parts.len - 1
+        out += [parts[i]]
+    return out
+}
+
+/// Return the path obtained by merging a relative reference with `base`.
+fn merge_paths(base Url, reference str) str {
+    if base.host.len > 0 && base.path.len == 0
+        return "/" + reference
+    var slash_at i64 = -1
+    for i in 0..base.path.len {
+        if base.path[i] == 47
+            slash_at = cast[i64](i)
+    }
+    if slash_at < 0
+        return reference
+    return str::slice(base.path, 0, cast[u64](slash_at) + 1) + reference
+}
+
+/// Resolve `reference` against `base` as described by RFC 3986 section 5.2.
+pub fn join(base Url, reference Url) Url {
+    if reference.scheme.len > 0 {
+        return Url {
+            scheme = reference.scheme,
+            host = reference.host,
+            port = reference.port,
+            path = remove_dot_segments(reference.path),
+            query = reference.query,
+            fragment = reference.fragment
+        }
+    }
+    if reference.host.len > 0 || has_authority(reference.host, reference.port, "", reference.path) {
+        return Url {
+            scheme = base.scheme,
+            host = reference.host,
+            port = reference.port,
+            path = remove_dot_segments(reference.path),
+            query = reference.query,
+            fragment = reference.fragment
+        }
+    }
+
+    var path = reference.path
+    var query = reference.query
+    if path.len == 0 {
+        path = base.path
+        if query is None
+            query = base.query
+    } else if path[0] == 47 {
+        path = remove_dot_segments(path)
+    } else {
+        path = remove_dot_segments(merge_paths(base, path))
+    }
+    return Url {
+        scheme = base.scheme,
+        host = base.host,
+        port = base.port,
+        path = path,
+        query = query,
+        fragment = reference.fragment
+    }
+}
+
+/// Parse `reference` and resolve it against `base`.
+pub fn resolve(base Url, reference str) Result[Url, UrlError] =>
+    match parse(reference) {
+        Success(value) => Success(join(base, value))
+        Error(reason)  => Error(reason)
+    }
+
+/// Return whether `scheme` and `port` describe the scheme's default port.
+fn is_default_port(scheme str, port u16) bool {
+    if (scheme == "http" || scheme == "ws") && port == 80
+        return true
+    if (scheme == "https" || scheme == "wss") && port == 443
+        return true
+    if scheme == "ftp" && port == 21
+        return true
+    return false
+}
+
+/// Drop `port` when it is the default for `scheme`.
+fn without_default_port(scheme str, port Option[u16]) Option[u16] =>
+    match port {
+        Some(value) => if is_default_port(scheme, value) {
+            None
+        } else {
+            Some(value)
+        }
+        None        => None
+    }
+
+/// Normalize a URL: lowercase the scheme and host, drop a default port,
+/// normalize percent escapes, resolve dot segments, and canonicalize an empty
+/// authority path to `/`.
+pub fn normalize(url Url) Url {
+    const scheme = to_lower(url.scheme)
+    const host = to_lower(url.host)
+    const port = without_default_port(scheme, url.port)
+    var path = remove_dot_segments(normalize_component(url.path, true))
+    if has_authority(host, port, scheme, path) && (path.len == 0 || path[0] != 47)
+        path = "/" + path
+    const query = match url.query {
+        Some(value) => Some(normalize_component(value, false))
+        None        => None
+    }
+    const fragment = match url.fragment {
+        Some(value) => Some(normalize_component(value, false))
+        None        => None
+    }
+    return Url {
+        scheme = scheme,
+        host = host,
+        port = port,
+        path = path,
+        query = query,
+        fragment = fragment
+    }
+}
+
+/// Format `url` back into text. Components are written exactly as stored.
+pub fn to_string(url Url) str {
+    var out = ""
+    if url.scheme.len > 0
+        out += url.scheme + ":"
+    if has_authority(url.host, url.port, url.scheme, url.path) {
+        out += "//" + url.host
+        const port = match url.port {
+            Some(value) => ":" + $"{value}"
+            None        => ""
+        }
+        out += port
+    }
+    out += url.path
+    if url.query is Some(value)
+        out += "?" + value
+    if url.fragment is Some(value)
+        out += "#" + value
+    return out
+}
+
+/// Return a human-readable description of `reason`.
+pub fn message(reason UrlError) str => match reason {
+    UrlInvalidScheme(scheme)  => "invalid URL scheme: " + scheme
+    UrlInvalidHost(host)      => "invalid URL host: " + host
+    UrlInvalidPort(port)      => "invalid URL port: " + port
+    UrlInvalidPercentEncoding => "invalid percent encoding"
+}
+
+/// Parse a fixture for tests, returning an empty URL if parsing fails.
+fn fixture(text str) Url => match parse(text) {
+    Success(value) => value
+    Error(_)       => Url {
+        scheme = "",
+        host = "",
+        port = None,
+        path = "",
+        query = None,
+        fragment = None
+    }
+}
+
+test "parse absolute URL" {
+    const url = fixture("https://example.com:8080/a/b?x=1#frag")
+    assert url.scheme == "https"
+    assert url.host == "example.com"
+    assert match url.port {
+        Some(value) => value == 8080
+        None        => false
+    }
+    assert url.path == "/a/b"
+    assert match url.query {
+        Some(value) => value == "x=1"
+        None        => false
+    }
+    assert match url.fragment {
+        Some(value) => value == "frag"
+        None        => false
+    }
+    assert to_string(url) == "https://example.com:8080/a/b?x=1#frag"
+}
+
+test "parse relative references" {
+    const path = fixture("../a/b?x#f")
+    assert path.scheme == ""
+    assert path.host == ""
+    assert path.path == "../a/b"
+    assert to_string(path) == "../a/b?x#f"
+
+    const network = fixture("//example.com/a")
+    assert network.scheme == ""
+    assert network.host == "example.com"
+    assert network.path == "/a"
+    assert to_string(network) == "//example.com/a"
+
+    const empty_query = fixture("?")
+    assert empty_query.path == ""
+    assert to_string(empty_query) == "?"
+}
+
+test "parse rejects malformed components" {
+    assert match parse("http://example.com:99999/") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match parse("http://example.com:abc/") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match parse("://example.com/") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match parse("http://[::1/") {
+        Success(_) => false
+        Error(_)   => true
+    }
+}
+
+test "components encode and decode" {
+    assert encode_component("a b/c") == "a%20b%2Fc"
+    assert encode_component("AZaz09-._~") == "AZaz09-._~"
+    assert match decode_component("a%20b%2Fc") {
+        Success(value) => value == "a b/c"
+        Error(_)       => false
+    }
+    assert match decode_component("%2") {
+        Success(_) => false
+        Error(_)   => true
+    }
+}
+
+test "normalize" {
+    const url = fixture("HTTP://Example.COM:80/a/./b/../c?x=%7e#f%2f")
+    const value = normalize(url)
+    assert value.scheme == "http"
+    assert value.host == "example.com"
+    assert match value.port {
+        Some(_) => false
+        None    => true
+    }
+    assert value.path == "/a/c"
+    assert to_string(value) == "http://example.com/a/c?x=~#f%2F"
+
+    assert to_string(normalize(fixture("https://example.com:443"))) ==
+    "https://example.com/"
+    assert to_string(normalize(fixture("http://example.com/a/./b/../c"))) ==
+    "http://example.com/a/c"
+    assert to_string(normalize(fixture("http://example.com/a b"))) ==
+    "http://example.com/a%20b"
+}
+
+test "resolve RFC 3986 examples" {
+    const base = fixture("http://a/b/c/d;p?q")
+    const cases = [
+        ["g", "http://a/b/c/g"],
+        ["./g", "http://a/b/c/g"],
+        ["g/", "http://a/b/c/g/"],
+        ["/g", "http://a/g"],
+        ["//g", "http://g"],
+        ["?y", "http://a/b/c/d;p?y"],
+        ["g?y", "http://a/b/c/g?y"],
+        ["#s", "http://a/b/c/d;p?q#s"],
+        ["g#s", "http://a/b/c/g#s"],
+        ["g?y#s", "http://a/b/c/g?y#s"],
+        [";x", "http://a/b/c/;x"],
+        ["g;x", "http://a/b/c/g;x"],
+        ["g;x?y#s", "http://a/b/c/g;x?y#s"],
+        ["", "http://a/b/c/d;p?q"],
+        [".", "http://a/b/c/"],
+        ["./", "http://a/b/c/"],
+        ["..", "http://a/b/"],
+        ["../", "http://a/b/"],
+        ["../g", "http://a/b/g"],
+        ["../..", "http://a/"],
+        ["../../", "http://a/"],
+        ["../../g", "http://a/g"],
+        ["../../../g", "http://a/g"],
+        ["../../../../g", "http://a/g"],
+        ["/./g", "http://a/g"],
+        ["/../g", "http://a/g"],
+        ["g.", "http://a/b/c/g."],
+        [".g", "http://a/b/c/.g"],
+        ["g..", "http://a/b/c/g.."],
+        ["..g", "http://a/b/c/..g"],
+        ["./../g", "http://a/b/g"],
+        ["./g/.", "http://a/b/c/g/"],
+        ["g/./h", "http://a/b/c/g/h"],
+        ["g/../h", "http://a/b/c/h"],
+        ["g;x=1/./y", "http://a/b/c/g;x=1/y"],
+        ["g;x=1/../y", "http://a/b/c/y"],
+        ["g?y/./x", "http://a/b/c/g?y/./x"],
+        ["g?y/../x", "http://a/b/c/g?y/../x"],
+        ["g#s/./x", "http://a/b/c/g#s/./x"],
+        ["g#s/../x", "http://a/b/c/g#s/../x"],
+        ["http:g", "http:g"]
+    ]
+    for item in cases {
+        assert match resolve(base, item[0]) {
+            Success(value) => to_string(value) == item[1]
+            Error(_)       => false
+        }
+    }
+}

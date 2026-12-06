@@ -1,0 +1,176 @@
+//! Percent encoding of arbitrary bytes and the form-urlencoded variant.
+//!
+//! The canonical encoding escapes every byte as `%XX` with uppercase
+//! hexadecimal digits, so any byte sequence round-trips. The form variant is
+//! identical except that a space becomes `+`; a literal `+` is still escaped
+//! as `%2B`, keeping the result unambiguous. Decoding also accepts unescaped
+//! bytes, which lets it read the RFC 3986 style of percent-encoded text.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding {EncodingError}
+
+/// Map a 4-bit value to its uppercase hexadecimal ASCII character.
+fn hex_digit(value u8) u8 {
+    const nibble = cast[u32](value) & cast[u32](15)
+    if nibble < 10
+        return trunc[u8](48 + nibble)
+    return trunc[u8](55 + nibble)
+}
+
+/// Decode an ASCII hex digit, returning `-1` for invalid input.
+fn hex_value(ch u8) i32 {
+    const ch32 = cast[u32](ch)
+    if ch32 >= 48 && ch32 <= 57
+        return trunc[i32](ch32 - 48)
+    if ch32 >= 97 && ch32 <= 102
+        return trunc[i32](ch32 - 87)
+    if ch32 >= 65 && ch32 <= 70
+        return trunc[i32](ch32 - 55)
+    return -1
+}
+
+/// Encode every byte with `%XX`, mapping a space to `+` when requested.
+fn encode_with(data bytes, form bool) str {
+    var out = bytes::new(data.len * 3)
+    var oi u64 = 0
+    for i in 0..data.len {
+        const ch = data[i]
+        if form && ch == 32 {
+            out[oi] = 43
+            oi += 1
+            continue
+        }
+        out[oi] = 37
+        out[oi + 1] = hex_digit(trunc[u8](cast[u32](ch) >> 4))
+        out[oi + 2] = hex_digit(ch)
+        oi += 3
+    }
+    if form
+        return bytes::to_str(bytes::slice(out, 0, oi))
+    return bytes::to_str(out)
+}
+
+/// Decode percent escapes, mapping `+` to a space when requested.
+fn decode_with(text str, form bool) Result[bytes, EncodingError] {
+    var out = bytes::new(text.len)
+    var oi u64 = 0
+    var i u64 = 0
+    for i < text.len {
+        const ch = text[i]
+        if form && ch == 43 {
+            out[oi] = 32
+            oi += 1
+            i += 1
+            continue
+        }
+        if ch == 37 {
+            if i + 2 >= text.len
+                return Error(EncodingError.InvalidPercent)
+            const high = hex_value(text[i + 1])
+            const low = hex_value(text[i + 2])
+            if high < 0 || low < 0
+                return Error(EncodingError.InvalidPercent)
+            out[oi] = trunc[u8](high * 16 + low)
+            oi += 1
+            i += 3
+            continue
+        }
+        out[oi] = ch
+        oi += 1
+        i += 1
+    }
+    if oi == out.len
+        return Success(out)
+    return Success(bytes::slice(out, 0, oi))
+}
+
+/// Encode bytes as `%XX` text, escaping every byte exactly once.
+pub fn percent_encode(data bytes) str => encode_with(data, false)
+
+/// Decode `%XX` text, returning `InvalidPercent` on a truncated or malformed
+/// escape. Bytes without an escape are copied through unchanged.
+pub fn percent_decode(text str) Result[bytes, EncodingError] =>
+    decode_with(text, false)
+
+/// Encode bytes for an `application/x-www-form-urlencoded` field: every byte
+/// is escaped as `%XX` except that a space becomes `+`.
+pub fn form_encode(data bytes) str => encode_with(data, true)
+
+/// Decode form-urlencoded text, treating `+` as a space and `%XX` as a byte.
+pub fn form_decode(text str) Result[bytes, EncodingError] => decode_with(text, true)
+
+/// Encode bytes as `%XX` text, the same as `percent_encode`.
+pub fn percent_encode_form(data bytes) str => form_encode(data)
+
+/// Decode form-urlencoded text, the same as `form_decode`.
+pub fn percent_decode_form(text str) Result[bytes, EncodingError] =>
+    form_decode(text)
+
+test "percent vectors" {
+    assert percent_encode(bytes::from_str("")) == ""
+    assert percent_encode(bytes::from_str("A")) == "%41"
+    assert percent_encode(bytes::from_str("ab")) == "%61%62"
+    assert percent_encode(bytes::from_str(" ")) == "%20"
+    assert percent_encode(bytes::from_str("%")) == "%25"
+    assert percent_encode(bytes::from_str("\x00\xff")) == "%00%FF"
+}
+
+test "percent round trip" {
+    const inputs = ["", "A", "hello, world", "%41", "\x00\x01\x7f\xff"]
+    for input in inputs {
+        const data = bytes::from_str(input)
+        assert match percent_decode(percent_encode(data)) {
+            Success(value) => bytes::to_str(value) == input
+            Error(_)       => false
+        }
+    }
+    var all = bytes::new(256)
+    for i in 0..256
+        all[i] = trunc[u8](i)
+    assert match percent_decode(percent_encode(all)) {
+        Success(value) => value.len == all.len && value[0] == 0 && value[255] == 255
+        Error(_)       => false
+    }
+}
+
+test "percent decoding accepts unescaped text and lowercase escapes" {
+    assert match percent_decode("hello%2c%20world%21") {
+        Success(value) => bytes::to_str(value) == "hello, world!"
+        Error(_)       => false
+    }
+}
+
+test "percent rejects malformed escapes" {
+    assert match percent_decode("%") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match percent_decode("%4") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match percent_decode("%GG") {
+        Success(_) => false
+        Error(_)   => true
+    }
+}
+
+test "form encoding" {
+    assert form_encode(bytes::from_str("a b")) == "%61+%62"
+    assert form_encode(bytes::from_str("a+b")) == "%61%2B%62"
+    assert match form_decode("%61+%62") {
+        Success(value) => bytes::to_str(value) == "a b"
+        Error(_)       => false
+    }
+    assert match form_decode(form_encode(bytes::from_str("hello + world"))) {
+        Success(value) => bytes::to_str(value) == "hello + world"
+        Error(_)       => false
+    }
+    assert percent_encode_form(bytes::from_str(" ")) == "+"
+    assert match percent_decode_form("+") {
+        Success(value) => value.len == 1 && value[0] == 32
+        Error(_)       => false
+    }
+}

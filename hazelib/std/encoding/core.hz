@@ -10,6 +10,7 @@ pub type EncodingError enum {
     InvalidBase64
     InvalidBase32
     InvalidBase58
+    InvalidPercent
 }
 
 /// Read a little-endian `u16` from `data` at `offset`.
