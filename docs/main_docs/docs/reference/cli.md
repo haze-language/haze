@@ -7,51 +7,53 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 
 ## Commands
 
-| Command                    | Behaviour                                                  |
-| -------------------------- | ---------------------------------------------------------- |
-| `haze file.hz`             | Compile and link an executable                             |
-| `haze build [file.hz]`     | Compile an executable; with no file, build the `haze.toml` entry point |
-| `haze` (no file)           | Build the entry point configured in `haze.toml`            |
-| `haze run [file.hz]`       | Compile and run the executable                             |
-| `haze check [file.hz]`     | Parse and type-check without generating output             |
-| `haze compile file.hz`     | Alias for ordinary compilation                             |
-| `haze asm file.hz`         | Stop after assembly                                        |
-| `haze qbe file.hz`         | Stop after UQBE IL                                         |
-| `haze fmt file.hz`         | Format to standard output                                  |
-| `haze fmt -w file.hz`      | Format in place                                            |
-| `haze fmt -fcheck file.hz` | Fail if the file is not formatted                          |
-| `haze fmt -stdin`          | Read source from standard input and write formatted source |
-| `haze ast file.hz`         | Parse and print the syntax tree                            |
-| `haze test path`           | Run test blocks in a file or directory                     |
-| `haze test -parallel path` | Run test files concurrently                                |
-| `haze lsp`                 | Run the language server on standard input and output       |
-| `haze ref`                 | Write `HAZE_LANGUAGE_REFERENCE.adoc` to the current directory |
+| Command                    | Behaviour                                                                         |
+| -------------------------- | --------------------------------------------------------------------------------- |
+| `haze file.hz`             | Compile and link an executable                                                    |
+| `haze build [file.hz]`     | Compile an executable; with no file, build the `haze.toml` entry point            |
+| `haze` (no file)           | Build the entry point configured in `haze.toml`                                   |
+| `haze run [file.hz]`       | Compile and run the executable                                                    |
+| `haze check [file.hz]`     | Parse and type-check without generating output                                    |
+| `haze compile file.hz`     | Alias for ordinary compilation                                                    |
+| `haze asm file.hz`         | Stop after assembly                                                               |
+| `haze qbe file.hz`         | Stop after UQBE IL                                                                |
+| `haze fmt file.hz`         | Format to standard output                                                         |
+| `haze fmt -w file.hz`      | Format in place                                                                   |
+| `haze fmt -fcheck file.hz` | Fail if the file is not formatted                                                 |
+| `haze fmt -stdin`          | Read source from standard input and write formatted source                        |
+| `haze ast file.hz`         | Parse and print the syntax tree                                                   |
+| `haze test path`           | Run test blocks in a file or directory                                            |
+| `haze test -parallel path` | Run test files concurrently                                                       |
+| `haze lsp`                 | Run the language server on standard input and output                              |
+| `haze ref`                 | Write `HAZE_LANGUAGE_REFERENCE.adoc` to the current directory                     |
 | `haze doctor`              | Print installation, toolchain, VCS, CPU, memory, runtime, and project diagnostics |
 
 ## Flags
 
-| Flag            | Meaning                                    |
-| --------------- | ------------------------------------------ |
-| `-o file` or `-o:file` | Output path                         |
-| `-target:name`  | Select a UQBE target                       |
-| `-S`            | Stop after assembly                        |
-| `-c`            | Stop after object file                     |
-| `-qbe`          | Stop after UQBE IL emission                |
-| `-parallel`     | Run test files concurrently (test only)    |
-| `-release`      | Omit runtime contract and invariant checks |
-| `-D:NAME=value` | Define a compile-time value for `env.get_def` |
-| `-d`            | Link dynamically; the default is static    |
-| `-keep`         | Keep temporary files                       |
-| `-cc:path`      | C compiler used for assembly and linking   |
-| `-runtime:path` | Path to the runtime archive                |
-| `-L:dir`        | Add a linker search directory              |
-| `-l:lib`        | Link an external library                   |
-| `-v`            | Print the version                          |
-| `-verbose`      | Print the tool commands                    |
-| `-w`            | Format in place                            |
-| `-fcheck`       | Fail if formatting differs                 |
-| `-stdin`        | Read formatting input from standard input  |
-| `-h`            | Print help                                 |
+| Flag                   | Meaning                                       |
+| ---------------------- | --------------------------------------------- |
+| `-o file` or `-o:file` | Output path                                   |
+| `-target:name`         | Select a UQBE target                          |
+| `-S`                   | Stop after assembly                           |
+| `-c`                   | Stop after object file                        |
+| `-qbe`                 | Stop after UQBE IL emission                   |
+| `-parallel`            | Run test files concurrently (test only)       |
+| `-release`             | Omit runtime contract and invariant checks    |
+| `-immix:real`          | Use the Immix mark-region collector (default) |
+| `-immix:ms`            | Use the parallel mark-and-sweep collector     |
+| `-D:NAME=value`        | Define a compile-time value for `env.get_def` |
+| `-d`                   | Link dynamically; the default is static       |
+| `-keep`                | Keep temporary files                          |
+| `-cc:path`             | C compiler used for assembly and linking      |
+| `-runtime:path`        | Path to the runtime archive                   |
+| `-L:dir`               | Add a linker search directory                 |
+| `-l:lib`               | Link an external library                      |
+| `-v`                   | Print the version                             |
+| `-verbose`             | Print the tool commands                       |
+| `-w`                   | Format in place                               |
+| `-fcheck`              | Fail if formatting differs                    |
+| `-stdin`               | Read formatting input from standard input     |
+| `-h`                   | Print help                                    |
 
 GNU-style long flags such as `--help` are rejected. Use single-dash forms.
 
@@ -88,17 +90,17 @@ example = { vcs = "git", url = "https://example.com/example.git", rev = "v1.2.0"
 
 `[build]` keys mirror the compiler flags:
 
-| Key         | Equivalent flag         |
-| ----------- | ----------------------- |
-| `target`    | `-target:name`          |
-| `release`   | `-release`              |
-| `dynamic`   | `-d`                    |
-| `cc`        | `-cc:path`              |
-| `runtime`   | `-runtime:path`         |
+| Key          | Equivalent flag                                                          |
+| ------------ | ------------------------------------------------------------------------ |
+| `target`     | `-target:name`                                                           |
+| `release`    | `-release`                                                               |
+| `dynamic`    | `-d`                                                                     |
+| `cc`         | `-cc:path`                                                               |
+| `runtime`    | `-runtime:path`                                                          |
 | `automation` | Runs a Haze build script before compiling (relative to the project root) |
-| `libs`      | `-l:lib` (array)        |
-| `lib-dirs`  | `-L:dir` (array)        |
-| `cc-flags`  | Extra flags for the C compiler and linker |
+| `libs`       | `-l:lib` (array)                                                         |
+| `lib-dirs`   | `-L:dir` (array)                                                         |
+| `cc-flags`   | Extra flags for the C compiler and linker                                |
 
 Command-line flags take precedence over manifest values. `libs`, `lib-dirs`, and `cc-flags` are combined with flags given on the command line. Relative `runtime` and `lib-dirs` paths are resolved against the project root.
 
@@ -196,16 +198,22 @@ The formatter does not type-check and does not evaluate `@cfg`. A malformed toke
 
 ## Environment Variables
 
-| Variable          | Effect                                                   |
-| ----------------- | -------------------------------------------------------- |
-| `HAZE_RUNTIME`    | Path to the runtime archive when `-runtime:path` is not given |
-| `HAZE_CC`         | C compiler when `-cc:path` is not given                       |
-| `CC`              | Fallback C compiler                                      |
-| `HAZE_HEAP_SIZE`  | Runtime heap size for the generated program              |
-| `HAZE_GC_WORKERS` | Number of collector workers                              |
-| `HAZE_GC_LOG`     | Enable collector logging                                 |
-| `HAZE_GC_VERIFY`  | Enable collector verification                            |
-| `HAZE_GC_STRESS`  | Enable collector stress behaviour                        |
+| Variable               | Effect                                                        |
+| ---------------------- | ------------------------------------------------------------- |
+| `HAZE_RUNTIME`         | Path to the runtime archive when `-runtime:path` is not given |
+| `HAZE_CC`              | C compiler when `-cc:path` is not given                       |
+| `CC`                   | Fallback C compiler                                           |
+| `HAZE_HEAP_SIZE`       | Runtime heap size for the generated program                   |
+| `HAZE_GC_MODE`         | Override the collector: `real` or `ms`                        |
+| `HAZE_GC_WORKERS`      | Number of collector workers                                   |
+| `HAZE_GC_NURSERY`      | Nursery size in bytes before a minor collection               |
+| `HAZE_GC_GENERATIONAL` | Set to `0` to disable nursery/minor collections               |
+| `HAZE_GC_HEAP_BUDGET`  | Minimum full-collection byte budget                           |
+| `HAZE_GC_EVAC`         | Enable experimental opportunistic evacuation (`1`)            |
+| `HAZE_GC_LOG`          | Enable collector logging                                      |
+| `HAZE_GC_VERIFY`       | Enable collector verification                                 |
+| `HAZE_GC_POISON`       | Poison reclaimed memory                                       |
+| `HAZE_GC_STRESS`       | Enable collector stress behaviour                             |
 
 The runtime variables affect the generated program, not the compiler.
 

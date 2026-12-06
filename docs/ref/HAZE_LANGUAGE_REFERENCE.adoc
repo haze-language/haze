@@ -7097,6 +7097,8 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 |`-qbe` |Stop after UQBE IL emission
 |`-parallel` |Run test files concurrently (test only)
 |`-release` |Omit runtime contract and invariant checks
+|`-immix:real` |Use the Immix mark-region collector (default)
+|`-immix:ms` |Use the parallel mark-and-sweep collector
 |`-d` |Link dynamically; the default is static
 |`-keep` |Keep temporary files
 |`-cc:path` |C compiler used for assembly and linking
@@ -7175,9 +7177,15 @@ The formatter does not type-check and does not evaluate `@cfg`. A malformed toke
 |`HAZE_CC` |C compiler when `-cc:path` is not given
 |`CC` |Fallback C compiler
 |`HAZE_HEAP_SIZE` |Runtime heap size for the generated program
+|`HAZE_GC_MODE` |Override the collector: `real` or `ms`
 |`HAZE_GC_WORKERS` |Number of collector workers
+|`HAZE_GC_NURSERY` |Nursery size in bytes before a minor collection
+|`HAZE_GC_GENERATIONAL` |Set to `0` to disable nursery/minor collections
+|`HAZE_GC_HEAP_BUDGET` |Minimum full-collection byte budget
+|`HAZE_GC_EVAC` |Enable experimental opportunistic evacuation (`1`)
 |`HAZE_GC_LOG` |Enable collector logging
 |`HAZE_GC_VERIFY` |Enable collector verification
+|`HAZE_GC_POISON` |Poison reclaimed memory
 |`HAZE_GC_STRESS` |Enable collector stress behaviour
 |===
 
@@ -7259,7 +7267,11 @@ A closure keeps captured managed values reachable through the closure object. A 
 
 ==== Collection
 
-The runtime is a precise tracing collector. Collection is triggered by allocation pressure and by safepoint polls at function entry and at loop back edges in loops that can allocate. A collection marks reachable objects from the roots, then sweeps unreachable storage. The repository’s design specification describes the intended Immix mark-region collector; the current runtime implements a parallel mark-and-sweep subset. A managed value remains valid while reachable; the program does not control when reclamation happens.
+The runtime is a precise tracing collector with two selectable strategies. The default, `-immix:real`, is an Immix-style mark-region collector: blocks and lines, inline bump allocation, a nursery with sticky minor collections, a remembered set for mutable old-to-young stores, block-based large-object allocation, and a persistent collector worker pool. A full collection runs when the old generation grows, when fragmentation warrants it, or after a configured number of minor collections. Opportunistic evacuation of fragmented blocks is implemented but experimental; enable it with `HAZE_GC_EVAC=1`.
+
+`-immix:ms` selects the previous parallel mark-and-sweep collector. It is retained for comparison and as a fallback, and does not use the nursery, remembered set, or inline allocation path.
+
+Both strategies are precise: the compiler emits root frames and safepoint polls, and the runtime traces from those roots. A managed value remains valid while reachable; the program does not control when reclamation happens.
 
 There are no finalizers, weak references, or prompt reclamation. Do not use memory pressure or destructor timing as part of a program’s semantics.
 
