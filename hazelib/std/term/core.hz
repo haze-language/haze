@@ -93,47 +93,47 @@ extern (C) _isatty(fd i32) i32 = "_isatty"
 
 /// Return the ANSI foreground sequence body for `color`.
 pub pure fn foreground_code(color Color) str => match color {
-    ColorDefault       => "39"
-    ColorBlack         => "30"
-    ColorRed           => "31"
-    ColorGreen         => "32"
-    ColorYellow        => "33"
-    ColorBlue          => "34"
-    ColorMagenta       => "35"
-    ColorCyan          => "36"
-    ColorWhite         => "37"
-    ColorBrightBlack   => "90"
-    ColorBrightRed     => "91"
-    ColorBrightGreen   => "92"
-    ColorBrightYellow  => "93"
-    ColorBrightBlue    => "94"
-    ColorBrightMagenta => "95"
-    ColorBrightCyan    => "96"
-    ColorBrightWhite   => "97"
-    ColorIndexed(index) => "38;5;" + $"{index}"
+    ColorDefault               => "39"
+    ColorBlack                 => "30"
+    ColorRed                   => "31"
+    ColorGreen                 => "32"
+    ColorYellow                => "33"
+    ColorBlue                  => "34"
+    ColorMagenta               => "35"
+    ColorCyan                  => "36"
+    ColorWhite                 => "37"
+    ColorBrightBlack           => "90"
+    ColorBrightRed             => "91"
+    ColorBrightGreen           => "92"
+    ColorBrightYellow          => "93"
+    ColorBrightBlue            => "94"
+    ColorBrightMagenta         => "95"
+    ColorBrightCyan            => "96"
+    ColorBrightWhite           => "97"
+    ColorIndexed(index)        => "38;5;" + $"{index}"
     ColorRgb(red, green, blue) => "38;2;" + $"{red}" + ";" + $"{green}" + ";" + $"{blue}"
 }
 
 /// Return the ANSI background sequence body for `color`.
 pub pure fn background_code(color Color) str => match color {
-    ColorDefault       => "49"
-    ColorBlack         => "40"
-    ColorRed           => "41"
-    ColorGreen         => "42"
-    ColorYellow        => "43"
-    ColorBlue          => "44"
-    ColorMagenta       => "45"
-    ColorCyan          => "46"
-    ColorWhite         => "47"
-    ColorBrightBlack   => "100"
-    ColorBrightRed     => "101"
-    ColorBrightGreen   => "102"
-    ColorBrightYellow  => "103"
-    ColorBrightBlue    => "104"
-    ColorBrightMagenta => "105"
-    ColorBrightCyan    => "106"
-    ColorBrightWhite   => "107"
-    ColorIndexed(index) => "48;5;" + $"{index}"
+    ColorDefault               => "49"
+    ColorBlack                 => "40"
+    ColorRed                   => "41"
+    ColorGreen                 => "42"
+    ColorYellow                => "43"
+    ColorBlue                  => "44"
+    ColorMagenta               => "45"
+    ColorCyan                  => "46"
+    ColorWhite                 => "47"
+    ColorBrightBlack           => "100"
+    ColorBrightRed             => "101"
+    ColorBrightGreen           => "102"
+    ColorBrightYellow          => "103"
+    ColorBrightBlue            => "104"
+    ColorBrightMagenta         => "105"
+    ColorBrightCyan            => "106"
+    ColorBrightWhite           => "107"
+    ColorIndexed(index)        => "48;5;" + $"{index}"
     ColorRgb(red, green, blue) => "48;2;" + $"{red}" + ";" + $"{green}" + ";" + $"{blue}"
 }
 
@@ -160,7 +160,7 @@ pub pure fn new_style() Style => Style {
 /// Return a copy of `value` with the foreground colour set.
 pub pure fn foreground(value Style, color Color) Style
     : post r => r.foreground is Some(_)
-=>
+    =>
     Style {
         foreground = Some(color),
         background = value.background,
@@ -177,7 +177,7 @@ pub pure fn foreground(value Style, color Color) Style
 /// Return a copy of `value` with the background colour set.
 pub pure fn background(value Style, color Color) Style
     : post r => r.background is Some(_)
-=>
+    =>
     Style {
         foreground = value.foreground,
         background = Some(color),
@@ -194,7 +194,7 @@ pub pure fn background(value Style, color Color) Style
 /// Return a copy of `value` with bold enabled.
 pub pure fn bold(value Style) Style
     : post r => r.bold
-=>
+    =>
     Style {
         foreground = value.foreground,
         background = value.background,
@@ -211,7 +211,7 @@ pub pure fn bold(value Style) Style
 /// Return a copy of `value` with dim enabled.
 pub pure fn dim(value Style) Style
     : post r => r.dim
-=>
+    =>
     Style {
         foreground = value.foreground,
         background = value.background,
@@ -228,7 +228,7 @@ pub pure fn dim(value Style) Style
 /// Return a copy of `value` with italic enabled.
 pub pure fn italic(value Style) Style
     : post r => r.italic
-=>
+    =>
     Style {
         foreground = value.foreground,
         background = value.background,
@@ -245,7 +245,7 @@ pub pure fn italic(value Style) Style
 /// Return a copy of `value` with underline enabled.
 pub pure fn underline(value Style) Style
     : post r => r.underline
-=>
+    =>
     Style {
         foreground = value.foreground,
         background = value.background,
@@ -262,7 +262,7 @@ pub pure fn underline(value Style) Style
 /// Return a copy of `value` with blink enabled.
 pub pure fn blink(value Style) Style
     : post r => r.blink
-=>
+    =>
     Style {
         foreground = value.foreground,
         background = value.background,
@@ -279,7 +279,7 @@ pub pure fn blink(value Style) Style
 /// Return a copy of `value` with reverse video enabled.
 pub pure fn reverse(value Style) Style
     : post r => r.reverse
-=>
+    =>
     Style {
         foreground = value.foreground,
         background = value.background,
@@ -296,7 +296,7 @@ pub pure fn reverse(value Style) Style
 /// Return a copy of `value` with hidden text enabled.
 pub pure fn hidden(value Style) Style
     : post r => r.hidden
-=>
+    =>
     Style {
         foreground = value.foreground,
         background = value.background,
@@ -313,7 +313,7 @@ pub pure fn hidden(value Style) Style
 /// Return a copy of `value` with strikethrough enabled.
 pub pure fn strikethrough(value Style) Style
     : post r => r.strikethrough
-=>
+    =>
     Style {
         foreground = value.foreground,
         background = value.background,
@@ -390,7 +390,11 @@ pub pure fn paint(text str, value Style) str
 
 /// Wrap `text` only when `enabled` is true.
 pub pure fn paint_when(text str, value Style, enabled bool) str =>
-    if enabled { paint(text, value) } else { text }
+    if enabled {
+        paint(text, value)
+    } else {
+        text
+    }
 
 /// Wrap `text` in `color` as a foreground colour.
 pub pure fn paint_color(text str, color Color) str =>
@@ -476,13 +480,13 @@ pub fn move_to(row i32, column i32) str
     : pre row > 0
     : pre column > 0
     : post r => r.len >= 4
-=>
+    =>
     CSI + $"{row}" + ";" + $"{column}" + "H"
 
 /// Return the escape sequence that moves the cursor to a one-based column.
 pub fn move_to_column(column i32) str
     : pre column > 0
-=>
+    =>
     CSI + $"{column}" + "G"
 
 /// Return the escape sequence that moves the cursor up by `count` rows.
@@ -575,7 +579,11 @@ pub fn hyperlink(text str, url str) str {
 
 /// Return the sequence that enters or leaves the alternate screen buffer.
 pub fn alternate_screen(enabled bool) str =>
-    if enabled { ALT_SCREEN_ON } else { ALT_SCREEN_OFF }
+    if enabled {
+        ALT_SCREEN_ON
+    } else {
+        ALT_SCREEN_OFF
+    }
 
 /// Report whether `fd` is attached to a terminal.
 pub fn is_terminal(fd i32) bool {
@@ -632,11 +640,11 @@ pub fn print_color(text str, color Color) Result[u64, IoError] =>
 
 /// Clear the terminal attached to `fd`.
 pub fn clear(fd i32) Result[bool, IoError]
-    : post r => match r {
-        Success(value) => value
-        Error(_)       => true
-    }
+    : post r => match r
 {
+    Success(value) => value
+    Error(_) => true
+} {
     write_sequence(fd, CLEAR_SCREEN)?
     return Success(true)
 }
@@ -698,7 +706,7 @@ test "titles and hyperlinks" {
     assert set_title("haze") == "\x1b]2;haze\x07"
     assert set_title("a\x1b\x07b") == "\x1b]2;ab\x07"
     assert hyperlink("docs", "https://example.com") ==
-        "\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\"
+    "\x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\"
     assert hyperlink("plain", "") == "plain"
 }
 

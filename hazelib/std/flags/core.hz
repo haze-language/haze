@@ -78,7 +78,7 @@ pub fn new(program str) FlagSet
     : post r => r.defs.len == 0
     : post r => r.plan9
     : post r => !r.allow_gnu
-=>
+    =>
     FlagSet { program = program, defs = [], plan9 = true, allow_gnu = false }
 
 /// Enable or disable GNU-style `--name` long flags.
@@ -86,7 +86,7 @@ pub fn with_gnu(set FlagSet, enabled bool) FlagSet
     : post r => r.allow_gnu == enabled
     : post r => r.plan9 == set.plan9
     : post r => r.defs.len == set.defs.len
-=>
+    =>
     FlagSet {
         program = set.program,
         defs = set.defs,
@@ -100,7 +100,7 @@ pub fn with_plan9(set FlagSet, enabled bool) FlagSet
     : post r => r.plan9 == enabled
     : post r => r.allow_gnu == set.allow_gnu
     : post r => r.defs.len == set.defs.len
-=>
+    =>
     FlagSet {
         program = set.program,
         defs = set.defs,
@@ -114,7 +114,7 @@ pub fn without_plan9(set FlagSet) FlagSet => with_plan9(set, false)
 /// Add a low-level flag definition.
 pub fn define(set FlagSet, def FlagDef) FlagSet
     : post r => r.defs.len == set.defs.len + 1
-=>
+    =>
     FlagSet {
         program = set.program,
         defs = set.defs + [def],
@@ -125,62 +125,62 @@ pub fn define(set FlagSet, def FlagDef) FlagSet
 /// Add a boolean flag defaulting to `false`.
 pub fn bool_flag(set FlagSet, name str, help str) FlagSet
     : post r => r.defs.len == set.defs.len + 1
-=>
+    =>
     define(set, FlagDef {
-        name = name,
-        aliases = [],
-        kind = FlagKind.FlagBool,
-        default_value = FlagBoolValue(false),
-        help = help
-    })
+            name = name,
+            aliases = [],
+            kind = FlagKind.FlagBool,
+            default_value = FlagBoolValue(false),
+            help = help
+        })
 
 /// Add a boolean flag with an explicit default.
 pub fn bool_flag_with(set FlagSet, name str, default bool, help str) FlagSet
     : post r => r.defs.len == set.defs.len + 1
-=>
+    =>
     define(set, FlagDef {
-        name = name,
-        aliases = [],
-        kind = FlagKind.FlagBool,
-        default_value = FlagBoolValue(default),
-        help = help
-    })
+            name = name,
+            aliases = [],
+            kind = FlagKind.FlagBool,
+            default_value = FlagBoolValue(default),
+            help = help
+        })
 
 /// Add a string flag.
 pub fn string_flag(set FlagSet, name str, default str, help str) FlagSet
     : post r => r.defs.len == set.defs.len + 1
-=>
+    =>
     define(set, FlagDef {
-        name = name,
-        aliases = [],
-        kind = FlagKind.FlagString,
-        default_value = FlagStringValue(default),
-        help = help
-    })
+            name = name,
+            aliases = [],
+            kind = FlagKind.FlagString,
+            default_value = FlagStringValue(default),
+            help = help
+        })
 
 /// Add a signed integer flag.
 pub fn int_flag(set FlagSet, name str, default i64, help str) FlagSet
     : post r => r.defs.len == set.defs.len + 1
-=>
+    =>
     define(set, FlagDef {
-        name = name,
-        aliases = [],
-        kind = FlagKind.FlagInteger,
-        default_value = FlagIntegerValue(default),
-        help = help
-    })
+            name = name,
+            aliases = [],
+            kind = FlagKind.FlagInteger,
+            default_value = FlagIntegerValue(default),
+            help = help
+        })
 
 /// Add a floating-point flag.
 pub fn float_flag(set FlagSet, name str, default f64, help str) FlagSet
     : post r => r.defs.len == set.defs.len + 1
-=>
+    =>
     define(set, FlagDef {
-        name = name,
-        aliases = [],
-        kind = FlagKind.FlagFloat,
-        default_value = FlagFloatValue(default),
-        help = help
-    })
+            name = name,
+            aliases = [],
+            kind = FlagKind.FlagFloat,
+            default_value = FlagFloatValue(default),
+            help = help
+        })
 
 /// Add an alias to an existing flag. An unknown primary name leaves the set
 /// unchanged; parsing then reports the invalid definition.
@@ -193,12 +193,12 @@ pub fn alias(set FlagSet, name str, alternate str) FlagSet
     {
         if def.name == name {
             defs += [FlagDef {
-                name = def.name,
-                aliases = def.aliases + [alternate],
-                kind = def.kind,
-                default_value = def.default_value,
-                help = def.help
-            }]
+                    name = def.name,
+                    aliases = def.aliases + [alternate],
+                    kind = def.kind,
+                    default_value = def.default_value,
+                    help = def.help
+                }]
         } else {
             defs += [def]
         }
@@ -262,7 +262,7 @@ fn valid_set(set FlagSet) bool {
         for alternate in def.aliases {
             if alternate.len == 0 || alternate[0] == 45 ||
                 alternate[0] == 58 || alternate[0] == 61 {
-                return false
+                    return false
             }
         }
         for j in i + 1..set.defs.len
@@ -359,11 +359,11 @@ fn typed_value(def FlagDef, text str, argument str, index i32) Result[FlagValue,
 /// Parse arguments after the program name. Flags may appear before or after
 /// positional values; `--` ends flag parsing.
 pub fn parse(set FlagSet, argv List[str]) Result[Parsed, FlagError]
-    : post r => match r {
-        Success(parsed) => parsed.program == set.program && parsed.positionals.len >= 0
-        Error(_)        => true
-    }
+    : post r => match r
 {
+    Success(parsed) => parsed.program == set.program && parsed.positionals.len >= 0
+    Error(_) => true
+} {
     if !valid_set(set) {
         return Error(make_error(FlagBadDefinition(""), "", 0))
     }
@@ -396,7 +396,7 @@ pub fn parse(set FlagSet, argv List[str]) Result[Parsed, FlagError]
             dashes = 2
         }
         const negative_number = dashes == 1 && arg.len > 1 &&
-            ((arg[1] >= 48 && arg[1] <= 57) || arg[1] == 46)
+        ((arg[1] >= 48 && arg[1] <= 57) || arg[1] == 46)
         if dashes == 1 && !set.plan9 {
             if negative_number {
                 positionals += [arg]
@@ -448,10 +448,10 @@ pub fn parse(set FlagSet, argv List[str]) Result[Parsed, FlagError]
         i += 2
     }
     return Success(Parsed {
-        program = set.program,
-        values = values,
-        positionals = positionals
-    })
+            program = set.program,
+            values = values,
+            positionals = positionals
+        })
 }
 
 /// Parse the process arguments after the program name.
@@ -480,47 +480,39 @@ pub fn value(parsed Parsed, name str) Option[FlagValue] {
 pub fn has(parsed Parsed, name str) bool => value(parsed, name) is Some(_)
 
 /// Return a parsed boolean, or `None` when the flag is missing or mistyped.
-pub fn boolean(parsed Parsed, name str) Option[bool] {
-    return match value(parsed, name) {
-        Some(found) => match found {
-            FlagBoolValue(inner) => Some(inner)
-            _                    => None
-        }
-        None        => None
+pub fn boolean(parsed Parsed, name str) Option[bool] => match value(parsed, name) {
+    Some(found) => match found {
+        FlagBoolValue(inner) => Some(inner)
+        _                    => None
     }
+    None        => None
 }
 
 /// Return a parsed string, or `None` when the flag is missing or mistyped.
-pub fn string(parsed Parsed, name str) Option[str] {
-    return match value(parsed, name) {
-        Some(found) => match found {
-            FlagStringValue(inner) => Some(inner)
-            _                      => None
-        }
-        None        => None
+pub fn string(parsed Parsed, name str) Option[str] => match value(parsed, name) {
+    Some(found) => match found {
+        FlagStringValue(inner) => Some(inner)
+        _                      => None
     }
+    None        => None
 }
 
 /// Return a parsed integer, or `None` when the flag is missing or mistyped.
-pub fn integer(parsed Parsed, name str) Option[i64] {
-    return match value(parsed, name) {
-        Some(found) => match found {
-            FlagIntegerValue(inner) => Some(inner)
-            _                       => None
-        }
-        None        => None
+pub fn integer(parsed Parsed, name str) Option[i64] => match value(parsed, name) {
+    Some(found) => match found {
+        FlagIntegerValue(inner) => Some(inner)
+        _                       => None
     }
+    None        => None
 }
 
 /// Return a parsed float, or `None` when the flag is missing or mistyped.
-pub fn float(parsed Parsed, name str) Option[f64] {
-    return match value(parsed, name) {
-        Some(found) => match found {
-            FlagFloatValue(inner) => Some(inner)
-            _                     => None
-        }
-        None        => None
+pub fn float(parsed Parsed, name str) Option[f64] => match value(parsed, name) {
+    Some(found) => match found {
+        FlagFloatValue(inner) => Some(inner)
+        _                     => None
     }
+    None        => None
 }
 
 /// Return a parsed boolean or `fallback`.
@@ -611,12 +603,12 @@ pub fn usage(set FlagSet) str {
 
 /// Format a parse error as a human-readable message.
 pub fn message(reason FlagError) str => match reason.kind {
-    FlagUnknown(name)              => "unknown flag '-" + name + "'"
-    FlagMissingValue(name)         => "missing value for flag '-" + name + "'"
-    FlagInvalidValue(name, raw)    => "invalid value '" + raw + "' for flag '-" + name + "'"
-    FlagGnuStyleDisabled(name)     => "GNU-style flag '" + name + "' is disabled"
-    FlagPlan9StyleDisabled(name)   => "Plan 9-style flag '" + name + "' is disabled"
-    FlagBadDefinition(name)        => "invalid or duplicate flag definition '" + name + "'"
+    FlagUnknown(name)            => "unknown flag '-" + name + "'"
+    FlagMissingValue(name)       => "missing value for flag '-" + name + "'"
+    FlagInvalidValue(name, raw)  => "invalid value '" + raw + "' for flag '-" + name + "'"
+    FlagGnuStyleDisabled(name)   => "GNU-style flag '" + name + "' is disabled"
+    FlagPlan9StyleDisabled(name) => "Plan 9-style flag '" + name + "' is disabled"
+    FlagBadDefinition(name)      => "invalid or duplicate flag definition '" + name + "'"
 }
 
 fn sample_set() FlagSet {
