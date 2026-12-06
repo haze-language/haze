@@ -58,6 +58,28 @@ for i in 0..n
     print(i)
 }
 
+fn multiline_conditions(text str, chars str) bool {
+    var needs = false
+    if text.len > 0 && (text[0] == 32 || text[text.len - 1] == 32)
+        needs = true
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == 10 || ch == 13 ||
+           chars.len > 0 ||
+           ch == 0
+            needs = true
+    }
+    return needs
+}
+
+fn multiline_for(n i32) i32 {
+    var i = 0
+    for i < n &&
+        i < 10
+        i += 1
+    return i
+}
+
 fn inline_arrow() i32 => 12
 
 test "formatter handles tests" {

@@ -119,12 +119,12 @@ pub fn parse_with(text str, options CsvOptions) Result[List[List[str]], CsvError
                 if reader.index + 1 < text.len &&
                     text[reader.index + 1] == options.quote {
                         field += str::slice(text, reader.index, reader.index + 1)
-                        reader.index += 2
-                    } else {
-                        in_quotes = false
-                        after_quote = true
-                        reader.index += 1
-                    }
+                    reader.index += 2
+                } else {
+                    in_quotes = false
+                    after_quote = true
+                    reader.index += 1
+                }
             } else {
                 field += str::slice(text, reader.index, reader.index + 1)
                 reader.index += 1
@@ -167,7 +167,7 @@ pub fn parse_with(text str, options CsvOptions) Result[List[List[str]], CsvError
             if ch == 13 && reader.index + 1 < text.len &&
                 text[reader.index + 1] == 10 {
                     reader.index += 1
-                }
+            }
             reader.index += 1
         } else {
             field += str::slice(text, reader.index, reader.index + 1)

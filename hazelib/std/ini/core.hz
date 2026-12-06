@@ -324,7 +324,7 @@ fn quote_value(text str, options IniOptions) str {
         if ch == 10 || ch == 13 || ch == 34 || ch == 39 || ch == 92 ||
             is_comment_start(ch, options.comment_chars) ||
             is_comment_start(ch, options.separator_chars)
-        needs_quote = true
+            needs_quote = true
     }
     if !needs_quote
         return text

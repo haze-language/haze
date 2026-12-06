@@ -186,7 +186,7 @@ fn parse_string(reader JsonReader) Result[str, JsonError] {
                 if reader.index + 1 >= reader.text.len ||
                     reader.text[reader.index] != 92 ||
                     reader.text[reader.index + 1] != 117
-                return Error(error_at(reader, JsonInvalidUnicode))
+                    return Error(error_at(reader, JsonInvalidUnicode))
                 reader.index += 2
                 const low = parse_hex4(reader)?
                 if low < 56320 || low > 57343
@@ -235,15 +235,15 @@ fn parse_number(reader JsonReader) Result[Json, JsonError] {
     if reader.index < reader.text.len &&
         (reader.text[reader.index] == 101 || reader.text[reader.index] == 69) {
             is_float = true
+        reader.index += 1
+        if reader.index < reader.text.len &&
+            (reader.text[reader.index] == 43 || reader.text[reader.index] == 45)
             reader.index += 1
-            if reader.index < reader.text.len &&
-                (reader.text[reader.index] == 43 || reader.text[reader.index] == 45)
+        if reader.index >= reader.text.len || !is_digit(reader.text[reader.index])
+            return Error(error_at(reader, JsonInvalidNumber))
+        for reader.index < reader.text.len && is_digit(reader.text[reader.index])
             reader.index += 1
-            if reader.index >= reader.text.len || !is_digit(reader.text[reader.index])
-                return Error(error_at(reader, JsonInvalidNumber))
-            for reader.index < reader.text.len && is_digit(reader.text[reader.index])
-                reader.index += 1
-        }
+    }
     const token = str::slice(reader.text, start, reader.index)
     if !is_float {
         return match parse_i64(token) {

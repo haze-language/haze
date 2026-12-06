@@ -129,11 +129,11 @@ fn create_socket() i64 {
 fn bind_handle(handle i64, address bytes) i32 {
     @cfg(family == unix) {
         return net_bind(trunc[i32](handle), bytes::ptr(address),
-                        trunc[u32](SOCKADDR_IN_SIZE))
+            trunc[u32](SOCKADDR_IN_SIZE))
     }
     @cfg(family == windows) {
         return net_bind(cast[u64](handle), bytes::ptr(address),
-                        trunc[i32](SOCKADDR_IN_SIZE))
+            trunc[i32](SOCKADDR_IN_SIZE))
     }
     return -1
 }
@@ -161,11 +161,11 @@ fn accept_handle(handle i64) i64 {
 fn connect_handle(handle i64, address bytes) i32 {
     @cfg(family == unix) {
         return net_connect(trunc[i32](handle), bytes::ptr(address),
-                           trunc[u32](SOCKADDR_IN_SIZE))
+            trunc[u32](SOCKADDR_IN_SIZE))
     }
     @cfg(family == windows) {
         return net_connect(cast[u64](handle), bytes::ptr(address),
-                           trunc[i32](SOCKADDR_IN_SIZE))
+            trunc[i32](SOCKADDR_IN_SIZE))
     }
     return -1
 }
@@ -400,11 +400,15 @@ fn bytes_ends_with(data bytes, suffix str) bool {
 }
 
 pub fn read_until(connection Connection, delimiter str,
-                  max_bytes u64) Result[bytes, ServerError] {
+    max_bytes u64) Result[bytes, ServerError] {
     var out = bytes::new(0)
     for out.len < max_bytes {
         const remaining = max_bytes - out.len
-        const request = if remaining < 4096 { remaining } else { cast[u64](4096) }
+        const request = if remaining < 4096 {
+            remaining
+        } else {
+            cast[u64](4096)
+        }
         const chunk = read_some(connection, request)?
         if chunk.len == 0
             break
@@ -418,7 +422,7 @@ pub fn read_until(connection Connection, delimiter str,
 }
 
 pub fn read_request_headers(connection Connection,
-                            max_bytes u64) Result[str, ServerError] =>
+    max_bytes u64) Result[str, ServerError] =>
     match read_until(connection, "\r\n\r\n", max_bytes) {
         Success(data) => Success(bytes::to_str(data))
         Error(reason) => Error(reason)
@@ -446,7 +450,7 @@ pub fn write_line(connection Connection, text str) Result[bool, ServerError] {
 }
 
 pub fn serve(listener Listener,
-             handler fn(Connection) bool) Result[bool, ServerError] {
+    handler fn(Connection) bool) Result[bool, ServerError] {
     for {
         const connection = accept(listener)?
         const keep_going = handler(connection)
@@ -464,16 +468,16 @@ pub fn serve(listener Listener,
 
 pub fn message(reason ServerError) str => match reason {
     ServerInvalidAddress(address) => "invalid address " + address
-    ServerInvalidPort(port) => "invalid port " + $"{port}"
+    ServerInvalidPort(port)       => "invalid port " + $"{port}"
     ServerSocketFailed(operation) => "socket operation failed: " + operation
-    ServerBindFailed(address) => "failed to bind " + address
-    ServerListenFailed(address) => "failed to listen on " + address
-    ServerConnectFailed(address) => "failed to connect to " + address
-    ServerAcceptFailed => "accept failed"
-    ServerReadFailed => "read failed"
-    ServerWriteFailed => "write failed"
-    ServerShutdownFailed => "shutdown failed"
-    ServerUnsupported(feature) => "unsupported: " + feature
+    ServerBindFailed(address)     => "failed to bind " + address
+    ServerListenFailed(address)   => "failed to listen on " + address
+    ServerConnectFailed(address)  => "failed to connect to " + address
+    ServerAcceptFailed            => "accept failed"
+    ServerReadFailed              => "read failed"
+    ServerWriteFailed             => "write failed"
+    ServerShutdownFailed          => "shutdown failed"
+    ServerUnsupported(feature)    => "unsupported: " + feature
 }
 
 @cfg(family == unix)

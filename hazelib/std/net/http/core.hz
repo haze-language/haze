@@ -245,50 +245,50 @@ pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
     if curl_setopt_long(handle, CURLOPT_NOSIGNAL, 1) != 0
         return Error(fail(handle, file, list, HttpInitFailed))
     if curl_setopt_long(handle, CURLOPT_FOLLOWLOCATION,
-            if request.follow_redirects {
-                1
-            } else {
-                0
-            }) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        if request.follow_redirects {
+        1
+        } else {
+        0
+        }) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
     if request.follow_redirects &&
         curl_setopt_long(handle, CURLOPT_MAXREDIRS, 10) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        return Error(fail(handle, file, list, HttpInitFailed))
     if curl_setopt_long(handle, CURLOPT_SSL_VERIFYPEER,
-            if request.verify_tls {
-                1
-            } else {
-                0
-            }) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        if request.verify_tls {
+        1
+        } else {
+        0
+        }) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
     if curl_setopt_long(handle, CURLOPT_SSL_VERIFYHOST,
-            if request.verify_tls {
-                2
-            } else {
-                0
-            }) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        if request.verify_tls {
+        2
+        } else {
+        0
+        }) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
     if curl_setopt_long(handle, CURLOPT_HEADER,
-            if request.include_headers {
-                1
-            } else {
-                0
-            }) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        if request.include_headers {
+        1
+        } else {
+        0
+        }) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
     if request.timeout_ms > 0 &&
         curl_setopt_long(handle, CURLOPT_TIMEOUT_MS, request.timeout_ms) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        return Error(fail(handle, file, list, HttpInitFailed))
     if request.connect_timeout_ms > 0 &&
         curl_setopt_long(handle, CURLOPT_CONNECTTIMEOUT_MS,
-            request.connect_timeout_ms) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        request.connect_timeout_ms) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
     if request.user_agent.len > 0 &&
         curl_setopt_ptr(handle, CURLOPT_USERAGENT,
-            ptr::from_cstr(cstr::from_str(request.user_agent))) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        ptr::from_cstr(cstr::from_str(request.user_agent))) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
     if curl_setopt_ptr(handle, CURLOPT_ACCEPT_ENCODING,
-            ptr::from_cstr(cstr::from_str(""))) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        ptr::from_cstr(cstr::from_str(""))) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
     for header in request.headers {
         const next = curl_slist_append(list, cstr::from_str(header))
         if next == ptr::null()
@@ -297,7 +297,7 @@ pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
     }
     if list != ptr::null() &&
         curl_setopt_ptr(handle, CURLOPT_HTTPHEADER, list) != 0
-    return Error(fail(handle, file, list, HttpInitFailed))
+        return Error(fail(handle, file, list, HttpInitFailed))
     if request.method == HttpMethod.HEAD {
         if curl_setopt_long(handle, CURLOPT_NOBODY, 1) != 0
             return Error(fail(handle, file, list, HttpInitFailed))
@@ -308,20 +308,20 @@ pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
             if curl_setopt_ptr(handle, CURLOPT_POSTFIELDS, bytes::ptr(request.body)) != 0
                 return Error(fail(handle, file, list, HttpInitFailed))
             if curl_setopt_long(handle, CURLOPT_POSTFIELDSIZE,
-                    cast[i64](request.body.len)) != 0
-            return Error(fail(handle, file, list, HttpInitFailed))
+                cast[i64](request.body.len)) != 0
+                return Error(fail(handle, file, list, HttpInitFailed))
         }
     } else if request.method != HttpMethod.GET {
         const method = method_text(request.method)
         if curl_setopt_ptr(handle, CURLOPT_CUSTOMREQUEST,
-                ptr::from_cstr(cstr::from_str(method))) != 0
-        return Error(fail(handle, file, list, HttpInitFailed))
+            ptr::from_cstr(cstr::from_str(method))) != 0
+            return Error(fail(handle, file, list, HttpInitFailed))
         if request.body.len > 0 {
             if curl_setopt_ptr(handle, CURLOPT_POSTFIELDS, bytes::ptr(request.body)) != 0
                 return Error(fail(handle, file, list, HttpInitFailed))
             if curl_setopt_long(handle, CURLOPT_POSTFIELDSIZE,
-                    cast[i64](request.body.len)) != 0
-            return Error(fail(handle, file, list, HttpInitFailed))
+                cast[i64](request.body.len)) != 0
+                return Error(fail(handle, file, list, HttpInitFailed))
         }
     }
     const code = curl_easy_perform(handle)
@@ -337,8 +337,8 @@ pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
         status_buffer[i] = 0
     var status = 0
     if curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE,
-            bytes::ptr(status_buffer)) == 0
-    status = trunc[i32](read_i64_le(status_buffer, 0))
+        bytes::ptr(status_buffer)) == 0
+        status = trunc[i32](read_i64_le(status_buffer, 0))
     var raw = bytes::new(0)
     match read_file(file) {
         Success(data) => {
