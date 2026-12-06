@@ -1,4 +1,4 @@
-//! Console and file I/O helpers over the C standard library, with thin
+//! Console and file I/O helpers, with thin
 //! wrappers for raw file descriptors and buffered `FILE` handles.
 //!
 //! SPDX-License-Identifier: GPL-3.0-only
