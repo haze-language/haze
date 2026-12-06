@@ -220,8 +220,8 @@ fn compress_block(writer BitWriter, data bytes) {
                 }
                 const candidate_pos = cast[u64](candidate)
                 if (candidate_pos >= position) ||
-                (position - candidate_pos > WINDOW_SIZE) {
-                    break
+                    (position - candidate_pos > WINDOW_SIZE) {
+                        break
                 }
                 const maximum = min_u64(MAX_MATCH, data.len - position)
                 const length = match_length(data, candidate_pos, position, maximum)
@@ -394,7 +394,7 @@ fn decode_symbol(value BitReader, tree Huffman) Result[u32, DeflateError] {
         const slot = cast[u64](length)
         if code >= tree.first_code[slot] &&
             code < tree.first_code[slot] + tree.counts[slot] {
-            const offset = code - tree.first_code[slot]
+                const offset = code - tree.first_code[slot]
             const at = tree.first_index[slot] + offset
             if cast[u64](at) >= tree.symbols.len
                 return Error(DeflateError.DeflateInvalidFormat)

@@ -86,8 +86,16 @@ fn write_sequence(out bytes, data bytes, anchor u64, position u64,
     length u64, offset u64) bytes {
     const literal_length = position - anchor
     const match_code = length - 4
-    const literal_nibble = if literal_length < 15 { literal_length } else { cast[u64](15) }
-    const match_nibble = if match_code < 15 { match_code } else { cast[u64](15) }
+    const literal_nibble = if literal_length < 15 {
+        literal_length
+    } else {
+        cast[u64](15)
+    }
+    const match_nibble = if match_code < 15 {
+        match_code
+    } else {
+        cast[u64](15)
+    }
     var result = bytes::append(out,
         trunc[u8]((trunc[u32](literal_nibble) << cast[u32](4)) |
             trunc[u32](match_nibble)))
@@ -104,7 +112,11 @@ fn write_sequence(out bytes, data bytes, anchor u64, position u64,
 /// Emit the final literal run.
 fn write_last_literals(out bytes, data bytes, anchor u64) bytes {
     const literal_length = data.len - anchor
-    const nibble = if literal_length < 15 { literal_length } else { cast[u64](15) }
+    const nibble = if literal_length < 15 {
+        literal_length
+    } else {
+        cast[u64](15)
+    }
     var result = bytes::append(out, trunc[u8](trunc[u32](nibble) << cast[u32](4)))
     if literal_length >= 15
         result = write_extension(result, literal_length - 15)
@@ -135,7 +147,7 @@ pub fn compress(data bytes) bytes
             const candidate_pos = cast[u64](candidate)
             if (candidate_pos >= position) ||
                 (position - candidate_pos > MAX_OFFSET) {
-                break
+                    break
             }
             const maximum = data.len - position - 5
             const length = match_length(data, candidate_pos, position, maximum)
@@ -186,11 +198,11 @@ fn read_extension(data bytes, offset u64) Result[List[u64], Lz4Error] {
 /// Decompress an LZ4 block, rejecting output larger than `limit` bytes.
 pub fn decompress(data bytes, limit u64) Result[bytes, Lz4Error]
     : pre limit > 0
-    : post r => match r {
-        Success(value) => value.len <= limit
-        Error(_)       => true
-    }
+    : post r => match r
 {
+    Success(value) => value.len <= limit
+    Error(_) => true
+} {
     var out = bytes::new(0)
     var index u64 = 0
     for index < data.len {

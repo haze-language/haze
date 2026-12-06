@@ -1,0 +1,485 @@
+//! Unit quaternions stored as a scalar `w` followed by the vector part
+//! `(x, y, z)`. The module covers construction from axis-angle and Euler
+//! inputs, Hamilton products, conjugation and inversion, vector rotation,
+//! spherical interpolation, and conversion to and from rotation matrices.
+//!
+//! Quaternions that represent rotations are expected to have unit length.
+//! Functions that construct or interpolate rotations normalise their result.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/math {sqrt, sin, cos, acos, asin, atan2}
+use std/math/vector {
+    Vec3, vec3, vec3_add, vec3_sub, vec3_scale, vec3_dot, vec3_cross,
+    vec3_length_squared, vec3_normalize, vec3_approx_eq, unit_x, unit_y, unit_z
+}
+
+/// A quaternion with scalar part `w` and vector part `(x, y, z)`.
+pub type Quaternion {
+    w f64
+    x f64
+    y f64
+    z f64
+}
+
+/// An axis and an angle in radians.
+pub type AxisAngle {
+    axis  Vec3
+    angle f64
+}
+
+/// A three-by-three rotation matrix in row-major order.
+pub type RotationMatrix {
+    m00 f64
+    m01 f64
+    m02 f64
+    m10 f64
+    m11 f64
+    m12 f64
+    m20 f64
+    m21 f64
+    m22 f64
+}
+
+/// The identity quaternion.
+pub const IDENTITY Quaternion = Quaternion { w = 1.0, x = 0.0, y = 0.0, z = 0.0 }
+
+/// The all-zero quaternion.
+pub const ZERO Quaternion = Quaternion { w = 0.0, x = 0.0, y = 0.0, z = 0.0 }
+
+/// Return the absolute value of `value`.
+pure fn abs_value(value f64) f64 => if value < 0.0 { -value } else { value }
+
+/// Limit `value` to the inclusive range `-1.0..1.0`.
+pure fn clamp_unit(value f64) f64 {
+    if value < -1.0
+        return -1.0
+    if value > 1.0
+        return 1.0
+    return value
+}
+
+/// Construct a quaternion from its four components.
+pub pure fn quaternion(w f64, x f64, y f64, z f64) Quaternion =>
+    Quaternion { w = w, x = x, y = y, z = z }
+
+/// Construct a quaternion from its four components.
+pub pure fn new(w f64, x f64, y f64, z f64) Quaternion => quaternion(w, x, y, z)
+
+/// Construct a quaternion from a scalar part and a vector part.
+pub pure fn from_scalar_vector(scalar f64, vector Vec3) Quaternion =>
+    Quaternion { w = scalar, x = vector.x, y = vector.y, z = vector.z }
+
+/// The identity quaternion.
+pub pure fn identity() Quaternion => IDENTITY
+
+/// The all-zero quaternion.
+pub pure fn zero() Quaternion => ZERO
+
+/// Return the scalar part of `value`.
+pub pure fn scalar(value Quaternion) f64 => value.w
+
+/// Return the vector part of `value`.
+pub pure fn vector(value Quaternion) Vec3 =>
+    vec3(value.x, value.y, value.z)
+
+/// Construct a rotation quaternion from an axis and an angle in radians.
+pub fn from_axis_angle(axis Vec3, angle f64) Quaternion {
+    const direction = vec3_normalize(axis)
+    const half = angle * 0.5
+    const sine = sin(half)
+    return Quaternion {
+        w = cos(half),
+        x = direction.x * sine,
+        y = direction.y * sine,
+        z = direction.z * sine
+    }
+}
+
+/// Construct a rotation quaternion from an axis and an angle in degrees.
+pub fn from_axis_angle_degrees(axis Vec3, degrees f64) Quaternion =>
+    from_axis_angle(axis, degrees * 0.01745329251994329577)
+
+/// Return the shortest axis and angle represented by `value`.
+pub fn to_axis_angle(value Quaternion) AxisAngle {
+    const normalised = normalize(value)
+    if is_zero(normalised) {
+        return AxisAngle { axis = unit_x(), angle = 0.0 }
+    }
+    var scalar_part = clamp_unit(normalised.w)
+    var x_part = normalised.x
+    var y_part = normalised.y
+    var z_part = normalised.z
+    if scalar_part < 0.0 {
+        scalar_part = -scalar_part
+        x_part = -x_part
+        y_part = -y_part
+        z_part = -z_part
+    }
+    const angle = 2.0 * acos(scalar_part)
+    const sine = sqrt(1.0 - scalar_part * scalar_part)
+    if sine < 0.0000000001
+        return AxisAngle { axis = unit_x(), angle = angle }
+    return AxisAngle {
+        axis = vec3(x_part / sine, y_part / sine, z_part / sine),
+        angle = angle
+    }
+}
+
+/// Construct a rotation quaternion from Euler angles about the x, y, and z
+/// axes, applied intrinsically in that order.
+pub fn from_euler_xyz(x_angle f64, y_angle f64, z_angle f64) Quaternion {
+    const rotation_x = from_axis_angle(unit_x(), x_angle)
+    const rotation_y = from_axis_angle(unit_y(), y_angle)
+    const rotation_z = from_axis_angle(unit_z(), z_angle)
+    return mul(rotation_z, mul(rotation_y, rotation_x))
+}
+
+/// Return the Euler angles `(x, y, z)` of a rotation quaternion.
+pub fn to_euler_xyz(value Quaternion) Vec3 {
+    const matrix = to_matrix(value)
+    const y_angle = asin(clamp_unit(-matrix.m20))
+    const cosine = cos(y_angle)
+    if abs_value(cosine) < 0.0000000001 {
+        return vec3(
+            atan2(-matrix.m12, matrix.m11),
+            y_angle,
+            0.0)
+    }
+    return vec3(
+        atan2(matrix.m21, matrix.m22),
+        y_angle,
+        atan2(matrix.m10, matrix.m00))
+}
+
+/// Add two quaternions component by component.
+pub pure fn add(a Quaternion, b Quaternion) Quaternion =>
+    Quaternion { w = a.w + b.w, x = a.x + b.x, y = a.y + b.y, z = a.z + b.z }
+
+/// Subtract `b` from `a`.
+pub pure fn sub(a Quaternion, b Quaternion) Quaternion =>
+    Quaternion { w = a.w - b.w, x = a.x - b.x, y = a.y - b.y, z = a.z - b.z }
+
+/// Negate every component of `value`.
+pub pure fn negate(value Quaternion) Quaternion =>
+    Quaternion { w = -value.w, x = -value.x, y = -value.y, z = -value.z }
+
+/// Multiply every component of `value` by `factor`.
+pub pure fn scale(value Quaternion, factor f64) Quaternion =>
+    Quaternion {
+        w = value.w * factor,
+        x = value.x * factor,
+        y = value.y * factor,
+        z = value.z * factor
+    }
+
+/// Return the Hamilton product of two quaternions.
+pub pure fn quaternion_mul(a Quaternion, b Quaternion) Quaternion =>
+    Quaternion {
+        w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+        x = a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y = a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z = a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+    }
+
+/// Return the Hamilton product of two quaternions.
+pub pure fn mul(a Quaternion, b Quaternion) Quaternion => quaternion_mul(a, b)
+
+/// Return the Hamilton product of two quaternions.
+pub pure fn multiply(a Quaternion, b Quaternion) Quaternion => quaternion_mul(a, b)
+
+/// Return the dot product of two quaternions.
+pub pure fn dot(a Quaternion, b Quaternion) f64 =>
+    a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z
+
+/// Return the squared norm of `value`.
+pub pure fn norm_squared(value Quaternion) f64 => dot(value, value)
+
+/// Return the norm of `value`.
+pub fn norm(value Quaternion) f64 => sqrt(norm_squared(value))
+
+/// Return the norm of `value`.
+pub fn length(value Quaternion) f64 => norm(value)
+
+/// Return `value` scaled to unit length, or the zero quaternion when it is zero.
+pub fn normalize(value Quaternion) Quaternion {
+    const norm_value = norm_squared(value)
+    if norm_value == 0.0
+        return ZERO
+    return scale(value, 1.0 / sqrt(norm_value))
+}
+
+/// Return the conjugate of `value`, negating its vector part.
+pub pure fn conjugate(value Quaternion) Quaternion =>
+    Quaternion { w = value.w, x = -value.x, y = -value.y, z = -value.z }
+
+/// Return the multiplicative inverse of `value`, or the zero quaternion when
+/// `value` is zero.
+pub fn inverse(value Quaternion) Quaternion {
+    const norm_value = norm_squared(value)
+    if norm_value == 0.0
+        return ZERO
+    return scale(conjugate(value), 1.0 / norm_value)
+}
+
+/// Rotate `value` by the rotation quaternion `rotation`.
+pub pure fn rotate(rotation Quaternion, value Vec3) Vec3 {
+    const axis = vec3(rotation.x, rotation.y, rotation.z)
+    const twice = vec3_scale(vec3_cross(axis, value), 2.0)
+    return vec3_add(
+        vec3_add(value, vec3_scale(twice, rotation.w)),
+        vec3_cross(axis, twice))
+}
+
+/// Rotate `value` by the inverse of the rotation quaternion `rotation`.
+pub pure fn rotate_inverse(rotation Quaternion, value Vec3) Vec3 =>
+    rotate(conjugate(rotation), value)
+
+/// Return the shortest-arc rotation that turns `from` towards `to`.
+pub fn rotation_between(from Vec3, to Vec3) Quaternion {
+    const start = vec3_normalize(from)
+    const end = vec3_normalize(to)
+    const cosine = vec3_dot(start, end)
+    if cosine < -0.999999 {
+        var axis = vec3_cross(unit_x(), start)
+        if vec3_length_squared(axis) < 0.0000000001
+            axis = vec3_cross(unit_y(), start)
+        return from_axis_angle(axis, 3.14159265358979323846)
+    }
+    const cross = vec3_cross(start, end)
+    return normalize(Quaternion {
+            w = 1.0 + cosine,
+            x = cross.x,
+            y = cross.y,
+            z = cross.z
+        })
+}
+
+/// Spherically interpolate from `a` to `b` by `t`.
+pub fn slerp(a Quaternion, b Quaternion, t f64) Quaternion {
+    var end = b
+    var cosine = dot(a, b)
+    if cosine < 0.0 {
+        end = negate(end)
+        cosine = -cosine
+    }
+    if cosine > 0.9995
+        return normalize(lerp(a, end, t))
+    const angle = acos(clamp_unit(cosine))
+    const sine = sin(angle)
+    if sine == 0.0
+        return normalize(a)
+    return normalize(add(
+            scale(a, sin((1.0 - t) * angle) / sine),
+            scale(end, sin(t * angle) / sine)))
+}
+
+/// Normalised linear interpolation from `a` to `b` by `t`.
+pub fn lerp(a Quaternion, b Quaternion, t f64) Quaternion =>
+    normalize(add(scale(a, 1.0 - t), scale(b, t)))
+
+/// Return the angle in radians between two rotation quaternions.
+pub fn angle_between(a Quaternion, b Quaternion) f64 {
+    const scale_value = norm(a) * norm(b)
+    if scale_value == 0.0
+        return 0.0
+    return 2.0 * acos(clamp_unit(abs_value(dot(a, b) / scale_value)))
+}
+
+/// Return whether two quaternions are within `epsilon` per component.
+pub pure fn approx_eq(a Quaternion, b Quaternion, epsilon f64) bool
+    : pre epsilon >= 0.0
+{
+    const difference = sub(a, b)
+    return abs_value(difference.w) <= epsilon &&
+    abs_value(difference.x) <= epsilon &&
+    abs_value(difference.y) <= epsilon &&
+    abs_value(difference.z) <= epsilon
+}
+
+/// Return whether `value` is the identity quaternion within `epsilon`.
+pub pure fn is_identity(value Quaternion, epsilon f64) bool
+    : pre epsilon >= 0.0
+    => approx_eq(value, IDENTITY, epsilon)
+
+/// Return whether every component of `value` is finite.
+pub pure fn is_finite(value Quaternion) bool =>
+    value.w - value.w == 0.0 &&
+    value.x - value.x == 0.0 &&
+    value.y - value.y == 0.0 &&
+    value.z - value.z == 0.0
+
+/// Return whether every component of `value` is zero.
+pub pure fn is_zero(value Quaternion) bool =>
+    value.w == 0.0 && value.x == 0.0 && value.y == 0.0 && value.z == 0.0
+
+/// Convert a rotation quaternion to a row-major rotation matrix.
+pub pure fn to_matrix(value Quaternion) RotationMatrix {
+    const xx = value.x * value.x
+    const yy = value.y * value.y
+    const zz = value.z * value.z
+    const xy = value.x * value.y
+    const xz = value.x * value.z
+    const yz = value.y * value.z
+    const wx = value.w * value.x
+    const wy = value.w * value.y
+    const wz = value.w * value.z
+    return RotationMatrix {
+        m00 = 1.0 - 2.0 * (yy + zz),
+        m01 = 2.0 * (xy - wz),
+        m02 = 2.0 * (xz + wy),
+        m10 = 2.0 * (xy + wz),
+        m11 = 1.0 - 2.0 * (xx + zz),
+        m12 = 2.0 * (yz - wx),
+        m20 = 2.0 * (xz - wy),
+        m21 = 2.0 * (yz + wx),
+        m22 = 1.0 - 2.0 * (xx + yy)
+    }
+}
+
+/// Convert a rotation matrix to a unit quaternion.
+pub fn from_matrix(matrix RotationMatrix) Quaternion {
+    const trace = matrix.m00 + matrix.m11 + matrix.m22
+    var result = IDENTITY
+    if trace > 0.0 {
+        const scale_value = sqrt(trace + 1.0) * 2.0
+        result = Quaternion {
+            w = 0.25 * scale_value,
+            x = (matrix.m21 - matrix.m12) / scale_value,
+            y = (matrix.m02 - matrix.m20) / scale_value,
+            z = (matrix.m10 - matrix.m01) / scale_value
+        }
+    } else if matrix.m00 > matrix.m11 && matrix.m00 > matrix.m22 {
+        const scale_value = sqrt(1.0 + matrix.m00 - matrix.m11 - matrix.m22) * 2.0
+        result = Quaternion {
+            w = (matrix.m21 - matrix.m12) / scale_value,
+            x = 0.25 * scale_value,
+            y = (matrix.m01 + matrix.m10) / scale_value,
+            z = (matrix.m02 + matrix.m20) / scale_value
+        }
+    } else if matrix.m11 > matrix.m22 {
+        const scale_value = sqrt(1.0 + matrix.m11 - matrix.m00 - matrix.m22) * 2.0
+        result = Quaternion {
+            w = (matrix.m02 - matrix.m20) / scale_value,
+            x = (matrix.m01 + matrix.m10) / scale_value,
+            y = 0.25 * scale_value,
+            z = (matrix.m12 + matrix.m21) / scale_value
+        }
+    } else {
+        const scale_value = sqrt(1.0 + matrix.m22 - matrix.m00 - matrix.m11) * 2.0
+        result = Quaternion {
+            w = (matrix.m10 - matrix.m01) / scale_value,
+            x = (matrix.m02 + matrix.m20) / scale_value,
+            y = (matrix.m12 + matrix.m21) / scale_value,
+            z = 0.25 * scale_value
+        }
+    }
+    return normalize(result)
+}
+
+/// Add two quaternions component by component.
+pub pure fn quaternion_add(a Quaternion, b Quaternion) Quaternion => add(a, b)
+
+/// Subtract `b` from `a`.
+pub pure fn quaternion_sub(a Quaternion, b Quaternion) Quaternion => sub(a, b)
+
+/// Negate every component of `value`.
+pub pure fn quaternion_negate(value Quaternion) Quaternion => negate(value)
+
+/// Multiply every component of `value` by `factor`.
+pub pure fn quaternion_scale(value Quaternion, factor f64) Quaternion =>
+    scale(value, factor)
+
+/// Return the dot product of two quaternions.
+pub pure fn quaternion_dot(a Quaternion, b Quaternion) f64 => dot(a, b)
+
+/// Return the squared norm of `value`.
+pub pure fn quaternion_norm_squared(value Quaternion) f64 => norm_squared(value)
+
+/// Return the conjugate of `value`, negating its vector part.
+pub pure fn quaternion_conjugate(value Quaternion) Quaternion => conjugate(value)
+
+/// Rotate `value` by the rotation quaternion `rotation`.
+pub pure fn quaternion_rotate(rotation Quaternion, value Vec3) Vec3 =>
+    rotate(rotation, value)
+
+/// Return whether two quaternions are within `epsilon` per component.
+pub pure fn quaternion_approx_eq(a Quaternion, b Quaternion, epsilon f64) bool
+    : pre epsilon >= 0.0
+    => approx_eq(a, b, epsilon)
+
+test "identity and axis-angle rotations" {
+    const identity_quaternion = identity()
+    assert is_identity(identity_quaternion, 0.0)
+    const rotation = from_axis_angle(unit_z(), 1.5707963267948966)
+    const rotated = rotate(rotation, unit_x())
+    assert vec3_approx_eq(rotated, unit_y(), 0.0000001)
+    const back = rotate_inverse(rotation, rotated)
+    assert vec3_approx_eq(back, unit_x(), 0.0000001)
+    const axis_angle = to_axis_angle(rotation)
+    assert vec3_approx_eq(axis_angle.axis, unit_z(), 0.0000001)
+    assert abs_value(axis_angle.angle - 1.5707963267948966) < 0.0000001
+    const shortened = to_axis_angle(from_axis_angle(unit_z(), 4.71238898038469))
+    assert vec3_approx_eq(shortened.axis, vec3(0.0, 0.0, -1.0), 0.0000001)
+    assert abs_value(shortened.angle - 1.5707963267948966) < 0.0000001
+}
+
+test "quaternion arithmetic and normalisation" {
+    const a = quaternion(1.0, 2.0, 3.0, 4.0)
+    const b = quaternion(5.0, 6.0, 7.0, 8.0)
+    assert add(a, b).w == 6.0
+    assert sub(b, a).z == 4.0
+    assert scale(a, 2.0).x == 4.0
+    assert dot(a, b) == 70.0
+    assert norm_squared(a) == 30.0
+    assert abs_value(norm(a) - sqrt(30.0)) < 0.0000001
+    const product = mul(a, b)
+    assert product.w == -60.0 && product.x == 12.0
+    assert product.y == 30.0 && product.z == 24.0
+    const unit = normalize(a)
+    assert abs_value(norm(unit) - 1.0) < 0.0000001
+    assert is_identity(mul(a, inverse(a)), 0.0000001)
+    assert conjugate(conjugate(a)).w == a.w
+}
+
+test "rotation matrix and Euler round trips" {
+    const rotation = from_euler_xyz(0.2, -0.4, 0.6)
+    const matrix = to_matrix(rotation)
+    const restored = from_matrix(matrix)
+    assert approx_eq(restored, rotation, 0.0000001)
+    const euler = to_euler_xyz(rotation)
+    const rebuilt = from_euler_xyz(euler.x, euler.y, euler.z)
+    assert approx_eq(rebuilt, rotation, 0.0000001)
+    const rotated = rotate(rotation, vec3(1.0, 2.0, 3.0))
+    const by_matrix = vec3(
+        matrix.m00 * 1.0 + matrix.m01 * 2.0 + matrix.m02 * 3.0,
+        matrix.m10 * 1.0 + matrix.m11 * 2.0 + matrix.m12 * 3.0,
+        matrix.m20 * 1.0 + matrix.m21 * 2.0 + matrix.m22 * 3.0)
+    assert vec3_approx_eq(rotated, by_matrix, 0.0000001)
+}
+
+test "interpolation and rotation between vectors" {
+    const a = identity()
+    const b = from_axis_angle(unit_z(), 1.5707963267948966)
+    const halfway = slerp(a, b, 0.5)
+    assert vec3_approx_eq(rotate(halfway, unit_x()),
+        vec3(0.7071067811865476, 0.7071067811865476, 0.0), 0.0000001)
+    assert approx_eq(slerp(a, b, 0.0), a, 0.0000001)
+    assert approx_eq(slerp(a, b, 1.0), b, 0.0000001)
+    const turning = rotation_between(unit_x(), unit_y())
+    assert vec3_approx_eq(rotate(turning, unit_x()), unit_y(), 0.0000001)
+    assert abs_value(angle_between(a, b) - 1.5707963267948966) < 0.0000001
+    const opposite = rotation_between(unit_x(), vec3(-1.0, 0.0, 0.0))
+    assert vec3_approx_eq(rotate(opposite, unit_x()), vec3(-1.0, 0.0, 0.0), 0.0000001)
+}
+
+test "quaternion edge cases" {
+    assert is_zero(normalize(ZERO))
+    assert is_zero(inverse(ZERO))
+    assert abs_value(norm(slerp(identity(), identity(), 0.5)) - 1.0) < 0.0000001
+    assert is_finite(identity())
+    assert !is_zero(identity())
+    assert abs_value(scalar(identity()) - 1.0) == 0.0
+    assert vec3_approx_eq(vector(identity()), vec3(0.0, 0.0, 0.0), 0.0)
+}

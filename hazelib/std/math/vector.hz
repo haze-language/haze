@@ -1,0 +1,624 @@
+//! Two-, three-, and four-dimensional floating-point vectors with the usual
+//! arithmetic, products, lengths, interpolation, and geometric helpers. The
+//! three-dimensional functions are also exported without a `vec3_` prefix,
+//! since that is the dimension most callers reach for.
+//!
+//! Angles are measured in radians. Normalisation of a zero vector returns the
+//! zero vector rather than producing NaNs.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/math {sqrt, sin, cos, acos, atan2}
+
+/// A two-dimensional vector.
+pub type Vec2 {
+    x f64
+    y f64
+}
+
+/// A three-dimensional vector.
+pub type Vec3 {
+    x f64
+    y f64
+    z f64
+}
+
+/// A four-dimensional vector.
+pub type Vec4 {
+    x f64
+    y f64
+    z f64
+    w f64
+}
+
+/// The zero two-dimensional vector.
+pub const VEC2_ZERO Vec2 = Vec2 { x = 0.0, y = 0.0 }
+/// The zero three-dimensional vector.
+pub const VEC3_ZERO Vec3 = Vec3 { x = 0.0, y = 0.0, z = 0.0 }
+/// The zero four-dimensional vector.
+pub const VEC4_ZERO Vec4 = Vec4 { x = 0.0, y = 0.0, z = 0.0, w = 0.0 }
+
+/// The three-dimensional unit vector along the positive x axis.
+pub const VEC3_X Vec3 = Vec3 { x = 1.0, y = 0.0, z = 0.0 }
+/// The three-dimensional unit vector along the positive y axis.
+pub const VEC3_Y Vec3 = Vec3 { x = 0.0, y = 1.0, z = 0.0 }
+/// The three-dimensional unit vector along the positive z axis.
+pub const VEC3_Z Vec3 = Vec3 { x = 0.0, y = 0.0, z = 1.0 }
+
+/// Return the absolute value of `value`.
+pure fn abs_value(value f64) f64 => if value < 0.0 { -value } else { value }
+
+/// Limit `value` to the inclusive range `-1.0..1.0`.
+fn clamp_unit(value f64) f64 {
+    if value < -1.0
+        return -1.0
+    if value > 1.0
+        return 1.0
+    return value
+}
+
+/// Construct a two-dimensional vector.
+pub pure fn vec2(x f64, y f64) Vec2 => Vec2 { x = x, y = y }
+
+/// Construct a three-dimensional vector.
+pub pure fn vec3(x f64, y f64, z f64) Vec3 => Vec3 { x = x, y = y, z = z }
+
+/// Construct a four-dimensional vector.
+pub pure fn vec4(x f64, y f64, z f64, w f64) Vec4 =>
+    Vec4 { x = x, y = y, z = z, w = w }
+
+/// A three-dimensional vector with every component equal to `value`.
+pub pure fn splat(value f64) Vec3 =>
+    Vec3 { x = value, y = value, z = value }
+
+/// The zero three-dimensional vector.
+pub pure fn zero() Vec3 => VEC3_ZERO
+
+/// The three-dimensional vector with every component equal to one.
+pub pure fn one() Vec3 => Vec3 { x = 1.0, y = 1.0, z = 1.0 }
+
+/// The three-dimensional unit vector along the positive x axis.
+pub pure fn unit_x() Vec3 => VEC3_X
+
+/// The three-dimensional unit vector along the positive y axis.
+pub pure fn unit_y() Vec3 => VEC3_Y
+
+/// The three-dimensional unit vector along the positive z axis.
+pub pure fn unit_z() Vec3 => VEC3_Z
+
+/// Add two two-dimensional vectors.
+pub pure fn vec2_add(a Vec2, b Vec2) Vec2 =>
+    Vec2 { x = a.x + b.x, y = a.y + b.y }
+
+/// Subtract `b` from `a`.
+pub pure fn vec2_sub(a Vec2, b Vec2) Vec2 =>
+    Vec2 { x = a.x - b.x, y = a.y - b.y }
+
+/// Negate a two-dimensional vector.
+pub pure fn vec2_negate(value Vec2) Vec2 =>
+    Vec2 { x = -value.x, y = -value.y }
+
+/// Multiply every component of `value` by `factor`.
+pub pure fn vec2_scale(value Vec2, factor f64) Vec2 =>
+    Vec2 { x = value.x * factor, y = value.y * factor }
+
+/// Divide every component of `value` by `divisor`; `divisor` must be nonzero.
+pub pure fn vec2_div(value Vec2, divisor f64) Vec2
+    : pre divisor != 0.0
+    => Vec2 { x = value.x / divisor, y = value.y / divisor }
+
+/// Return the dot product of two two-dimensional vectors.
+pub pure fn vec2_dot(a Vec2, b Vec2) f64 => a.x * b.x + a.y * b.y
+
+/// Return the scalar cross product of two two-dimensional vectors.
+pub pure fn vec2_cross(a Vec2, b Vec2) f64 => a.x * b.y - a.y * b.x
+
+/// Return the squared length of a two-dimensional vector.
+pub pure fn vec2_length_squared(value Vec2) f64 => vec2_dot(value, value)
+
+/// Return the length of a two-dimensional vector.
+pub fn vec2_length(value Vec2) f64 => sqrt(vec2_length_squared(value))
+
+/// Return the squared distance between two two-dimensional points.
+pub pure fn vec2_distance_squared(a Vec2, b Vec2) f64 =>
+    vec2_length_squared(vec2_sub(a, b))
+
+/// Return the distance between two two-dimensional points.
+pub fn vec2_distance(a Vec2, b Vec2) f64 => sqrt(vec2_distance_squared(a, b))
+
+/// Return `value` scaled to unit length, or the zero vector when it is zero.
+pub fn vec2_normalize(value Vec2) Vec2 {
+    const length = vec2_length_squared(value)
+    if length == 0.0
+        return VEC2_ZERO
+    return vec2_scale(value, 1.0 / sqrt(length))
+}
+
+/// Linearly interpolate from `a` to `b` by `t`.
+pub pure fn vec2_lerp(a Vec2, b Vec2, t f64) Vec2 =>
+    Vec2 { x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t }
+
+/// Rotate `value` counter-clockwise by `angle` radians.
+pub fn vec2_rotate(value Vec2, angle f64) Vec2 {
+    const cosine = cos(angle)
+    const sine = sin(angle)
+    return Vec2 {
+        x = value.x * cosine - value.y * sine,
+        y = value.x * sine + value.y * cosine
+    }
+}
+
+/// Return the counter-clockwise quarter-turn of `value`.
+pub pure fn vec2_perpendicular(value Vec2) Vec2 =>
+    Vec2 { x = -value.y, y = value.x }
+
+/// Return the unsigned angle between two two-dimensional vectors in radians.
+pub fn vec2_angle_between(a Vec2, b Vec2) f64 {
+    const scale = vec2_length(a) * vec2_length(b)
+    if scale == 0.0
+        return 0.0
+    return acos(clamp_unit(vec2_dot(a, b) / scale))
+}
+
+/// Return the signed angle from `a` to `b` in the range `-PI..PI`.
+pub fn vec2_signed_angle(a Vec2, b Vec2) f64 => atan2(vec2_cross(a, b), vec2_dot(a, b))
+
+/// Return whether two two-dimensional vectors are within `epsilon` per component.
+pub pure fn vec2_approx_eq(a Vec2, b Vec2, epsilon f64) bool
+    : pre epsilon >= 0.0
+    => abs_value(a.x - b.x) <= epsilon && abs_value(a.y - b.y) <= epsilon
+
+/// Return whether every component of a two-dimensional vector is finite.
+pub pure fn vec2_is_finite(value Vec2) bool =>
+    value.x - value.x == 0.0 && value.y - value.y == 0.0
+
+/// Append the components of a two-dimensional vector to a list.
+pub pure fn vec2_to_list(value Vec2) List[f64] => [value.x, value.y]
+
+/// Build a two-dimensional vector from the first two elements of `values`.
+pub fn vec2_from_list(values List[f64]) Vec2
+    : pre values.len == 2
+    => Vec2 { x = values[0], y = values[1] }
+
+/// Widen a two-dimensional vector to three dimensions with `z`.
+pub pure fn vec2_to_vec3(value Vec2, z f64) Vec3 =>
+    Vec3 { x = value.x, y = value.y, z = z }
+
+/// Add two three-dimensional vectors.
+pub pure fn vec3_add(a Vec3, b Vec3) Vec3 =>
+    Vec3 { x = a.x + b.x, y = a.y + b.y, z = a.z + b.z }
+
+/// Subtract `b` from `a`.
+pub pure fn vec3_sub(a Vec3, b Vec3) Vec3 =>
+    Vec3 { x = a.x - b.x, y = a.y - b.y, z = a.z - b.z }
+
+/// Negate a three-dimensional vector.
+pub pure fn vec3_negate(value Vec3) Vec3 =>
+    Vec3 { x = -value.x, y = -value.y, z = -value.z }
+
+/// Multiply every component of `value` by `factor`.
+pub pure fn vec3_scale(value Vec3, factor f64) Vec3 =>
+    Vec3 { x = value.x * factor, y = value.y * factor, z = value.z * factor }
+
+/// Divide every component of `value` by `divisor`; `divisor` must be nonzero.
+pub pure fn vec3_div(value Vec3, divisor f64) Vec3
+    : pre divisor != 0.0
+    => Vec3 {
+    x = value.x / divisor,
+    y = value.y / divisor,
+    z = value.z / divisor
+}
+
+/// Multiply two three-dimensional vectors component by component.
+pub pure fn vec3_hadamard(a Vec3, b Vec3) Vec3 =>
+    Vec3 { x = a.x * b.x, y = a.y * b.y, z = a.z * b.z }
+
+/// Return the dot product of two three-dimensional vectors.
+pub pure fn vec3_dot(a Vec3, b Vec3) f64 =>
+    a.x * b.x + a.y * b.y + a.z * b.z
+
+/// Return the cross product of two three-dimensional vectors.
+pub pure fn vec3_cross(a Vec3, b Vec3) Vec3 =>
+    Vec3 {
+        x = a.y * b.z - a.z * b.y,
+        y = a.z * b.x - a.x * b.z,
+        z = a.x * b.y - a.y * b.x
+    }
+
+/// Return the squared length of a three-dimensional vector.
+pub pure fn vec3_length_squared(value Vec3) f64 => vec3_dot(value, value)
+
+/// Return the length of a three-dimensional vector.
+pub fn vec3_length(value Vec3) f64 => sqrt(vec3_length_squared(value))
+
+/// Return the squared distance between two three-dimensional points.
+pub pure fn vec3_distance_squared(a Vec3, b Vec3) f64 =>
+    vec3_length_squared(vec3_sub(a, b))
+
+/// Return the distance between two three-dimensional points.
+pub fn vec3_distance(a Vec3, b Vec3) f64 => sqrt(vec3_distance_squared(a, b))
+
+/// Return `value` scaled to unit length, or the zero vector when it is zero.
+pub fn vec3_normalize(value Vec3) Vec3 {
+    const length = vec3_length_squared(value)
+    if length == 0.0
+        return VEC3_ZERO
+    return vec3_scale(value, 1.0 / sqrt(length))
+}
+
+/// Linearly interpolate from `a` to `b` by `t`.
+pub pure fn vec3_lerp(a Vec3, b Vec3, t f64) Vec3 =>
+    Vec3 {
+        x = a.x + (b.x - a.x) * t,
+        y = a.y + (b.y - a.y) * t,
+        z = a.z + (b.z - a.z) * t
+    }
+
+/// Return the component-wise absolute value of a three-dimensional vector.
+pub pure fn vec3_abs(value Vec3) Vec3 =>
+    Vec3 {
+        x = abs_value(value.x),
+        y = abs_value(value.y),
+        z = abs_value(value.z)
+    }
+
+/// Return the component-wise smaller of two three-dimensional vectors.
+pub pure fn vec3_component_min(a Vec3, b Vec3) Vec3 =>
+    Vec3 {
+        x = if a.x < b.x { a.x } else { b.x },
+        y = if a.y < b.y { a.y } else { b.y },
+        z = if a.z < b.z { a.z } else { b.z }
+    }
+
+/// Return the component-wise larger of two three-dimensional vectors.
+pub pure fn vec3_component_max(a Vec3, b Vec3) Vec3 =>
+    Vec3 {
+        x = if a.x > b.x { a.x } else { b.x },
+        y = if a.y > b.y { a.y } else { b.y },
+        z = if a.z > b.z { a.z } else { b.z }
+    }
+
+/// Clamp every component of `value` to the inclusive range `lo..hi`.
+pub pure fn vec3_clamp(value Vec3, lo f64, hi f64) Vec3
+    : pre lo <= hi
+    => Vec3 {
+    x = if value.x < lo { lo } else { if value.x > hi { hi } else { value.x } },
+    y = if value.y < lo { lo } else { if value.y > hi { hi } else { value.y } },
+    z = if value.z < lo { lo } else { if value.z > hi { hi } else { value.z } }
+}
+
+/// Reflect `incident` around a surface with unit `normal`.
+pub pure fn vec3_reflect(incident Vec3, normal Vec3) Vec3 =>
+    vec3_sub(incident, vec3_scale(normal, 2.0 * vec3_dot(incident, normal)))
+
+/// Refract `incident` through a surface with unit `normal` and index ratio
+/// `eta`. Returns the zero vector on total internal reflection.
+pub fn vec3_refract(incident Vec3, normal Vec3, eta f64) Vec3 {
+    const cosine = -vec3_dot(normal, incident)
+    var surface = normal
+    var cosine_value = cosine
+    if cosine_value < 0.0 {
+        surface = vec3_negate(surface)
+        cosine_value = -cosine_value
+    }
+    const k = 1.0 - eta * eta * (1.0 - cosine_value * cosine_value)
+    if k < 0.0
+        return VEC3_ZERO
+    return vec3_sub(
+        vec3_scale(incident, eta),
+        vec3_scale(surface, eta * cosine_value - sqrt(k)))
+}
+
+/// Return the unsigned angle between two three-dimensional vectors in radians.
+pub fn vec3_angle_between(a Vec3, b Vec3) f64 {
+    const scale = vec3_length(a) * vec3_length(b)
+    if scale == 0.0
+        return 0.0
+    return acos(clamp_unit(vec3_dot(a, b) / scale))
+}
+
+/// Project `value` onto the direction of `onto`.
+pub pure fn vec3_project(value Vec3, onto Vec3) Vec3 {
+    const length = vec3_length_squared(onto)
+    if length == 0.0
+        return VEC3_ZERO
+    return vec3_scale(onto, vec3_dot(value, onto) / length)
+}
+
+/// Return the component of `value` perpendicular to `onto`.
+pub pure fn vec3_reject(value Vec3, onto Vec3) Vec3 =>
+    vec3_sub(value, vec3_project(value, onto))
+
+/// Rotate `value` around `axis` by `angle` radians using Rodrigues' formula.
+pub fn vec3_rotate_axis(value Vec3, axis Vec3, angle f64) Vec3 {
+    const direction = vec3_normalize(axis)
+    const cosine = cos(angle)
+    const sine = sin(angle)
+    const parallel = vec3_scale(direction, vec3_dot(direction, value) * (1.0 - cosine))
+    return vec3_add(
+        vec3_add(vec3_scale(value, cosine), vec3_scale(vec3_cross(direction, value), sine)),
+        parallel)
+}
+
+/// Return whether two three-dimensional vectors are within `epsilon` per component.
+pub pure fn vec3_approx_eq(a Vec3, b Vec3, epsilon f64) bool
+    : pre epsilon >= 0.0
+{
+    const difference = vec3_abs(vec3_sub(a, b))
+    return difference.x <= epsilon && difference.y <= epsilon && difference.z <= epsilon
+}
+
+/// Return whether every component of a three-dimensional vector is finite.
+pub pure fn vec3_is_finite(value Vec3) bool =>
+    value.x - value.x == 0.0 &&
+    value.y - value.y == 0.0 &&
+    value.z - value.z == 0.0
+
+/// Return whether every component of a three-dimensional vector is zero.
+pub pure fn vec3_is_zero(value Vec3) bool =>
+    value.x == 0.0 && value.y == 0.0 && value.z == 0.0
+
+/// Append the components of a three-dimensional vector to a list.
+pub pure fn vec3_to_list(value Vec3) List[f64] => [value.x, value.y, value.z]
+
+/// Build a three-dimensional vector from the first three elements of `values`.
+pub fn vec3_from_list(values List[f64]) Vec3
+    : pre values.len == 3
+    => Vec3 { x = values[0], y = values[1], z = values[2] }
+
+/// Drop the z component of a three-dimensional vector.
+pub pure fn vec3_to_vec2(value Vec3) Vec2 => Vec2 { x = value.x, y = value.y }
+
+/// Widen a three-dimensional vector to four dimensions with `w`.
+pub pure fn vec3_to_vec4(value Vec3, w f64) Vec4 =>
+    Vec4 { x = value.x, y = value.y, z = value.z, w = w }
+
+/// Add two four-dimensional vectors.
+pub pure fn vec4_add(a Vec4, b Vec4) Vec4 =>
+    Vec4 { x = a.x + b.x, y = a.y + b.y, z = a.z + b.z, w = a.w + b.w }
+
+/// Subtract `b` from `a`.
+pub pure fn vec4_sub(a Vec4, b Vec4) Vec4 =>
+    Vec4 { x = a.x - b.x, y = a.y - b.y, z = a.z - b.z, w = a.w - b.w }
+
+/// Negate a four-dimensional vector.
+pub pure fn vec4_negate(value Vec4) Vec4 =>
+    Vec4 { x = -value.x, y = -value.y, z = -value.z, w = -value.w }
+
+/// Multiply every component of `value` by `factor`.
+pub pure fn vec4_scale(value Vec4, factor f64) Vec4 =>
+    Vec4 {
+        x = value.x * factor,
+        y = value.y * factor,
+        z = value.z * factor,
+        w = value.w * factor
+    }
+
+/// Return the dot product of two four-dimensional vectors.
+pub pure fn vec4_dot(a Vec4, b Vec4) f64 =>
+    a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+
+/// Return the squared length of a four-dimensional vector.
+pub pure fn vec4_length_squared(value Vec4) f64 => vec4_dot(value, value)
+
+/// Return the length of a four-dimensional vector.
+pub fn vec4_length(value Vec4) f64 => sqrt(vec4_length_squared(value))
+
+/// Return the squared distance between two four-dimensional points.
+pub pure fn vec4_distance_squared(a Vec4, b Vec4) f64 =>
+    vec4_length_squared(vec4_sub(a, b))
+
+/// Return the distance between two four-dimensional points.
+pub fn vec4_distance(a Vec4, b Vec4) f64 => sqrt(vec4_distance_squared(a, b))
+
+/// Return `value` scaled to unit length, or the zero vector when it is zero.
+pub fn vec4_normalize(value Vec4) Vec4 {
+    const length = vec4_length_squared(value)
+    if length == 0.0
+        return VEC4_ZERO
+    return vec4_scale(value, 1.0 / sqrt(length))
+}
+
+/// Linearly interpolate from `a` to `b` by `t`.
+pub pure fn vec4_lerp(a Vec4, b Vec4, t f64) Vec4 =>
+    Vec4 {
+        x = a.x + (b.x - a.x) * t,
+        y = a.y + (b.y - a.y) * t,
+        z = a.z + (b.z - a.z) * t,
+        w = a.w + (b.w - a.w) * t
+    }
+
+/// Return whether two four-dimensional vectors are within `epsilon` per component.
+pub pure fn vec4_approx_eq(a Vec4, b Vec4, epsilon f64) bool
+    : pre epsilon >= 0.0
+{
+    const difference = vec4_sub(a, b)
+    return abs_value(difference.x) <= epsilon &&
+    abs_value(difference.y) <= epsilon &&
+    abs_value(difference.z) <= epsilon &&
+    abs_value(difference.w) <= epsilon
+}
+
+/// Return whether every component of a four-dimensional vector is finite.
+pub pure fn vec4_is_finite(value Vec4) bool =>
+    value.x - value.x == 0.0 &&
+    value.y - value.y == 0.0 &&
+    value.z - value.z == 0.0 &&
+    value.w - value.w == 0.0
+
+/// Append the components of a four-dimensional vector to a list.
+pub pure fn vec4_to_list(value Vec4) List[f64] =>
+    [value.x, value.y, value.z, value.w]
+
+/// Build a four-dimensional vector from the first four elements of `values`.
+pub fn vec4_from_list(values List[f64]) Vec4
+    : pre values.len == 4
+    => Vec4 { x = values[0], y = values[1], z = values[2], w = values[3] }
+
+/// Drop the w component of a four-dimensional vector.
+pub pure fn vec4_to_vec3(value Vec4) Vec3 =>
+    Vec3 { x = value.x, y = value.y, z = value.z }
+
+/// Drop the z and w components of a four-dimensional vector.
+pub pure fn vec4_to_vec2(value Vec4) Vec2 => Vec2 { x = value.x, y = value.y }
+
+/// Add two three-dimensional vectors.
+pub pure fn add(a Vec3, b Vec3) Vec3 => vec3_add(a, b)
+
+/// Subtract `b` from `a`.
+pub pure fn sub(a Vec3, b Vec3) Vec3 => vec3_sub(a, b)
+
+/// Negate a three-dimensional vector.
+pub pure fn negate(value Vec3) Vec3 => vec3_negate(value)
+
+/// Multiply every component of `value` by `factor`.
+pub pure fn scale(value Vec3, factor f64) Vec3 => vec3_scale(value, factor)
+
+/// Divide every component of `value` by `divisor`; `divisor` must be nonzero.
+pub pure fn div(value Vec3, divisor f64) Vec3
+    : pre divisor != 0.0
+    => vec3_div(value, divisor)
+
+/// Multiply two three-dimensional vectors component by component.
+pub pure fn hadamard(a Vec3, b Vec3) Vec3 => vec3_hadamard(a, b)
+
+/// Return the dot product of two three-dimensional vectors.
+pub pure fn dot(a Vec3, b Vec3) f64 => vec3_dot(a, b)
+
+/// Return the cross product of two three-dimensional vectors.
+pub pure fn cross(a Vec3, b Vec3) Vec3 => vec3_cross(a, b)
+
+/// Return the squared length of a three-dimensional vector.
+pub pure fn length_squared(value Vec3) f64 => vec3_length_squared(value)
+
+/// Return the length of a three-dimensional vector.
+pub fn length(value Vec3) f64 => vec3_length(value)
+
+/// Return the squared distance between two three-dimensional points.
+pub pure fn distance_squared(a Vec3, b Vec3) f64 => vec3_distance_squared(a, b)
+
+/// Return the distance between two three-dimensional points.
+pub fn distance(a Vec3, b Vec3) f64 => vec3_distance(a, b)
+
+/// Return `value` scaled to unit length, or the zero vector when it is zero.
+pub fn normalize(value Vec3) Vec3 => vec3_normalize(value)
+
+/// Linearly interpolate from `a` to `b` by `t`.
+pub pure fn lerp(a Vec3, b Vec3, t f64) Vec3 => vec3_lerp(a, b, t)
+
+/// Return the component-wise absolute value of a three-dimensional vector.
+pub pure fn abs(value Vec3) Vec3 => vec3_abs(value)
+
+/// Return the component-wise smaller of two three-dimensional vectors.
+pub pure fn component_min(a Vec3, b Vec3) Vec3 => vec3_component_min(a, b)
+
+/// Return the component-wise larger of two three-dimensional vectors.
+pub pure fn component_max(a Vec3, b Vec3) Vec3 => vec3_component_max(a, b)
+
+/// Clamp every component of `value` to the inclusive range `lo..hi`.
+pub pure fn clamp(value Vec3, lo f64, hi f64) Vec3
+    : pre lo <= hi
+    => vec3_clamp(value, lo, hi)
+
+/// Reflect `incident` around a surface with unit `normal`.
+pub pure fn reflect(incident Vec3, normal Vec3) Vec3 =>
+    vec3_reflect(incident, normal)
+
+/// Refract `incident` through a surface with unit `normal` and index ratio
+/// `eta`.
+pub fn refract(incident Vec3, normal Vec3, eta f64) Vec3 =>
+    vec3_refract(incident, normal, eta)
+
+/// Return the unsigned angle between two three-dimensional vectors in radians.
+pub fn angle_between(a Vec3, b Vec3) f64 => vec3_angle_between(a, b)
+
+/// Project `value` onto the direction of `onto`.
+pub pure fn project(value Vec3, onto Vec3) Vec3 => vec3_project(value, onto)
+
+/// Return the component of `value` perpendicular to `onto`.
+pub pure fn reject(value Vec3, onto Vec3) Vec3 => vec3_reject(value, onto)
+
+/// Rotate `value` around `axis` by `angle` radians.
+pub fn rotate_axis(value Vec3, axis Vec3, angle f64) Vec3 =>
+    vec3_rotate_axis(value, axis, angle)
+
+/// Return whether two three-dimensional vectors are within `epsilon` per component.
+pub pure fn approx_eq(a Vec3, b Vec3, epsilon f64) bool
+    : pre epsilon >= 0.0
+    => vec3_approx_eq(a, b, epsilon)
+
+/// Return whether every component of a three-dimensional vector is finite.
+pub pure fn is_finite(value Vec3) bool => vec3_is_finite(value)
+
+/// Return whether every component of a three-dimensional vector is zero.
+pub pure fn is_zero(value Vec3) bool => vec3_is_zero(value)
+
+/// Append the components of a three-dimensional vector to a list.
+pub pure fn to_list(value Vec3) List[f64] => vec3_to_list(value)
+
+/// Build a three-dimensional vector from the first three elements of `values`.
+pub fn from_list(values List[f64]) Vec3
+    : pre values.len == 3
+    => vec3_from_list(values)
+
+test "two-dimensional vector operations" {
+    const a = vec2(3.0, 4.0)
+    const b = vec2(1.0, 2.0)
+    assert vec2_add(a, b).x == 4.0
+    assert vec2_sub(a, b).y == 2.0
+    assert vec2_dot(a, b) == 11.0
+    assert vec2_cross(a, b) == 2.0
+    assert vec2_length(a) == 5.0
+    assert vec2_distance(a, b) == vec2_length(vec2_sub(a, b))
+    const unit = vec2_normalize(a)
+    assert vec2_approx_eq(unit, vec2(0.6, 0.8), 0.0000001)
+    assert vec2_lerp(a, b, 0.5).x == 2.0
+    assert vec2_perpendicular(a).x == -4.0
+    assert vec2_rotate(vec2(1.0, 0.0), 1.5707963267948966).y > 0.9999999
+}
+
+test "three-dimensional vector operations" {
+    const a = vec3(1.0, 2.0, 3.0)
+    const b = vec3(4.0, 5.0, 6.0)
+    assert add(a, b).x == 5.0
+    assert sub(b, a).z == 3.0
+    assert scale(a, 2.0).y == 4.0
+    assert dot(a, b) == 32.0
+    const product = cross(a, b)
+    assert product.x == -3.0 && product.y == 6.0 && product.z == -3.0
+    assert length_squared(a) == 14.0
+    assert abs_value(length(a) - sqrt(14.0)) < 0.0000001
+    assert approx_eq(normalize(a), scale(a, 1.0 / length(a)), 0.0000001)
+    assert project(a, b).x == dot(a, b) / length_squared(b) * b.x
+    assert vec3_is_zero(reject(a, a))
+    assert hadamard(a, b).x == 4.0
+    assert component_min(a, b).y == 2.0
+    assert component_max(a, b).y == 5.0
+    assert clamp(vec3(-2.0, 0.5, 3.0), 0.0, 1.0).x == 0.0
+    assert vec3_to_vec2(a).y == 2.0
+    assert vec3_to_vec4(a, 1.0).w == 1.0
+    assert vec3_from_list([a.x, a.y, a.z]).z == 3.0
+}
+
+test "rotation, reflection, and angles" {
+    const rotated = rotate_axis(vec3(1.0, 0.0, 0.0), vec3(0.0, 0.0, 1.0), 1.5707963267948966)
+    assert approx_eq(rotated, vec3(0.0, 1.0, 0.0), 0.0000001)
+    const reflected = reflect(vec3(1.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0))
+    assert approx_eq(reflected, vec3(1.0, 1.0, 0.0), 0.0000001)
+    assert abs_value(vec3_angle_between(unit_x(), unit_y()) - 1.5707963267948966) < 0.0000001
+    assert vec3_angle_between(unit_x(), unit_x()) == 0.0
+}
+
+test "four-dimensional vector operations" {
+    const a = vec4(1.0, 2.0, 3.0, 4.0)
+    const b = vec4(2.0, 3.0, 4.0, 5.0)
+    assert vec4_add(a, b).w == 9.0
+    assert vec4_dot(a, b) == 40.0
+    assert vec4_length_squared(a) == 30.0
+    assert vec4_lerp(a, b, 0.5).x == 1.5
+    assert vec4_to_vec3(a).z == 3.0
+    assert vec4_to_vec2(a).y == 2.0
+    assert vec4_from_list([1.0, 2.0, 3.0, 4.0]).w == 4.0
+    assert vec4_approx_eq(a, a, 0.0)
+}
