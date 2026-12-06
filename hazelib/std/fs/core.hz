@@ -1,4 +1,4 @@
-//! File system access over the C standard library: reading and writing
+//! File system access: reading and writing
 //! files, inspecting and traversing directories, and pure path string
 //! helpers.
 //!
