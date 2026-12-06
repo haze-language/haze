@@ -1,0 +1,443 @@
+//! Synchronization primitives built on the runtime mutex: a scoped `Mutex`,
+//! one-time initialization with `Once`, a `WaitGroup`, counting `Semaphore`,
+//! and a generic mutex-backed `Atomic[T]`. All spin-based waits yield the CPU
+//! between attempts, so they remain usable under the cooperative scheduler.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/thread {Thread, spawn, join, sleep, yield}
+
+/// Create a runtime mutex and return its opaque handle, or null on failure.
+extern (C) haze_mutex_new() ptr = "haze_mutex_new"
+
+/// Acquire a runtime mutex, blocking while another thread holds it.
+extern (C) haze_mutex_lock(handle ptr) = "haze_mutex_lock"
+
+/// Release a runtime mutex held by the calling thread.
+extern (C) haze_mutex_unlock(handle ptr) = "haze_mutex_unlock"
+
+/// Destroy a runtime mutex and release its resources.
+extern (C) haze_mutex_free(handle ptr) = "haze_mutex_free"
+
+/// Describe why a synchronization object could not be created.
+pub type SyncError =
+    | SyncInitFailed
+
+/// A mutual-exclusion lock.
+pub type Mutex {
+    handle ptr
+}
+
+/// A value that is initialised exactly once.
+pub type Once {
+    done bool
+    lock Mutex
+}
+
+/// A counter that waits until every participant has called `done`.
+pub type WaitGroup {
+    count i32
+    lock  Mutex
+}
+
+/// A counting semaphore.
+pub type Semaphore {
+    permits i32
+    lock    Mutex
+}
+
+/// A mutex-protected value supporting atomic-style operations.
+pub type Atomic[T] {
+    value T
+    lock  Mutex
+}
+
+/// Create a new mutex, returning `SyncInitFailed` when the runtime cannot
+/// allocate one.
+pub fn new_mutex() Result[Mutex, SyncError] {
+    const handle = haze_mutex_new()
+    if handle == ptr::null()
+        return Error(SyncInitFailed)
+    return Success(Mutex { handle = handle })
+}
+
+/// Block until `value` has been acquired.
+pub fn lock(value Mutex) {
+    haze_mutex_lock(value.handle)
+}
+
+/// Release `value`. It must be held by the calling thread.
+pub fn unlock(value Mutex) {
+    haze_mutex_unlock(value.handle)
+}
+
+/// Run `body` while holding `value`, releasing the mutex on normal return,
+/// early return, and error propagation.
+pub fn locked(value Mutex, body fn()) {
+    lock(value)
+    defer unlock(value)
+    body()
+}
+
+/// Run `body` while holding `value` and return its result.
+pub fn with_lock[T](value Mutex, body fn() T) T {
+    lock(value)
+    defer unlock(value)
+    return body()
+}
+
+/// Destroy a mutex that is not held or otherwise in use.
+pub fn destroy(value Mutex) {
+    haze_mutex_free(value.handle)
+}
+
+/// Create a one-time initialisation cell.
+pub fn new_once() Result[Once, SyncError] =>
+    match new_mutex() {
+        Success(value) => Success(Once { done = false, lock = value })
+        Error(reason)  => Error(reason)
+    }
+
+/// Return whether `value` has already run its initialiser.
+pub fn once_done(value Once) bool =>
+    with_lock(value.lock, fn() bool => value.done)
+
+/// Run `body` exactly once for `value`. Concurrent callers block until the
+/// first call finishes, then return without running `body` again.
+pub fn call_once(value Once, body fn()) {
+    lock(value.lock)
+    defer unlock(value.lock)
+    if (!value.done) {
+        body()
+        value.done = true
+    }
+}
+
+/// Create a wait group with an initial count of zero.
+pub fn new_wait_group() Result[WaitGroup, SyncError] =>
+    match new_mutex() {
+        Success(value) => Success(WaitGroup { count = 0, lock = value })
+        Error(reason)  => Error(reason)
+    }
+
+/// Add `amount` to the group's count; `amount` must be non-negative.
+pub fn wait_group_add(value WaitGroup, amount i32)
+    : pre amount >= 0
+{
+    lock(value.lock)
+    defer unlock(value.lock)
+    value.count += amount
+}
+
+/// Mark one unit of work complete.
+pub fn wait_group_done(value WaitGroup) {
+    lock(value.lock)
+    defer unlock(value.lock)
+    if value.count > 0
+        value.count -= 1
+}
+
+/// Return the current count.
+pub fn wait_group_count(value WaitGroup) i32 =>
+    with_lock(value.lock, fn() i32 => value.count)
+
+/// Block until the count reaches zero, yielding between checks.
+pub fn wait_group_wait(value WaitGroup) {
+    for {
+        const count = wait_group_count(value)
+        if count <= 0
+            break
+        yield()
+        sleep(1)
+    }
+}
+
+/// Create a semaphore with `permits` available units; `permits` must be
+/// non-negative.
+pub fn new_semaphore(permits i32) Result[Semaphore, SyncError]
+    : pre permits >= 0
+{
+    return match new_mutex() {
+        Success(value) => Success(Semaphore { permits = permits, lock = value })
+        Error(reason)  => Error(reason)
+    }
+}
+
+/// Try to take `count` permits without blocking; `count` must be positive.
+pub fn semaphore_try_acquire(value Semaphore, count i32) bool
+    : pre count > 0
+{
+    lock(value.lock)
+    defer unlock(value.lock)
+    if value.permits < count
+        return false
+    value.permits -= count
+    return true
+}
+
+/// Take `count` permits, yielding until they are available; `count` must be
+/// positive.
+pub fn semaphore_acquire(value Semaphore, count i32)
+    : pre count > 0
+{
+    for {
+        if semaphore_try_acquire(value, count)
+            break
+        yield()
+        sleep(1)
+    }
+}
+
+/// Return `count` permits to the semaphore; `count` must be positive.
+pub fn semaphore_release(value Semaphore, count i32)
+    : pre count > 0
+{
+    lock(value.lock)
+    defer unlock(value.lock)
+    value.permits += count
+}
+
+/// Return the number of permits currently available.
+pub fn semaphore_permits(value Semaphore) i32 =>
+    with_lock(value.lock, fn() i32 => value.permits)
+
+/// Create an atomic value holding `initial`.
+pub fn atomic_new[T](initial T) Result[Atomic[T], SyncError] =>
+    match new_mutex() {
+        Success(value) => Success(Atomic[T] { value = initial, lock = value })
+        Error(reason)  => Error(reason)
+    }
+
+/// Return the current value.
+pub fn atomic_load[T](value Atomic[T]) T =>
+    with_lock(value.lock, fn() T => value.value)
+
+/// Replace the value.
+pub fn atomic_store[T](value Atomic[T], next T) {
+    lock(value.lock)
+    defer unlock(value.lock)
+    value.value = next
+}
+
+/// Replace the value and return the previous one.
+pub fn atomic_swap[T](value Atomic[T], next T) T {
+    lock(value.lock)
+    defer unlock(value.lock)
+    const previous = value.value
+    value.value = next
+    return previous
+}
+
+/// Replace the value with `update(current)` and return the previous one.
+pub fn atomic_update[T](value Atomic[T], update fn(T) T) T {
+    lock(value.lock)
+    defer unlock(value.lock)
+    const previous = value.value
+    value.value = update(previous)
+    return previous
+}
+
+/// Add `delta` to an `Atomic[i32]` and return the new value.
+pub fn atomic_add_i32(value Atomic[i32], delta i32) i32 {
+    lock(value.lock)
+    defer unlock(value.lock)
+    value.value += delta
+    return value.value
+}
+
+/// Add `delta` to an `Atomic[i64]` and return the new value.
+pub fn atomic_add_i64(value Atomic[i64], delta i64) i64 {
+    lock(value.lock)
+    defer unlock(value.lock)
+    value.value += delta
+    return value.value
+}
+
+/// Add `delta` to an `Atomic[u64]` and return the new value.
+pub fn atomic_add_u64(value Atomic[u64], delta u64) u64 {
+    lock(value.lock)
+    defer unlock(value.lock)
+    value.value += delta
+    return value.value
+}
+
+/// Return a human-readable description of a `SyncError`.
+pub fn message(reason SyncError) str => match reason {
+    SyncInitFailed => "could not create a synchronization object"
+}
+
+/// Initialise `hits` exactly once; used by the concurrency tests.
+fn once_bump(once Once, hits Atomic[i32]) {
+    call_once(once, fn() {
+        atomic_store(hits, 1)
+    })
+}
+
+test "locks serialize updates" {
+    const maybe_lock = new_mutex()
+    assert maybe_lock is Success(_)
+    const guard = match maybe_lock {
+        Success(value) => value
+        Error(_)       => {
+            assert false
+            Mutex { handle = ptr::null() }
+        }
+    }
+    const maybe_counter = atomic_new(0)
+    assert maybe_counter is Success(_)
+    const counter = match maybe_counter {
+        Success(value) => value
+        Error(_)       => {
+            assert false
+            Atomic[i32] {
+                value = 0,
+                lock = Mutex { handle = ptr::null() }
+            }
+        }
+    }
+    var workers List[Thread] = []
+    for worker in 0..4 {
+        const spawned = spawn(fn() {
+                for step in 0..250
+                    atomic_add_i32(counter, 1)
+            })
+        match spawned {
+            Success(thread) => {
+                workers += [thread]
+            }
+            Error(_)        => {
+                assert false
+            }
+        }
+    }
+    for thread in workers {
+        if join(thread) is Error(_)
+            assert false
+    }
+    assert atomic_load(counter) == 1000
+}
+
+test "once runs one initializer" {
+    const maybe_once = new_once()
+    const once = match maybe_once {
+        Success(value) => value
+        Error(_)       => {
+            assert false
+            Once {
+                done = true,
+                lock = Mutex { handle = ptr::null() }
+            }
+        }
+    }
+    const maybe_hits = atomic_new(0)
+    const hits = match maybe_hits {
+        Success(value) => value
+        Error(_)       => {
+            assert false
+            Atomic[i32] {
+                value = 0,
+                lock = Mutex { handle = ptr::null() }
+            }
+        }
+    }
+    var workers List[Thread] = []
+    for worker in 0..4 {
+        const spawned = spawn(fn() {
+                once_bump(once, hits)
+            })
+        match spawned {
+            Success(thread) => {
+                workers += [thread]
+            }
+            Error(_)        => {
+                assert false
+            }
+        }
+    }
+    for thread in workers {
+        if join(thread) is Error(_)
+            assert false
+    }
+    assert atomic_load(hits) == 1
+    assert once_done(once)
+}
+
+test "wait group" {
+    const maybe_group = new_wait_group()
+    const group = match maybe_group {
+        Success(value) => value
+        Error(_)       => {
+            assert false
+            WaitGroup {
+                count = 0,
+                lock = Mutex { handle = ptr::null() }
+            }
+        }
+    }
+    wait_group_add(group, 4)
+    assert wait_group_count(group) == 4
+    var workers List[Thread] = []
+    for worker in 0..4 {
+        const spawned = spawn(fn() {
+                sleep(1)
+                wait_group_done(group)
+            })
+        match spawned {
+            Success(thread) => {
+                workers += [thread]
+            }
+            Error(_)        => {
+                assert false
+            }
+        }
+    }
+    wait_group_wait(group)
+    assert wait_group_count(group) == 0
+    for thread in workers {
+        if join(thread) is Error(_)
+            assert false
+    }
+}
+
+test "semaphore and atomics" {
+    const maybe_sem = new_semaphore(2)
+    const sem = match maybe_sem {
+        Success(value) => value
+        Error(_)       => {
+            assert false
+            Semaphore {
+                permits = 0,
+                lock = Mutex { handle = ptr::null() }
+            }
+        }
+    }
+    assert semaphore_permits(sem) == 2
+    assert semaphore_try_acquire(sem, 1)
+    assert semaphore_permits(sem) == 1
+    assert semaphore_try_acquire(sem, 2) == false
+    semaphore_release(sem, 1)
+    assert semaphore_permits(sem) == 2
+    assert semaphore_try_acquire(sem, 2)
+    semaphore_release(sem, 2)
+
+    const maybe_value = atomic_new(cast[i64](10))
+    const value = match maybe_value {
+        Success(entry) => entry
+        Error(_)       => {
+            assert false
+            Atomic[i64] {
+                value = 0,
+                lock = Mutex { handle = ptr::null() }
+            }
+        }
+    }
+    assert atomic_load(value) == 10
+    atomic_store(value, cast[i64](20))
+    assert atomic_load(value) == 20
+    assert atomic_add_i64(value, cast[i64](5)) == 25
+    assert atomic_swap(value, cast[i64](7)) == 25
+    assert atomic_load(value) == 7
+    assert atomic_update(value, fn(current i64) => current * 2) == 7
+    assert atomic_load(value) == 14
+}

@@ -1,0 +1,657 @@
+//! Buffered reading and writing. `Reader` and `Writer` operate on byte buffers
+//! and are useful for parsing and assembling data in memory. `FileReader` and
+//! `FileWriter` add fixed-size buffering over a file opened with `std/io`, so
+//! small reads and writes do not become one system call each.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/io {
+    File, open, close, file_read_bytes, file_write_bytes
+}
+use std/fs {remove_file}
+
+/// Describe a buffered I/O failure.
+pub type BufioError =
+    | BufioIo(operation str)
+    | BufioClosed
+
+/// The default buffer size used by file readers and writers.
+pub const DEFAULT_BUFFER_SIZE u64 = 4096
+
+/// A cursor over an immutable byte buffer.
+pub type Reader {
+    data bytes
+    pos  u64
+}
+
+/// A growing byte buffer with append helpers.
+pub type Writer {
+    data bytes
+}
+
+/// A file reader that refills from `file` in `DEFAULT_BUFFER_SIZE` chunks.
+pub type FileReader {
+    file   File
+    data   bytes
+    pos    u64
+    eof    bool
+    closed bool
+}
+
+/// A file writer that flushes `data` when the buffer reaches
+/// `DEFAULT_BUFFER_SIZE` bytes or when asked explicitly.
+pub type FileWriter {
+    file   File
+    data   bytes
+    closed bool
+}
+
+/// Create a reader over `data` starting at offset zero.
+pub fn reader(data bytes) Reader => Reader { data = data, pos = 0 }
+
+/// Create a reader over the UTF-8 bytes of `text`.
+pub fn from_str(text str) Reader =>
+    Reader { data = bytes::from_str(text), pos = 0 }
+
+/// Create a scanner over `data`.
+pub fn scanner(data bytes) Reader => reader(data)
+
+/// Return the current read position.
+pub pure fn position(value Reader) u64 => value.pos
+
+/// Return the number of unread bytes.
+pub pure fn remaining(value Reader) u64 {
+    if value.pos >= value.data.len
+        return 0
+    return value.data.len - value.pos
+}
+
+/// Return whether no bytes remain.
+pub pure fn is_eof(value Reader) bool => value.pos >= value.data.len
+
+/// Set the read position to `offset`, clamped to the buffer length, and return
+/// the effective position.
+pub fn seek(value Reader, offset u64) u64 {
+    if offset > value.data.len
+        value.pos = value.data.len
+    else
+        value.pos = offset
+    return value.pos
+}
+
+/// Reset the read position to the beginning.
+pub fn rewind(value Reader) {
+    value.pos = 0
+}
+
+/// Read one byte and advance, or return `None` at end of input.
+pub fn read_byte(value Reader) Option[u8] {
+    if value.pos >= value.data.len
+        return None
+    const byte = value.data[value.pos]
+    value.pos += 1
+    return Some(byte)
+}
+
+/// Return the next byte without advancing, or `None` at end of input.
+pub fn peek_byte(value Reader) Option[u8] {
+    if value.pos >= value.data.len
+        return None
+    return Some(value.data[value.pos])
+}
+
+/// Return the byte `offset` positions ahead without advancing, or `None`.
+pub fn peek_ahead(value Reader, offset u64) Option[u8] {
+    const at = value.pos + offset
+    if at >= value.data.len
+        return None
+    return Some(value.data[at])
+}
+
+/// Read up to `count` bytes and advance by the amount read.
+pub fn read(value Reader, count u64) bytes {
+    if value.pos >= value.data.len || count == 0
+        return bytes::new(0)
+    var end = value.pos + count
+    if end > value.data.len
+        end = value.data.len
+    const out = bytes::slice(value.data, value.pos, end)
+    value.pos = end
+    return out
+}
+
+/// Read exactly `count` bytes. Returns `None` and leaves the position
+/// unchanged when fewer than `count` bytes remain.
+pub fn read_exact(value Reader, count u64) Option[bytes] {
+    if count > remaining(value)
+        return None
+    const out = bytes::slice(value.data, value.pos, value.pos + count)
+    value.pos += count
+    return Some(out)
+}
+
+/// Read all remaining bytes and advance to the end.
+pub fn read_all(value Reader) bytes {
+    const out = read(value, remaining(value))
+    return out
+}
+
+/// Read bytes up to and including `delimiter`; the delimiter is not included
+/// in the result. At end of input the remaining bytes are returned.
+pub fn read_until(value Reader, delimiter u8) bytes {
+    var out = bytes::new(0)
+    for value.pos < value.data.len {
+        const byte = value.data[value.pos]
+        value.pos += 1
+        if byte == delimiter
+            break
+        out = bytes::append(out, byte)
+    }
+    return out
+}
+
+/// Read bytes up to but not including `delimiter`, leaving the delimiter in
+/// the stream. At end of input the remaining bytes are returned.
+pub fn read_until_peek(value Reader, delimiter u8) bytes {
+    var out = bytes::new(0)
+    for value.pos < value.data.len {
+        const byte = value.data[value.pos]
+        if byte == delimiter
+            break
+        value.pos += 1
+        out = bytes::append(out, byte)
+    }
+    return out
+}
+
+/// Read one line, dropping a trailing `\n` and an optional preceding `\r`.
+/// Returns `None` when the reader is already at end of input.
+pub fn read_line(value Reader) Option[str] {
+    if value.pos >= value.data.len
+        return None
+    var out = read_until(value, 10)
+    if out.len > 0 && out[out.len - 1] == 13
+        out = bytes::slice(out, 0, out.len - 1)
+    return Some(bytes::to_str(out))
+}
+
+/// Read a line as bytes, dropping a trailing `\n` and an optional `\r`.
+pub fn read_line_bytes(value Reader) Option[bytes] {
+    if value.pos >= value.data.len
+        return None
+    var out = read_until(value, 10)
+    if out.len > 0 && out[out.len - 1] == 13
+        out = bytes::slice(out, 0, out.len - 1)
+    return Some(out)
+}
+
+/// Read a whitespace-delimited word, skipping leading ASCII whitespace.
+/// Returns `None` at end of input.
+pub fn read_word(value Reader) Option[str] {
+    for value.pos < value.data.len {
+        const byte = value.data[value.pos]
+        if byte == 32 || byte == 9 || byte == 10 || byte == 13
+            value.pos += 1
+        else
+            break
+    }
+    if value.pos >= value.data.len
+        return None
+    var out = bytes::new(0)
+    for value.pos < value.data.len {
+        const byte = value.data[value.pos]
+        if byte == 32 || byte == 9 || byte == 10 || byte == 13
+            break
+        value.pos += 1
+        out = bytes::append(out, byte)
+    }
+    return Some(bytes::to_str(out))
+}
+
+/// Advance by up to `count` bytes and return the number skipped.
+pub fn skip(value Reader, count u64) u64 {
+    const before = value.pos
+    const consumed = read(value, count).len
+    return consumed
+}
+
+/// Return a copy of the remaining bytes without advancing.
+pub fn rest(value Reader) bytes => bytes::slice(value.data, value.pos, value.data.len)
+
+/// Create an empty writer.
+pub fn writer() Writer => Writer { data = bytes::new(0) }
+
+/// Create a writer that starts with a copy of `data`.
+pub fn writer_with(data bytes) Writer => Writer { data = data }
+
+/// Return the number of bytes currently buffered.
+pub pure fn len(value Writer) u64 => value.data.len
+
+/// Return whether the writer has no buffered bytes.
+pub pure fn is_empty(value Writer) bool => value.data.len == 0
+
+/// Append one byte.
+pub fn write_byte(value Writer, byte u8) {
+    value.data = bytes::append(value.data, byte)
+}
+
+/// Append every byte of `data` and return the number appended.
+pub fn write_bytes(value Writer, data bytes) u64 {
+    for i in 0..data.len
+        value.data = bytes::append(value.data, data[i])
+    return data.len
+}
+
+/// Append the UTF-8 bytes of `text`.
+pub fn write_str(value Writer, text str) u64 =>
+    write_bytes(value, bytes::from_str(text))
+
+/// Append `text` followed by a newline.
+pub fn write_line(value Writer, text str) u64 {
+    const count = write_str(value, text)
+    write_byte(value, 10)
+    return count + 1
+}
+
+/// Append `count` copies of `byte`.
+pub fn write_repeat(value Writer, byte u8, count u64) {
+    for i in 0..count
+        value.data = bytes::append(value.data, byte)
+}
+
+/// Append the bytes of `other` and clear `other`.
+pub fn write_writer(value Writer, other Writer) u64 {
+    const count = write_bytes(value, other.data)
+    other.data = bytes::new(0)
+    return count
+}
+
+/// Return the buffered bytes without copying and without clearing the writer.
+pub fn bytes(value Writer) bytes => value.data
+
+/// Return the buffered bytes as text.
+pub fn to_str(value Writer) str => bytes::to_str(value.data)
+
+/// Take the buffered bytes and reset the writer to empty.
+pub fn take(value Writer) bytes {
+    const out = value.data
+    value.data = bytes::new(0)
+    return out
+}
+
+/// Drop all buffered bytes.
+pub fn clear(value Writer) {
+    value.data = bytes::new(0)
+}
+
+/// Open `path` for buffered sequential reading.
+pub fn open_reader(path str) Result[FileReader, BufioError] =>
+    match open(path, "rb") {
+        Success(file) => Success(FileReader {
+                file = file,
+                data = bytes::new(0),
+                pos = 0,
+                eof = false,
+                closed = false
+            })
+        Error(_)      => Error(BufioIo("open"))
+    }
+
+/// Refill `value.data` from the underlying file and return whether a byte is
+/// available. End of file and read failures both leave `eof` set.
+fn refill(value FileReader) bool {
+    if value.closed
+        return false
+    if value.pos < value.data.len
+        return true
+    if value.eof
+        return false
+    return match file_read_bytes(value.file, DEFAULT_BUFFER_SIZE) {
+        Success(chunk) => {
+            value.data = chunk
+            value.pos = 0
+            if chunk.len == 0 {
+                value.eof = true
+                false
+            } else {
+                true
+            }
+        }
+        Error(_)       => {
+            value.eof = true
+            false
+        }
+    }
+}
+
+/// Read one byte from a buffered file reader.
+pub fn read_file_byte(value FileReader) Option[u8] {
+    if !refill(value)
+        return None
+    const byte = value.data[value.pos]
+    value.pos += 1
+    return Some(byte)
+}
+
+/// Return the next byte from a buffered file reader without advancing it.
+pub fn peek_file_byte(value FileReader) Option[u8] {
+    if !refill(value)
+        return None
+    return Some(value.data[value.pos])
+}
+
+/// Read one line from a buffered file reader, dropping `\n` and an optional
+/// preceding `\r`. Returns `None` at end of file.
+pub fn read_file_line(value FileReader) Option[str] {
+    if !refill(value)
+        return None
+    var out = bytes::new(0)
+    for {
+        const maybe = read_file_byte(value)
+        if maybe is None
+            break
+        const byte = unwrap_byte(maybe)
+        if byte == 10
+            break
+        out = bytes::append(out, byte)
+    }
+    if out.len > 0 && out[out.len - 1] == 13
+        out = bytes::slice(out, 0, out.len - 1)
+    return Some(bytes::to_str(out))
+}
+
+/// Extract a byte from an `Option` that the caller has checked is present.
+fn unwrap_byte(value Option[u8]) u8 => match value {
+    Some(byte) => byte
+    None       => trunc[u8](0)
+}
+
+/// Read all remaining bytes from a buffered file reader.
+pub fn read_file_all(value FileReader) bytes {
+    var out = bytes::new(0)
+    for {
+        if !refill(value)
+            break
+        const start = value.pos
+        const end = value.data.len
+        for i in start..end
+            out = bytes::append(out, value.data[i])
+        value.pos = end
+    }
+    return out
+}
+
+/// Read up to `count` bytes from a buffered file reader.
+pub fn read_file_bytes_count(value FileReader, count u64) bytes {
+    var out = bytes::new(0)
+    for out.len < count {
+        if !refill(value)
+            break
+        const byte = value.data[value.pos]
+        value.pos += 1
+        out = bytes::append(out, byte)
+    }
+    return out
+}
+
+/// Return whether a buffered file reader has reached end of file.
+pub fn file_reader_eof(value FileReader) bool {
+    if value.closed
+        return true
+    if value.pos < value.data.len
+        return false
+    return !refill(value)
+}
+
+/// Close a buffered file reader.
+pub fn close_reader(value FileReader) Result[bool, BufioError] {
+    if value.closed
+        return Success(true)
+    value.closed = true
+    if !close(value.file)
+        return Error(BufioIo("close"))
+    return Success(true)
+}
+
+/// Open `path` for buffered sequential writing, truncating any existing file.
+pub fn create_writer(path str) Result[FileWriter, BufioError] =>
+    match open(path, "wb") {
+        Success(file) => Success(FileWriter {
+                file = file,
+                data = bytes::new(0),
+                closed = false
+            })
+        Error(_)      => Error(BufioIo("open"))
+    }
+
+/// Write buffered data to the underlying file and clear the buffer.
+pub fn flush_writer(value FileWriter) Result[bool, BufioError] {
+    if value.closed
+        return Error(BufioClosed)
+    if value.data.len == 0
+        return Success(true)
+    return match file_write_bytes(value.file, value.data) {
+        Success(_) => {
+            value.data = bytes::new(0)
+            Success(true)
+        }
+        Error(_)   => Error(BufioIo("write"))
+    }
+}
+
+/// Append one byte to a buffered file writer.
+pub fn write_file_byte(value FileWriter, byte u8) Result[bool, BufioError] {
+    if value.closed
+        return Error(BufioClosed)
+    value.data = bytes::append(value.data, byte)
+    if value.data.len >= DEFAULT_BUFFER_SIZE
+        return flush_writer(value)
+    return Success(true)
+}
+
+/// Append bytes to a buffered file writer.
+pub fn write_file_bytes(value FileWriter, data bytes) Result[bool, BufioError] {
+    if value.closed
+        return Error(BufioClosed)
+    for i in 0..data.len {
+        value.data = bytes::append(value.data, data[i])
+        if (value.data.len >= DEFAULT_BUFFER_SIZE) {
+            const flushed = flush_writer(value)?
+            if !flushed
+                return Error(BufioIo("write"))
+        }
+    }
+    return Success(true)
+}
+
+/// Append text to a buffered file writer.
+pub fn write_file_str(value FileWriter, text str) Result[bool, BufioError] =>
+    write_file_bytes(value, bytes::from_str(text))
+
+/// Append text and a newline to a buffered file writer.
+pub fn write_file_line(value FileWriter, text str) Result[bool, BufioError] {
+    write_file_str(value, text)?
+    write_file_byte(value, 10)
+    return Success(true)
+}
+
+/// Flush and close a buffered file writer.
+pub fn close_writer(value FileWriter) Result[bool, BufioError] {
+    if value.closed
+        return Success(true)
+    const flushed = flush_writer(value)?
+    value.closed = true
+    if !close(value.file)
+        return Error(BufioIo("close"))
+    return Success(flushed)
+}
+
+/// Return a human-readable description of a `BufioError`.
+pub fn message(reason BufioError) str => match reason {
+    BufioIo(operation) => "buffered " + operation + " failed"
+    BufioClosed        => "the buffered stream is closed"
+}
+
+test "memory reader" {
+    const r = reader(bytes::from_str("hello\nworld\r\nlast"))
+    assert position(r) == 0
+    assert remaining(r) == 17
+    assert !is_eof(r)
+    assert match peek_byte(r) {
+        Some(byte) => byte == 104
+        None       => false
+    }
+    assert match read_byte(r) {
+        Some(byte) => byte == 104
+        None       => false
+    }
+    assert position(r) == 1
+    const chunk = read(r, 4)
+    assert bytes::to_str(chunk) == "ello"
+    assert match read_line(r) {
+        Some(line) => line == ""
+        None       => false
+    }
+    assert match read_line(r) {
+        Some(line) => line == "world"
+        None       => false
+    }
+    assert match read_line(r) {
+        Some(line) => line == "last"
+        None       => false
+    }
+    assert read_line(r) is None
+    assert is_eof(r)
+}
+
+test "bounded reads and seeking" {
+    const r = reader(bytes::from_str("abcdef"))
+    assert match read_exact(r, 3) {
+        Some(data) => bytes::to_str(data) == "abc"
+        None       => false
+    }
+    assert read_exact(r, 4) is None
+    assert position(r) == 3
+    assert bytes::to_str(rest(r)) == "def"
+    assert seek(r, 1) == 1
+    assert bytes::to_str(read_all(r)) == "bcdef"
+    rewind(r)
+    assert bytes::to_str(read(r, 100)) == "abcdef"
+    assert seek(r, 99) == 6
+    assert skip(r, 5) == 0
+    assert match peek_ahead(r, 0) {
+        Some(_) => false
+        None    => true
+    }
+}
+
+test "read until and words" {
+    const r = reader(bytes::from_str("a,b,c\n  one two\nthree"))
+    assert bytes::to_str(read_until(r, 44)) == "a"
+    assert bytes::to_str(read_until(r, 44)) == "b"
+    assert bytes::to_str(read_until(r, 10)) == "c"
+    assert match read_word(r) {
+        Some(word) => word == "one"
+        None       => false
+    }
+    assert match read_word(r) {
+        Some(word) => word == "two"
+        None       => false
+    }
+    assert match read_word(r) {
+        Some(word) => word == "three"
+        None       => false
+    }
+    assert read_word(r) is None
+}
+
+test "memory writer" {
+    var w = writer()
+    assert is_empty(w)
+    write_str(w, "hello")
+    write_byte(w, 32)
+    write_line(w, "world")
+    write_repeat(w, 33, 3)
+    assert len(w) == 15
+    assert to_str(w) == "hello world\n!!!"
+    const taken = take(w)
+    assert bytes::to_str(taken) == "hello world\n!!!"
+    assert is_empty(w)
+    write_str(w, "again")
+    assert to_str(w) == "again"
+    clear(w)
+    assert len(w) == 0
+    var other = writer()
+    write_str(other, "more")
+    assert write_writer(w, other) == 4
+    assert to_str(w) == "more"
+    assert is_empty(other)
+    write_str(w, "x")
+    assert bytes::to_str(bytes(w)) == "morex"
+}
+
+test "file reader and writer" {
+    const path = "haze_std_bufio_test.tmp"
+    var w = match create_writer(path) {
+        Success(value) => value
+        Error(_)       => {
+            assert false
+            FileWriter {
+                file = File { handle = ptr::null() },
+                data = bytes::new(0),
+                closed = true
+            }
+        }
+    }
+    assert match write_file_line(w, "first") {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+    assert match write_file_str(w, "second") {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+    assert match close_writer(w) {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+    var r = match open_reader(path) {
+        Success(value) => value
+        Error(_)       => {
+            assert false
+            FileReader {
+                file = File { handle = ptr::null() },
+                data = bytes::new(0),
+                pos = 0,
+                eof = true,
+                closed = true
+            }
+        }
+    }
+    assert match read_file_line(r) {
+        Some(line) => line == "first"
+        None       => false
+    }
+    assert match peek_file_byte(r) {
+        Some(byte) => byte == 115
+        None       => false
+    }
+    assert bytes::to_str(read_file_all(r)) == "second"
+    assert file_reader_eof(r)
+    assert match close_reader(r) {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+    assert match remove_test_file(path) {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+}
+
+/// Remove a file created by the buffered writer test.
+fn remove_test_file(path str) Result[bool, BufioError] =>
+    match remove_file(path) {
+        Success(ok) => Success(ok)
+        Error(_)    => Error(BufioIo("remove"))
+    }
