@@ -298,7 +298,13 @@ private:
         std::string slot;
         long long step = 0;
     };
+
     std::unordered_map<const Expr*, AffineInfo> affine_cache_;
+
+    /// Nested loops advance only the affine entries they introduced.
+    std::vector<const Expr*> affine_entries_;
+
+    std::vector<size_t> affine_marks_;
     std::unordered_set<const Expr*> bounds_prechecked_;
     std::unordered_set<const Stmt*> str_builder_decls_;
 
@@ -2176,6 +2182,8 @@ private:
         var_ranges_.clear();
         index_cache_.clear();
         affine_cache_.clear();
+        affine_entries_.clear();
+        affine_marks_.clear();
         has_root_frame_ = function_has_managed(fn);
         // A function only needs safepoint polling if it can hold managed
         // roots or can put new objects on the heap.  Pure scalar code (the
@@ -3506,8 +3514,14 @@ private:
     }
 
     void advance_affine_cache() {
-        for (auto& entry : affine_cache_) {
-            const AffineInfo& info = entry.second;
+        if (affine_marks_.empty())
+            return;
+        size_t begin = affine_marks_.back();
+        for (size_t i = begin; i < affine_entries_.size(); i++) {
+            auto entry = affine_cache_.find(affine_entries_[i]);
+            if (entry == affine_cache_.end())
+                continue;
+            const AffineInfo& info = entry->second;
             Value v = load_slot(info.slot, info.ty);
             std::string next = new_temp();
             emit(next + " =" + qbe_type(info.ty) + " add " + v.s + ", " +
@@ -5557,6 +5571,8 @@ private:
             var_ranges_[i_slot] = loop_range;
 
         auto saved_affine_cache = affine_cache_;
+        size_t affine_mark = affine_entries_.size();
+        affine_marks_.push_back(affine_mark);
         std::vector<std::pair<Expr*, long long>> affine_exprs;
         if (stable_var && s.block)
             collect_affine_block(*s.block, i_slot, affine_exprs);
@@ -5576,8 +5592,10 @@ private:
             emit("store" + store_suffix(info.ty) + " " + init.s + ", " + info.slot);
             pending_affine.push_back({expr, info});
         }
-        for (auto& item : pending_affine)
+        for (auto& item : pending_affine) {
             affine_cache_[item.first] = item.second;
+            affine_entries_.push_back(item.first);
+        }
 
         bool poll = loop_needs_gc_poll(s);
 
@@ -5612,6 +5630,8 @@ private:
             start_block(end);
             var_ranges_.erase(i_slot);
             affine_cache_ = std::move(saved_affine_cache);
+            affine_entries_.resize(affine_mark);
+            affine_marks_.pop_back();
             pop_scope();
             return;
         }
@@ -5786,6 +5806,8 @@ private:
 
         var_ranges_.erase(i_slot);
         affine_cache_ = std::move(saved_affine_cache);
+        affine_entries_.resize(affine_mark);
+        affine_marks_.pop_back();
         pop_scope();
     }
 
