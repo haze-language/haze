@@ -1,0 +1,15 @@
+use ./if_let_shadow_lib {block}
+
+type Foo {
+    value i32
+}
+
+test "if-let binders shadow imported names" {
+    const option = Some(Foo { value = 7 })
+    var result = 0
+    if option is Some(block) {
+        result = block.value
+    }
+    assert result == 7
+    assert block(3) == 3
+}

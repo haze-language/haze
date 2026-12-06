@@ -601,7 +601,16 @@ private:
             break;
         case Expr::Kind::If:
             resolve_expr(*e.cond);
-            resolve_expr(*e.then_e);
+            if (e.cond->kind == Expr::Kind::Is) {
+                push();
+                for (auto& binder : e.cond->pattern.binders)
+                    if (binder != "_")
+                        declare(binder);
+                resolve_expr(*e.then_e);
+                pop();
+            } else {
+                resolve_expr(*e.then_e);
+            }
             if (e.else_e)
                 resolve_expr(*e.else_e);
             break;

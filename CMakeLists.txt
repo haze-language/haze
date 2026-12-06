@@ -561,6 +561,10 @@ add_test(
     COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/tests/bulk_declarations.hz")
 
 add_test(
+    NAME if_let_shadow
+    COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/tests/if_let_shadow.hz")
+
+add_test(
     NAME lsp
     COMMAND "${CMAKE_COMMAND}"
         "-DHZ=$<TARGET_FILE:haze>"
