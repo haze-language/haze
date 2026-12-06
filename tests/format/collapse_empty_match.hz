@@ -1,0 +1,56 @@
+fn result_ok(result Result[bool, str]) i32 {
+    match result {
+        Success(_) => {
+        }
+        Error(err) => {
+            report(err)
+            return 1
+        }
+    }
+    return 0
+}
+
+fn result_err(result Result[bool, str]) i32 {
+    match result {
+        Success(value) => {
+            print(value)
+        }
+        Error(_) => {
+        }
+    }
+    return 0
+}
+
+fn option_some(value Option[i32]) i32 {
+    match value {
+        Some(v) => {
+            print(v)
+        }
+        None => {
+        }
+    }
+    return 0
+}
+
+fn option_none(value Option[i32]) i32 {
+    match value {
+        None => {
+            return 0
+        }
+        Some(v) => {
+        }
+    }
+    return 1
+}
+
+fn keep_both_arms(value Option[i32]) i32 {
+    match value {
+        Some(v) => {
+            print(v)
+        }
+        None => {
+            print("none")
+        }
+    }
+    return 0
+}

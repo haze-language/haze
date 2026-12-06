@@ -1,0 +1,40 @@
+fn result_ok(result Result[bool, str]) i32 {
+    if result is Error(err) {
+        report(err)
+        return 1
+    }
+    return 0
+}
+
+fn result_err(result Result[bool, str]) i32 {
+    if result is Success(value) {
+        print(value)
+    }
+    return 0
+}
+
+fn option_some(value Option[i32]) i32 {
+    if value is Some(v) {
+        print(v)
+    }
+    return 0
+}
+
+fn option_none(value Option[i32]) i32 {
+    if value is None {
+        return 0
+    }
+    return 1
+}
+
+fn keep_both_arms(value Option[i32]) i32 {
+    match value {
+        Some(v) => {
+            print(v)
+        }
+        None    => {
+            print("none")
+        }
+    }
+    return 0
+}

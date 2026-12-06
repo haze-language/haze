@@ -532,6 +532,15 @@ add_test(
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
 
 add_test(
+    NAME format_collapse_empty_match
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:haze>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/collapse_empty_match.hz"
+        "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/collapse_empty_match_expected.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-collapse-empty-match-test.hz"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
+
+add_test(
     NAME stdlib_tests
     COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib")
 
