@@ -1,6 +1,6 @@
 # Haze
 
-[Haze](https://hazelang.org) is a DbC language with a highly optimized Immix collector, it aims to combine the functional programming and imperative programming paradigms, while making compile-time checks of a program's contracts a core language feature.
+[Haze](https://haze-lang.cc) is a DbC language with a highly optimized Immix collector, it aims to combine the functional programming and imperative programming paradigms, while making compile-time checks of a program's contracts a core language feature.
 
 Build the self hosted compiler with:
 
