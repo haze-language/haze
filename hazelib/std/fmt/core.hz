@@ -1,23 +1,40 @@
+//! Lightweight string formatting helpers for converting primitive values to
+//! text, plus small join and repeat utilities.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Render a signed 32-bit integer as decimal text.
 pub pure fn i32_to_str(value i32) str => $"{value}"
 
+/// Render a signed 64-bit integer as decimal text.
 pub pure fn i64_to_str(value i64) str => $"{value}"
 
+/// Render an unsigned 32-bit integer as decimal text.
 pub pure fn u32_to_str(value u32) str => $"{value}"
 
+/// Render an unsigned 64-bit integer as decimal text.
 pub pure fn u64_to_str(value u64) str => $"{value}"
 
+/// Render a 64-bit float as text.
 pub pure fn f64_to_str(value f64) str => $"{value}"
 
+/// Render a boolean as `true` or `false`.
 pub pure fn bool_to_str(value bool) str => $"{value}"
 
+/// Render an unsigned 32-bit integer as lowercase hexadecimal.
 pub pure fn hex_u32(value u32) str => $"{value:x}"
 
+/// Render an unsigned 64-bit integer as lowercase hexadecimal.
 pub pure fn hex_u64(value u64) str => $"{value:x}"
 
+/// Render an unsigned 32-bit integer as uppercase hexadecimal.
 pub pure fn upper_hex_u32(value u32) str => $"{value:X}"
 
+/// Render an unsigned 32-bit integer as binary.
 pub pure fn bin_u32(value u32) str => $"{value:b}"
 
+/// Repeat a string `count` times; `count` must be non-negative.
 pub fn repeat(text str, count i32) str
     : pre count >= 0
 {
@@ -27,6 +44,7 @@ pub fn repeat(text str, count i32) str
     return out
 }
 
+/// Join strings with a separator, returning an empty string when there are no parts.
 pub fn join(parts List[str], separator str) str {
     if parts.len == 0
         return ""
@@ -36,6 +54,7 @@ pub fn join(parts List[str], separator str) str {
     return out
 }
 
+/// Render integers as decimal text and join them with a separator.
 pub fn join_i32(parts List[i32], separator str) str {
     var rendered List[str] = []
     for value in parts

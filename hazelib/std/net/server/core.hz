@@ -1,7 +1,11 @@
-// Cross-platform TCP listener and connection primitives for web servers.
-// Unix uses BSD sockets; Windows uses Winsock2. Windows builds must link
-// ws2_32 (for example with -l:ws2_32 or manifest libs = ["ws2_32"]).
+//! Cross-platform TCP listener and connection primitives for web servers.
+//! Unix uses BSD sockets; Windows uses Winsock2. Windows builds must link
+//! ws2_32 (for example with -l:ws2_32 or manifest libs = ["ws2_32"]).
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
+/// Failure modes reported by the server and connection primitives.
 pub type ServerError =
     | ServerInvalidAddress(address str)
     | ServerInvalidPort(port i32)
@@ -15,96 +19,126 @@ pub type ServerError =
     | ServerShutdownFailed
     | ServerUnsupported(feature str)
 
+/// Bound listening socket returned by `bind` or `listen`.
 pub type Listener {
     handle i64
 }
 
+/// Established connection returned by `accept` or `connect`.
 pub type Connection {
     handle i64
 }
 
+/// Host and port pair used to describe a network endpoint.
 pub type Address {
     host str
     port i32
 }
 
+/// IPv4 address family constant for `socket`.
 const AF_INET i32 = 2
+/// TCP stream socket type for `socket`.
 const SOCK_STREAM i32 = 1
+/// Size in bytes of a `sockaddr_in` structure.
 const SOCKADDR_IN_SIZE u64 = 16
+/// Shutdown mode disabling both send and receive halves.
 const SHUT_RDWR i32 = @cfg {
     family == unix => 2
     family == windows => 2
 }
 
 @cfg(family == unix)
+/// Create a socket on Unix; return the file descriptor or `-1`.
 extern (C) net_socket(domain i32, kind i32, protocol i32) i32 = "socket"
 
 @cfg(family == windows)
+/// Create a socket on Windows; return the Winsock handle.
 extern (C) net_socket(domain i32, kind i32, protocol i32) u64 = "socket"
 
 @cfg(family == unix)
+/// Bind a Unix socket to `address`; return zero on success.
 extern (C) net_bind(handle i32, address ptr, length u32) i32 = "bind"
 
 @cfg(family == windows)
+/// Bind a Winsock socket to `address`; return zero on success.
 extern (C) net_bind(handle u64, address ptr, length i32) i32 = "bind"
 
 @cfg(family == unix)
+/// Mark a Unix socket as passive with the given backlog; return zero on success.
 extern (C) net_listen(handle i32, backlog i32) i32 = "listen"
 
 @cfg(family == windows)
+/// Mark a Winsock socket as passive with the given backlog; return zero on success.
 extern (C) net_listen(handle u64, backlog i32) i32 = "listen"
 
 @cfg(family == unix)
+/// Accept a pending Unix connection; return the new descriptor or `-1`.
 extern (C) net_accept(handle i32, address ptr, length ptr) i32 = "accept"
 
 @cfg(family == windows)
+/// Accept a pending Winsock connection; return the new handle.
 extern (C) net_accept(handle u64, address ptr, length ptr) u64 = "accept"
 
 @cfg(family == unix)
+/// Initiate a Unix connection to `address`; return zero on success.
 extern (C) net_connect(handle i32, address ptr, length u32) i32 = "connect"
 
 @cfg(family == windows)
+/// Initiate a Winsock connection to `address`; return zero on success.
 extern (C) net_connect(handle u64, address ptr, length i32) i32 = "connect"
 
 @cfg(family == unix)
+/// Receive up to `length` bytes on Unix; return the count or `-1`.
 extern (C) net_recv(handle i32, buffer ptr, length u64, flags i32) i64 = "recv"
 
 @cfg(family == windows)
+/// Receive up to `length` bytes on Windows; return the count or an error code.
 extern (C) net_recv(handle u64, buffer ptr, length i32, flags i32) i32 = "recv"
 
 @cfg(family == unix)
+/// Send up to `length` bytes on Unix; return the count or `-1`.
 extern (C) net_send(handle i32, buffer ptr, length u64, flags i32) i64 = "send"
 
 @cfg(family == windows)
+/// Send up to `length` bytes on Windows; return the count or an error code.
 extern (C) net_send(handle u64, buffer ptr, length i32, flags i32) i32 = "send"
 
 @cfg(family == unix)
+/// Shut down a Unix socket in the given direction; return zero on success.
 extern (C) net_shutdown(handle i32, how i32) i32 = "shutdown"
 
 @cfg(family == windows)
+/// Shut down a Winsock socket in the given direction; return zero on success.
 extern (C) net_shutdown(handle u64, how i32) i32 = "shutdown"
 
 @cfg(family == unix)
+/// Close a Unix file descriptor; return zero on success.
 extern (C) net_close(handle i32) i32 = "close"
 
 @cfg(family == windows)
+/// Close a Winsock socket; return zero on success.
 extern (C) net_close(handle u64) i32 = "closesocket"
 
 @cfg(family == unix)
+/// Read the local socket address on Unix; return zero on success.
 extern (C) net_getsockname(handle i32, address ptr, length ptr) i32 = "getsockname"
 
 @cfg(family == windows)
+/// Read the local socket address on Windows; return zero on success.
 extern (C) net_getsockname(handle u64, address ptr, length ptr) i32 = "getsockname"
 
 @cfg(family == windows)
+/// Initialize Winsock with the requested version; return zero on success.
 extern (C) WSAStartup(version u16, data ptr) i32 = "WSAStartup"
 
 @cfg(family == windows)
+/// Initialize Winsock once per call before any Windows socket is created.
 fn ensure_winsock() {
     const data = bytes::new(512)
     WSAStartup(trunc[u16](514), bytes::ptr(data))
 }
 
+/// Report whether `handle` signals a failed socket call on the current platform.
 fn invalid_handle(handle i64) bool {
     @cfg(family == unix) {
         return handle < 0
@@ -115,6 +149,7 @@ fn invalid_handle(handle i64) bool {
     return handle < 0
 }
 
+/// Create an IPv4 TCP socket, initializing Winsock first on Windows.
 fn create_socket() i64 {
     @cfg(family == unix) {
         return cast[i64](net_socket(AF_INET, SOCK_STREAM, 0))
@@ -126,6 +161,7 @@ fn create_socket() i64 {
     return -1
 }
 
+/// Bind `handle` to the packed `address` bytes; return zero on success.
 fn bind_handle(handle i64, address bytes) i32 {
     @cfg(family == unix) {
         return net_bind(trunc[i32](handle), bytes::ptr(address),
@@ -138,6 +174,7 @@ fn bind_handle(handle i64, address bytes) i32 {
     return -1
 }
 
+/// Start listening on `handle` with `backlog` pending connections.
 fn listen_handle(handle i64, backlog i32) i32 {
     @cfg(family == unix) {
         return net_listen(trunc[i32](handle), backlog)
@@ -148,6 +185,7 @@ fn listen_handle(handle i64, backlog i32) i32 {
     return -1
 }
 
+/// Accept a pending connection without capturing the peer address.
 fn accept_handle(handle i64) i64 {
     @cfg(family == unix) {
         return cast[i64](net_accept(trunc[i32](handle), ptr::null(), ptr::null()))
@@ -158,6 +196,7 @@ fn accept_handle(handle i64) i64 {
     return -1
 }
 
+/// Connect `handle` to the packed `address` bytes; return zero on success.
 fn connect_handle(handle i64, address bytes) i32 {
     @cfg(family == unix) {
         return net_connect(trunc[i32](handle), bytes::ptr(address),
@@ -170,6 +209,8 @@ fn connect_handle(handle i64, address bytes) i32 {
     return -1
 }
 
+/// Receive up to `length` bytes into `buffer`; return the count or a negative
+/// value on failure. Windows requests larger than `i32` are rejected.
 fn recv_handle(handle i64, buffer ptr, length u64) i64 {
     @cfg(family == unix) {
         return net_recv(trunc[i32](handle), buffer, length, 0)
@@ -182,6 +223,8 @@ fn recv_handle(handle i64, buffer ptr, length u64) i64 {
     return -1
 }
 
+/// Send up to `length` bytes from `buffer`; return the count or a negative
+/// value on failure. Windows requests larger than `i32` are rejected.
 fn send_handle(handle i64, buffer ptr, length u64) i64 {
     @cfg(family == unix) {
         return net_send(trunc[i32](handle), buffer, length, 0)
@@ -194,6 +237,7 @@ fn send_handle(handle i64, buffer ptr, length u64) i64 {
     return -1
 }
 
+/// Shut down both directions of `handle`; return zero on success.
 fn shutdown_handle(handle i64) i32 {
     @cfg(family == unix) {
         return net_shutdown(trunc[i32](handle), SHUT_RDWR)
@@ -204,6 +248,7 @@ fn shutdown_handle(handle i64) i32 {
     return -1
 }
 
+/// Close `handle`; return zero on success.
 fn close_handle(handle i64) i32 {
     @cfg(family == unix) {
         return net_close(trunc[i32](handle))
@@ -214,6 +259,7 @@ fn close_handle(handle i64) i32 {
     return -1
 }
 
+/// Write the local socket address into `address` and its length into `length`.
 fn getsockname_handle(handle i64, address ptr, length ptr) i32 {
     @cfg(family == unix) {
         return net_getsockname(trunc[i32](handle), address, length)
@@ -224,12 +270,14 @@ fn getsockname_handle(handle i64, address ptr, length ptr) i32 {
     return -1
 }
 
+/// Store a 16-bit value at `offset` in little-endian byte order.
 fn write_u16_le(data bytes, offset u64, value u16) {
     var out = data
     out[offset] = trunc[u8](value)
     out[offset + 1] = trunc[u8](value >> 8)
 }
 
+/// Parse a dotted-quad IPv4 literal into four octets, or return `None`.
 fn ipv4_octets(host str) Option[List[u64]] {
     var parts List[u64] = []
     var current u64 = 0
@@ -259,6 +307,9 @@ fn ipv4_octets(host str) Option[List[u64]] {
     return Some(parts)
 }
 
+/// Pack `host` and `port` into a `sockaddr_in` byte buffer.
+/// - An empty host or `*` maps to `0.0.0.0`; `localhost` maps to `127.0.0.1`.
+/// - Returns `ServerInvalidPort` or `ServerInvalidAddress` for bad input.
 fn build_address(host str, port i32) Result[bytes, ServerError] {
     if port < 0 || port > 65535
         return Error(ServerInvalidPort(port))
@@ -294,9 +345,12 @@ fn build_address(host str, port i32) Result[bytes, ServerError] {
     return Success(address)
 }
 
+/// Render an endpoint for error messages, showing `*` for the wildcard host.
 fn address_text(host str, port i32) str =>
     (if host.len == 0 { "*" } else { host }) + ":" + $"{port}"
 
+/// Create, bind, and listen on a TCP socket with a backlog of 128.
+/// Port `0` asks the OS to pick a free port, readable via `local_port`.
 pub fn bind(host str, port i32) Result[Listener, ServerError] {
     const address = build_address(host, port)?
     const handle = create_socket()
@@ -313,9 +367,11 @@ pub fn bind(host str, port i32) Result[Listener, ServerError] {
     return Success(Listener { handle = handle })
 }
 
+/// Alias for `bind`, kept for call sites that read like a server startup routine.
 pub fn listen(host str, port i32) Result[Listener, ServerError] =>
     bind(host, port)
 
+/// Wait for an incoming connection on `listener`.
 pub fn accept(listener Listener) Result[Connection, ServerError] {
     const handle = accept_handle(listener.handle)
     if invalid_handle(handle)
@@ -323,6 +379,7 @@ pub fn accept(listener Listener) Result[Connection, ServerError] {
     return Success(Connection { handle = handle })
 }
 
+/// Open a TCP connection to `host` and `port`.
 pub fn connect(host str, port i32) Result[Connection, ServerError] {
     const address = build_address(host, port)?
     const handle = create_socket()
@@ -335,9 +392,11 @@ pub fn connect(host str, port i32) Result[Connection, ServerError] {
     return Success(Connection { handle = handle })
 }
 
+/// Alias for `connect`.
 pub fn dial(host str, port i32) Result[Connection, ServerError] =>
     connect(host, port)
 
+/// Return the port the listener is bound to, including OS-assigned ports.
 pub fn local_port(listener Listener) Result[i32, ServerError] {
     var address = bytes::new(SOCKADDR_IN_SIZE)
     var length = bytes::new(4)
@@ -350,24 +409,29 @@ pub fn local_port(listener Listener) Result[i32, ServerError] {
     return Success(cast[i32](address[2]) * 256 + cast[i32](address[3]))
 }
 
+/// Close the listening socket and release its handle.
 pub fn close(listener Listener) Result[bool, ServerError] {
     if close_handle(listener.handle) != 0
         return Error(ServerSocketFailed("close"))
     return Success(true)
 }
 
+/// Close an established connection and release its handle.
 pub fn close_connection(connection Connection) Result[bool, ServerError] {
     if close_handle(connection.handle) != 0
         return Error(ServerSocketFailed("close"))
     return Success(true)
 }
 
+/// Shut down both directions of `connection` without closing the descriptor.
 pub fn shutdown(connection Connection) Result[bool, ServerError] {
     if shutdown_handle(connection.handle) != 0
         return Error(ServerShutdownFailed)
     return Success(true)
 }
 
+/// Read whatever data is available, up to `max_bytes`. A zero limit or a peer
+/// close yields an empty byte slice rather than an error.
 pub fn read_some(connection Connection, max_bytes u64) Result[bytes, ServerError] {
     if max_bytes == 0
         return Success(bytes::new(0))
@@ -378,15 +442,18 @@ pub fn read_some(connection Connection, max_bytes u64) Result[bytes, ServerError
     return Success(bytes::slice(buffer, 0, cast[u64](received)))
 }
 
+/// Alias for `read_some`.
 pub fn read(connection Connection, max_bytes u64) Result[bytes, ServerError] =>
     read_some(connection, max_bytes)
 
+/// Read at most `max_bytes` and decode the result as text.
 pub fn read_str(connection Connection, max_bytes u64) Result[str, ServerError] =>
     match read_some(connection, max_bytes) {
         Success(data) => Success(bytes::to_str(data))
         Error(reason) => Error(reason)
     }
 
+/// Report whether `data` ends with the byte sequence `suffix`.
 fn bytes_ends_with(data bytes, suffix str) bool {
     if suffix.len == 0
         return true
@@ -399,6 +466,8 @@ fn bytes_ends_with(data bytes, suffix str) bool {
     return true
 }
 
+/// Read until `delimiter` appears or `max_bytes` have been consumed.
+/// Returns the bytes read so far when the peer closes or the limit is reached.
 pub fn read_until(connection Connection, delimiter str,
     max_bytes u64) Result[bytes, ServerError] {
     var out = bytes::new(0)
@@ -421,6 +490,7 @@ pub fn read_until(connection Connection, delimiter str,
     return Success(out)
 }
 
+/// Read an HTTP request head, stopping at the blank line ending the headers.
 pub fn read_request_headers(connection Connection,
     max_bytes u64) Result[str, ServerError] =>
     match read_until(connection, "\r\n\r\n", max_bytes) {
@@ -428,6 +498,8 @@ pub fn read_request_headers(connection Connection,
         Error(reason) => Error(reason)
     }
 
+/// Send all of `data`, looping until every byte is written. Returns the total
+/// byte count, or `ServerWriteFailed` if the socket stops accepting data.
 pub fn write_bytes(connection Connection, data bytes) Result[u64, ServerError] {
     var offset u64 = 0
     for offset < data.len {
@@ -440,15 +512,20 @@ pub fn write_bytes(connection Connection, data bytes) Result[u64, ServerError] {
     return Success(offset)
 }
 
+/// Send `text` and return the number of bytes written.
 pub fn write_str(connection Connection, text str) Result[u64, ServerError] =>
     write_bytes(connection, bytes::from_str(text))
 
+/// Send `text` followed by a single newline.
 pub fn write_line(connection Connection, text str) Result[bool, ServerError] {
     write_str(connection, text)?
     write_str(connection, "\n")?
     return Success(true)
 }
 
+/// Accept connections and hand each to `handler`, closing it afterwards.
+/// Stops and returns success once `handler` returns `false`; accept errors are
+/// propagated as `Error`.
 pub fn serve(listener Listener,
     handler fn(Connection) bool) Result[bool, ServerError] {
     for {
@@ -466,6 +543,7 @@ pub fn serve(listener Listener,
     return Success(true)
 }
 
+/// Return a human-readable description of `reason`.
 pub fn message(reason ServerError) str => match reason {
     ServerInvalidAddress(address) => "invalid address " + address
     ServerInvalidPort(port)       => "invalid port " + $"{port}"

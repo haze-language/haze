@@ -1,20 +1,29 @@
+//! Integer, hexadecimal, and Base64 encoding helpers for byte buffers.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Identify an invalid hexadecimal or Base64 input.
 pub type EncodingError enum {
     InvalidHex
     InvalidBase64
 }
 
+/// Read a little-endian `u16` from `data` at `offset`.
 pub fn read_u16_le(data bytes, offset u64) u16 {
     const a = cast[u16](data[offset])
     const b = cast[u16](data[offset + 1])
     return trunc[u16](a | (b << 8))
 }
 
+/// Read a big-endian `u16` from `data` at `offset`.
 pub fn read_u16_be(data bytes, offset u64) u16 {
     const a = cast[u16](data[offset])
     const b = cast[u16](data[offset + 1])
     return trunc[u16]((a << 8) | b)
 }
 
+/// Read a little-endian `u32` from `data` at `offset`.
 pub fn read_u32_le(data bytes, offset u64) u32 {
     const a = cast[u32](data[offset])
     const b = cast[u32](data[offset + 1])
@@ -23,6 +32,7 @@ pub fn read_u32_le(data bytes, offset u64) u32 {
     return a | (b << 8) | (c << 16) | (d << 24)
 }
 
+/// Read a big-endian `u32` from `data` at `offset`.
 pub fn read_u32_be(data bytes, offset u64) u32 {
     const a = cast[u32](data[offset])
     const b = cast[u32](data[offset + 1])
@@ -31,18 +41,21 @@ pub fn read_u32_be(data bytes, offset u64) u32 {
     return (a << 24) | (b << 16) | (c << 8) | d
 }
 
+/// Read a little-endian `u64` from `data` at `offset`.
 pub fn read_u64_le(data bytes, offset u64) u64 {
     const a = cast[u64](read_u32_le(data, offset))
     const b = cast[u64](read_u32_le(data, offset + 4))
     return a | (b << 32)
 }
 
+/// Read a big-endian `u64` from `data` at `offset`.
 pub fn read_u64_be(data bytes, offset u64) u64 {
     const a = cast[u64](read_u32_be(data, offset))
     const b = cast[u64](read_u32_be(data, offset + 4))
     return (a << 32) | b
 }
 
+/// Write `value` as a little-endian `u16` into `data` at `offset` and return it.
 pub fn write_u16_le(data bytes, offset u64, value u16) bytes {
     var out = data
     out[offset] = trunc[u8](value)
@@ -50,6 +63,7 @@ pub fn write_u16_le(data bytes, offset u64, value u16) bytes {
     return out
 }
 
+/// Write `value` as a big-endian `u16` into `data` at `offset` and return it.
 pub fn write_u16_be(data bytes, offset u64, value u16) bytes {
     var out = data
     out[offset] = trunc[u8](value >> 8)
@@ -57,6 +71,7 @@ pub fn write_u16_be(data bytes, offset u64, value u16) bytes {
     return out
 }
 
+/// Write `value` as a little-endian `u32` into `data` at `offset` and return it.
 pub fn write_u32_le(data bytes, offset u64, value u32) bytes {
     var out = data
     out[offset] = trunc[u8](value)
@@ -66,6 +81,7 @@ pub fn write_u32_le(data bytes, offset u64, value u32) bytes {
     return out
 }
 
+/// Write `value` as a big-endian `u32` into `data` at `offset` and return it.
 pub fn write_u32_be(data bytes, offset u64, value u32) bytes {
     var out = data
     out[offset] = trunc[u8](value >> 24)
@@ -75,18 +91,21 @@ pub fn write_u32_be(data bytes, offset u64, value u32) bytes {
     return out
 }
 
+/// Write `value` as a little-endian `u64` into `data` at `offset` and return it.
 pub fn write_u64_le(data bytes, offset u64, value u64) bytes {
     var out = write_u32_le(data, offset, trunc[u32](value))
     out = write_u32_le(out, offset + 4, trunc[u32](value >> 32))
     return out
 }
 
+/// Write `value` as a big-endian `u64` into `data` at `offset` and return it.
 pub fn write_u64_be(data bytes, offset u64, value u64) bytes {
     var out = write_u32_be(data, offset, trunc[u32](value >> 32))
     out = write_u32_be(out, offset + 4, trunc[u32](value))
     return out
 }
 
+/// Map a 4-bit value to its lowercase hexadecimal ASCII character.
 fn hex_digit(nibble u8) u8 {
     const value = cast[u32](nibble)
     if value < 10
@@ -94,6 +113,7 @@ fn hex_digit(nibble u8) u8 {
     return trunc[u8](87 + value)
 }
 
+/// Decode an ASCII hex digit, returning `-1` for invalid input.
 fn hex_value(ch u8) i32 {
     const c = cast[u32](ch)
     if c >= 48 && c <= 57
@@ -105,6 +125,7 @@ fn hex_value(ch u8) i32 {
     return -1
 }
 
+/// Encode bytes as lowercase hexadecimal text.
 pub fn hex_encode(data bytes) str {
     var out = bytes::new(data.len * 2)
     for i in 0..data.len {
@@ -115,6 +136,7 @@ pub fn hex_encode(data bytes) str {
     return bytes::to_str(out)
 }
 
+/// Decode hexadecimal text, returning `InvalidHex` on odd length or non-hex characters.
 pub fn hex_decode(text str) Result[bytes, EncodingError] {
     if text.len % 2 != 0
         return Error(EncodingError.InvalidHex)
@@ -130,6 +152,7 @@ pub fn hex_decode(text str) Result[bytes, EncodingError] {
     return Success(out)
 }
 
+/// Map a 6-bit value to its standard Base64 alphabet character.
 fn base64_char(index u32) u8 {
     if index < 26
         return trunc[u8](65 + index)
@@ -142,6 +165,7 @@ fn base64_char(index u32) u8 {
     return 47
 }
 
+/// Decode a Base64 character, returning `-2` for padding and `-1` for invalid input.
 fn base64_value(ch u8) i32 {
     const c = cast[u32](ch)
     if c >= 65 && c <= 90
@@ -159,6 +183,7 @@ fn base64_value(ch u8) i32 {
     return -1
 }
 
+/// Encode bytes as standard padded Base64 text.
 pub fn base64_encode(data bytes) str {
     const groups = (data.len + 2) / 3
     var out = bytes::new(groups * 4)
@@ -189,6 +214,7 @@ pub fn base64_encode(data bytes) str {
     return bytes::to_str(out)
 }
 
+/// Decode padded Base64 text, returning `InvalidBase64` on bad length or characters.
 pub fn base64_decode(text str) Result[bytes, EncodingError] {
     if text.len % 4 != 0
         return Error(EncodingError.InvalidBase64)

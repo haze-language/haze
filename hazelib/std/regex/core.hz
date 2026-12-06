@@ -2,7 +2,11 @@
 //! literals, '.', anchors, character classes, escapes, groups, alternation,
 //! and greedy repetition. Matching is byte-oriented and step-bounded so a
 //! hostile pattern cannot run forever.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
+/// Describe a parse failure, including the byte position where it was detected.
 pub type RegexError =
     | RegexUnexpectedEnd(position i32)
     | RegexUnexpectedByte(position i32, byte u8)
@@ -10,17 +14,20 @@ pub type RegexError =
     | RegexInvalidRepeat(position i32)
     | RegexUnclosedGroup(position i32)
 
+/// Configure matching behavior for case folding, multiline anchors, and dot semantics.
 pub type RegexOptions {
     case_insensitive    bool
     multiline           bool
     dot_matches_newline bool
 }
 
+/// Represent an inclusive byte range inside a character class.
 pub type ClassRange {
     lo u8
     hi u8
 }
 
+/// Represent one node of a compiled pattern tree.
 pub type RegexNode =
     | RLiteral(value u8)
     | RAny
@@ -33,6 +40,7 @@ pub type RegexNode =
     | RRepeat(node RegexNode, min i32, max i32)
     | RGroup(node RegexNode, index i32)
 
+/// Hold a compiled pattern together with its capture count and options.
 pub type Regex {
     source  str
     root    RegexNode
@@ -40,17 +48,20 @@ pub type Regex {
     options RegexOptions
 }
 
+/// Record the start and end byte offsets of a captured group.
 pub type RegexCapture {
     start i32
     end   i32
 }
 
+/// Describe a successful match and the optional captures it produced.
 pub type RegexMatch {
     start    i32
     end      i32
     captures List[Option[RegexCapture]]
 }
 
+/// Track parser position, capture count, and options while compiling a pattern.
 type RegexParser {
     text    str
     index   u64
@@ -58,6 +69,7 @@ type RegexParser {
     options RegexOptions
 }
 
+/// Carry the input text, captures, and step budget through a match attempt.
 type MatchState {
     text     str
     captures List[RegexCapture]
@@ -66,10 +78,12 @@ type MatchState {
     options  RegexOptions
 }
 
+/// Hold the end position chosen by a successful match continuation.
 type MatchEnd {
     value i32
 }
 
+/// Return options with case-insensitive, multiline, and dot-newline disabled.
 pub fn default_options() RegexOptions =>
     RegexOptions {
         case_insensitive = false,
@@ -77,18 +91,21 @@ pub fn default_options() RegexOptions =>
         dot_matches_newline = false
     }
 
+/// Clamp a parse index to the text length for error reporting.
 fn error_at(text str, index u64) i32 {
     if index > text.len
         return trunc[i32](text.len)
     return trunc[i32](index)
 }
 
+/// Return the current byte without advancing, or 0 at end of input.
 fn peek(parser RegexParser) u8 {
     if parser.index >= parser.text.len
         return 0
     return parser.text[parser.index]
 }
 
+/// Return a fresh copy of capture slots so backtracking can restore them.
 fn copy_captures(values List[RegexCapture]) List[RegexCapture] {
     var out List[RegexCapture] = []
     for value in values
@@ -96,6 +113,7 @@ fn copy_captures(values List[RegexCapture]) List[RegexCapture] {
     return out
 }
 
+/// Create the given number of unset capture slots.
 fn empty_captures(count i32) List[RegexCapture] {
     var out List[RegexCapture] = []
     for i in 0..count
@@ -103,8 +121,10 @@ fn empty_captures(count i32) List[RegexCapture] {
     return out
 }
 
+/// Build an inclusive class range from its bounds.
 fn range(lo u8, hi u8) ClassRange => ClassRange { lo = lo, hi = hi }
 
+/// Invert byte ranges across the full 0-255 space.
 fn complement_ranges(excluded List[ClassRange]) List[ClassRange] {
     var out List[ClassRange] = []
     var start u64 = 0
@@ -121,6 +141,7 @@ fn complement_ranges(excluded List[ClassRange]) List[ClassRange] {
     return out
 }
 
+/// Return the ranges for a `\d`, `\w`, or `\s` escape, including negated forms, or `None`.
 fn escaped_ranges(ch u8) Option[List[ClassRange]] {
     var digit List[ClassRange] = [range(48, 57)]
     var word List[ClassRange] = [range(48, 57), range(65, 90), range(95, 95), range(97, 122)]
@@ -140,6 +161,7 @@ fn escaped_ranges(ch u8) Option[List[ClassRange]] {
     return None
 }
 
+/// Return the byte for a simple escape such as `\n` or an escaped metacharacter, or `None`.
 fn escaped_literal(ch u8) Option[u8] {
     if ch == 110
         return Some(trunc[u8](10))
@@ -160,6 +182,7 @@ fn escaped_literal(ch u8) Option[u8] {
     return None
 }
 
+/// Return the value of a hexadecimal digit, or -1 for non-hex bytes.
 fn hex_value(ch u8) i32 {
     if ch >= 48 && ch <= 57
         return cast[i32](ch - 48)
@@ -170,6 +193,7 @@ fn hex_value(ch u8) i32 {
     return -1
 }
 
+/// Parse two hexadecimal digits after `\x`, returning the decoded byte or an error.
 fn parse_hex_escape(parser RegexParser) Result[u8, RegexError] {
     if parser.index + 2 >= parser.text.len
         return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
@@ -181,6 +205,7 @@ fn parse_hex_escape(parser RegexParser) Result[u8, RegexError] {
     return Success(trunc[u8](hi * 16 + lo))
 }
 
+/// Read one class literal, decoding `\x` and simple escapes.
 fn parse_class_literal(parser RegexParser) Result[u8, RegexError] {
     if parser.index >= parser.text.len
         return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
@@ -200,6 +225,7 @@ fn parse_class_literal(parser RegexParser) Result[u8, RegexError] {
     }
 }
 
+/// Parse a bracketed character class, including negation and ranges.
 fn parse_class(parser RegexParser) Result[RegexNode, RegexError] {
     parser.index += 1
     var negated = false
@@ -248,6 +274,7 @@ fn parse_class(parser RegexParser) Result[RegexNode, RegexError] {
     return Success(RClass(negated, ranges))
 }
 
+/// Parse an escape outside a class into a class, boundary, or literal node.
 fn parse_escape_atom(parser RegexParser) Result[RegexNode, RegexError] {
     parser.index += 1
     if parser.index >= parser.text.len
@@ -272,6 +299,7 @@ fn parse_escape_atom(parser RegexParser) Result[RegexNode, RegexError] {
     }
 }
 
+/// Attach a trailing `*`, `+`, `?`, or `{m,n}` quantifier to an atom.
 fn parse_quantifier(parser RegexParser, atom RegexNode) Result[RegexNode, RegexError] {
     if parser.index >= parser.text.len
         return Success(atom)
@@ -330,6 +358,7 @@ fn parse_quantifier(parser RegexParser, atom RegexNode) Result[RegexNode, RegexE
     return Success(RRepeat(atom, min, max))
 }
 
+/// Parse a concatenation of quantified atoms until a `|`, `)`, or end of input.
 fn parse_sequence(parser RegexParser) Result[RegexNode, RegexError] {
     var parts List[RegexNode] = []
     for parser.index < parser.text.len {
@@ -379,6 +408,7 @@ fn parse_sequence(parser RegexParser) Result[RegexNode, RegexError] {
     return Success(RSequence(parts))
 }
 
+/// Parse alternatives separated by `|` and fold them into a tree.
 fn parse_alternation(parser RegexParser) Result[RegexNode, RegexError] {
     var options List[RegexNode] = []
     options += [parse_sequence(parser)?]
@@ -391,6 +421,7 @@ fn parse_alternation(parser RegexParser) Result[RegexNode, RegexError] {
     return Success(RAlternation(options))
 }
 
+/// Compile a pattern using the supplied options, returning a `Regex` or the first parse error.
 pub fn compile_with(pattern str, options RegexOptions) Result[Regex, RegexError] {
     var parser = RegexParser {
         text = pattern,
@@ -410,9 +441,11 @@ pub fn compile_with(pattern str, options RegexOptions) Result[Regex, RegexError]
         })
 }
 
+/// Compile a pattern with the default options.
 pub fn compile(pattern str) Result[Regex, RegexError] =>
     compile_with(pattern, default_options())
 
+/// Compare bytes, honoring case-insensitive options for ASCII letters.
 fn byte_equal(a u8, b u8, options RegexOptions) bool {
     if a == b
         return true
@@ -421,6 +454,7 @@ fn byte_equal(a u8, b u8, options RegexOptions) bool {
     return ascii_equal(a, b)
 }
 
+/// Compare two bytes ignoring ASCII letter case.
 fn ascii_equal(a u8, b u8) bool {
     var left = a
     var right = b
@@ -431,10 +465,12 @@ fn ascii_equal(a u8, b u8) bool {
     return left == right
 }
 
+/// Return whether a byte is an ASCII letter, digit, or underscore.
 fn is_word_byte(ch u8) bool =>
     (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) ||
     (ch >= 97 && ch <= 122) || ch == 95
 
+/// Return whether any range contains the byte.
 fn class_contains(ranges List[ClassRange], ch u8) bool {
     for current in ranges
         if ch >= current.lo && ch <= current.hi
@@ -442,6 +478,7 @@ fn class_contains(ranges List[ClassRange], ch u8) bool {
     return false
 }
 
+/// Test a character class, handling negation and case-insensitive matching.
 fn class_matches(negated bool, ranges List[ClassRange], ch u8,
     options RegexOptions) bool {
     var found = class_contains(ranges, ch)
@@ -456,11 +493,13 @@ fn class_matches(negated bool, ranges List[ClassRange], ch u8,
     return found
 }
 
+/// Consume one step from the match budget and report whether any remain.
 fn step(state MatchState) bool {
     state.steps += 1
     return state.steps <= state.limit
 }
 
+/// Store a capture range when the index refers to a valid slot.
 fn set_capture(state MatchState, index i32, start i32, end i32) {
     if index >= 0 && index < state.captures.len {
         var captures = state.captures
@@ -468,6 +507,7 @@ fn set_capture(state MatchState, index i32, start i32, end i32) {
     }
 }
 
+/// Match sequence parts from an index, passing the end position to a continuation.
 fn match_parts_then(parts List[RegexNode], index i32, pos i32, state MatchState,
     cont fn(i32) bool) bool {
     if index >= parts.len
@@ -476,9 +516,11 @@ fn match_parts_then(parts List[RegexNode], index i32, pos i32, state MatchState,
             match_parts_then(parts, index + 1, next, state, cont))
 }
 
+/// Match every part of a sequence starting at an index.
 fn match_parts(parts List[RegexNode], index i32, pos i32, state MatchState) bool =>
     match_parts_then(parts, index, pos, state, fn(next i32) bool => true)
 
+/// Try repeated matches of a node between the minimum and maximum, backtracking as needed.
 fn match_repeat(node RegexNode, count i32, pos i32, min i32, max i32,
     state MatchState, cont fn(i32) bool) bool {
     const snapshot = copy_captures(state.captures)
@@ -497,6 +539,7 @@ fn match_repeat(node RegexNode, count i32, pos i32, min i32, max i32,
     return false
 }
 
+/// Match a single node at a position, continuing with the end position on success.
 fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool {
     if !step(state)
         return false
@@ -585,6 +628,7 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
     }
 }
 
+/// Build a public match from offsets and internal capture slots.
 fn make_match(re Regex, text str, start i32, end i32,
     captures List[RegexCapture]) RegexMatch {
     var exposed List[Option[RegexCapture]] = [
@@ -599,6 +643,7 @@ fn make_match(re Regex, text str, start i32, end i32,
     return RegexMatch { start = start, end = end, captures = exposed }
 }
 
+/// Attempt a match anchored at the given byte offset.
 fn run_at(re Regex, text str, start i32) Option[RegexMatch] {
     var state = MatchState {
         text = text,
@@ -617,6 +662,7 @@ fn run_at(re Regex, text str, start i32) Option[RegexMatch] {
     return Some(make_match(re, text, start, finish.value, state.captures))
 }
 
+/// Search from a byte offset for the first match, or return `None`.
 pub fn find_at(re Regex, text str, start u64) Option[RegexMatch] {
     if start > text.len
         return None
@@ -630,13 +676,16 @@ pub fn find_at(re Regex, text str, start u64) Option[RegexMatch] {
     return None
 }
 
+/// Return the first match anywhere in the text, or `None`.
 pub fn find(re Regex, text str) Option[RegexMatch] => find_at(re, text, 0)
 
+/// Return whether the pattern matches anywhere in the text.
 pub fn is_match(re Regex, text str) bool => match find(re, text) {
     Some(_) => true
     None    => false
 }
 
+/// Collect every non-overlapping match in the text.
 pub fn find_all(re Regex, text str) List[RegexMatch] {
     var out List[RegexMatch] = []
     var start u64 = 0
@@ -658,6 +707,7 @@ pub fn find_all(re Regex, text str) List[RegexMatch] {
     return out
 }
 
+/// Return the text of a capture group, or `None` when it did not participate.
 pub fn extract(found RegexMatch, text str, group i32) Option[str] {
     if group < 0 || group >= found.captures.len
         return None
@@ -672,9 +722,11 @@ pub fn extract(found RegexMatch, text str, group i32) Option[str] {
     }
 }
 
+/// Return the full text covered by a match.
 pub fn matched_text(found RegexMatch, text str) str =>
     str::slice(text, cast[u64](found.start), cast[u64](found.end))
 
+/// Expand `$0`-`$9` group references in a replacement template.
 fn replacement_text(template str, found RegexMatch, text str) str {
     var out = ""
     var i u64 = 0
@@ -697,6 +749,7 @@ fn replacement_text(template str, found RegexMatch, text str) str {
     return out
 }
 
+/// Replace every match with the template, expanding group references.
 pub fn replace(re Regex, text str, template str) str {
     var out = ""
     var start u64 = 0
@@ -723,6 +776,7 @@ pub fn replace(re Regex, text str, template str) str {
     return out
 }
 
+/// Replace only the first match with the template.
 pub fn replace_first(re Regex, text str, template str) str => match find(re, text) {
     Some(found) => {
         str::slice(text, 0, cast[u64](found.start)) +
@@ -732,6 +786,7 @@ pub fn replace_first(re Regex, text str, template str) str => match find(re, tex
     None        => text
 }
 
+/// Replace every match using a callback that renders the replacement.
 pub fn replace_with(re Regex, text str, render fn(RegexMatch) str) str {
     var out = ""
     var start u64 = 0
@@ -758,6 +813,7 @@ pub fn replace_with(re Regex, text str, render fn(RegexMatch) str) str {
     return out
 }
 
+/// Split the text around every match, returning the pieces in order.
 pub fn split(re Regex, text str) List[str] {
     var out List[str] = []
     var start u64 = 0
@@ -780,6 +836,7 @@ pub fn split(re Regex, text str) List[str] {
     return out
 }
 
+/// Escape regex metacharacters so the text matches literally.
 pub fn escape(text str) str {
     var out = ""
     for i in 0..text.len {
@@ -794,6 +851,7 @@ pub fn escape(text str) str {
     return out
 }
 
+/// Compile a pattern for tests, falling back to a never-matching node on error.
 fn must_compile(pattern str) Regex =>
     match compile(pattern) {
         Success(value) => value
@@ -805,6 +863,7 @@ fn must_compile(pattern str) Regex =>
         }
     }
 
+/// Compile a pattern with options for tests, falling back to a never-matching node on error.
 fn must_compile_with(pattern str, options RegexOptions) Regex =>
     match compile_with(pattern, options) {
         Success(value) => value

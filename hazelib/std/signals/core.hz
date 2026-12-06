@@ -1,85 +1,134 @@
-// Portable signal handling. Handlers only record a pending flag; callers
-// poll with pending/take or block with wait_any. This keeps managed Haze code
-// out of the asynchronous signal context.
-//
-// The runtime hook is async-signal-safe and works on Unix and Windows.
+//! Portable signal handling. Handlers only record a pending flag; callers
+//! poll with pending/take or block with wait_any. This keeps managed Haze code
+//! out of the asynchronous signal context.
+//!
+//! The runtime hook is async-signal-safe and works on Unix and Windows.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
+/// Describe a signal failure: a signal the platform cannot handle or an
+/// operation that the runtime rejected.
 pub type SignalError =
     | SignalUnsupported(signum i32)
     | SignalFailed(signum i32)
 
+/// Install pending-flag handling for `signum`; the runtime never runs managed
+/// code inside the signal context.
 extern (C) haze_signal_watch(signum i32) i32 = "haze_signal_watch"
+
+/// Set `signum` to be ignored.
 extern (C) haze_signal_ignore(signum i32) i32 = "haze_signal_ignore"
+
+/// Restore the platform default disposition for `signum`.
 extern (C) haze_signal_reset(signum i32) i32 = "haze_signal_reset"
+
+/// Report a non-zero value when `signum` is pending.
 extern (C) haze_signal_pending(signum i32) i32 = "haze_signal_pending"
+
+/// Consume `signum` and report whether it had been pending.
 extern (C) haze_signal_take(signum i32) i32 = "haze_signal_take"
+
+/// Raise `signum` against the current process.
 extern (C) haze_signal_raise(signum i32) i32 = "haze_signal_raise"
+
+/// Suspend the calling thread for `milliseconds`.
 extern (C) haze_thread_sleep(milliseconds i64) = "haze_thread_sleep"
 
+/// Interrupt signal, usually sent by Ctrl-C.
 pub const SIGINT i32 = 2
+
+/// Illegal-instruction signal.
 pub const SIGILL i32 = 4
+
+/// Arithmetic or floating-point error signal.
 pub const SIGFPE i32 = 8
+
+/// Invalid memory access signal.
 pub const SIGSEGV i32 = 11
+
+/// Termination request signal.
 pub const SIGTERM i32 = 15
+
+/// Abort signal; its number differs between Unix and Windows.
 pub const SIGABRT i32 = @cfg {
     family == unix => 6
     family == windows => 22
 }
 
 @cfg(family == unix)
+/// Hangup signal, available on Unix only.
 pub const SIGHUP i32 = 1
 
 @cfg(family == unix)
+/// Terminal quit signal that normally dumps core, available on Unix only.
 pub const SIGQUIT i32 = 3
 
 @cfg(family == unix)
+/// Broken-pipe signal, available on Unix only.
 pub const SIGPIPE i32 = 13
 
 @cfg(family == unix)
+/// Alarm-clock signal, available on Unix only.
 pub const SIGALRM i32 = 14
 
+/// Install pending-flag handling for `signum`, returning an error when the
+/// signal is unsupported.
 pub fn watch(signum i32) Result[bool, SignalError] {
     if haze_signal_watch(signum) != 0
         return Error(SignalUnsupported(signum))
     return Success(true)
 }
 
+/// Ignore `signum`, returning an error when the signal is unsupported.
 pub fn ignore(signum i32) Result[bool, SignalError] {
     if haze_signal_ignore(signum) != 0
         return Error(SignalUnsupported(signum))
     return Success(true)
 }
 
+/// Restore the default disposition for `signum`.
 pub fn reset(signum i32) Result[bool, SignalError] {
     if haze_signal_reset(signum) != 0
         return Error(SignalUnsupported(signum))
     return Success(true)
 }
 
+/// Raise `signum` in the current process, reporting a failure from the
+/// runtime as an error.
 pub fn raise(signum i32) Result[bool, SignalError] {
     if haze_signal_raise(signum) != 0
         return Error(SignalFailed(signum))
     return Success(true)
 }
 
+/// Return whether `signum` is currently pending.
 pub fn pending(signum i32) bool => haze_signal_pending(signum) != 0
 
+/// Consume `signum` and report whether it had been pending.
 pub fn take(signum i32) bool => haze_signal_take(signum) != 0
 
+/// Clear the pending flag for `signum` and return whether it had been set.
 pub fn clear(signum i32) bool {
     const was_pending = pending(signum)
     haze_signal_take(signum)
     return was_pending
 }
 
+/// Return whether `SIGINT` or `SIGTERM` is pending.
 pub fn interrupted() bool => pending(SIGINT) || pending(SIGTERM)
 
+/// Return whether a termination request (`SIGINT` or `SIGTERM`) is pending.
 pub fn quit_requested() bool => interrupted()
 
+/// Return the signal numbers polled by `wait`.
 pub fn common_signals() List[i32] => [
     SIGINT, SIGTERM, SIGABRT, SIGFPE, SIGILL, SIGSEGV
 ]
 
+/// Poll `watch_list` for up to `timeout_ms`, consuming and returning the first
+/// pending signal. A timeout of zero polls once and returns `None` when nothing
+/// is pending.
 pub fn wait_any(watch_list List[i32], timeout_ms i64) Option[i32] {
     var remaining = timeout_ms
     for {
@@ -99,12 +148,15 @@ pub fn wait_any(watch_list List[i32], timeout_ms i64) Option[i32] {
     return None
 }
 
+/// Wait up to `timeout_ms` for any signal in `common_signals`.
 pub fn wait(timeout_ms i64) Option[i32] =>
     wait_any(common_signals(), timeout_ms)
 
+/// Wait up to `timeout_ms` for a single `signum`.
 pub fn wait_for(signum i32, timeout_ms i64) Option[i32] =>
     wait_any([signum], timeout_ms)
 
+/// Format a human-readable description of a `SignalError`.
 pub fn message(reason SignalError) str => match reason {
     SignalUnsupported(signum) => "signal " + $"{signum}" + " is not supported"
     SignalFailed(signum)      => "signal operation failed for " + $"{signum}"

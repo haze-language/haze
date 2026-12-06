@@ -1,12 +1,17 @@
 //! RFC-4180-style CSV parsing and writing with configurable delimiter,
 //! quoting, trimming, record skipping, and line endings.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
+/// Classify why CSV parsing failed.
 pub type CsvErrorKind =
     | CsvInvalidOptions
     | CsvUnterminatedQuote
     | CsvInvalidQuote
     | CsvUnexpectedEnd
 
+/// Describe a parse error with its byte position, line, column, and record number.
 pub type CsvError {
     kind     CsvErrorKind
     position i32
@@ -15,6 +20,7 @@ pub type CsvError {
     record   i32
 }
 
+/// Configure delimiter, quote, trimming, blank-line skipping, and line endings.
 pub type CsvOptions {
     delimiter        u8
     quote            u8
@@ -23,16 +29,19 @@ pub type CsvOptions {
     crlf             bool
 }
 
+/// Hold a header row and the data rows that follow it.
 pub type CsvTable {
     headers List[str]
     rows    List[List[str]]
 }
 
+/// Track the input text and current byte offset during parsing.
 type CsvReader {
     text  str
     index u64
 }
 
+/// Return comma-separated options with double quotes and no trimming.
 pub fn default_options() CsvOptions =>
     CsvOptions {
         delimiter = 44,
@@ -42,6 +51,7 @@ pub fn default_options() CsvOptions =>
         crlf = false
     }
 
+/// Return whether the delimiter and quote bytes are usable and distinct.
 fn valid_options(options CsvOptions) bool {
     if options.delimiter == options.quote
         return false
@@ -52,6 +62,7 @@ fn valid_options(options CsvOptions) bool {
     return true
 }
 
+/// Build an error for the reader's current position, counting lines and columns.
 fn error_at(reader CsvReader, record i32, kind CsvErrorKind) CsvError {
     var line = 1
     var column = 1
@@ -74,9 +85,11 @@ fn error_at(reader CsvReader, record i32, kind CsvErrorKind) CsvError {
     }
 }
 
+/// Return whether a byte is horizontal whitespace: space, tab, vertical tab, or form feed.
 fn is_space(ch u8) bool =>
     ch == 32 || ch == 9 || ch == 11 || ch == 12
 
+/// Strip leading and trailing whitespace from a field.
 fn trim_field(text str) str {
     var start u64 = 0
     var end u64 = text.len
@@ -87,12 +100,14 @@ fn trim_field(text str) str {
     return str::slice(text, start, end)
 }
 
+/// Apply trimming to an unquoted field when the option is enabled.
 fn finish_field(text str, quoted bool, options CsvOptions) str {
     if options.trim_fields && !quoted
         return trim_field(text)
     return text
 }
 
+/// Return whether the text consists only of whitespace.
 fn is_blank_text(text str) bool {
     for i in 0..text.len
         if !is_space(text[i])
@@ -100,6 +115,7 @@ fn is_blank_text(text str) bool {
     return true
 }
 
+/// Parse CSV text into rows using the supplied options, reporting the first error.
 pub fn parse_with(text str, options CsvOptions) Result[List[List[str]], CsvError] {
     var reader = CsvReader { text = text, index = 0 }
     if !valid_options(options)
@@ -185,9 +201,11 @@ pub fn parse_with(text str, options CsvOptions) Result[List[List[str]], CsvError
     return Success(rows)
 }
 
+/// Parse CSV text into rows using the default options.
 pub fn parse(text str) Result[List[List[str]], CsvError] =>
     parse_with(text, default_options())
 
+/// Parse CSV text using options and treat the first row as headers.
 pub fn parse_table_with(text str, options CsvOptions) Result[CsvTable, CsvError] {
     const rows = parse_with(text, options)?
     if rows.len == 0
@@ -199,15 +217,18 @@ pub fn parse_table_with(text str, options CsvOptions) Result[CsvTable, CsvError]
     return Success(CsvTable { headers = headers, rows = body })
 }
 
+/// Parse CSV text using the default options and treat the first row as headers.
 pub fn parse_table(text str) Result[CsvTable, CsvError] =>
     parse_table_with(text, default_options())
 
+/// Convert a single byte into a one-byte string.
 fn char_text(ch u8) str {
     var out = bytes::new(1)
     out[0] = ch
     return bytes::to_str(out)
 }
 
+/// Return whether a field must be quoted because of delimiters, quotes, newlines, or edge whitespace.
 fn needs_quotes(text str, options CsvOptions) bool {
     if text.len > 0 && (is_space(text[0]) || is_space(text[text.len - 1]))
         return true
@@ -219,6 +240,7 @@ fn needs_quotes(text str, options CsvOptions) bool {
     return false
 }
 
+/// Quote and escape a field when required.
 fn write_field(text str, options CsvOptions) str {
     if !needs_quotes(text, options)
         return text
@@ -232,6 +254,7 @@ fn write_field(text str, options CsvOptions) str {
     return quote + escaped + quote
 }
 
+/// Serialize rows using the supplied options, adding the configured line ending after each row.
 pub fn write_with(rows List[List[str]], options CsvOptions) str {
     const delimiter = char_text(options.delimiter)
     const ending = if options.crlf {
@@ -251,9 +274,11 @@ pub fn write_with(rows List[List[str]], options CsvOptions) str {
     return out
 }
 
+/// Serialize rows using the default options.
 pub fn write(rows List[List[str]]) str =>
     write_with(rows, default_options())
 
+/// Serialize a table's headers and rows using the supplied options.
 pub fn write_table_with(table CsvTable, options CsvOptions) str {
     var rows List[List[str]] = [table.headers]
     for row in table.rows
@@ -261,15 +286,18 @@ pub fn write_table_with(table CsvTable, options CsvOptions) str {
     return write_with(rows, options)
 }
 
+/// Serialize a table's headers and rows using the default options.
 pub fn write_table(table CsvTable) str =>
     write_table_with(table, default_options())
 
+/// Return a data row by index, or `None` when out of range.
 pub fn row(table CsvTable, index i32) Option[List[str]] {
     if index < 0 || index >= table.rows.len
         return None
     return Some(table.rows[index])
 }
 
+/// Return a field by row and column index, or `None` when out of range.
 pub fn field(table CsvTable, row_index i32, column i32) Option[str] {
     if row_index < 0 || row_index >= table.rows.len
         return None
@@ -279,6 +307,7 @@ pub fn field(table CsvTable, row_index i32, column i32) Option[str] {
     return Some(values[column])
 }
 
+/// Return the index of a named header, or `None` when absent.
 pub fn column_index(table CsvTable, name str) Option[i32] {
     for i in 0..table.headers.len
         if table.headers[i] == name
@@ -286,12 +315,14 @@ pub fn column_index(table CsvTable, name str) Option[i32] {
     return None
 }
 
+/// Return a field by row index and header name, or `None` when either is missing.
 pub fn value(table CsvTable, row_index i32, name str) Option[str] =>
     match column_index(table, name) {
         Some(column) => field(table, row_index, column)
         None         => None
     }
 
+/// Format an error as a human-readable string with line and column.
 pub fn message(reason CsvError) str => "CSV error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
     CsvInvalidOptions    => "invalid delimiter or quote"
@@ -300,6 +331,7 @@ $"{reason.column}" + ": " + match reason.kind {
     CsvUnexpectedEnd     => "unexpected end of input"
 }
 
+/// Return whether two string lists have equal length and contents.
 fn same(left List[str], right List[str]) bool {
     if left.len != right.len
         return false
@@ -309,6 +341,7 @@ fn same(left List[str], right List[str]) bool {
     return true
 }
 
+/// Parse rows for tests, returning an empty list on failure.
 fn must_rows(text str) List[List[str]] {
     var empty List[List[str]] = []
     return match parse(text) {
@@ -317,6 +350,7 @@ fn must_rows(text str) List[List[str]] {
     }
 }
 
+/// Parse rows with options for tests, returning an empty list on failure.
 fn must_rows_with(text str, options CsvOptions) List[List[str]] {
     var empty List[List[str]] = []
     return match parse_with(text, options) {
@@ -325,6 +359,7 @@ fn must_rows_with(text str, options CsvOptions) List[List[str]] {
     }
 }
 
+/// Parse a table for tests, returning an empty table on failure.
 fn must_table(text str) CsvTable => match parse_table(text) {
     Success(value) => value
     Error(_)       => CsvTable { headers = [], rows = [] }

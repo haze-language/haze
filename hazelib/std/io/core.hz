@@ -1,30 +1,54 @@
+//! Console and file I/O helpers over the C standard library, with thin
+//! wrappers for raw file descriptors and buffered `FILE` handles.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Describe an I/O failure: a closed handle, a failed operation, or invalid UTF-8.
 pub type IoError =
     | IoClosed
     | IoFailed(operation str)
     | IoInvalidUtf8
 
+/// File descriptor for standard input.
 pub const STDIN i32 = 0
+/// File descriptor for standard output.
 pub const STDOUT i32 = 1
+/// File descriptor for standard error.
 pub const STDERR i32 = 2
 
+/// Owned wrapper around a C `FILE` handle returned by `open`.
 pub type File {
     handle ptr
 }
 
+/// Write bytes to a file descriptor on Unix.
 @cfg(family == unix)
 extern (C) write(fd i32, buffer ptr, count u64) i64 = "write"
 
+/// Write bytes to a file descriptor on Windows.
 @cfg(family == windows)
 extern (C) _write(fd i32, buffer ptr, count u32) i32 = "_write"
 
+/// Read one byte from standard input, returning a negative value at end of input.
 extern (C) getchar() i32 = "getchar"
+/// Open a file with a C mode string, returning a `FILE` pointer or null on failure.
 extern (C) fopen(path cstr, mode cstr) ptr = "fopen"
+/// Close a C `FILE` handle, returning zero on success.
 extern (C) fclose(file ptr) i32 = "fclose"
+/// Read up to `count` items of `size` bytes from a C file.
 extern (C) fread(buffer ptr, size u64, count u64, file ptr) u64 = "fread"
+/// Write `count` items of `size` bytes to a C file.
 extern (C) fwrite(buffer ptr, size u64, count u64, file ptr) u64 = "fwrite"
+/// Read one byte from a C file, returning a negative value at end of file.
 extern (C) fgetc(file ptr) i32 = "fgetc"
+/// Flush buffered output to a C file, returning zero on success.
 extern (C) fflush(file ptr) i32 = "fflush"
 
+/// Write the whole buffer to a file descriptor, retrying until all bytes are
+/// written.
+///
+/// On Windows a count above `u32` range is rejected with `IoFailed`.
 fn write_raw(fd i32, buffer ptr, count u64) Result[u64, IoError] {
     @cfg(family == unix) {
         var offset u64 = 0
@@ -48,26 +72,36 @@ fn write_raw(fd i32, buffer ptr, count u64) Result[u64, IoError] {
     return Error(IoFailed("write"))
 }
 
+/// Write a byte buffer to a file descriptor, returning the number of bytes written.
 pub fn write_bytes(fd i32, data bytes) Result[u64, IoError] =>
     write_raw(fd, bytes::ptr(data), data.len)
 
+/// Write UTF-8 text to a file descriptor, returning the number of bytes written.
 pub fn write_str(fd i32, text str) Result[u64, IoError] =>
     write_raw(fd, ptr::from_cstr(cstr::from_str(text)), text.len)
 
+/// Write text followed by a newline to a file descriptor.
 pub fn write_line(fd i32, text str) Result[bool, IoError] {
     write_str(fd, text)?
     write_str(fd, "\n")?
     return Success(true)
 }
 
+/// Write a line to standard output.
 pub fn print(text str) Result[bool, IoError] => write_line(STDOUT, text)
 
+/// Write a line to standard error.
 pub fn eprint(text str) Result[bool, IoError] => write_line(STDERR, text)
 
+/// Write a line to standard output.
 pub fn println(text str) Result[bool, IoError] => write_line(STDOUT, text)
 
+/// Write a line to standard error.
 pub fn eprintln(text str) Result[bool, IoError] => write_line(STDERR, text)
 
+/// Read a line from standard input, stopping at a newline or end of input.
+///
+/// The trailing newline is dropped.
 pub fn read_stdin_line() Result[str, IoError] {
     var data = bytes::new(0)
     for {
@@ -81,6 +115,7 @@ pub fn read_stdin_line() Result[str, IoError] {
     return Success(bytes::to_str(data))
 }
 
+/// Read all remaining standard input as UTF-8 text.
 pub fn read_stdin_all() Result[str, IoError] {
     var data = bytes::new(0)
     for {
@@ -92,6 +127,7 @@ pub fn read_stdin_all() Result[str, IoError] {
     return Success(bytes::to_str(data))
 }
 
+/// Open a file with a C mode string such as `"r"` or `"wb"`.
 pub fn open(path str, mode str) Result[File, IoError] {
     const handle = fopen(cstr::from_str(path), cstr::from_str(mode))
     if handle == ptr::null()
@@ -99,10 +135,15 @@ pub fn open(path str, mode str) Result[File, IoError] {
     return Success(File { handle = handle })
 }
 
+/// Close a file handle, returning `true` on success.
 pub fn close(file File) bool => fclose(file.handle) == 0
 
+/// Flush buffered writes to disk, returning `true` on success.
 pub fn flush(file File) bool => fflush(file.handle) == 0
 
+/// Read a line from a file, stopping at a newline or end of file.
+///
+/// The trailing newline is dropped.
 pub fn file_read_line(file File) Result[str, IoError] {
     var data = bytes::new(0)
     for {
@@ -116,6 +157,7 @@ pub fn file_read_line(file File) Result[str, IoError] {
     return Success(bytes::to_str(data))
 }
 
+/// Read all remaining bytes of a file as UTF-8 text.
 pub fn file_read_all(file File) Result[str, IoError] {
     var data = bytes::new(0)
     for {
@@ -127,12 +169,14 @@ pub fn file_read_all(file File) Result[str, IoError] {
     return Success(bytes::to_str(data))
 }
 
+/// Read up to `count` bytes from a file, returning a shorter buffer at end of file.
 pub fn file_read_bytes(file File, count u64) Result[bytes, IoError] {
     const buffer = bytes::new(count)
     const read = fread(bytes::ptr(buffer), 1, count, file.handle)
     return Success(bytes::slice(buffer, 0, read))
 }
 
+/// Write a byte buffer to a file, returning `IoFailed` on a short write.
 pub fn file_write_bytes(file File, data bytes) Result[u64, IoError] {
     if data.len == 0
         return Success(cast[u64](0))
@@ -142,15 +186,18 @@ pub fn file_write_bytes(file File, data bytes) Result[u64, IoError] {
     return Success(written)
 }
 
+/// Write UTF-8 text to a file, returning the number of bytes written.
 pub fn file_write_str(file File, text str) Result[u64, IoError] =>
     file_write_bytes(file, bytes::from_str(text))
 
+/// Write text followed by a newline to a file.
 pub fn file_write_line(file File, text str) Result[bool, IoError] {
     file_write_str(file, text)?
     file_write_str(file, "\n")?
     return Success(true)
 }
 
+/// Write a probe line to `path`, returning `true` only if the write and close both succeed.
 fn io_null_write(path str) bool {
     match open(path, "w") {
         Success(file) => {

@@ -1,26 +1,52 @@
+//! Environment access for the current process: environment variables,
+//! build-time `@cfg` values (`OS`, `ARCH`), the working directory, the process
+//! id, and command-line arguments.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Describe why an environment operation failed.
 pub type EnvError =
     | EnvMissing(name str)
     | EnvInvalidUtf8(name str)
     | EnvFailed(name str)
 
+/// Return the value of environment variable `name`, or null when it is unset.
 extern (C) getenv(name cstr) cstr = "getenv"
+
+/// Return the build-time define `name`, or null when it was not defined.
 extern (C) haze_define_get(name cstr) cstr = "haze_define_get"
+
+/// Return the process identifier of the current process.
 extern (C) getpid() i32 = "getpid"
 
 @cfg(family == unix)
+/// Set `name` to `value`, overwriting an existing value when `overwrite` is
+/// non-zero.
 extern (C) setenv(name cstr, value cstr, overwrite i32) i32 = "setenv"
 
 @cfg(family == unix)
+/// Remove `name` from the environment.
 extern (C) unsetenv(name cstr) i32 = "unsetenv"
 
 @cfg(family == windows)
+/// Set `name` to `value`; an empty `value` removes the variable.
 extern (C) _putenv_s(name cstr, value cstr) i32 = "_putenv_s"
 
+/// Write the current working directory into `buffer`, returning null on
+/// failure.
 extern (C) getcwd(buffer ptr, size u64) ptr = "getcwd"
+
+/// Change the working directory to `path`, returning non-zero on failure.
 extern (C) chdir(path cstr) i32 = "chdir"
+
+/// Return the number of command-line arguments.
 extern (C) haze_argc() i32 = "haze_argc"
+
+/// Return argument `index` as a C string, or null when it is out of range.
 extern (C) haze_arg(index i32) cstr = "haze_arg"
 
+/// The operating system family this binary was built for.
 pub const OS str = @cfg {
     os == linux => "linux"
     os == macos => "macos"
@@ -31,12 +57,15 @@ pub const OS str = @cfg {
     os == openbsd => "openbsd"
 }
 
+/// The CPU architecture this binary was built for.
 pub const ARCH str = @cfg {
     arch == x86_64 => "x86_64"
     arch == aarch64 => "aarch64"
     arch == riscv64 => "riscv64"
 }
 
+/// Read `name` from the environment. Returns `Error(EnvMissing(name))` when it
+/// is unset and `Error(EnvInvalidUtf8(name))` when its value is not valid UTF-8.
 pub fn get(name str) Result[str, EnvError] {
     const value = getenv(cstr::from_str(name))
     if cstr::is_null(value)
@@ -47,16 +76,20 @@ pub fn get(name str) Result[str, EnvError] {
     }
 }
 
+/// Return whether `name` is set to a valid UTF-8 value.
 pub fn has(name str) bool => match get(name) {
     Success(value) => true
     Error(err)     => false
 }
 
+/// Return the value of `name`, or `fallback` when it is unset or invalid.
 pub fn get_or(name str, fallback str) str => match get(name) {
     Success(value) => value
     Error(err)     => fallback
 }
 
+/// Return the value of build-time define `name`, or `None` when it is absent
+/// or not valid UTF-8.
 pub fn get_def(name str) Option[str] {
     const value = haze_define_get(cstr::from_str(name))
     if cstr::is_null(value)
@@ -67,6 +100,7 @@ pub fn get_def(name str) Option[str] {
     }
 }
 
+/// Set `name` to `value`, overwriting any existing value.
 pub fn set(name str, value str) Result[bool, EnvError] {
     @cfg(family == unix) {
         const result = setenv(cstr::from_str(name), cstr::from_str(value), 1)
@@ -83,6 +117,7 @@ pub fn set(name str, value str) Result[bool, EnvError] {
     return Error(EnvFailed(name))
 }
 
+/// Remove `name` from the environment.
 pub fn unset(name str) Result[bool, EnvError] {
     @cfg(family == unix) {
         const result = unsetenv(cstr::from_str(name))
@@ -99,6 +134,8 @@ pub fn unset(name str) Result[bool, EnvError] {
     return Error(EnvFailed(name))
 }
 
+/// Return the current working directory, or `Error(EnvFailed("getcwd"))` when
+/// it cannot be read.
 pub fn cwd() Result[str, EnvError] {
     const buffer = bytes::new(4096)
     const result = getcwd(bytes::ptr(buffer), buffer.len)
@@ -110,6 +147,7 @@ pub fn cwd() Result[str, EnvError] {
     }
 }
 
+/// Change the working directory to `path`.
 pub fn chdir_to(path str) Result[bool, EnvError] {
     const result = chdir(cstr::from_str(path))
     if result != 0
@@ -117,8 +155,11 @@ pub fn chdir_to(path str) Result[bool, EnvError] {
     return Success(true)
 }
 
+/// Return the current process identifier.
 pub fn pid() i32 => getpid()
 
+/// Return the command-line arguments as UTF-8 strings, skipping entries that
+/// cannot be decoded.
 pub fn args() List[str] {
     var out List[str] = []
     const count = haze_argc()

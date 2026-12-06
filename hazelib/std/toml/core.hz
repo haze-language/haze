@@ -1,9 +1,13 @@
 //! TOML parser and writer for the practical subset used by configuration
 //! files: tables, dotted keys, arrays of tables, inline tables, strings,
 //! integers (decimal and prefixed), floats, booleans, dates, and arrays.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
 use std/string {parse_i64, parse_f64, trim, remove_byte}
 
+/// Represent a parsed TOML value, covering every scalar and container type.
 pub type TomlValue =
     | TomlString(value str)
     | TomlInteger(value i64)
@@ -13,6 +17,7 @@ pub type TomlValue =
     | TomlArray(items List[TomlValue])
     | TomlTable(entries Map[str, TomlValue])
 
+/// Enumerate the categories of error a parse can report.
 pub type TomlErrorKind =
     | TomlUnexpectedEnd
     | TomlUnexpectedChar(byte u8)
@@ -26,6 +31,7 @@ pub type TomlErrorKind =
     | TomlTrailingData
     | TomlDepthExceeded
 
+/// Describe a parse error with its kind and source location.
 pub type TomlError {
     kind     TomlErrorKind
     position i32
@@ -33,17 +39,21 @@ pub type TomlError {
     column   i32
 }
 
+/// Hold the root table of a parsed TOML document.
 pub type TomlDocument {
     root Map[str, TomlValue]
 }
 
+/// Track the input text and current byte offset while parsing.
 type TomlReader {
     text  str
     index u64
 }
 
+/// Limit how deeply nested arrays and inline tables may be parsed.
 pub const MAX_DEPTH i32 = 512
 
+/// Build an error from the reader's current position, computing line and column.
 fn error_at(reader TomlReader, kind TomlErrorKind) TomlError {
     var line = 1
     var column = 1
@@ -65,25 +75,30 @@ fn error_at(reader TomlReader, kind TomlErrorKind) TomlError {
     }
 }
 
+/// Return the byte at the current offset, or `0` at end of input.
 fn peek(reader TomlReader) u8 {
     if reader.index >= reader.text.len
         return 0
     return reader.text[reader.index]
 }
 
+/// Return the byte at the given offset from the cursor, or `0` past the end.
 fn peek_at(reader TomlReader, offset u64) u8 {
     if reader.index + offset >= reader.text.len
         return 0
     return reader.text[reader.index + offset]
 }
 
+/// Return whether the byte is a space or tab.
 fn is_horizontal(ch u8) bool => ch == 32 || ch == 9
 
+/// Advance past spaces and tabs.
 fn skip_horizontal(reader TomlReader) {
     for reader.index < reader.text.len && is_horizontal(reader.text[reader.index])
         reader.index += 1
 }
 
+/// Advance to the end of the line when positioned on a `#` comment.
 fn skip_comment(reader TomlReader) {
     if reader.index < reader.text.len && reader.text[reader.index] == 35 {
         for reader.index < reader.text.len && reader.text[reader.index] != 10
@@ -91,6 +106,7 @@ fn skip_comment(reader TomlReader) {
     }
 }
 
+/// Skip whitespace, newlines, and comments.
 fn skip_ws_comments(reader TomlReader) {
     for {
         var progress = false
@@ -109,6 +125,7 @@ fn skip_ws_comments(reader TomlReader) {
     }
 }
 
+/// Consume trailing whitespace and an optional comment, then require a line break or end of input.
 fn finish_line(reader TomlReader) Result[bool, TomlError] {
     skip_horizontal(reader)
     skip_comment(reader)
@@ -127,10 +144,12 @@ fn finish_line(reader TomlReader) Result[bool, TomlError] {
     return Error(error_at(reader, TomlUnexpectedChar(reader.text[reader.index])))
 }
 
+/// Return whether the byte may appear in an unquoted key.
 fn is_bare_key(ch u8) bool =>
     (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) ||
     (ch >= 48 && ch <= 57) || ch == 95 || ch == 45
 
+/// Look up a key in a TOML table, returning `None` when absent.
 fn map_lookup(entries Map[str, TomlValue], key str) Option[TomlValue] {
     for name in entries
         if name == key
@@ -138,13 +157,16 @@ fn map_lookup(entries Map[str, TomlValue], key str) Option[TomlValue] {
     return None
 }
 
+/// Insert or overwrite a key in a TOML table.
 fn map_set(entries Map[str, TomlValue], key str, value TomlValue) {
     var table = entries
     table[key] = value
 }
 
+/// Return whether the byte is an ASCII digit.
 fn is_digit(ch u8) bool => ch >= 48 && ch <= 57
 
+/// Convert a hex digit to its value, or `-1` when the byte is not a hex digit.
 fn hex_value(ch u8) i32 {
     if ch >= 48 && ch <= 57
         return cast[i32](ch - 48)
@@ -155,6 +177,7 @@ fn hex_value(ch u8) i32 {
     return -1
 }
 
+/// Append a Unicode code point to a byte buffer as UTF-8.
 fn append_utf8(data bytes, code u32) bytes {
     var out = data
     if code <= 127 {
@@ -175,6 +198,7 @@ fn append_utf8(data bytes, code u32) bytes {
     return out
 }
 
+/// Parse `count` hex digits into a code point.
 fn parse_hex4(reader TomlReader, count u64) Result[u32, TomlError] {
     if reader.index + count > reader.text.len
         return Error(error_at(reader, TomlUnexpectedEnd))
@@ -189,10 +213,12 @@ fn parse_hex4(reader TomlReader, count u64) Result[u32, TomlError] {
     return Success(value)
 }
 
+/// Return whether three consecutive quote bytes start at the cursor.
 fn is_triple(reader TomlReader, quote u8) bool =>
     peek_at(reader, 0) == quote && peek_at(reader, 1) == quote &&
     peek_at(reader, 2) == quote
 
+/// Parse a basic string, processing escapes and the optional triple-quote form.
 fn parse_basic_string(reader TomlReader, multiline bool) Result[str, TomlError] {
     reader.index += if multiline { 3 } else { 1 }
     var data = bytes::new(0)
@@ -267,6 +293,7 @@ fn parse_basic_string(reader TomlReader, multiline bool) Result[str, TomlError] 
     return Error(error_at(reader, TomlUnexpectedEnd))
 }
 
+/// Parse a literal string, preserving bytes without escape processing.
 fn parse_literal_string(reader TomlReader, multiline bool) Result[str, TomlError] {
     reader.index += if multiline { 3 } else { 1 }
     if multiline {
@@ -294,6 +321,7 @@ fn parse_literal_string(reader TomlReader, multiline bool) Result[str, TomlError
     return Error(error_at(reader, TomlUnexpectedEnd))
 }
 
+/// Parse whichever quoted string form starts at the cursor.
 fn parse_string(reader TomlReader) Result[str, TomlError] {
     const ch = peek(reader)
     if ch == 34
@@ -303,6 +331,7 @@ fn parse_string(reader TomlReader) Result[str, TomlError] {
     return Error(error_at(reader, TomlInvalidValue))
 }
 
+/// Parse a single bare or quoted key.
 fn parse_key(reader TomlReader) Result[str, TomlError] {
     skip_horizontal(reader)
     if reader.index >= reader.text.len
@@ -318,6 +347,7 @@ fn parse_key(reader TomlReader) Result[str, TomlError] {
     return Success(str::slice(reader.text, start, reader.index))
 }
 
+/// Parse a dotted key path into its segments.
 fn parse_key_path(reader TomlReader) Result[List[str], TomlError] {
     var path List[str] = []
     path += [parse_key(reader)?]
@@ -330,6 +360,7 @@ fn parse_key_path(reader TomlReader) Result[List[str], TomlError] {
     return Success(path)
 }
 
+/// Return whether the upcoming token resembles a date or time literal.
 fn looks_like_datetime(reader TomlReader) bool {
     var i = reader.index
     var digits = 0
@@ -344,10 +375,12 @@ fn looks_like_datetime(reader TomlReader) bool {
     return false
 }
 
+/// Return whether the byte may appear in a date-time literal.
 fn is_datetime_char(ch u8) bool =>
     is_digit(ch) || ch == 45 || ch == 58 || ch == 46 ||
     ch == 84 || ch == 116 || ch == 90 || ch == 122 || ch == 43
 
+/// Consume a date-time literal and return it as a `TomlDatetime` value.
 fn parse_datetime(reader TomlReader) TomlValue {
     const start = reader.index
     for reader.index < reader.text.len {
@@ -365,12 +398,14 @@ fn parse_datetime(reader TomlReader) TomlValue {
     return TomlDatetime(token)
 }
 
+/// Return whether the byte may appear in a numeric literal.
 fn is_number_char(ch u8) bool =>
     is_digit(ch) || ch == 43 || ch == 45 || ch == 46 || ch == 95 ||
     ch == 101 || ch == 69 || ch == 120 || ch == 88 || ch == 111 ||
     ch == 79 || ch == 98 || ch == 66 || (ch >= 97 && ch <= 102) ||
     (ch >= 65 && ch <= 70)
 
+/// Strip `_` digit separators from a numeric token.
 fn remove_underscores(text str) str {
     var out = text
     for i in 0..text.len {
@@ -380,6 +415,7 @@ fn remove_underscores(text str) str {
     return out
 }
 
+/// Parse a base-prefixed integer, rejecting overflow.
 fn parse_prefixed_integer(reader TomlReader, negative bool,
     base u32) Result[TomlValue, TomlError] {
     var value u64 = 0
@@ -411,6 +447,7 @@ fn parse_prefixed_integer(reader TomlReader, negative bool,
     return Success(TomlInteger(cast[i64](value)))
 }
 
+/// Parse an integer, float, date-time, or special float value.
 fn parse_number(reader TomlReader) Result[TomlValue, TomlError] {
     const start = reader.index
     if looks_like_datetime(reader)
@@ -471,6 +508,7 @@ fn parse_number(reader TomlReader) Result[TomlValue, TomlError] {
     }
 }
 
+/// Assign a value at a dotted key path within a table, rejecting conflicts and duplicates.
 fn assign_path(root Map[str, TomlValue], path List[str], value TomlValue,
     reader TomlReader) Result[bool, TomlError] {
     if path.len == 0
@@ -506,6 +544,7 @@ fn assign_path(root Map[str, TomlValue], path List[str], value TomlValue,
     }
 }
 
+/// Parse an array literal, permitting comments and newlines between items.
 fn parse_array(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     if depth > MAX_DEPTH
         return Error(error_at(reader, TomlDepthExceeded))
@@ -536,6 +575,7 @@ fn parse_array(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     return Error(error_at(reader, TomlUnexpectedEnd))
 }
 
+/// Parse an inline table literal.
 fn parse_inline_table(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     if depth > MAX_DEPTH
         return Error(error_at(reader, TomlDepthExceeded))
@@ -573,6 +613,7 @@ fn parse_inline_table(reader TomlReader, depth i32) Result[TomlValue, TomlError]
     return Error(error_at(reader, TomlUnexpectedEnd))
 }
 
+/// Parse any TOML value at the cursor.
 fn parse_value(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     if depth > MAX_DEPTH
         return Error(error_at(reader, TomlDepthExceeded))
@@ -601,6 +642,7 @@ fn parse_value(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     return parse_number(reader)
 }
 
+/// Walk to the table at the given path, creating intermediate tables as needed.
 fn descend(root Map[str, TomlValue], path List[str],
     reader TomlReader) Result[Map[str, TomlValue], TomlError] {
     var current = root
@@ -626,6 +668,7 @@ fn descend(root Map[str, TomlValue], path List[str],
     return Success(current)
 }
 
+/// Parse a `[table]` or `[[array-of-tables]]` header into a key path.
 fn parse_header(reader TomlReader) Result[List[str], TomlError] {
     if reader.index >= reader.text.len || reader.text[reader.index] != 91
         return Error(error_at(reader, TomlInvalidHeader))
@@ -650,6 +693,7 @@ fn parse_header(reader TomlReader) Result[List[str], TomlError] {
     return Success(path)
 }
 
+/// Open the table described by a header, appending to arrays of tables.
 fn open_header(root Map[str, TomlValue], header List[str],
     reader TomlReader) Result[Map[str, TomlValue], TomlError] {
     if header.len == 0
@@ -688,6 +732,7 @@ fn open_header(root Map[str, TomlValue], header List[str],
     return Success(table)
 }
 
+/// Parse TOML text into a document, returning a located error on failure.
 pub fn parse(text str) Result[TomlDocument, TomlError] {
     var reader = TomlReader { text = text, index = 0 }
     var root Map[str, TomlValue] = [:]
@@ -715,14 +760,17 @@ pub fn parse(text str) Result[TomlDocument, TomlError] {
     return Success(TomlDocument { root = root })
 }
 
+/// Return a top-level value by key.
 pub fn get(document TomlDocument, key str) Option[TomlValue] =>
     map_lookup(document.root, key)
 
+/// Return a value from the given table, or `None` if it is not a table.
 pub fn get_in(value TomlValue, key str) Option[TomlValue] => match value {
     TomlTable(entries) => map_lookup(entries, key)
     _                  => None
 }
 
+/// Resolve a dot-separated path within the document.
 pub fn get_path(document TomlDocument, path str) Option[TomlValue] {
     var current = TomlTable(document.root)
     var start u64 = 0
@@ -745,47 +793,56 @@ pub fn get_path(document TomlDocument, path str) Option[TomlValue] {
     return Some(current)
 }
 
+/// Return the value as a string, or `None` for other types.
 pub fn as_string(value TomlValue) Option[str] => match value {
     TomlString(text) => Some(text)
     _                => None
 }
 
+/// Return the value as an integer, or `None` for other types.
 pub fn as_integer(value TomlValue) Option[i64] => match value {
     TomlInteger(number) => Some(number)
     _                   => None
 }
 
+/// Return the value as a float, widening integers; `None` for other types.
 pub fn as_float(value TomlValue) Option[f64] => match value {
     TomlFloat(number)   => Some(number)
     TomlInteger(number) => Some(cast[f64](number))
     _                   => None
 }
 
+/// Return the value as a boolean, or `None` for other types.
 pub fn as_boolean(value TomlValue) Option[bool] => match value {
     TomlBoolean(flag) => Some(flag)
     _                 => None
 }
 
+/// Return the value as a date-time string, or `None` for other types.
 pub fn as_datetime(value TomlValue) Option[str] => match value {
     TomlDatetime(text) => Some(text)
     _                  => None
 }
 
+/// Return the value as an array, or `None` for other types.
 pub fn as_array(value TomlValue) Option[List[TomlValue]] => match value {
     TomlArray(items) => Some(items)
     _                => None
 }
 
+/// Return the value as a table map, or `None` for other types.
 pub fn as_table(value TomlValue) Option[Map[str, TomlValue]] => match value {
     TomlTable(entries) => Some(entries)
     _                  => None
 }
 
+/// Return whether the value is a table.
 pub fn is_table(value TomlValue) bool => match value {
     TomlTable(_) => true
     _            => false
 }
 
+/// Return the TOML type name of the value.
 pub fn type_name(value TomlValue) str => match value {
     TomlString(_)   => "string"
     TomlInteger(_)  => "integer"
@@ -796,12 +853,14 @@ pub fn type_name(value TomlValue) str => match value {
     TomlTable(_)    => "table"
 }
 
+/// Convert a value in `0..16` to its lowercase hex digit byte.
 fn hex_digit(value u32) u8 {
     if value < 10
         return trunc[u8](48 + value)
     return trunc[u8](87 + value)
 }
 
+/// Render a byte as two lowercase hex digits.
 fn hex_byte(value u8) str {
     var out = bytes::new(2)
     out[0] = hex_digit(cast[u32](value >> 4))
@@ -809,6 +868,7 @@ fn hex_byte(value u8) str {
     return bytes::to_str(out)
 }
 
+/// Render a string as a quoted, escaped TOML basic string.
 fn escape_string(text str) str {
     var out = "\""
     for i in 0..text.len {
@@ -837,6 +897,7 @@ fn escape_string(text str) str {
     return out + "\""
 }
 
+/// Render a key bare when possible, quoting it otherwise.
 fn key_text(key str) str {
     if key.len == 0
         return "\"\""
@@ -846,6 +907,7 @@ fn key_text(key str) str {
     return key
 }
 
+/// Render a value as inline TOML text.
 fn value_text(value TomlValue) str => match value {
     TomlString(text)    => escape_string(text)
     TomlInteger(number) => $"{number}"
@@ -874,6 +936,7 @@ fn value_text(value TomlValue) str => match value {
     }
 }
 
+/// Return whether all items are tables, making the array eligible for `[[...]]` output.
 fn is_array_of_tables(items List[TomlValue]) bool {
     if items.len == 0
         return false
@@ -883,12 +946,14 @@ fn is_array_of_tables(items List[TomlValue]) bool {
     return true
 }
 
+/// Join a table prefix and key into a dotted path.
 fn join_path(prefix str, key str) str {
     if prefix.len == 0
         return key_text(key)
     return prefix + "." + key_text(key)
 }
 
+/// Render a table and its nested tables as TOML text.
 fn write_table(prefix str, table Map[str, TomlValue]) str {
     var out = ""
     if prefix.len > 0
@@ -933,6 +998,7 @@ fn write_table(prefix str, table Map[str, TomlValue]) str {
     return out
 }
 
+/// Render a table's own entries without its header.
 fn write_table_body(table Map[str, TomlValue]) str {
     var out = ""
     for key in table {
@@ -960,6 +1026,7 @@ fn write_table_body(table Map[str, TomlValue]) str {
     return out
 }
 
+/// Serialize a document to TOML text, ending with a newline.
 pub fn write(document TomlDocument) str {
     var out = write_table("", document.root)
     for out.len > 0 && out[out.len - 1] == 10
@@ -967,6 +1034,7 @@ pub fn write(document TomlDocument) str {
     return out + "\n"
 }
 
+/// Format an error as a human-readable message with its location.
 pub fn message(reason TomlError) str => "TOML error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
     TomlUnexpectedEnd      => "unexpected end of input"
@@ -982,37 +1050,44 @@ $"{reason.column}" + ": " + match reason.kind {
     TomlDepthExceeded      => "nesting depth exceeded"
 }
 
+/// Parse text for tests, falling back to an empty document on error.
 fn must_parse(text str) TomlDocument => match parse(text) {
     Success(value) => value
     Error(_)       => TomlDocument { root = [:] }
 }
 
+/// Extract a string from a test value, or `""` for other types.
 fn text_of(value TomlValue) str => match value {
     TomlString(text) => text
     _                => ""
 }
 
+/// Extract an integer from a test value, or `0` for other types.
 fn int_of(value TomlValue) i64 => match value {
     TomlInteger(number) => number
     _                   => 0
 }
 
+/// Extract a float from a test value, widening integers; `0.0` otherwise.
 fn float_of(value TomlValue) f64 => match value {
     TomlFloat(number)   => number
     TomlInteger(number) => cast[f64](number)
     _                   => 0.0
 }
 
+/// Extract a boolean from a test value, defaulting to `false`.
 fn bool_of(value TomlValue) bool => match value {
     TomlBoolean(flag) => flag
     _                 => false
 }
 
+/// Extract a date-time string from a test value, or `""` for other types.
 fn datetime_of(value TomlValue) str => match value {
     TomlDatetime(text) => text
     _                  => ""
 }
 
+/// Extract an array from a test value, or an empty list otherwise.
 fn array_of(value TomlValue) List[TomlValue] {
     var empty List[TomlValue] = []
     return match value {
@@ -1021,6 +1096,7 @@ fn array_of(value TomlValue) List[TomlValue] {
     }
 }
 
+/// Create an empty `TomlValue` list.
 fn empty_array() List[TomlValue] {
     var out List[TomlValue] = []
     return out

@@ -1,16 +1,26 @@
 //! Byte-oriented string helpers with rune-aware conveniences where the
 //! standard library exposes them. Functions never abort on ordinary malformed
 //! input; fallible conversions return Result or Option.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
+/// Error returned by the string parsers.
+/// - `ParseEmpty`: no digits after an optional sign.
+/// - `ParseInvalid`: the byte offset of the offending character.
+/// - `ParseOverflow`: the value exceeds the target type's range.
 pub type ParseError =
     | ParseEmpty
     | ParseInvalid(position i32)
     | ParseOverflow
 
+/// Return `true` when `text` contains no bytes.
 pub pure fn is_empty(text str) bool => text.len == 0
 
+/// Return the byte length of `text`.
 pub pure fn len(text str) u64 => text.len
 
+/// Return `true` when every byte of `text` is ASCII.
 pub pure fn is_ascii(text str) bool {
     for i in 0..text.len
         if text[i] >= 128
@@ -18,28 +28,38 @@ pub pure fn is_ascii(text str) bool {
     return true
 }
 
+/// Return `true` when `ch` is an ASCII decimal digit.
 pub pure fn is_digit_byte(ch u8) bool => ch >= 48 && ch <= 57
 
+/// Return `true` when `ch` is an ASCII letter.
 pub pure fn is_alpha_byte(ch u8) bool =>
     (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
 
+/// Return `true` when `ch` is an ASCII letter or digit.
 pub pure fn is_alphanumeric_byte(ch u8) bool =>
     is_alpha_byte(ch) || is_digit_byte(ch)
 
+/// Return `true` when `ch` is an ASCII hexadecimal digit.
 pub pure fn is_hex_byte(ch u8) bool =>
     is_digit_byte(ch) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)
 
+/// Return `true` for ASCII whitespace: space, tab, newline, carriage return,
+/// vertical tab, and form feed.
 pub pure fn is_space_byte(ch u8) bool =>
     ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 11 || ch == 12
 
+/// Return `true` when `ch` is an uppercase ASCII letter.
 pub pure fn is_upper_byte(ch u8) bool => ch >= 65 && ch <= 90
 
+/// Return `true` when `ch` is a lowercase ASCII letter.
 pub pure fn is_lower_byte(ch u8) bool => ch >= 97 && ch <= 122
 
+/// Return `true` when `ch` is a printable ASCII punctuation character.
 pub pure fn is_ascii_punctuation_byte(ch u8) bool =>
     ch >= 33 && ch <= 47 || ch >= 58 && ch <= 64 || ch >= 91 && ch <= 96 ||
     ch >= 123 && ch <= 126
 
+/// Return `true` when `text` is non-empty and holds only ASCII digits.
 pub pure fn is_digit(text str) bool {
     if text.len == 0
         return false
@@ -49,6 +69,7 @@ pub pure fn is_digit(text str) bool {
     return true
 }
 
+/// Return `true` when `text` is non-empty and holds only ASCII letters.
 pub pure fn is_alpha(text str) bool {
     if text.len == 0
         return false
@@ -58,6 +79,7 @@ pub pure fn is_alpha(text str) bool {
     return true
 }
 
+/// Return `true` when `text` is non-empty and holds only ASCII letters and digits.
 pub pure fn is_alphanumeric(text str) bool {
     if text.len == 0
         return false
@@ -67,6 +89,7 @@ pub pure fn is_alphanumeric(text str) bool {
     return true
 }
 
+/// Return `true` when `text` is non-empty and holds only ASCII whitespace.
 pub pure fn is_whitespace(text str) bool {
     if text.len == 0
         return false
@@ -76,6 +99,7 @@ pub pure fn is_whitespace(text str) bool {
     return true
 }
 
+/// Return `true` when `text` is empty or holds only ASCII whitespace.
 pub pure fn is_blank(text str) bool {
     for i in 0..text.len
         if !is_space_byte(text[i])
@@ -83,6 +107,7 @@ pub pure fn is_blank(text str) bool {
     return true
 }
 
+/// Return `true` when `text` is non-empty and holds only ASCII hexadecimal digits.
 pub pure fn is_hex(text str) bool {
     if text.len == 0
         return false
@@ -92,6 +117,7 @@ pub pure fn is_hex(text str) bool {
     return true
 }
 
+/// Return `true` when `text` is non-empty and contains no lowercase ASCII letters.
 pub pure fn is_upper(text str) bool {
     if text.len == 0
         return false
@@ -101,6 +127,7 @@ pub pure fn is_upper(text str) bool {
     return true
 }
 
+/// Return `true` when `text` is non-empty and contains no uppercase ASCII letters.
 pub pure fn is_lower(text str) bool {
     if text.len == 0
         return false
@@ -110,29 +137,34 @@ pub pure fn is_lower(text str) bool {
     return true
 }
 
+/// Return `true` when `text` decodes as valid UTF-8.
 pub pure fn is_valid_utf8(text str) bool => match str::rune_count(text) {
     Success(_) => true
     Error(_)   => false
 }
 
+/// Return the byte at `index`, or `None` when it is out of bounds.
 pub pure fn byte_at(text str, index u64) Option[u8] {
     if index >= text.len
         return None
     return Some(text[index])
 }
 
+/// Return the lowercase form of an ASCII uppercase letter, otherwise `ch` unchanged.
 pub pure fn ascii_lower(ch u8) u8 {
     if ch >= 65 && ch <= 90
         return trunc[u8](cast[u32](ch) + 32)
     return ch
 }
 
+/// Return the uppercase form of an ASCII lowercase letter, otherwise `ch` unchanged.
 pub pure fn ascii_upper(ch u8) u8 {
     if ch >= 97 && ch <= 122
         return trunc[u8](cast[u32](ch) - 32)
     return ch
 }
 
+/// Return a copy of `text` with ASCII letters lowercased; other bytes are untouched.
 pub fn to_lower(text str) str {
     var out = bytes::new(text.len)
     for i in 0..text.len
@@ -140,6 +172,7 @@ pub fn to_lower(text str) str {
     return bytes::to_str(out)
 }
 
+/// Return a copy of `text` with ASCII letters uppercased; other bytes are untouched.
 pub fn to_upper(text str) str {
     var out = bytes::new(text.len)
     for i in 0..text.len
@@ -147,6 +180,7 @@ pub fn to_upper(text str) str {
     return bytes::to_str(out)
 }
 
+/// Return `text` with its first byte uppercased; the rest is unchanged.
 pub fn capitalize(text str) str {
     if text.len == 0
         return text
@@ -157,6 +191,7 @@ pub fn capitalize(text str) str {
     return bytes::to_str(out)
 }
 
+/// Return `text` with its first byte lowercased; the rest is unchanged.
 pub fn uncapitalize(text str) str {
     if text.len == 0
         return text
@@ -167,6 +202,7 @@ pub fn uncapitalize(text str) str {
     return bytes::to_str(out)
 }
 
+/// Return `text` with the case of every ASCII letter swapped.
 pub fn swap_case(text str) str {
     var out = bytes::new(text.len)
     for i in 0..text.len {
@@ -181,6 +217,7 @@ pub fn swap_case(text str) str {
     return bytes::to_str(out)
 }
 
+/// Return `text` with leading ASCII whitespace removed.
 pub fn trim_start(text str) str {
     var start u64 = 0
     for start < text.len {
@@ -191,6 +228,7 @@ pub fn trim_start(text str) str {
     return str::slice(text, start, text.len)
 }
 
+/// Return `text` with trailing ASCII whitespace removed.
 pub fn trim_end(text str) str {
     var end u64 = text.len
     for end > 0 {
@@ -201,8 +239,10 @@ pub fn trim_end(text str) str {
     return str::slice(text, 0, end)
 }
 
+/// Return `text` with leading and trailing ASCII whitespace removed.
 pub fn trim(text str) str => trim_start(trim_end(text))
 
+/// Return `true` when the set of bytes in `chars` includes `ch`.
 fn contains_byte_in(ch u8, chars str) bool {
     for i in 0..chars.len
         if chars[i] == ch
@@ -210,6 +250,7 @@ fn contains_byte_in(ch u8, chars str) bool {
     return false
 }
 
+/// Return `text` with all leading bytes found in `chars` removed.
 pub fn trim_start_matches(text str, chars str) str {
     var start u64 = 0
     for start < text.len {
@@ -220,6 +261,7 @@ pub fn trim_start_matches(text str, chars str) str {
     return str::slice(text, start, text.len)
 }
 
+/// Return `text` with all trailing bytes found in `chars` removed.
 pub fn trim_end_matches(text str, chars str) str {
     var end u64 = text.len
     for end > 0 {
@@ -230,11 +272,14 @@ pub fn trim_end_matches(text str, chars str) str {
     return str::slice(text, 0, end)
 }
 
+/// Return `text` with leading and trailing bytes found in `chars` removed.
 pub fn trim_matches(text str, chars str) str =>
     trim_start_matches(trim_end_matches(text, chars), chars)
 
+/// Return `text` with leading and trailing carriage returns and newlines removed.
 pub fn trim_newlines(text str) str => trim_matches(text, "\r\n")
 
+/// Return `text` with all leading and trailing occurrences of `ch` removed.
 pub fn trim_char(text str, ch u8) str {
     var start u64 = 0
     var end u64 = text.len
@@ -245,6 +290,7 @@ pub fn trim_char(text str, ch u8) str {
     return str::slice(text, start, end)
 }
 
+/// Return `true` when `text` begins with `prefix`.
 pub fn starts_with(text str, prefix str) bool {
     if prefix.len > text.len
         return false
@@ -254,6 +300,7 @@ pub fn starts_with(text str, prefix str) bool {
     return true
 }
 
+/// Return `true` when `text` ends with `suffix`.
 pub fn ends_with(text str, suffix str) bool {
     if suffix.len > text.len
         return false
@@ -264,6 +311,9 @@ pub fn ends_with(text str, suffix str) bool {
     return true
 }
 
+/// Find the first `needle` at or after byte `start`.
+/// Return its offset, or `None` when absent. An empty needle yields `start`
+/// clamped to the string length.
 pub fn index_of_from(text str, needle str, start u64) Option[i32] {
     if needle.len == 0
         return Some(trunc[i32](if start < text.len { start } else { text.len }))
@@ -278,8 +328,11 @@ pub fn index_of_from(text str, needle str, start u64) Option[i32] {
     return None
 }
 
+/// Find the first occurrence of `needle` and return its byte offset, or `None`.
 pub fn index_of(text str, needle str) Option[i32] => index_of_from(text, needle, 0)
 
+/// Find the last occurrence of `needle` and return its byte offset, or `None`;
+/// an empty needle yields the string length.
 pub fn last_index_of(text str, needle str) Option[i32] {
     if needle.len == 0
         return Some(trunc[i32](text.len))
@@ -295,6 +348,7 @@ pub fn last_index_of(text str, needle str) Option[i32] {
     return None
 }
 
+/// Return the offset of the first byte equal to `ch`, or `None`.
 pub fn index_of_byte(text str, ch u8) Option[i32] {
     for i in 0..text.len
         if text[i] == ch
@@ -302,6 +356,7 @@ pub fn index_of_byte(text str, ch u8) Option[i32] {
     return None
 }
 
+/// Return the offset of the last byte equal to `ch`, or `None`.
 pub fn last_index_of_byte(text str, ch u8) Option[i32] {
     var end u64 = text.len
     for end > 0 {
@@ -312,16 +367,19 @@ pub fn last_index_of_byte(text str, ch u8) Option[i32] {
     return None
 }
 
+/// Return `true` when `needle` occurs in `text`.
 pub fn contains(text str, needle str) bool => match index_of(text, needle) {
     Some(_) => true
     None    => false
 }
 
+/// Return `true` when `text` contains the byte `ch`.
 pub fn contains_byte(text str, ch u8) bool => match index_of_byte(text, ch) {
     Some(_) => true
     None    => false
 }
 
+/// Count non-overlapping occurrences of `needle`; an empty needle counts zero.
 pub fn count(text str, needle str) i32 {
     if needle.len == 0
         return 0
@@ -338,6 +396,7 @@ pub fn count(text str, needle str) i32 {
     return found
 }
 
+/// Count occurrences of the byte `ch` in `text`.
 pub fn count_byte(text str, ch u8) i32 {
     var found = 0
     for i in 0..text.len
@@ -346,42 +405,49 @@ pub fn count_byte(text str, ch u8) i32 {
     return found
 }
 
+/// Remove `prefix` from the start when present, otherwise return `text` unchanged.
 pub fn remove_prefix(text str, prefix str) str {
     if starts_with(text, prefix)
         return str::slice(text, prefix.len, text.len)
     return text
 }
 
+/// Remove `suffix` from the end when present, otherwise return `text` unchanged.
 pub fn remove_suffix(text str, suffix str) str {
     if ends_with(text, suffix)
         return str::slice(text, 0, text.len - suffix.len)
     return text
 }
 
+/// Return the remainder after `prefix` when `text` starts with it, otherwise `None`.
 pub fn strip_prefix(text str, prefix str) Option[str] {
     if starts_with(text, prefix)
         return Some(str::slice(text, prefix.len, text.len))
     return None
 }
 
+/// Return the remainder before `suffix` when `text` ends with it, otherwise `None`.
 pub fn strip_suffix(text str, suffix str) Option[str] {
     if ends_with(text, suffix)
         return Some(str::slice(text, 0, text.len - suffix.len))
     return None
 }
 
+/// Prepend `prefix` unless `text` already starts with it.
 pub fn ensure_prefix(text str, prefix str) str {
     if starts_with(text, prefix)
         return text
     return prefix + text
 }
 
+/// Append `suffix` unless `text` already ends with it.
 pub fn ensure_suffix(text str, suffix str) str {
     if ends_with(text, suffix)
         return text
     return text + suffix
 }
 
+/// Repeat `text` `count` times; return `""` when `count` is not positive.
 pub fn repeat(text str, count i32) str {
     if count <= 0 || text.len == 0
         return ""
@@ -396,6 +462,7 @@ pub fn repeat(text str, count i32) str {
     return bytes::to_str(out)
 }
 
+/// Concatenate all strings in `parts` without a separator.
 pub fn concat(parts List[str]) str {
     var out = ""
     for part in parts
@@ -403,6 +470,7 @@ pub fn concat(parts List[str]) str {
     return out
 }
 
+/// Join `parts` with `separator`, returning `""` for an empty list.
 pub fn join(parts List[str], separator str) str {
     if parts.len == 0
         return ""
@@ -414,6 +482,8 @@ pub fn join(parts List[str], separator str) str {
     return out
 }
 
+/// Split `text` on every occurrence of `separator`, keeping empty fields.
+/// An empty separator splits the text into single-byte strings.
 pub fn split(text str, separator str) List[str] {
     var out List[str] = []
     if separator.len == 0 {
@@ -437,6 +507,8 @@ pub fn split(text str, separator str) List[str] {
     return out
 }
 
+/// Split `text` into at most `limit` fields, leaving the unsplit remainder
+/// in the last field. An empty separator ignores `limit`.
 pub fn splitn(text str, separator str, limit i32) List[str] {
     var out List[str] = []
     if limit <= 0
@@ -463,12 +535,15 @@ pub fn splitn(text str, separator str, limit i32) List[str] {
     return out
 }
 
+/// Split `text` after `index` bytes into two parts, or return `None` when
+/// `index` exceeds the length.
 pub fn split_at(text str, index u64) Option[List[str]] {
     if index > text.len
         return None
     return Some([str::slice(text, 0, index), str::slice(text, index, text.len)])
 }
 
+/// Split at the first occurrence of `separator`, returning both sides, or `None`.
 pub fn split_once(text str, separator str) Option[List[str]] =>
     match index_of(text, separator) {
         Some(value) => {
@@ -481,6 +556,7 @@ pub fn split_once(text str, separator str) Option[List[str]] =>
         None        => None
     }
 
+/// Split at the last occurrence of `separator`, returning both sides, or `None`.
 pub fn rsplit_once(text str, separator str) Option[List[str]] =>
     match last_index_of(text, separator) {
         Some(value) => {
@@ -493,6 +569,7 @@ pub fn rsplit_once(text str, separator str) Option[List[str]] =>
         None        => None
     }
 
+/// Split `text` on runs of ASCII whitespace, dropping empty fields.
 pub fn split_whitespace(text str) List[str] {
     var out List[str] = []
     var i u64 = 0
@@ -508,10 +585,14 @@ pub fn split_whitespace(text str) List[str] {
     return out
 }
 
+/// Split `text` on ASCII whitespace; alias of `split_whitespace`.
 pub fn fields(text str) List[str] => split_whitespace(text)
 
+/// Split `text` into whitespace-separated words.
 pub fn words(text str) List[str] => split_whitespace(text)
 
+/// Split `text` into lines, stripping trailing carriage returns.
+/// A final newline does not produce an extra empty line.
 pub fn lines(text str) List[str] {
     if text.len == 0
         return []
@@ -525,12 +606,15 @@ pub fn lines(text str) List[str] {
     return out
 }
 
+/// Return the number of lines in `text`; an empty string counts zero.
 pub fn line_count(text str) i32 {
     if text.len == 0
         return 0
     return count_byte(text, 10) + 1
 }
 
+/// Replace every non-overlapping occurrence of `from` with `to`.
+/// An empty `from` leaves `text` unchanged.
 pub fn replace(text str, from str, to str) str {
     if from.len == 0
         return text
@@ -548,6 +632,7 @@ pub fn replace(text str, from str, to str) str {
     return out
 }
 
+/// Replace only the first occurrence of `from` with `to`.
 pub fn replace_first(text str, from str, to str) str {
     if from.len == 0
         return text
@@ -561,6 +646,7 @@ pub fn replace_first(text str, from str, to str) str {
     }
 }
 
+/// Replace every byte equal to `from` with `to`.
 pub fn replace_byte(text str, from u8, to u8) str {
     var out = bytes::new(text.len)
     for i in 0..text.len
@@ -568,8 +654,10 @@ pub fn replace_byte(text str, from u8, to u8) str {
     return bytes::to_str(out)
 }
 
+/// Remove every occurrence of `needle` from `text`.
 pub fn remove(text str, needle str) str => replace(text, needle, "")
 
+/// Remove every occurrence of the byte `ch`.
 pub fn remove_byte(text str, ch u8) str {
     var out = bytes::new(text.len)
     var at u64 = 0
@@ -582,14 +670,19 @@ pub fn remove_byte(text str, ch u8) str {
     return bytes::to_str(bytes::slice(out, 0, at))
 }
 
+/// Return the bytes of `text` in the half-open range `[start, end)`.
 pub fn slice(text str, start u64, end u64) str => str::slice(text, start, end)
 
+/// Return the half-open byte range `[start, end)` when the bounds are valid,
+/// otherwise `None`.
 pub fn slice_safe(text str, start u64, end u64) Option[str] {
     if start > end || end > text.len
         return None
     return Some(str::slice(text, start, end))
 }
 
+/// Return the byte range `[start, end)`, clamping `end` to the string length and
+/// returning `""` when `start` exceeds it.
 pub fn substring(text str, start u64, end u64) str {
     if start > text.len
         return ""
@@ -598,32 +691,39 @@ pub fn substring(text str, start u64, end u64) str {
     return str::slice(text, start, end)
 }
 
+/// Return the first `count` bytes, or all of `text` when `count` is larger.
 pub fn take_prefix(text str, count u64) str {
     if count >= text.len
         return text
     return str::slice(text, 0, count)
 }
 
+/// Return the last `count` bytes, or all of `text` when `count` is larger.
 pub fn take_suffix(text str, count u64) str {
     if count >= text.len
         return text
     return str::slice(text, text.len - count, text.len)
 }
 
+/// Drop the first `count` bytes, returning `""` when it covers the whole string.
 pub fn drop_prefix(text str, count u64) str {
     if count >= text.len
         return ""
     return str::slice(text, count, text.len)
 }
 
+/// Drop the last `count` bytes, returning `""` when it covers the whole string.
 pub fn drop_suffix(text str, count u64) str {
     if count >= text.len
         return ""
     return str::slice(text, 0, text.len - count)
 }
 
+/// Return at most the first `max_bytes` bytes of `text`.
 pub fn truncate(text str, max_bytes u64) str => take_prefix(text, max_bytes)
 
+/// Shorten `text` to at most `max_bytes` bytes, appending `ellipsis` when it fits.
+/// When `ellipsis` does not fit, the text is cut without it.
 pub fn truncate_ellipsis(text str, max_bytes u64, ellipsis str) str {
     if text.len <= max_bytes
         return text
@@ -632,6 +732,7 @@ pub fn truncate_ellipsis(text str, max_bytes u64, ellipsis str) str {
     return take_prefix(text, max_bytes - ellipsis.len) + ellipsis
 }
 
+/// Left-pad `text` with `pad` to `width` bytes; unchanged when already wide enough.
 pub fn pad_left(text str, width i32, pad u8) str {
     if width <= 0 || cast[u64](width) <= text.len
         return text
@@ -644,6 +745,7 @@ pub fn pad_left(text str, width i32, pad u8) str {
     return bytes::to_str(out)
 }
 
+/// Right-pad `text` with `pad` to `width` bytes; unchanged when already wide enough.
 pub fn pad_right(text str, width i32, pad u8) str {
     if width <= 0 || cast[u64](width) <= text.len
         return text
@@ -656,6 +758,7 @@ pub fn pad_right(text str, width i32, pad u8) str {
     return bytes::to_str(out)
 }
 
+/// Center `text` in `width` bytes with `pad`; the extra byte goes on the right.
 pub fn pad_center(text str, width i32, pad u8) str {
     if width <= 0 || cast[u64](width) <= text.len
         return text
@@ -672,6 +775,7 @@ pub fn pad_center(text str, width i32, pad u8) str {
     return bytes::to_str(out)
 }
 
+/// Prefix every line of `text` with `prefix`, preserving a trailing newline.
 pub fn indent(text str, prefix str) str {
     var out = ""
     for line in lines(text)
@@ -681,6 +785,7 @@ pub fn indent(text str, prefix str) str {
     return out
 }
 
+/// Reverse `text` byte by byte; multibyte runes will be corrupted.
 pub fn reverse_bytes(text str) str {
     var out = bytes::new(text.len)
     for i in 0..text.len
@@ -688,6 +793,7 @@ pub fn reverse_bytes(text str) str {
     return bytes::to_str(out)
 }
 
+/// Reverse `text` by rune, falling back to byte reversal for invalid UTF-8.
 pub fn reverse(text str) str => match str::runes(text) {
     Success(values) => {
         var out = ""
@@ -701,6 +807,7 @@ pub fn reverse(text str) str => match str::runes(text) {
     Error(_)        => reverse_bytes(text)
 }
 
+/// Split `text` into a list of single-byte strings.
 pub fn chars(text str) List[str] {
     var out List[str] = []
     for i in 0..text.len
@@ -708,12 +815,16 @@ pub fn chars(text str) List[str] {
     return out
 }
 
+/// Decode `text` into runes, returning a `Utf8Error` on invalid input.
 pub fn runes(text str) Result[List[rune], Utf8Error] => str::runes(text)
 
+/// Count runes in `text`, returning a `Utf8Error` on invalid input.
 pub fn rune_count(text str) Result[u64, Utf8Error] => str::rune_count(text)
 
+/// Count runes in `text` without failing on invalid UTF-8.
 pub fn rune_count_lossy(text str) u64 => str::rune_count_lossy(text)
 
+/// Compare `a` and `b` for ASCII case-insensitive equality; lengths must match.
 pub fn eq_ignore_case(a str, b str) bool {
     if a.len != b.len
         return false
@@ -723,6 +834,7 @@ pub fn eq_ignore_case(a str, b str) bool {
     return true
 }
 
+/// Compare `a` and `b` lexicographically by byte, returning -1, 0, or 1.
 pub fn compare(a str, b str) i32 {
     const limit = if a.len < b.len {
         a.len
@@ -742,6 +854,7 @@ pub fn compare(a str, b str) i32 {
     return 0
 }
 
+/// Return the longest common prefix of `a` and `b`.
 pub fn common_prefix(a str, b str) str {
     const limit = if a.len < b.len {
         a.len
@@ -757,6 +870,7 @@ pub fn common_prefix(a str, b str) str {
     return str::slice(a, 0, i)
 }
 
+/// Return the longest common suffix of `a` and `b`.
 pub fn common_suffix(a str, b str) str {
     const limit = if a.len < b.len {
         a.len
@@ -772,6 +886,8 @@ pub fn common_suffix(a str, b str) str {
     return str::slice(a, a.len - count, a.len)
 }
 
+/// Return `true` when `text` reads the same forwards and backwards,
+/// ignoring ASCII case and non-alphanumeric bytes.
 pub fn is_palindrome(text str) bool {
     if text.len <= 1
         return true
@@ -792,6 +908,7 @@ pub fn is_palindrome(text str) bool {
     return true
 }
 
+/// Convert `\r\n` and lone `\r` line endings to `\n`.
 pub fn normalize_newlines(text str) str {
     var out = ""
     var i u64 = 0
@@ -809,12 +926,16 @@ pub fn normalize_newlines(text str) str {
     return out
 }
 
+/// Convert all line endings to `\n`.
 pub fn to_unix_newlines(text str) str => normalize_newlines(text)
 
+/// Convert all line endings to `\r\n`.
 pub fn to_windows_newlines(text str) str => replace(normalize_newlines(text), "\n", "\r\n")
 
+/// Collapse runs of whitespace to single spaces and trim both ends.
 pub fn collapse_whitespace(text str) str => join(split_whitespace(text), " ")
 
+/// Remove every ASCII whitespace byte from `text`.
 pub fn remove_whitespace(text str) str {
     var out = ""
     for i in 0..text.len
@@ -823,6 +944,7 @@ pub fn remove_whitespace(text str) str {
     return out
 }
 
+/// Escape backslashes, quotes, and control characters for a quoted literal.
 pub fn escape(text str) str {
     var out = ""
     for i in 0..text.len {
@@ -849,8 +971,11 @@ pub fn escape(text str) str {
     return out
 }
 
+/// Wrap `text` in double quotes after escaping its contents.
 pub fn quote(text str) str => "\"" + escape(text) + "\""
 
+/// Decode the backslash escapes produced by `escape`.
+/// Return `ParseInvalid` at the offending offset on unknown or trailing escapes.
 pub fn unescape(text str) Result[str, ParseError] {
     var out = ""
     var i u64 = 0
@@ -887,6 +1012,7 @@ pub fn unescape(text str) Result[str, ParseError] {
     return Success(out)
 }
 
+/// Replace `&`, `<`, `>`, `"`, and `'` with HTML entities.
 pub fn escape_html(text str) str {
     var out = ""
     for i in 0..text.len {
@@ -907,6 +1033,8 @@ pub fn escape_html(text str) str {
     return out
 }
 
+/// Quote `text` for CSV when it contains a comma, quote, or newline,
+/// doubling any embedded quotes.
 pub fn escape_csv(text str) str {
     if contains_byte(text, 44) || contains_byte(text, 34) ||
         contains_byte(text, 10) || contains_byte(text, 13)
@@ -914,13 +1042,17 @@ pub fn escape_csv(text str) str {
     return text
 }
 
+/// Wrap `text` in single quotes for safe use in a POSIX shell.
 pub fn shell_quote(text str) str =>
     "'" + replace(text, "'", "'\\''") + "'"
 
+/// Return the line count of `text`; alias of `line_count`.
 pub fn number_of_lines(text str) i32 => line_count(text)
 
+/// Count whitespace-separated words in `text`.
 pub fn word_count(text str) i32 => split_whitespace(text).len
 
+/// Return the base-36 value of an ASCII letter or digit, or -1 otherwise.
 fn digit_value(ch u8) i32 {
     if ch >= 48 && ch <= 57
         return cast[i32](ch - 48)
@@ -931,6 +1063,8 @@ fn digit_value(ch u8) i32 {
     return -1
 }
 
+/// Parse decimal digits from `start` to the end of `text`,
+/// failing on a non-digit or when `limit` is exceeded.
 fn parse_digits(text str, start u64, limit u64) Result[u64, ParseError] {
     if start >= text.len
         return Error(ParseEmpty)
@@ -947,6 +1081,7 @@ fn parse_digits(text str, start u64, limit u64) Result[u64, ParseError] {
     return Success(value)
 }
 
+/// Parse `text` as an unsigned 64-bit integer, accepting a leading `+`.
 pub fn parse_u64(text str) Result[u64, ParseError] {
     if text.len == 0
         return Error(ParseEmpty)
@@ -960,6 +1095,7 @@ pub fn parse_u64(text str) Result[u64, ParseError] {
     return parse_digits(text, start, 18446744073709551615)
 }
 
+/// Parse `text` as an unsigned 32-bit integer, erroring with `ParseOverflow` above `u32` range.
 pub fn parse_u32(text str) Result[u32, ParseError] {
     const value = parse_u64(text)?
     if value > 4294967295
@@ -967,6 +1103,7 @@ pub fn parse_u32(text str) Result[u32, ParseError] {
     return Success(trunc[u32](value))
 }
 
+/// Parse `text` as a signed 64-bit integer with an optional `-` or `+` sign.
 pub fn parse_i64(text str) Result[i64, ParseError] {
     if text.len == 0
         return Error(ParseEmpty)
@@ -994,6 +1131,7 @@ pub fn parse_i64(text str) Result[i64, ParseError] {
     return Success(cast[i64](magnitude))
 }
 
+/// Parse `text` as a signed 32-bit integer, erroring with `ParseOverflow` outside its range.
 pub fn parse_i32(text str) Result[i32, ParseError] {
     const value = parse_i64(text)?
     if value < -2147483648 || value > 2147483647
@@ -1001,6 +1139,8 @@ pub fn parse_i32(text str) Result[i32, ParseError] {
     return Success(trunc[i32](value))
 }
 
+/// Parse `text` as a floating-point number, accepting decimals, exponents,
+/// `inf`/`infinity`, and `nan` case-insensitively.
 pub fn parse_f64(text str) Result[f64, ParseError] {
     if text.len == 0
         return Error(ParseEmpty)
@@ -1085,6 +1225,7 @@ pub fn parse_f64(text str) Result[f64, ParseError] {
     return Success(if negative { -value } else { value })
 }
 
+/// Parse `true` or `false` case-insensitively.
 pub fn parse_bool(text str) Result[bool, ParseError] {
     if text.len == 0
         return Error(ParseEmpty)
@@ -1095,48 +1236,61 @@ pub fn parse_bool(text str) Result[bool, ParseError] {
     return Error(ParseInvalid(0))
 }
 
+/// Parse `text` as `i32`, returning `None` on failure.
 pub fn to_i32(text str) Option[i32] => match parse_i32(text) {
     Success(value) => Some(value)
     Error(_)       => None
 }
 
+/// Parse `text` as `i64`, returning `None` on failure.
 pub fn to_i64(text str) Option[i64] => match parse_i64(text) {
     Success(value) => Some(value)
     Error(_)       => None
 }
 
+/// Parse `text` as `u32`, returning `None` on failure.
 pub fn to_u32(text str) Option[u32] => match parse_u32(text) {
     Success(value) => Some(value)
     Error(_)       => None
 }
 
+/// Parse `text` as `u64`, returning `None` on failure.
 pub fn to_u64(text str) Option[u64] => match parse_u64(text) {
     Success(value) => Some(value)
     Error(_)       => None
 }
 
+/// Parse `text` as `f64`, returning `None` on failure.
 pub fn to_f64(text str) Option[f64] => match parse_f64(text) {
     Success(value) => Some(value)
     Error(_)       => None
 }
 
+/// Parse `text` as a boolean, returning `None` on failure.
 pub fn to_bool(text str) Option[bool] => match parse_bool(text) {
     Success(value) => Some(value)
     Error(_)       => None
 }
 
+/// Render `value` as `"true"` or `"false"`.
 pub fn from_bool(value bool) str => if value { "true" } else { "false" }
 
+/// Render an `i32` as decimal text.
 pub fn from_i32(value i32) str => $"{value}"
 
+/// Render an `i64` as decimal text.
 pub fn from_i64(value i64) str => $"{value}"
 
+/// Render a `u32` as decimal text.
 pub fn from_u32(value u32) str => $"{value}"
 
+/// Render a `u64` as decimal text.
 pub fn from_u64(value u64) str => $"{value}"
 
+/// Render an `f64` as text.
 pub fn from_f64(value f64) str => $"{value}"
 
+/// Return `true` when both lists have equal length and equal elements in order.
 fn same(a List[str], b List[str]) bool {
     if a.len != b.len
         return false

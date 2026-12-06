@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -88,6 +89,8 @@ std::string doc_before(const std::vector<std::string>& lines, int line) {
         std::string t = trim(lines[static_cast<size_t>(i)]);
         if (t.empty())
             break;
+        if (t.rfind("@", 0) == 0)
+            continue;
         if (t.rfind("///", 0) == 0) {
             std::string text = t.substr(3);
             if (!text.empty() && text.front() == ' ')
@@ -114,7 +117,13 @@ std::string doc_before(const std::vector<std::string>& lines, int line) {
     return out.str();
 }
 
-std::string module_doc(const std::vector<std::string>& lines) {
+struct ModuleMetadata {
+    std::vector<std::string> authors;
+    std::string year;
+    std::string license;
+};
+
+std::string module_doc(const std::vector<std::string>& lines, ModuleMetadata& metadata) {
     std::vector<std::string> parts;
     for (auto& line : lines) {
         std::string t = trim(line);
@@ -127,6 +136,28 @@ std::string module_doc(const std::vector<std::string>& lines) {
             std::string text = t.substr(3);
             if (!text.empty() && text.front() == ' ')
                 text.erase(text.begin());
+            std::string plain = trim(text);
+            if (plain.rfind("SPDX-License-Identifier:", 0) == 0) {
+                metadata.license = trim(plain.substr(std::strlen("SPDX-License-Identifier:")));
+                continue;
+            }
+            if (plain.rfind("(C)", 0) == 0) {
+                std::string rest = trim(plain.substr(3));
+                size_t dash = rest.rfind(" - ");
+                std::string people = rest;
+                if (dash != std::string::npos) {
+                    people = trim(rest.substr(0, dash));
+                    metadata.year = trim(rest.substr(dash + 3));
+                }
+                std::istringstream names(people);
+                std::string name;
+                while (std::getline(names, name, ',')) {
+                    name = trim(name);
+                    if (!name.empty())
+                        metadata.authors.push_back(name);
+                }
+                continue;
+            }
             parts.push_back(text);
             continue;
         }
@@ -351,6 +382,9 @@ struct DocModule {
     std::string label;
     fs::path source;
     std::string doc;
+    std::vector<std::string> authors;
+    std::string year;
+    std::string license;
     std::vector<DocItem> items;
     std::string outfile;
 };
@@ -565,7 +599,11 @@ DocModule build_module(const fs::path& path, const std::string& name) {
 
     std::string source = read_file(path);
     std::vector<std::string> lines = split_lines(source);
-    module.doc = module_doc(lines);
+    ModuleMetadata metadata;
+    module.doc = module_doc(lines, metadata);
+    module.authors = metadata.authors;
+    module.year = metadata.year;
+    module.license = metadata.license;
     Program program = parse_program(source);
 
     for (auto& global : program.globals) {
@@ -842,6 +880,57 @@ std::string render_variants_html(const std::vector<DocVariant>& variants) {
     return out.str();
 }
 
+std::string join_authors(const std::vector<std::string>& authors) {
+    std::ostringstream out;
+    for (size_t i = 0; i < authors.size(); i++) {
+        if (i)
+            out << ", ";
+        out << authors[i];
+    }
+    return out.str();
+}
+
+std::string render_metadata_html(const DocModule& module) {
+    if (module.authors.empty() && module.year.empty() && module.license.empty())
+        return {};
+    std::ostringstream out;
+    out << "<dl class=\"module-meta\">";
+    if (!module.authors.empty())
+        out << "<dt>Author(s)</dt><dd>" << escape_html(join_authors(module.authors)) << "</dd>";
+    if (!module.license.empty())
+        out << "<dt>License</dt><dd>" << escape_html(module.license) << "</dd>";
+    if (!module.year.empty())
+        out << "<dt>Year</dt><dd>" << escape_html(module.year) << "</dd>";
+    out << "</dl>";
+    return out.str();
+}
+
+std::string render_metadata_markdown(const DocModule& module) {
+    if (module.authors.empty() && module.year.empty() && module.license.empty())
+        return {};
+    std::ostringstream out;
+    if (!module.authors.empty())
+        out << "**Author(s):** " << join_authors(module.authors) << "\n\n";
+    if (!module.license.empty())
+        out << "**License:** " << module.license << "\n\n";
+    if (!module.year.empty())
+        out << "**Year:** " << module.year << "\n\n";
+    return out.str();
+}
+
+std::string render_metadata_asciidoc(const DocModule& module) {
+    if (module.authors.empty() && module.year.empty() && module.license.empty())
+        return {};
+    std::ostringstream out;
+    if (!module.authors.empty())
+        out << "*Author(s):* " << join_authors(module.authors) << "\n\n";
+    if (!module.license.empty())
+        out << "*License:* " << module.license << "\n\n";
+    if (!module.year.empty())
+        out << "*Year:* " << module.year << "\n\n";
+    return out.str();
+}
+
 std::string render_item_html(const DocItem& item, int level) {
     std::ostringstream out;
     std::string heading = level <= 2 ? "h2" : (level == 3 ? "h3" : "h4");
@@ -899,6 +988,7 @@ std::string render_module_html(const DocModule& module, const std::vector<DocMod
         << escape_html(module.name) << "</h1></div>";
     if (!module.doc.empty())
         out << render_doc_html(module.doc);
+    out << render_metadata_html(module);
     out << "<p class=\"source\">Source: <code>" << escape_html(module.source.generic_string())
         << "</code></p></section>";
 
@@ -1122,6 +1212,9 @@ a { color: var(--link-color); }
 .doc-container { display: flex; }
 .doc-content { flex: 1; padding: 1rem 3rem 3rem 3rem; max-width: 1100px; }
 .doc-content p { line-height: 1.6; max-width: 100ch; }
+.doc-content .module-meta { display: grid; grid-template-columns: max-content 1fr; gap: 0.1rem 0.8rem; margin: 0.6rem 0 1rem; }
+.doc-content .module-meta dt { font-weight: 600; opacity: 0.8; }
+.doc-content .module-meta dd { margin: 0; }
 .doc-content .source { font-size: 0.8rem; color: var(--footer-text-color); }
 .doc-node { padding-top: 1rem; overflow: hidden; word-break: break-word; }
 .doc-node .title {
@@ -1391,6 +1484,7 @@ std::string render_module_markdown(const DocModule& module, const std::string& g
     out << "# " << module.name << "\n\n";
     if (!module.doc.empty())
         out << render_doc_markdown(module.doc) << "\n\n";
+    out << render_metadata_markdown(module);
     out << "> Source: `" << module.source.generic_string() << "`\n\n";
     for (auto& group : group_order()) {
         bool any = false;
@@ -1447,6 +1541,7 @@ std::string render_module_asciidoc(const DocModule& module, const std::string& g
     out << "= " << module.name << "\n\n";
     if (!module.doc.empty())
         out << render_doc_asciidoc(module.doc) << "\n\n";
+    out << render_metadata_asciidoc(module);
     out << "Source: `" << module.source.generic_string() << "`\n\n";
     for (auto& group : group_order()) {
         bool any = false;

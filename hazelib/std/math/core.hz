@@ -1,42 +1,77 @@
+//! Common mathematical constants, C math library externs, and small pure
+//! integer and float helpers.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// The ratio of a circle's circumference to its diameter.
 pub const PI f64 = 3.14159265358979323846
+/// Euler's number, the base of the natural logarithm.
 pub const E f64 = 2.71828182845904523536
+/// The full circle constant, equal to twice `PI`.
 pub const TAU f64 = 6.28318530717958647692
 
+/// Return the square root of `x`.
 pub extern (C) sqrt(x f64) f64 = "sqrt"
+/// Raise `x` to the power `y`.
 pub extern (C) pow(x f64, y f64) f64 = "pow"
+/// Return the sine of `x` radians.
 pub extern (C) sin(x f64) f64 = "sin"
+/// Return the cosine of `x` radians.
 pub extern (C) cos(x f64) f64 = "cos"
+/// Return the tangent of `x` radians.
 pub extern (C) tan(x f64) f64 = "tan"
+/// Return the arc sine of `x` in radians.
 pub extern (C) asin(x f64) f64 = "asin"
+/// Return the arc cosine of `x` in radians.
 pub extern (C) acos(x f64) f64 = "acos"
+/// Return the arc tangent of `x` in radians.
 pub extern (C) atan(x f64) f64 = "atan"
+/// Return the arc tangent of `y / x`, choosing the quadrant from the signs.
 pub extern (C) atan2(y f64, x f64) f64 = "atan2"
+/// Return `e` raised to the power `x`.
 pub extern (C) exp(x f64) f64 = "exp"
+/// Return the natural logarithm of `x`.
 pub extern (C) log(x f64) f64 = "log"
+/// Return the base-2 logarithm of `x`.
 pub extern (C) log2(x f64) f64 = "log2"
+/// Return the base-10 logarithm of `x`.
 pub extern (C) log10(x f64) f64 = "log10"
+/// Round `x` down to the nearest integer.
 pub extern (C) floor(x f64) f64 = "floor"
+/// Round `x` up to the nearest integer.
 pub extern (C) ceil(x f64) f64 = "ceil"
+/// Round `x` to the nearest integer, with halfway cases away from zero.
 pub extern (C) round(x f64) f64 = "round"
+/// Discard the fractional part of `x`, rounding toward zero.
 pub extern (C) trunc(x f64) f64 = "trunc"
+/// Return the absolute value of `x`.
 pub extern (C) fabs(x f64) f64 = "fabs"
 
+/// Return the absolute value of a 32-bit integer.
 pub pure fn abs_i32(x i32) i32 => if x < 0 { -x } else { x }
 
+/// Return the absolute value of a 64-bit integer.
 pub pure fn abs_i64(x i64) i64 => if x < 0 { -x } else { x }
 
+/// Return the smaller of two integers.
 pub pure fn min_i32(a i32, b i32) i32 => if a < b { a } else { b }
 
+/// Return the larger of two integers.
 pub pure fn max_i32(a i32, b i32) i32 => if a > b { a } else { b }
 
+/// Clamp an integer to the inclusive range `lo..hi`; requires `lo <= hi`.
 pub pure fn clamp_i32(x i32, lo i32, hi i32) i32
     : pre lo <= hi
     => if x < lo { lo } else { if x > hi { hi } else { x } }
 
+/// Return the smaller of two floats.
 pub pure fn min_f64(a f64, b f64) f64 => if a < b { a } else { b }
 
+/// Return the larger of two floats.
 pub pure fn max_f64(a f64, b f64) f64 => if a > b { a } else { b }
 
+/// Return the greatest common divisor of two integers, always non-negative.
 pub pure fn gcd(a i32, b i32) i32 {
     var x = a
     var y = b
@@ -52,11 +87,13 @@ pub pure fn gcd(a i32, b i32) i32 {
     return y
 }
 
+/// Return the least common multiple of two nonzero integers.
 pub pure fn lcm(a i32, b i32) i32
     : pre a != 0
     : pre b != 0
     => abs_i32(a / gcd(a, b) * b)
 
+/// Raise an integer base to a non-negative exponent by repeated squaring.
 pub pure fn pow_i32(base i32, exponent i32) i32
     : pre exponent >= 0
 {
@@ -72,8 +109,10 @@ pub pure fn pow_i32(base i32, exponent i32) i32
     return result
 }
 
+/// Return whether an integer is even.
 pub pure fn is_even(n i32) bool => n % 2 == 0
 
+/// Return whether an integer is odd.
 pub pure fn is_odd(n i32) bool => n % 2 != 0
 
 test "integer math" {
