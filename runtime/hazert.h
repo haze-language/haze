@@ -37,7 +37,7 @@ void* haze_list_reserve(void* dest, uint64_t capacity, uint32_t stride, int32_t 
 void* haze_list_resize(void* dest, uint64_t length, uint64_t bits, uint32_t stride, int32_t scan);
 void haze_list_set_scan(void* list, int32_t scan);
 
-void* haze_map_new(uint32_t value_scan);
+void* haze_map_new(uint32_t value_scan, uint32_t key_scan);
 void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t key_kind);
 uint64_t haze_map_get(void* map, uint64_t key, uint32_t key_kind, int32_t* found);
 uint64_t haze_map_remove(void* map, uint64_t key, uint32_t key_kind, int32_t* found);
@@ -86,6 +86,11 @@ void haze_wb(void* object, void** slot, void* value);
 uint64_t haze_memo_get(void** slot, uint64_t key, int32_t* found);
 void haze_memo_put(void** slot, uint64_t key, uint64_t value);
 
+uint64_t haze_str_len(const char* value);
+const char* haze_str_data(const char* value);
+int32_t haze_str_cmp(const char* a, const char* b);
+const char* haze_str_concat(const char* a, const char* b);
+const char* haze_str_slice(const char* value, uint64_t start, uint64_t end);
 const char* haze_str_builder_new(const char* init);
 const char* haze_str_builder_append(const char* value, const char* suffix);
 void haze_print_i32(int32_t value);
@@ -95,6 +100,7 @@ void haze_print_str(const char* value);
 void haze_test_ok(const char* name);
 void haze_test_fail(const char* name);
 void haze_panic(const char* message);
+void haze_panic_str(const char* message);
 void haze_define(const char* name, const char* value);
 const char* haze_define_get(const char* name);
 int32_t haze_define_emit(const char* name, const char* value);

@@ -9,8 +9,7 @@ The compiler identifies values that need tracing, emits root maps at collection 
 
 | Category           | Types                                                                                    | Management                                                                 |
 | ------------------ | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| Managed            | `List[T]`, `Map[K, V]`, `bytes`, records, sum types, `Option`, `Result`, closures, `ptr` | Traced by the collector; `ptr` is traced as a root but its pointee is not  |
-| Runtime-owned text | `str`                                                                                    | Immutable; storage is owned by the runtime; not reclaimed by the collector |
+| Managed            | `str`, `List[T]`, `Map[K, V]`, `bytes`, records, sum types, `Option`, `Result`, closures, `ptr` | Traced by the collector; `ptr` is traced as a root but its pointee is not. String literals are static and immortal. |
 | Unmanaged scalar   | Integers, `f64`, `bool`, `rune`, enums                                                   | Copied by value                                                            |
 | Foreign            | `cstr`, extern records                                                                   | C representation; not traced; lifetime is the program's responsibility     |
 
@@ -74,9 +73,9 @@ Reclamation is tracing, not reference counting. A cycle of managed values is rec
 
 ## FFI Boundary
 
-String concatenation and slicing create immutable runtime-owned storage that is not part of the traced heap.
+String concatenation, slicing, formatting, and byte-to-text conversion create managed immutable strings that are traced and reclaimed by the collector. String literals are emitted into read-only data and are effectively immortal.
 
-A `cstr` points to unmanaged memory. A `ptr` is an opaque address. An extern record has C layout and is copied by value. None carries a Haze lifetime, and the collector does not trace through them.
+A `cstr` points to unmanaged memory. A `ptr` is an opaque address. An extern record has C layout and is copied by value. None carries a Haze lifetime, and the collector does not trace through them. Converting a `str` to a `cstr` exposes the byte data only for the duration of the call; foreign code must not retain it.
 
 A managed value should not be passed to C as an opaque pointer unless the runtime explicitly supports it. The supported bridge types are `cstr`, `bytes::ptr`, and extern records. Foreign code must not retain a pointer beyond the call unless the pointee is kept valid. See [Extern and C FFI](extern-and-ffi.md).
 

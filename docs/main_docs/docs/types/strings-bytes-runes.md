@@ -9,6 +9,8 @@ description: Immutable UTF-8 strings, byte buffers, Unicode scalar values, and C
 
 A `str` is an immutable sequence of UTF-8 bytes. `len` is the number of bytes, not scalar values.
 
+Strings are managed values. Concatenation, slicing, formatting, and conversion allocate immutable string objects in the traced heap, which the collector reclaims when they are unreachable. String literals live in read-only data and are effectively immortal.
+
 ```haze
 const text = "aé日"
 print(text.len)          // 5 bytes

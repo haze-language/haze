@@ -72,6 +72,8 @@ A normal Haze function uses the Haze internal ABI. An extern call uses the C ABI
 
 `CStrError` has `NullPointer` and `InvalidUtf8`. Comparing `cstr` values with `==` compares addresses; convert to `str` for content equality.
 
+`cstr::from_str` returns a view into the string's managed storage. It remains valid only while the original `str` is still reachable; do not retain it across a collection point or after the source binding is gone.
+
 ## Raw Pointers
 
 | Operation                   | Result | Meaning                              |

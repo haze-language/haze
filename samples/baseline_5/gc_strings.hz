@@ -1,0 +1,60 @@
+type Box {
+    text str
+}
+
+fn main() {
+}
+
+test "built strings survive collection" {
+    var s = "hello"
+    s += " world"
+    const t = s + "!"
+    const prefix = str::slice(t, 0, 5)
+    immix::collect()
+    immix::verify()
+    assert t == "hello world!"
+    assert prefix == "hello"
+}
+
+test "strings in collections survive collection" {
+    var xs List[str] = ["alpha", "beta"]
+    xs += ["gamma"]
+    var box = Box { text = "x" + "y" }
+    immix::collect()
+    immix::verify()
+    assert xs[2] == "gamma"
+    assert box.text == "xy"
+    assert str::slice(xs[0], 1, 4) == "lph"
+}
+
+test "string map keys survive collection" {
+    var m Map[str, i32] = [:]
+    m["alpha"] = 1
+    m["beta"] = 2
+    immix::collect()
+    immix::verify()
+    assert m["alpha"] == 1
+    assert m["beta"] == 2
+}
+
+test "formatted strings survive collection" {
+    const v = 42
+    const s = $"value={v}"
+    const b = bytes::from_str(s)
+    const t = bytes::to_str(b)
+    immix::collect()
+    immix::verify()
+    assert s == "value=42"
+    assert t == "value=42"
+}
+
+test "builder growth survives collection" {
+    var s = ""
+    for i in 0..100 {
+        s += "ab"
+    }
+    immix::collect()
+    immix::verify()
+    assert s.len == 200
+    assert str::slice(s, 0, 2) == "ab"
+}
