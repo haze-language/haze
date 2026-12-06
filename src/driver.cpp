@@ -69,6 +69,7 @@ struct Options {
     bool verbose = false;
     bool dynamic = false;
     bool release = false;
+    bool immix_real = true;
     bool syntax_check = false;
     bool format_write = false;
     bool format_check = false;
@@ -119,6 +120,7 @@ void usage(FILE* f) {
                     "  -c                stop after object file\n"
                     "  -d                link dynamically (default is static)\n"
                     "  -release          omit runtime contract and invariant checks\n"
+                    "  -immix:mode       use the real immix collector or the ms subset\n"
                     "  -D:NAME=value     define a compile-time value for env.get_def\n"
                     "  -vcs:name         override dependency vcs (git, vn, svn)\n"
                     "  -keep             keep temporary files\n"
@@ -140,6 +142,8 @@ void compiler_options_help(FILE* f) {
                     "  -c                stop after object file\n"
                     "  -d                link dynamically (default is static)\n"
                     "  -release          omit runtime contract and invariant checks\n"
+                    "  -immix:real       use the real immix collector (default)\n"
+                    "  -immix:ms         use the mark-and-sweep subset\n"
                     "  -D:NAME=value     define a compile-time value for env.get_def\n"
                     "  -keep             keep temporary files\n"
                     "  -cc:path          compiler used for assembly/linking\n"
@@ -1449,6 +1453,7 @@ void run_build_script(Options& opt, const haze::Manifest& manifest, const fs::pa
         script_source = read_file(script);
         program = haze::load_program(script.string());
         program.release = opt.release;
+        program.immix_real = opt.immix_real;
         program.defines = opt.defines;
         program.defines.emplace_back("HAZE_BUILD_DEFINES", defs_path.string());
         haze::check_program(program);
@@ -1589,6 +1594,7 @@ int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
                 args.push_back("-runtime:" + opt.runtime);
             if (opt.release)
                 args.push_back("-release");
+            args.push_back(opt.immix_real ? "-immix:real" : "-immix:ms");
             if (opt.dynamic)
                 args.push_back("-d");
             if (opt.keep)
@@ -1713,6 +1719,7 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
             source = read_file(file);
             haze::Program program = haze::load_program(file.string());
             program.release = opt.release;
+            program.immix_real = opt.immix_real;
             program.defines = opt.defines;
             if (program.tests.empty())
                 continue;
@@ -1796,6 +1803,14 @@ int main(int argc, char** argv) {
         }
         if (a == "-release") {
             opt.release = true;
+            continue;
+        }
+        if (a == "-immix:real") {
+            opt.immix_real = true;
+            continue;
+        }
+        if (a == "-immix:ms") {
+            opt.immix_real = false;
             continue;
         }
         if (a == "-keep") {
@@ -2271,6 +2286,7 @@ int main(int argc, char** argv) {
         source = read_file(input);
         haze::Program program = haze::load_program(input.string());
         program.release = opt.release;
+        program.immix_real = opt.immix_real;
         program.defines = opt.defines;
         haze::check_program(program);
         print_warnings(opt.input, program);

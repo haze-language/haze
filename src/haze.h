@@ -529,6 +529,7 @@ struct Program {
     std::string module;
     std::vector<std::pair<std::string, std::string>> defines;
     bool release = false;
+    bool immix_real = true;
 };
 
 Program parse_program(const std::string& src);
@@ -563,6 +564,7 @@ struct BuildConfig {
     std::string runtime;
     std::string automation;
     bool release = false;
+    bool immix_real = true;
     bool dynamic = false;
     std::vector<std::string> libs;
     std::vector<std::string> lib_dirs;
