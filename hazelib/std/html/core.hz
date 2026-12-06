@@ -1,0 +1,730 @@
+//! HTML escaping and entity decoding. `escape` replaces the five characters
+//! that are unsafe in text and quoted attribute values, while `unescape` and
+//! `unescape_strict` decode numeric references and the HTML 4 named entities.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Classify an entity that could not be decoded.
+pub type HtmlError =
+    | HtmlUnknownEntity(name str, position i32)
+    | HtmlInvalidEntity(position i32)
+
+/// Escape `&`, `<`, `>`, `"`, and `'` so `text` is safe in HTML text and in a
+/// quoted attribute value.
+pub fn escape(text str) str {
+    var out = ""
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == 38
+            out += "&amp;"
+        else if ch == 60
+            out += "&lt;"
+        else if ch == 62
+            out += "&gt;"
+        else if ch == 34
+            out += "&quot;"
+        else if ch == 39
+            out += "&#39;"
+        else
+            out += str::slice(text, i, i + 1)
+    }
+    return out
+}
+
+/// Escape `text` for a quoted HTML attribute value.
+pub fn escape_attribute(text str) str => escape(text)
+
+/// Report whether `ch` may appear in an entity name or numeric reference.
+fn is_entity_char(ch u8) bool =>
+    (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) ||
+    (ch >= 97 && ch <= 122) || ch == 35
+
+/// Return the decimal value of an ASCII digit, or -1 for other bytes.
+fn digit_value(ch u8) i32 {
+    if ch >= 48 && ch <= 57
+        return trunc[i32](cast[u32](ch) - 48)
+    if ch >= 97 && ch <= 102
+        return trunc[i32](cast[u32](ch) - 87)
+    if ch >= 65 && ch <= 70
+        return trunc[i32](cast[u32](ch) - 55)
+    return -1
+}
+
+/// Report whether `value` is a Unicode scalar value that may be emitted.
+fn valid_codepoint(value u32) bool =>
+    value > 0 && value <= 0x10ffff &&
+        !(value >= 0xd800 && value <= 0xdfff)
+
+/// Decode a numeric reference body, which may begin with `x` or `X` for hex.
+fn parse_codepoint(text str) Option[u32] {
+    if text.len == 0
+        return None
+    var index u64 = 0
+    var base u32 = 10
+    if text[0] == 120 || text[0] == 88 {
+        base = 16
+        index = 1
+    }
+    if index >= text.len
+        return None
+    var value u64 = 0
+    for index < text.len {
+        const digit = digit_value(text[index])
+        if digit < 0 || cast[u32](digit) >= base
+            return None
+        value = value * cast[u64](base) + cast[u64](digit)
+        if value > 0x10ffff
+            return None
+        index += 1
+    }
+    const result = trunc[u32](value)
+    if !valid_codepoint(result)
+        return None
+    return Some(result)
+}
+
+/// Encode a Unicode scalar value as UTF-8.
+fn utf8_encode(value u32) str {
+    var out = bytes::new(4)
+    if value < 0x80 {
+        out[0] = trunc[u8](value)
+        return bytes::to_str(bytes::slice(out, 0, 1))
+    }
+    if value < 0x800 {
+        out[0] = trunc[u8](0xc0 | (value >> 6))
+        out[1] = trunc[u8](0x80 | (value & 0x3f))
+        return bytes::to_str(bytes::slice(out, 0, 2))
+    }
+    if value < 0x10000 {
+        out[0] = trunc[u8](0xe0 | (value >> 12))
+        out[1] = trunc[u8](0x80 | ((value >> 6) & 0x3f))
+        out[2] = trunc[u8](0x80 | (value & 0x3f))
+        return bytes::to_str(bytes::slice(out, 0, 3))
+    }
+    out[0] = trunc[u8](0xf0 | (value >> 18))
+    out[1] = trunc[u8](0x80 | ((value >> 12) & 0x3f))
+    out[2] = trunc[u8](0x80 | ((value >> 6) & 0x3f))
+    out[3] = trunc[u8](0x80 | (value & 0x3f))
+    return bytes::to_str(out)
+}
+
+/// Return the code point of an HTML 4 named entity, or `None`.
+fn named_entity(name str) Option[u32] {
+    if name == "AElig"
+        return Some(cast[u32](0xc6))
+    if name == "Aacute"
+        return Some(cast[u32](0xc1))
+    if name == "Acirc"
+        return Some(cast[u32](0xc2))
+    if name == "Agrave"
+        return Some(cast[u32](0xc0))
+    if name == "Alpha"
+        return Some(cast[u32](0x391))
+    if name == "Aring"
+        return Some(cast[u32](0xc5))
+    if name == "Atilde"
+        return Some(cast[u32](0xc3))
+    if name == "Auml"
+        return Some(cast[u32](0xc4))
+    if name == "Beta"
+        return Some(cast[u32](0x392))
+    if name == "Ccedil"
+        return Some(cast[u32](0xc7))
+    if name == "Chi"
+        return Some(cast[u32](0x3a7))
+    if name == "Dagger"
+        return Some(cast[u32](0x2021))
+    if name == "Delta"
+        return Some(cast[u32](0x394))
+    if name == "ETH"
+        return Some(cast[u32](0xd0))
+    if name == "Eacute"
+        return Some(cast[u32](0xc9))
+    if name == "Ecirc"
+        return Some(cast[u32](0xca))
+    if name == "Egrave"
+        return Some(cast[u32](0xc8))
+    if name == "Epsilon"
+        return Some(cast[u32](0x395))
+    if name == "Eta"
+        return Some(cast[u32](0x397))
+    if name == "Euml"
+        return Some(cast[u32](0xcb))
+    if name == "Gamma"
+        return Some(cast[u32](0x393))
+    if name == "Iacute"
+        return Some(cast[u32](0xcd))
+    if name == "Icirc"
+        return Some(cast[u32](0xce))
+    if name == "Igrave"
+        return Some(cast[u32](0xcc))
+    if name == "Iota"
+        return Some(cast[u32](0x399))
+    if name == "Iuml"
+        return Some(cast[u32](0xcf))
+    if name == "Kappa"
+        return Some(cast[u32](0x39a))
+    if name == "Lambda"
+        return Some(cast[u32](0x39b))
+    if name == "Mu"
+        return Some(cast[u32](0x39c))
+    if name == "Ntilde"
+        return Some(cast[u32](0xd1))
+    if name == "Nu"
+        return Some(cast[u32](0x39d))
+    if name == "OElig"
+        return Some(cast[u32](0x152))
+    if name == "Oacute"
+        return Some(cast[u32](0xd3))
+    if name == "Ocirc"
+        return Some(cast[u32](0xd4))
+    if name == "Ograve"
+        return Some(cast[u32](0xd2))
+    if name == "Omega"
+        return Some(cast[u32](0x3a9))
+    if name == "Omicron"
+        return Some(cast[u32](0x39f))
+    if name == "Oslash"
+        return Some(cast[u32](0xd8))
+    if name == "Otilde"
+        return Some(cast[u32](0xd5))
+    if name == "Ouml"
+        return Some(cast[u32](0xd6))
+    if name == "Phi"
+        return Some(cast[u32](0x3a6))
+    if name == "Pi"
+        return Some(cast[u32](0x3a0))
+    if name == "Prime"
+        return Some(cast[u32](0x2033))
+    if name == "Psi"
+        return Some(cast[u32](0x3a8))
+    if name == "Rho"
+        return Some(cast[u32](0x3a1))
+    if name == "Scaron"
+        return Some(cast[u32](0x160))
+    if name == "Sigma"
+        return Some(cast[u32](0x3a3))
+    if name == "THORN"
+        return Some(cast[u32](0xde))
+    if name == "Tau"
+        return Some(cast[u32](0x3a4))
+    if name == "Theta"
+        return Some(cast[u32](0x398))
+    if name == "Uacute"
+        return Some(cast[u32](0xda))
+    if name == "Ucirc"
+        return Some(cast[u32](0xdb))
+    if name == "Ugrave"
+        return Some(cast[u32](0xd9))
+    if name == "Upsilon"
+        return Some(cast[u32](0x3a5))
+    if name == "Uuml"
+        return Some(cast[u32](0xdc))
+    if name == "Xi"
+        return Some(cast[u32](0x39e))
+    if name == "Yacute"
+        return Some(cast[u32](0xdd))
+    if name == "Yuml"
+        return Some(cast[u32](0x178))
+    if name == "Zeta"
+        return Some(cast[u32](0x396))
+    if name == "aacute"
+        return Some(cast[u32](0xe1))
+    if name == "acirc"
+        return Some(cast[u32](0xe2))
+    if name == "acute"
+        return Some(cast[u32](0xb4))
+    if name == "aelig"
+        return Some(cast[u32](0xe6))
+    if name == "agrave"
+        return Some(cast[u32](0xe0))
+    if name == "alefsym"
+        return Some(cast[u32](0x2135))
+    if name == "alpha"
+        return Some(cast[u32](0x3b1))
+    if name == "amp"
+        return Some(cast[u32](0x26))
+    if name == "and"
+        return Some(cast[u32](0x2227))
+    if name == "ang"
+        return Some(cast[u32](0x2220))
+    if name == "apos"
+        return Some(cast[u32](0x27))
+    if name == "aring"
+        return Some(cast[u32](0xe5))
+    if name == "asymp"
+        return Some(cast[u32](0x2248))
+    if name == "atilde"
+        return Some(cast[u32](0xe3))
+    if name == "auml"
+        return Some(cast[u32](0xe4))
+    if name == "bdquo"
+        return Some(cast[u32](0x201e))
+    if name == "beta"
+        return Some(cast[u32](0x3b2))
+    if name == "brvbar"
+        return Some(cast[u32](0xa6))
+    if name == "bull"
+        return Some(cast[u32](0x2022))
+    if name == "cap"
+        return Some(cast[u32](0x2229))
+    if name == "ccedil"
+        return Some(cast[u32](0xe7))
+    if name == "cedil"
+        return Some(cast[u32](0xb8))
+    if name == "cent"
+        return Some(cast[u32](0xa2))
+    if name == "chi"
+        return Some(cast[u32](0x3c7))
+    if name == "circ"
+        return Some(cast[u32](0x2c6))
+    if name == "clubs"
+        return Some(cast[u32](0x2663))
+    if name == "cong"
+        return Some(cast[u32](0x2245))
+    if name == "copy"
+        return Some(cast[u32](0xa9))
+    if name == "crarr"
+        return Some(cast[u32](0x21b5))
+    if name == "cup"
+        return Some(cast[u32](0x222a))
+    if name == "curren"
+        return Some(cast[u32](0xa4))
+    if name == "dArr"
+        return Some(cast[u32](0x21d3))
+    if name == "dagger"
+        return Some(cast[u32](0x2020))
+    if name == "darr"
+        return Some(cast[u32](0x2193))
+    if name == "deg"
+        return Some(cast[u32](0xb0))
+    if name == "delta"
+        return Some(cast[u32](0x3b4))
+    if name == "diams"
+        return Some(cast[u32](0x2666))
+    if name == "divide"
+        return Some(cast[u32](0xf7))
+    if name == "eacute"
+        return Some(cast[u32](0xe9))
+    if name == "ecirc"
+        return Some(cast[u32](0xea))
+    if name == "egrave"
+        return Some(cast[u32](0xe8))
+    if name == "empty"
+        return Some(cast[u32](0x2205))
+    if name == "emsp"
+        return Some(cast[u32](0x2003))
+    if name == "ensp"
+        return Some(cast[u32](0x2002))
+    if name == "epsilon"
+        return Some(cast[u32](0x3b5))
+    if name == "equiv"
+        return Some(cast[u32](0x2261))
+    if name == "eta"
+        return Some(cast[u32](0x3b7))
+    if name == "eth"
+        return Some(cast[u32](0xf0))
+    if name == "euml"
+        return Some(cast[u32](0xeb))
+    if name == "euro"
+        return Some(cast[u32](0x20ac))
+    if name == "exist"
+        return Some(cast[u32](0x2203))
+    if name == "fnof"
+        return Some(cast[u32](0x192))
+    if name == "forall"
+        return Some(cast[u32](0x2200))
+    if name == "frac12"
+        return Some(cast[u32](0xbd))
+    if name == "frac14"
+        return Some(cast[u32](0xbc))
+    if name == "frac34"
+        return Some(cast[u32](0xbe))
+    if name == "frasl"
+        return Some(cast[u32](0x2044))
+    if name == "gamma"
+        return Some(cast[u32](0x3b3))
+    if name == "ge"
+        return Some(cast[u32](0x2265))
+    if name == "gt"
+        return Some(cast[u32](0x3e))
+    if name == "hArr"
+        return Some(cast[u32](0x21d4))
+    if name == "harr"
+        return Some(cast[u32](0x2194))
+    if name == "hearts"
+        return Some(cast[u32](0x2665))
+    if name == "hellip"
+        return Some(cast[u32](0x2026))
+    if name == "iacute"
+        return Some(cast[u32](0xed))
+    if name == "icirc"
+        return Some(cast[u32](0xee))
+    if name == "iexcl"
+        return Some(cast[u32](0xa1))
+    if name == "igrave"
+        return Some(cast[u32](0xec))
+    if name == "image"
+        return Some(cast[u32](0x2111))
+    if name == "infin"
+        return Some(cast[u32](0x221e))
+    if name == "int"
+        return Some(cast[u32](0x222b))
+    if name == "iota"
+        return Some(cast[u32](0x3b9))
+    if name == "iquest"
+        return Some(cast[u32](0xbf))
+    if name == "isin"
+        return Some(cast[u32](0x2208))
+    if name == "iuml"
+        return Some(cast[u32](0xef))
+    if name == "kappa"
+        return Some(cast[u32](0x3ba))
+    if name == "lArr"
+        return Some(cast[u32](0x21d0))
+    if name == "lambda"
+        return Some(cast[u32](0x3bb))
+    if name == "lang"
+        return Some(cast[u32](0x2329))
+    if name == "laquo"
+        return Some(cast[u32](0xab))
+    if name == "larr"
+        return Some(cast[u32](0x2190))
+    if name == "lceil"
+        return Some(cast[u32](0x2308))
+    if name == "ldquo"
+        return Some(cast[u32](0x201c))
+    if name == "le"
+        return Some(cast[u32](0x2264))
+    if name == "lfloor"
+        return Some(cast[u32](0x230a))
+    if name == "lowast"
+        return Some(cast[u32](0x2217))
+    if name == "loz"
+        return Some(cast[u32](0x25ca))
+    if name == "lrm"
+        return Some(cast[u32](0x200e))
+    if name == "lsaquo"
+        return Some(cast[u32](0x2039))
+    if name == "lsquo"
+        return Some(cast[u32](0x2018))
+    if name == "lt"
+        return Some(cast[u32](0x3c))
+    if name == "macr"
+        return Some(cast[u32](0xaf))
+    if name == "mdash"
+        return Some(cast[u32](0x2014))
+    if name == "micro"
+        return Some(cast[u32](0xb5))
+    if name == "middot"
+        return Some(cast[u32](0xb7))
+    if name == "minus"
+        return Some(cast[u32](0x2212))
+    if name == "mu"
+        return Some(cast[u32](0x3bc))
+    if name == "nabla"
+        return Some(cast[u32](0x2207))
+    if name == "nbsp"
+        return Some(cast[u32](0xa0))
+    if name == "ndash"
+        return Some(cast[u32](0x2013))
+    if name == "ne"
+        return Some(cast[u32](0x2260))
+    if name == "ni"
+        return Some(cast[u32](0x220b))
+    if name == "not"
+        return Some(cast[u32](0xac))
+    if name == "notin"
+        return Some(cast[u32](0x2209))
+    if name == "nsub"
+        return Some(cast[u32](0x2284))
+    if name == "ntilde"
+        return Some(cast[u32](0xf1))
+    if name == "nu"
+        return Some(cast[u32](0x3bd))
+    if name == "oacute"
+        return Some(cast[u32](0xf3))
+    if name == "ocirc"
+        return Some(cast[u32](0xf4))
+    if name == "oelig"
+        return Some(cast[u32](0x153))
+    if name == "ograve"
+        return Some(cast[u32](0xf2))
+    if name == "oline"
+        return Some(cast[u32](0x203e))
+    if name == "omega"
+        return Some(cast[u32](0x3c9))
+    if name == "omicron"
+        return Some(cast[u32](0x3bf))
+    if name == "oplus"
+        return Some(cast[u32](0x2295))
+    if name == "or"
+        return Some(cast[u32](0x2228))
+    if name == "ordf"
+        return Some(cast[u32](0xaa))
+    if name == "ordm"
+        return Some(cast[u32](0xba))
+    if name == "oslash"
+        return Some(cast[u32](0xf8))
+    if name == "otilde"
+        return Some(cast[u32](0xf5))
+    if name == "otimes"
+        return Some(cast[u32](0x2297))
+    if name == "ouml"
+        return Some(cast[u32](0xf6))
+    if name == "para"
+        return Some(cast[u32](0xb6))
+    if name == "part"
+        return Some(cast[u32](0x2202))
+    if name == "permil"
+        return Some(cast[u32](0x2030))
+    if name == "perp"
+        return Some(cast[u32](0x22a5))
+    if name == "phi"
+        return Some(cast[u32](0x3c6))
+    if name == "pi"
+        return Some(cast[u32](0x3c0))
+    if name == "piv"
+        return Some(cast[u32](0x3d6))
+    if name == "plusmn"
+        return Some(cast[u32](0xb1))
+    if name == "pound"
+        return Some(cast[u32](0xa3))
+    if name == "prime"
+        return Some(cast[u32](0x2032))
+    if name == "prod"
+        return Some(cast[u32](0x220f))
+    if name == "prop"
+        return Some(cast[u32](0x221d))
+    if name == "psi"
+        return Some(cast[u32](0x3c8))
+    if name == "quot"
+        return Some(cast[u32](0x22))
+    if name == "rArr"
+        return Some(cast[u32](0x21d2))
+    if name == "radic"
+        return Some(cast[u32](0x221a))
+    if name == "rang"
+        return Some(cast[u32](0x232a))
+    if name == "raquo"
+        return Some(cast[u32](0xbb))
+    if name == "rarr"
+        return Some(cast[u32](0x2192))
+    if name == "rceil"
+        return Some(cast[u32](0x2309))
+    if name == "rdquo"
+        return Some(cast[u32](0x201d))
+    if name == "real"
+        return Some(cast[u32](0x211c))
+    if name == "reg"
+        return Some(cast[u32](0xae))
+    if name == "rfloor"
+        return Some(cast[u32](0x230b))
+    if name == "rho"
+        return Some(cast[u32](0x3c1))
+    if name == "rlm"
+        return Some(cast[u32](0x200f))
+    if name == "rsaquo"
+        return Some(cast[u32](0x203a))
+    if name == "rsquo"
+        return Some(cast[u32](0x2019))
+    if name == "sbquo"
+        return Some(cast[u32](0x201a))
+    if name == "scaron"
+        return Some(cast[u32](0x161))
+    if name == "sdot"
+        return Some(cast[u32](0x22c5))
+    if name == "sect"
+        return Some(cast[u32](0xa7))
+    if name == "shy"
+        return Some(cast[u32](0xad))
+    if name == "sigma"
+        return Some(cast[u32](0x3c3))
+    if name == "sigmaf"
+        return Some(cast[u32](0x3c2))
+    if name == "sim"
+        return Some(cast[u32](0x223c))
+    if name == "spades"
+        return Some(cast[u32](0x2660))
+    if name == "sub"
+        return Some(cast[u32](0x2282))
+    if name == "sube"
+        return Some(cast[u32](0x2286))
+    if name == "sum"
+        return Some(cast[u32](0x2211))
+    if name == "sup"
+        return Some(cast[u32](0x2283))
+    if name == "sup1"
+        return Some(cast[u32](0xb9))
+    if name == "sup2"
+        return Some(cast[u32](0xb2))
+    if name == "sup3"
+        return Some(cast[u32](0xb3))
+    if name == "supe"
+        return Some(cast[u32](0x2287))
+    if name == "szlig"
+        return Some(cast[u32](0xdf))
+    if name == "tau"
+        return Some(cast[u32](0x3c4))
+    if name == "there4"
+        return Some(cast[u32](0x2234))
+    if name == "theta"
+        return Some(cast[u32](0x3b8))
+    if name == "thetasym"
+        return Some(cast[u32](0x3d1))
+    if name == "thinsp"
+        return Some(cast[u32](0x2009))
+    if name == "thorn"
+        return Some(cast[u32](0xfe))
+    if name == "tilde"
+        return Some(cast[u32](0x2dc))
+    if name == "times"
+        return Some(cast[u32](0xd7))
+    if name == "trade"
+        return Some(cast[u32](0x2122))
+    if name == "uArr"
+        return Some(cast[u32](0x21d1))
+    if name == "uacute"
+        return Some(cast[u32](0xfa))
+    if name == "uarr"
+        return Some(cast[u32](0x2191))
+    if name == "ucirc"
+        return Some(cast[u32](0xfb))
+    if name == "ugrave"
+        return Some(cast[u32](0xf9))
+    if name == "uml"
+        return Some(cast[u32](0xa8))
+    if name == "upsih"
+        return Some(cast[u32](0x3d2))
+    if name == "upsilon"
+        return Some(cast[u32](0x3c5))
+    if name == "uuml"
+        return Some(cast[u32](0xfc))
+    if name == "weierp"
+        return Some(cast[u32](0x2118))
+    if name == "xi"
+        return Some(cast[u32](0x3be))
+    if name == "yacute"
+        return Some(cast[u32](0xfd))
+    if name == "yen"
+        return Some(cast[u32](0xa5))
+    if name == "yuml"
+        return Some(cast[u32](0xff))
+    if name == "zeta"
+        return Some(cast[u32](0x3b6))
+    if name == "zwj"
+        return Some(cast[u32](0x200d))
+    if name == "zwnj"
+        return Some(cast[u32](0x200c))
+    return None
+}
+
+/// Decode entities in `text`, optionally rejecting unknown or malformed ones.
+fn decode(text str, strict bool) Result[str, HtmlError] {
+    var out = ""
+    var i u64 = 0
+    for i < text.len {
+        if text[i] != 38 {
+            out += str::slice(text, i, i + 1)
+            i += 1
+            continue
+        }
+        const start = i
+        var end = i + 1
+        for end < text.len && end - i <= 32 && is_entity_char(text[end])
+            end += 1
+        if end >= text.len || text[end] != 59 {
+            out += "&"
+            i += 1
+            continue
+        }
+        const body = str::slice(text, i + 1, end)
+        if body.len == 0 {
+            if strict
+                return Error(HtmlInvalidEntity(trunc[i32](start)))
+            out += "&"
+            i += 1
+            continue
+        }
+        if body[0] == 35 {
+            const value = parse_codepoint(str::slice(body, 1, body.len))
+            if value is Some(code) {
+                out += utf8_encode(code)
+                i = end + 1
+                continue
+            }
+            if strict
+                return Error(HtmlInvalidEntity(trunc[i32](start)))
+            out += "&"
+            i += 1
+            continue
+        }
+        const named = named_entity(body)
+        if named is Some(code) {
+            out += utf8_encode(code)
+            i = end + 1
+            continue
+        }
+        if strict
+            return Error(HtmlUnknownEntity(body, trunc[i32](start)))
+        out += "&"
+        i += 1
+    }
+    return Success(out)
+}
+
+/// Decode HTML entities, leaving unknown or malformed references unchanged.
+pub fn unescape(text str) str => match decode(text, false) {
+    Success(value) => value
+    Error(_)       => text
+}
+
+/// Decode HTML entities, returning an error for unknown or malformed ones.
+pub fn unescape_strict(text str) Result[str, HtmlError] => decode(text, true)
+
+/// Format an entity error as a human-readable message.
+pub fn message(reason HtmlError) str => match reason {
+    HtmlUnknownEntity(name, position) =>
+        "unknown HTML entity '&" + name + ";' at byte " + $"{position}"
+    HtmlInvalidEntity(position)       =>
+        "invalid HTML entity at byte " + $"{position}"
+}
+
+test "escape replaces markup characters" {
+    assert escape("") == ""
+    assert escape("plain text") == "plain text"
+    assert escape("<script>alert('x & y')</script>") ==
+    "&lt;script&gt;alert(&#39;x &amp; y&#39;)&lt;/script&gt;"
+    assert escape("\"quoted\"") == "&quot;quoted&quot;"
+}
+
+test "unescape decodes named and numeric entities" {
+    assert unescape("a &amp; b &lt; c &gt; d") == "a & b < c > d"
+    assert unescape("&quot;x&quot; &#39;y&#39; &apos;z&apos;") ==
+    "\"x\" 'y' 'z'"
+    assert unescape("&#65;&#x42;&#x1F600;").len == 6
+    const nbsp = unescape("&nbsp;")
+    assert nbsp.len == 2
+    assert nbsp[0] == 0xc2
+    assert nbsp[1] == 0xa0
+    assert unescape("&copy;") == "©"
+    assert unescape("&mdash;") == "—"
+    assert unescape("&Alpha;") == "Α"
+    assert unescape("&amp;amp;") == "&amp;"
+}
+
+test "unescape leaves unknown references alone" {
+    assert unescape("&unknown; &bare &;") == "&unknown; &bare &;"
+    assert unescape_strict("&unknown;") is Error(_)
+    assert unescape_strict("&#xzz;") is Error(_)
+    assert unescape_strict("&#0;") is Error(_)
+    assert unescape_strict("&#xD800;") is Error(_)
+}
+
+test "escaping and unescaping round trips" {
+    const original = "<p class=\"x\">Tom & Jerry's</p>"
+    assert unescape(escape(original)) == original
+    assert escape_attribute("<a href=\"/\">") ==
+    "&lt;a href=&quot;/&quot;&gt;"
+}

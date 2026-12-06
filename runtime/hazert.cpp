@@ -3335,6 +3335,8 @@ const char* haze_str_concat(const char* a, const char* b) {
     uint64_t an = str_len(a);
     uint64_t bn = str_len(b);
     const char* out = alloc_str(an + bn);
+    if (an + bn == 0)
+        return out;
     char* data = str_data_mut(const_cast<char*>(out));
     if (an)
         std::memcpy(data, str_data(a), static_cast<size_t>(an));

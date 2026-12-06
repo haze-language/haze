@@ -208,6 +208,20 @@ int main() {
               "list self extend values");
     }
 
+    /* Concatenating empty strings stays zero-length and does not write to the
+       shared immutable empty string. */
+    {
+        static const struct {
+            uint64_t header;
+            uint64_t length;
+            char terminator;
+        } empty_literal = {0, 0, 0};
+        const char* empty =
+            reinterpret_cast<const char*>(&empty_literal);
+        const char* joined = haze_str_concat(empty, empty);
+        check(haze_str_len(joined) == 0, "empty string concatenation");
+    }
+
     if (failures) {
         std::fprintf(stderr, "%d runtime test(s) failed\n", failures);
         return 1;

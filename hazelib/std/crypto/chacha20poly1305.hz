@@ -1,0 +1,339 @@
+//! Poly1305 and the ChaCha20-Poly1305 AEAD construction from RFC 8439.
+//! Encryption is one-shot: the ciphertext and its 16-byte tag are returned as
+//! a single buffer, and decryption authenticates before releasing plaintext.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding {
+    read_u32_le, write_u32_le, write_u64_le, hex_encode, hex_decode
+}
+use std/crypto/core {CryptoError, ct_eq, random_bytes}
+use std/crypto/chacha20 {
+    chacha20_block, chacha20_encrypt, poly1305_key,
+    CHACHA20_KEY_SIZE, CHACHA20_NONCE_SIZE
+}
+
+/// The size of a Poly1305 key in bytes.
+pub const POLY1305_KEY_SIZE u64 = 32
+
+/// The size of a Poly1305 or ChaCha20-Poly1305 tag in bytes.
+pub const POLY1305_TAG_SIZE u64 = 16
+
+/// The 26-bit limb mask used by the Poly1305 accumulator.
+const M26 u64 = 0x3ffffff
+
+/// The 32-bit word mask used when serializing a Poly1305 tag.
+const M32 u64 = 0xffffffff
+
+/// Generate a fresh ChaCha20-Poly1305 key.
+pub fn key() Result[bytes, CryptoError] => random_bytes(CHACHA20_KEY_SIZE)
+
+/// Generate a fresh 96-bit ChaCha20-Poly1305 nonce.
+pub fn nonce() Result[bytes, CryptoError] => random_bytes(CHACHA20_NONCE_SIZE)
+
+/// Clamp and unpack the first 16 bytes of a Poly1305 key into 26-bit limbs.
+fn poly_r(key bytes) List[u64] {
+    const t0 = cast[u64](read_u32_le(key, 0))
+    const t1 = cast[u64](read_u32_le(key, 4))
+    const t2 = cast[u64](read_u32_le(key, 8))
+    const t3 = cast[u64](read_u32_le(key, 12))
+    return [
+        t0 & M26,
+        ((t0 >> 26) | (t1 << 6)) & 0x3ffff03,
+        ((t1 >> 20) | (t2 << 12)) & 0x3ffc0ff,
+        ((t2 >> 14) | (t3 << 18)) & 0x3f03fff,
+        (t3 >> 8) & 0x00fffff
+    ]
+}
+
+/// Add one block to `h`, multiply by `r`, and reduce modulo 2^130-5.
+fn poly_block(h List[u64], r List[u64], block bytes, hibit u64) {
+    const t0 = cast[u64](read_u32_le(block, 0))
+    const t1 = cast[u64](read_u32_le(block, 4))
+    const t2 = cast[u64](read_u32_le(block, 8))
+    const t3 = cast[u64](read_u32_le(block, 12))
+
+    h[0] = h[0] + (t0 & M26)
+    h[1] = h[1] + (((t0 >> 26) | (t1 << 6)) & M26)
+    h[2] = h[2] + (((t1 >> 20) | (t2 << 12)) & M26)
+    h[3] = h[3] + (((t2 >> 14) | (t3 << 18)) & M26)
+    h[4] = h[4] + ((t3 >> 8) | hibit)
+
+    const s1 = r[1] * 5
+    const s2 = r[2] * 5
+    const s3 = r[3] * 5
+    const s4 = r[4] * 5
+
+    var d0 = h[0] * r[0] + h[1] * s4 + h[2] * s3 + h[3] * s2 + h[4] * s1
+    var d1 = h[0] * r[1] + h[1] * r[0] + h[2] * s4 + h[3] * s3 + h[4] * s2
+    var d2 = h[0] * r[2] + h[1] * r[1] + h[2] * r[0] + h[3] * s4 + h[4] * s3
+    var d3 = h[0] * r[3] + h[1] * r[2] + h[2] * r[1] + h[3] * r[0] + h[4] * s4
+    var d4 = h[0] * r[4] + h[1] * r[3] + h[2] * r[2] + h[3] * r[1] + h[4] * r[0]
+
+    var carry = d0 >> 26
+    h[0] = d0 & M26
+    d1 = d1 + carry
+    carry = d1 >> 26
+    h[1] = d1 & M26
+    d2 = d2 + carry
+    carry = d2 >> 26
+    h[2] = d2 & M26
+    d3 = d3 + carry
+    carry = d3 >> 26
+    h[3] = d3 & M26
+    d4 = d4 + carry
+    carry = d4 >> 26
+    h[4] = d4 & M26
+    h[0] = h[0] + carry * 5
+    carry = h[0] >> 26
+    h[0] = h[0] & M26
+    h[1] = h[1] + carry
+}
+
+/// Fully reduce `h`, add the second half of the key, and serialize the tag.
+fn poly_finish(h List[u64], pad bytes) bytes {
+    var carry = h[1] >> 26
+    h[1] = h[1] & M26
+    h[2] = h[2] + carry
+    carry = h[2] >> 26
+    h[2] = h[2] & M26
+    h[3] = h[3] + carry
+    carry = h[3] >> 26
+    h[3] = h[3] & M26
+    h[4] = h[4] + carry
+    carry = h[4] >> 26
+    h[4] = h[4] & M26
+    h[0] = h[0] + carry * 5
+    carry = h[0] >> 26
+    h[0] = h[0] & M26
+    h[1] = h[1] + carry
+
+    const g0_sum = h[0] + 5
+    const g0 = g0_sum & M26
+    var gcarry = g0_sum >> 26
+    const g1_sum = h[1] + gcarry
+    const g1 = g1_sum & M26
+    gcarry = g1_sum >> 26
+    const g2_sum = h[2] + gcarry
+    const g2 = g2_sum & M26
+    gcarry = g2_sum >> 26
+    const g3_sum = h[3] + gcarry
+    const g3 = g3_sum & M26
+    gcarry = g3_sum >> 26
+    const g4_sum = h[4] + gcarry
+    const g4 = g4_sum - (M26 + 1)
+
+    const select = ((g4 >> 63) - 1) & M26
+    const keep = select ^ M26
+    h[0] = (h[0] & keep) | (g0 & select)
+    h[1] = (h[1] & keep) | (g1 & select)
+    h[2] = (h[2] & keep) | (g2 & select)
+    h[3] = (h[3] & keep) | (g3 & select)
+    h[4] = (h[4] & keep) | (g4 & select)
+
+    const f0 = (h[0] | (h[1] << 26)) & M32
+    const f1 = ((h[1] >> 6) | (h[2] << 20)) & M32
+    const f2 = ((h[2] >> 12) | (h[3] << 14)) & M32
+    const f3 = ((h[3] >> 18) | (h[4] << 8)) & M32
+
+    var sum = f0 + cast[u64](read_u32_le(pad, 0))
+    const r0 = sum & M32
+    carry = sum >> 32
+    sum = f1 + cast[u64](read_u32_le(pad, 4)) + carry
+    const r1 = sum & M32
+    carry = sum >> 32
+    sum = f2 + cast[u64](read_u32_le(pad, 8)) + carry
+    const r2 = sum & M32
+    carry = sum >> 32
+    sum = f3 + cast[u64](read_u32_le(pad, 12)) + carry
+    const r3 = sum & M32
+
+    var out = bytes::new(POLY1305_TAG_SIZE)
+    out = write_u32_le(out, 0, trunc[u32](r0))
+    out = write_u32_le(out, 4, trunc[u32](r1))
+    out = write_u32_le(out, 8, trunc[u32](r2))
+    out = write_u32_le(out, 12, trunc[u32](r3))
+    return out
+}
+
+/// Compute the Poly1305 tag of `message` with a 32-byte one-time key.
+pub fn poly1305(key_bytes bytes, message bytes) bytes
+    : pre(key_bytes.len == POLY1305_KEY_SIZE)
+{
+    const r = poly_r(key_bytes)
+    var h List[u64] = [cast[u64](0), cast[u64](0), cast[u64](0), cast[u64](0),
+        cast[u64](0)]
+    var offset u64 = 0
+    for offset + 16 <= message.len {
+        poly_block(h, r, bytes::slice(message, offset, offset + 16), 16777216)
+        offset += 16
+    }
+    if offset < message.len {
+        var block = bytes::new(16)
+        const remaining = message.len - offset
+        for i in 0..remaining
+            block[i] = message[offset + i]
+        block[remaining] = 1
+        poly_block(h, r, block, cast[u64](0))
+    }
+    return poly_finish(h, bytes::slice(key_bytes, 16, 32))
+}
+
+/// Verify a Poly1305 tag in constant time.
+pub fn poly1305_verify(key_bytes bytes, message bytes, tag bytes) bool
+    : pre(key_bytes.len == POLY1305_KEY_SIZE)
+{
+    if tag.len != POLY1305_TAG_SIZE
+        return false
+    return ct_eq(poly1305(key_bytes, message), tag)
+}
+
+/// Return the zero bytes needed to round `length` up to a 16-byte boundary.
+fn pad_length(length u64) u64 => (16 - (length % 16)) % 16
+
+/// Build the MAC input: AAD, padding, ciphertext, padding, and little-endian
+/// lengths.
+fn mac_data(aad bytes, ciphertext bytes) bytes {
+    const aad_pad = pad_length(aad.len)
+    const text_pad = pad_length(ciphertext.len)
+    const total = aad.len + aad_pad + ciphertext.len + text_pad + 16
+    var out = bytes::new(total)
+    var offset u64 = 0
+    for i in 0..aad.len {
+        out[offset] = aad[i]
+        offset += 1
+    }
+    offset += aad_pad
+    for i in 0..ciphertext.len {
+        out[offset] = ciphertext[i]
+        offset += 1
+    }
+    offset += text_pad
+    out = write_u64_le(out, offset, aad.len)
+    out = write_u64_le(out, offset + 8, ciphertext.len)
+    return out
+}
+
+/// Concatenate two byte buffers.
+fn concat_bytes(first bytes, second bytes) bytes {
+    var out = bytes::new(first.len + second.len)
+    for i in 0..first.len
+        out[i] = first[i]
+    for i in 0..second.len
+        out[first.len + i] = second[i]
+    return out
+}
+
+/// Encrypt and authenticate `plaintext` with ChaCha20-Poly1305. The result is
+/// the ciphertext followed by a 16-byte authentication tag.
+pub fn chacha20poly1305_encrypt(key_bytes bytes, nonce_bytes bytes,
+    plaintext bytes, aad bytes) bytes
+    : pre key_bytes.len == CHACHA20_KEY_SIZE
+    : pre(nonce_bytes.len == CHACHA20_NONCE_SIZE)
+{
+    const otk = poly1305_key(key_bytes, nonce_bytes)
+    const ciphertext = chacha20_encrypt(key_bytes, 1, nonce_bytes, plaintext)
+    const tag = poly1305(otk, mac_data(aad, ciphertext))
+    return concat_bytes(ciphertext, tag)
+}
+
+/// Authenticate and decrypt ChaCha20-Poly1305 data whose last 16 bytes are the
+/// tag. Plaintext is returned only after the tag verifies.
+pub fn chacha20poly1305_decrypt(key_bytes bytes, nonce_bytes bytes,
+    sealed bytes, aad bytes) Result[bytes, CryptoError]
+    : pre key_bytes.len == CHACHA20_KEY_SIZE
+    : pre(nonce_bytes.len == CHACHA20_NONCE_SIZE)
+{
+    if sealed.len < POLY1305_TAG_SIZE
+        return Error(CryptoError.InvalidCiphertext)
+    const ciphertext_len = sealed.len - POLY1305_TAG_SIZE
+    const ciphertext = bytes::slice(sealed, 0, ciphertext_len)
+    const tag = bytes::slice(sealed, ciphertext_len, sealed.len)
+    const otk = poly1305_key(key_bytes, nonce_bytes)
+    const expected = poly1305(otk, mac_data(aad, ciphertext))
+    if !ct_eq(tag, expected)
+        return Error(CryptoError.AuthenticationFailed)
+    return Success(chacha20_encrypt(key_bytes, 1, nonce_bytes, ciphertext))
+}
+
+/// Encrypt and authenticate with ChaCha20-Poly1305.
+pub fn encrypt(key_bytes bytes, nonce_bytes bytes, plaintext bytes,
+    aad bytes) bytes
+    : pre key_bytes.len == CHACHA20_KEY_SIZE
+    : pre(nonce_bytes.len == CHACHA20_NONCE_SIZE)
+    => chacha20poly1305_encrypt(key_bytes, nonce_bytes, plaintext, aad)
+
+/// Authenticate and decrypt ChaCha20-Poly1305 data.
+pub fn decrypt(key_bytes bytes, nonce_bytes bytes, sealed bytes,
+    aad bytes) Result[bytes, CryptoError]
+    : pre key_bytes.len == CHACHA20_KEY_SIZE
+    : pre(nonce_bytes.len == CHACHA20_NONCE_SIZE)
+    => chacha20poly1305_decrypt(key_bytes, nonce_bytes, sealed, aad)
+
+test "poly1305 vector" {
+    const key_bytes = hex_value(
+        "85d6be7857556d337f4452fe42d506a8" +
+        "0103808afb0db2fd4abff6af4149f51b")
+    const message = bytes::from_str("Cryptographic Forum Research Group")
+    assert hex_encode(poly1305(key_bytes, message)) ==
+    "a8061dc1305136c6c22b8baf0c0127a9"
+    assert poly1305_verify(key_bytes, message,
+        hex_value("a8061dc1305136c6c22b8baf0c0127a9"))
+    assert !poly1305_verify(key_bytes, message,
+        hex_value("a8061dc1305136c6c22b8baf0c0127a8"))
+}
+
+test "AEAD vector" {
+    const key_bytes = hex_value(
+        "808182838485868788898a8b8c8d8e8f" +
+        "909192939495969798999a9b9c9d9e9f")
+    const nonce_bytes = hex_value("070000004041424344454647")
+    const aad = hex_value("50515253c0c1c2c3c4c5c6c7")
+    const plaintext = bytes::from_str(
+        "Ladies and Gentlemen of the class of '99: If I could offer you only " +
+        "one tip for the future, sunscreen would be it.")
+    const expected =
+    "d31a8d34648e60db7b86afbc53ef7ec2" +
+    "a4aded51296e08fea9e2b5a736ee62d6" +
+    "3dbea45e8ca9671282fafb69da92728b" +
+    "1a71de0a9e060b2905d6a5b67ecd3b36" +
+    "92ddbd7f2d778b8c9803aee328091b58" +
+    "fab324e4fad675945585808b4831d7bc" +
+    "3ff4def08e4b7a9de576d26586cec64b" +
+    "6116" +
+    "1ae10b594f09e26a7e902ecbd0600691"
+    const sealed = chacha20poly1305_encrypt(
+        key_bytes, nonce_bytes, plaintext, aad)
+    assert hex_encode(sealed) == expected
+    assert match chacha20poly1305_decrypt(
+        key_bytes, nonce_bytes, sealed, aad) {
+        Success(value) => hex_encode(value) == hex_encode(plaintext)
+        Error(_) => false
+    }
+}
+
+test "decryption rejects a damaged tag" {
+    const key_bytes = hex_value(
+        "808182838485868788898a8b8c8d8e8f" +
+        "909192939495969798999a9b9c9d9e9f")
+    const nonce_bytes = hex_value("070000004041424344454647")
+    const plaintext = bytes::from_str("authenticated payload")
+    const sealed = chacha20poly1305_encrypt(
+        key_bytes, nonce_bytes, plaintext, bytes::new(0))
+    var damaged = bytes::new(sealed.len)
+    for i in 0..sealed.len
+        damaged[i] = sealed[i]
+    damaged[damaged.len - 1] = trunc[u8](
+        cast[u32](damaged[damaged.len - 1]) ^ 1)
+    assert match chacha20poly1305_decrypt(
+        key_bytes, nonce_bytes, damaged, bytes::new(0)) {
+        Success(_) => false
+        Error(_) => true
+    }
+}
+
+fn hex_value(text str) bytes => match hex_decode(text) {
+    Success(value) => value
+    Error(_)       => bytes::new(0)
+}
