@@ -126,6 +126,7 @@ add_executable(haze
     src/ast.cpp
     src/cfg.cpp
     src/codegen.cpp
+    src/diagnostic.cpp
     src/docgen.cpp
     src/driver.cpp
     src/eval.cpp
