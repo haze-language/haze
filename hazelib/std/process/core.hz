@@ -5,6 +5,8 @@
 //! SPDX-License-Identifier: GPL-3.0-only
 //! (C) Navid Momtahen - 2026
 
+use std/encoding {write_u32_le, write_u64_le}
+
 /// Describe why a process operation failed.
 pub type ProcessError =
     | ProcessSpawnFailed(command str)
@@ -55,6 +57,27 @@ extern (C) _pclose(stream ptr) i32 = "_pclose"
 /// Read the next byte from `file`, returning a negative value at end of file.
 extern (C) fgetc(file ptr) i32 = "fgetc"
 
+@cfg(family == unix)
+/// Resolve `path` into `resolved` and return it, or null on failure.
+extern (C) realpath(path cstr, resolved ptr) ptr = "realpath"
+
+@cfg(any(os == linux, os == openbsd))
+/// Read the target of symbolic link `path` into `buffer`.
+extern (C) readlink(path cstr, buffer ptr, size u64) i64 = "readlink"
+
+@cfg(os == macos)
+/// Write the path of the current executable into `buffer`.
+extern (C) _NSGetExecutablePath(buffer ptr, size ptr) i32 = "_NSGetExecutablePath"
+
+@cfg(any(os == freebsd, os == dragonflybsd, os == netbsd))
+/// Read the kernel parameter named by `name` into `buffer`.
+extern (C) sysctl(name ptr, name_len u32, buffer ptr, size ptr, new_value ptr,
+    new_size u64) i32 = "sysctl"
+
+@cfg(family == windows)
+/// Write the path of the current executable into `buffer`.
+extern (C) GetModuleFileNameA(module ptr, buffer ptr, size u32) u32 = "GetModuleFileNameA"
+
 /// Extract the exit code from a raw `system`/`popen` status. Windows already
 /// reports the exit code directly.
 fn decode_status(status i32) i32 {
@@ -89,6 +112,79 @@ pub fn kill(process Process, signal i32) Result[bool, ProcessError] {
     if haze_process_kill(process.pid, signal) != 0
         return Error(ProcessIo("kill"))
     return Success(true)
+}
+
+@cfg(any(os == linux, os == openbsd))
+fn executable_from_readlink(link str) Result[str, ProcessError] {
+    const buffer = bytes::new(4096)
+    const length = readlink(cstr::from_str(link), bytes::ptr(buffer), buffer.len)
+    if length <= 0 || cast[u64](length) >= buffer.len
+        return Error(ProcessIo("this_executable"))
+    return Success(bytes::to_str(bytes::slice(buffer, 0, cast[u64](length))))
+}
+
+@cfg(any(os == freebsd, os == dragonflybsd, os == netbsd))
+fn executable_from_sysctl(
+    first  i32,
+    second i32,
+    third  i32,
+    fourth i32,
+) Result[str, ProcessError] {
+    const mib = bytes::new(16)
+    write_u32_le(mib, 0, cast[u32](first))
+    write_u32_le(mib, 4, cast[u32](second))
+    write_u32_le(mib, 8, cast[u32](third))
+    write_u32_le(mib, 12, cast[u32](fourth))
+    const buffer = bytes::new(4096)
+    const size = bytes::new(8)
+    write_u64_le(size, 0, buffer.len)
+    if sysctl(bytes::ptr(mib), 4, bytes::ptr(buffer), bytes::ptr(size), ptr::null(), 0) != 0
+        return Error(ProcessIo("this_executable"))
+    return match cstr::to_str(cstr::from_ptr(bytes::ptr(buffer))) {
+        Success(path) => Success(path)
+        Error(_)      => Error(ProcessIo("this_executable"))
+    }
+}
+
+/// Return the absolute path of the current executable.
+pub fn this_executable() Result[str, ProcessError] {
+    @cfg(os == linux) {
+        return executable_from_readlink("/proc/self/exe")
+    }
+    @cfg(os == openbsd) {
+        return executable_from_readlink("/proc/curproc/file")
+    }
+    @cfg(os == macos) {
+        const buffer = bytes::new(4096)
+        const size = bytes::new(4)
+        write_u32_le(size, 0, trunc[u32](buffer.len))
+        if _NSGetExecutablePath(bytes::ptr(buffer), bytes::ptr(size)) != 0
+            return Error(ProcessIo("this_executable"))
+        const resolved = bytes::new(4096)
+        if realpath(cstr::from_ptr(bytes::ptr(buffer)), bytes::ptr(resolved)) == ptr::null()
+            return Error(ProcessIo("this_executable"))
+        return match cstr::to_str(cstr::from_ptr(bytes::ptr(resolved))) {
+            Success(path) => Success(path)
+            Error(_)      => Error(ProcessIo("this_executable"))
+        }
+    }
+    @cfg(os == freebsd) {
+        return executable_from_sysctl(1, 14, 12, -1)
+    }
+    @cfg(os == dragonflybsd) {
+        return executable_from_sysctl(1, 14, 9, -1)
+    }
+    @cfg(os == netbsd) {
+        return executable_from_sysctl(1, 48, -1, 5)
+    }
+    @cfg(family == windows) {
+        const buffer = bytes::new(4096)
+        const length = GetModuleFileNameA(ptr::null(), bytes::ptr(buffer), trunc[u32](buffer.len))
+        if length == 0 || cast[u64](length) >= buffer.len
+            return Error(ProcessIo("this_executable"))
+        return Success(bytes::to_str(bytes::slice(buffer, 0, cast[u64](length))))
+    }
+    return Error(ProcessIo("this_executable"))
 }
 
 /// Run `command` with `directory` as the working directory, returning its exit
@@ -164,6 +260,22 @@ test "process commands" {
 test "process commands" {
     assert match run("cmd /C exit 0") {
         Success(code) => code == 0
+        Error(_)      => false
+    }
+}
+
+@cfg(family == unix)
+test "process executable path" {
+    assert match this_executable() {
+        Success(path) => path.len > 0 && path[0] == 47
+        Error(_)      => false
+    }
+}
+
+@cfg(family == windows)
+test "process executable path" {
+    assert match this_executable() {
+        Success(path) => path.len > 0
         Error(_)      => false
     }
 }
