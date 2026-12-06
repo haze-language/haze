@@ -41,6 +41,17 @@
 // direct references to the symbol.
 extern "C" {
 std::atomic<uint32_t> haze_gc_pending{0};
+/* Whether the compiler-emitted inline allocation fast path is active.  It is
+   cleared in mark-and-sweep mode and in stress mode. */
+uint32_t haze_gc_inline = 0;
+/* Current mutator, exported so QBE generated code can inline the bump
+   allocator without a runtime call.  initial-exec keeps the access cheap. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((tls_model("initial-exec")))
+#endif
+thread_local void* haze_tls_mutator = nullptr;
+/* Current line-mark epoch, exported for the inline allocation path. */
+uint8_t haze_epoch = 1;
 }
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -83,6 +94,14 @@ constexpr uint32_t MAP_VALUE_SCAN = 1u;
 constexpr uint32_t MARK_STACK = 1u << 20;
 constexpr uint64_t DEFAULT_HEAP = 64ull << 30;
 constexpr uint64_t MIN_HEAP = 16ull << 20;
+constexpr uint32_t SIZE_TYPE_CACHE = 512;
+constexpr uint32_t REMEMBER_CAP = 1u << 16;
+constexpr uint32_t MAX_EVAC_CANDIDATES = 1024;
+constexpr uint32_t MAX_EVAC_BLOCKS = 64;
+constexpr uint32_t FULL_GC_AFTER_MINORS = 8;
+constexpr uint32_t LOS_CLASSES = 34;
+constexpr uint32_t LOS_MIN_CLASS = 64;
+constexpr uint64_t LOS_MAX_OBJECT = 256ull << 20;
 
 template <typename T> class AtomicRef {
 public:
@@ -254,6 +273,8 @@ enum HeaderFlags : uint8_t {
     REMEMBERED = 1u << 1,
     LARGE = 1u << 2,
     LIST_PTR = 1u << 3,
+    BUSY = 1u << 4,
+    FORWARDED = 1u << 5,
 };
 
 enum MutatorFlags : uint32_t {
@@ -312,12 +333,28 @@ struct alignas(64) Mutator {
     uint32_t overflow_block;
     uint32_t safepoint_state;
     uint32_t registered;
+    // Cached for the compiler-emitted inline allocation path.
+    void* block_base;
+    uint8_t* line_base;
 };
+
+static_assert(offsetof(Mutator, cursor) == 0, "inline allocator ABI");
+static_assert(offsetof(Mutator, limit) == 8, "inline allocator ABI");
+static_assert(offsetof(Mutator, block_base) == 88, "inline allocator ABI");
+static_assert(offsetof(Mutator, line_base) == 96, "inline allocator ABI");
 
 struct LargeObj {
     void* base;
     size_t size;
 };
+
+inline Mutator* tls_mutator() {
+    return static_cast<Mutator*>(haze_tls_mutator);
+}
+
+inline void set_tls_mutator(Mutator* m) {
+    haze_tls_mutator = m;
+}
 
 inline uint32_t align_up(uint32_t n, uint32_t a) {
     return (n + a - 1) & ~(a - 1);
@@ -559,6 +596,7 @@ struct MarkWorkerCtx {
     uint32_t count = 0;
     uint32_t index = 0;
     std::atomic<uint32_t>* busy = nullptr;
+    bool minor = false;
 };
 
 struct SweepCtx {
@@ -566,6 +604,34 @@ struct SweepCtx {
     std::atomic<uint32_t>* next = nullptr;
     std::atomic<uint64_t>* live_total = nullptr;
     uint32_t limit = 0;
+};
+
+using PoolTask = void (*)(void*, uint32_t);
+
+struct WorkerPool;
+
+struct PoolStart {
+    WorkerPool* pool;
+    uint32_t index;
+};
+
+struct WorkerPool {
+#if defined(_WIN32)
+    bool ready = false;
+#else
+    pthread_t threads[MAX_WORKERS];
+    PoolStart starts[MAX_WORKERS];
+    pthread_mutex_t mutex;
+    pthread_cond_t work_cv;
+    pthread_cond_t done_cv;
+    uint32_t nworkers = 0;
+    uint64_t generation = 0;
+    uint32_t done = 0;
+    bool shutdown = false;
+    bool ready = false;
+    PoolTask task = nullptr;
+    void* arg = nullptr;
+#endif
 };
 
 void* g_mark_items[MARK_STACK] = {};
@@ -577,6 +643,7 @@ struct Heap {
     BlockMeta* meta = nullptr;
     uint8_t* line_marks = nullptr;
     uint32_t free_head = NO_BLOCK;
+    uint32_t nfree = 0;
     uint32_t recyclable_head = NO_BLOCK;
     // Blocks [0, committed) have been made writable.  Committing in chunks
     // keeps the number of mprotect/VirtualAlloc calls tiny for short runs.
@@ -590,7 +657,8 @@ struct Heap {
     TypeDesc types[MAX_TYPES] = {};
     uint32_t ntypes = 1;
     // Direct-mapped cache for type_for_size: packs (aligned_size << 32) | id.
-    std::atomic<uint64_t> size_type_cache[64] = {};
+    // 512 entries covers every ordinary size class without collisions.
+    std::atomic<uint64_t> size_type_cache[SIZE_TYPE_CACHE] = {};
 
     uint8_t epoch = 1;
     std::atomic<bool> initialized{false};
@@ -601,6 +669,8 @@ struct Heap {
     uint32_t stress_counter = 0;
     uint64_t collections = 0;
     uint64_t live_lines_last = 0;
+    uint64_t live_large_last = 0;
+    uint64_t minor_collections = 0;
     // Growth budget: collect once this many bytes have been handed out since
     // the previous collection.  Keeps the resident set proportional to the
     // live set instead of consuming the whole reservation.
@@ -608,11 +678,46 @@ struct Heap {
     std::atomic<uint64_t> gc_threshold{4ull << 20};
     uint64_t min_gc_threshold = 4ull << 20;
 
+    // Real Immix mode.  Mark-and-sweep (the historical collector) keeps
+    // real_mode == false and follows the old code paths exactly.
+    bool real_mode = true;
+    bool generational = true;
+    bool evac_enabled = false;
+    bool inline_ok = false;
+
     Mutator main_mutator = {};
     Mutator* mutator = nullptr;
 
+    // Generational state.
+    uint64_t nursery_bytes = 0;
+    uint64_t nursery_threshold = 4ull << 20;
+    uint64_t old_live_bytes = 0;
+    uint32_t minors_since_full = 0;
+
+    // Remembered set for mutable old->young stores.  Overflow falls back to a
+    // full collection so correctness never depends on the set fitting.
+    void* remembered[REMEMBER_CAP] = {};
+    std::atomic<uint32_t> remembered_count{0};
+    std::atomic<uint32_t> remembered_overflow{0};
+
+    // Large object space.  One contiguous arena is bumped for fresh objects and
+    // swept objects are recycled through size-class free lists.
+    uint8_t* los_base = nullptr;
+    size_t los_size = 0;
+    uint8_t* los_cursor = nullptr;
+    uint8_t* los_end = nullptr;
+    void* los_free[LOS_CLASSES] = {};
     LargeObj large[MAX_LARGE] = {};
     uint32_t nlarge = 0;
+
+    // Opportunistic evacuation state.
+    uint32_t evac_candidates[MAX_EVAC_CANDIDATES] = {};
+    uint32_t nevac_candidates = 0;
+    uint8_t* evac_cursor = nullptr;
+    uint8_t* evac_limit = nullptr;
+    uint32_t evac_block = NO_BLOCK;
+    bool evac_active = false;
+    bool in_minor = false;
 
     void** global_roots[MAX_GLOBAL_ROOTS] = {};
     uint32_t nroots = 0;
@@ -632,6 +737,7 @@ struct Heap {
     std::atomic_flag pinned_lock = ATOMIC_FLAG_INIT;
 
     uint32_t workers = 1;
+    WorkerPool pool;
 
     Mutator* mutators[MAX_MUTATORS] = {};
     uint32_t nmutators = 0;
@@ -639,6 +745,10 @@ struct Heap {
     bool init();
     bool reserve_heap(size_t wanted);
     bool init_metadata();
+    bool init_pool();
+    void pool_run(PoolTask task, void* arg);
+    static void pool_mark_task(void* arg, uint32_t index);
+    static void pool_sweep_task(void* arg, uint32_t index);
 
     Mutator* current();
     Mutator* attach_current();
@@ -656,6 +766,14 @@ struct Heap {
         return p && a >= b && a < b + size;
     }
     bool is_large_object(const void* p) const {
+        if (!p)
+            return false;
+        if (in_heap(p))
+            return false;
+        uintptr_t a = reinterpret_cast<uintptr_t>(p);
+        uintptr_t b = reinterpret_cast<uintptr_t>(los_base);
+        if (los_base && a >= b && a < b + los_size)
+            return true;
         for (uint32_t i = 0; i < nlarge; i++)
             if (large[i].base == p)
                 return true;
@@ -670,33 +788,49 @@ struct Heap {
     void* allocate_ordinary(uint32_t total, uint32_t type_id, Mutator* m);
     void* allocate_large(uint32_t total, uint32_t type_id);
     uint32_t acquire_block(Mutator* m);
+    uint32_t acquire_block(Mutator* m, bool nursery);
     void push_free(uint32_t b);
     void push_recyclable(uint32_t b);
     bool try_alloc(Mutator* m, uint32_t total, uint32_t type_id, void** out);
     bool find_hole(Mutator* m, uint32_t total);
 
-    void collect();
-    void parallel_mark();
+    bool is_old(const void* p) const;
+    void remember(void* object);
+    void clear_remembered();
+
+    void collect(bool minor = false);
+    void collect_minor();
+    void minor_collect_locked();
+    void parallel_mark(bool minor = false);
     void scan_object(void* obj, MarkWorkerCtx& ctx);
+    void scan_object_young(void* obj, MarkWorkerCtx& ctx);
+    void scan_fields_only(void* obj, MarkWorkerCtx& ctx);
     void mark_worker(MarkWorkerCtx& ctx);
+    void mark_worker_minor(MarkWorkerCtx& ctx);
     static void mark_worker_entry(void* arg);
     void parallel_sweep();
+    void minor_sweep();
     void sweep_block(uint32_t block, std::atomic<uint64_t>& live_total);
     void sweep_worker(SweepCtx& ctx);
     static void sweep_worker_entry(void* arg);
     void reset_mutator(Mutator* m);
     void verify(bool after);
 
+    // Evacuation.
+    void* evac_alloc(uint32_t total);
+    void choose_evac_set();
+    void evacuate_mark();
+    void* resolve_forward(void* obj);
+    void* mark_or_evacuate(void* obj);
+    void* evacuate_object(void* obj);
+    void collect_candidates();
+
+    bool init_los();
+
     void report(const char* fmt, ...);
 };
 
 Heap g_heap;
-// The runtime is linked into the executable, so initial-exec TLS avoids the
-// dynamic TLS resolver on every allocation.
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((tls_model("initial-exec")))
-#endif
-thread_local Mutator* tls_mutator = nullptr;
 
 void spin_lock(std::atomic_flag& lock) {
     while (lock.test_and_set(std::memory_order_acquire))
@@ -733,6 +867,7 @@ bool Heap::init_metadata() {
     // The metadata mappings are freshly zeroed, and BlockState::FREE is zero,
     // so blocks start out free without an O(nblocks) initialization pass.
     free_head = NO_BLOCK;
+    nfree = 0;
     recyclable_head = NO_BLOCK;
     fresh_next = 0;
     committed = 0;
@@ -743,6 +878,119 @@ bool Heap::init_metadata() {
     types[0].pointer_offsets = nullptr;
     ntypes = 1;
     return true;
+}
+
+bool Heap::init_los() {
+    uint64_t wanted = size / 4;
+    if (wanted < (256ull << 20))
+        wanted = 256ull << 20;
+    if (wanted > (16ull << 30))
+        wanted = 16ull << 30;
+    wanted = align_down64(wanted, 1ull << 20);
+    los_base = static_cast<uint8_t*>(os_reserve(static_cast<size_t>(wanted)));
+    if (!los_base) {
+        los_size = 0;
+        los_cursor = los_end = nullptr;
+        return true;
+    }
+    los_size = static_cast<size_t>(wanted);
+    los_cursor = los_base;
+    los_end = los_base + los_size;
+    std::memset(los_free, 0, sizeof(los_free));
+    return true;
+}
+
+#if !defined(_WIN32)
+void* pool_worker_entry(void* p) {
+    PoolStart* start = static_cast<PoolStart*>(p);
+    WorkerPool* pool = start->pool;
+    uint32_t index = start->index;
+    pthread_mutex_lock(&pool->mutex);
+    uint64_t seen = 0;
+    for (;;) {
+        while (!pool->shutdown && pool->generation == seen)
+            pthread_cond_wait(&pool->work_cv, &pool->mutex);
+        if (pool->shutdown)
+            break;
+        seen = pool->generation;
+        PoolTask task = pool->task;
+        void* arg = pool->arg;
+        pthread_mutex_unlock(&pool->mutex);
+        task(arg, index);
+        pthread_mutex_lock(&pool->mutex);
+        pool->done++;
+        pthread_cond_broadcast(&pool->done_cv);
+    }
+    pthread_mutex_unlock(&pool->mutex);
+    return nullptr;
+}
+#endif
+
+bool Heap::init_pool() {
+#if defined(_WIN32)
+    pool.ready = false;
+    return true;
+#else
+    if (workers <= 1) {
+        pool.ready = false;
+        return true;
+    }
+    pthread_mutex_init(&pool.mutex, nullptr);
+    pthread_cond_init(&pool.work_cv, nullptr);
+    pthread_cond_init(&pool.done_cv, nullptr);
+    pool.nworkers = 0;
+    pool.generation = 0;
+    pool.done = 0;
+    pool.shutdown = false;
+    for (uint32_t i = 1; i < workers; i++) {
+        pool.starts[i].pool = &pool;
+        pool.starts[i].index = i;
+        if (pthread_create(&pool.threads[i], nullptr, pool_worker_entry, &pool.starts[i]) != 0)
+            break;
+        pool.nworkers++;
+    }
+    pool.ready = pool.nworkers + 1 == workers;
+    if (!pool.ready) {
+        pool.shutdown = true;
+        pthread_cond_broadcast(&pool.work_cv);
+    }
+    return true;
+#endif
+}
+
+void Heap::pool_run(PoolTask task, void* arg) {
+#if defined(_WIN32)
+    task(arg, 0);
+#else
+    if (!pool.ready) {
+        task(arg, 0);
+        return;
+    }
+    pthread_mutex_lock(&pool.mutex);
+    pool.task = task;
+    pool.arg = arg;
+    pool.done = 0;
+    pool.generation++;
+    pthread_cond_broadcast(&pool.work_cv);
+    pthread_mutex_unlock(&pool.mutex);
+
+    task(arg, 0);
+
+    pthread_mutex_lock(&pool.mutex);
+    while (pool.done < pool.nworkers)
+        pthread_cond_wait(&pool.done_cv, &pool.mutex);
+    pthread_mutex_unlock(&pool.mutex);
+#endif
+}
+
+void Heap::pool_mark_task(void* arg, uint32_t index) {
+    MarkWorkerCtx* contexts = static_cast<MarkWorkerCtx*>(arg);
+    contexts[index].heap->mark_worker(contexts[index]);
+}
+
+void Heap::pool_sweep_task(void* arg, uint32_t index) {
+    SweepCtx* contexts = static_cast<SweepCtx*>(arg);
+    contexts[index].heap->sweep_worker(contexts[index]);
 }
 
 bool Heap::init() {
@@ -759,6 +1007,17 @@ bool Heap::init() {
     verify_mode = env_on("HAZE_GC_VERIFY");
     poison = env_on("HAZE_GC_POISON");
     stress_n = static_cast<uint32_t>(env_u64("HAZE_GC_STRESS", 0));
+    {
+        const char* mode = std::getenv("HAZE_GC_MODE");
+        if (mode && *mode) {
+            if (std::strcmp(mode, "ms") == 0)
+                real_mode = false;
+            else if (std::strcmp(mode, "real") == 0)
+                real_mode = true;
+        }
+    }
+    generational = real_mode && env_u64("HAZE_GC_GENERATIONAL", 1) != 0;
+    evac_enabled = real_mode && env_on("HAZE_GC_EVAC");
     min_gc_threshold = env_u64("HAZE_GC_HEAP_BUDGET", 4ull << 20);
     if (min_gc_threshold < (1ull << 20))
         min_gc_threshold = 1ull << 20;
@@ -795,11 +1054,30 @@ bool Heap::init() {
         wanted = align_down64(wanted, BLOCK_SIZE);
     }
 
+    if (real_mode) {
+        if (!init_los()) {
+            report("could not reserve large object space");
+            spin_unlock(init_lock);
+            return false;
+        }
+    } else {
+        los_base = nullptr;
+        los_size = 0;
+        los_cursor = los_end = nullptr;
+    }
+    nursery_threshold = env_u64("HAZE_GC_NURSERY", min_gc_threshold);
+    if (nursery_threshold < (1ull << 20))
+        nursery_threshold = 1ull << 20;
+    inline_ok = real_mode && stress_n == 0 && !poison;
+    haze_gc_inline = inline_ok ? 1u : 0u;
+    if (real_mode)
+        init_pool();
+
     std::memset(&main_mutator, 0, sizeof(main_mutator));
     main_mutator.current_block = NO_BLOCK;
     main_mutator.overflow_block = NO_BLOCK;
     mutator = &main_mutator;
-    tls_mutator = &main_mutator;
+    set_tls_mutator(&main_mutator);
     register_mutator(&main_mutator);
     initialized = true;
     spin_unlock(init_lock);
@@ -843,7 +1121,7 @@ void Heap::enter_safepoint() {
 }
 
 void Heap::leave_safepoint() {
-    Mutator* m = tls_mutator;
+    Mutator* m = tls_mutator();
     if (!m || !m->safepoint_state)
         return;
     while (safepoint_request.load(std::memory_order_acquire))
@@ -853,8 +1131,8 @@ void Heap::leave_safepoint() {
 }
 
 Mutator* Heap::attach_current() {
-    if (tls_mutator)
-        return tls_mutator;
+    if (tls_mutator())
+        return tls_mutator();
 
     Mutator* m = static_cast<Mutator*>(os_alloc_zeroed(sizeof(Mutator)));
     if (!m) {
@@ -863,7 +1141,7 @@ Mutator* Heap::attach_current() {
     }
     m->current_block = NO_BLOCK;
     m->overflow_block = NO_BLOCK;
-    tls_mutator = m;
+    set_tls_mutator(m);
     register_mutator(m);
 
     if (safepoint_request.load(std::memory_order_acquire)) {
@@ -874,17 +1152,17 @@ Mutator* Heap::attach_current() {
 }
 
 Mutator* Heap::current() {
-    Mutator* m = tls_mutator;
+    Mutator* m = tls_mutator();
     if (m)
         return m;
     if (!initialized.load(std::memory_order_relaxed))
         init();
-    return tls_mutator ? tls_mutator : attach_current();
+    return tls_mutator() ? tls_mutator() : attach_current();
 }
 
 uint32_t Heap::type_for_size(uint32_t total) {
     total = align_up(total, GRANULE);
-    std::atomic<uint64_t>& cached = size_type_cache[(total >> 4) & 63];
+    std::atomic<uint64_t>& cached = size_type_cache[(total >> 4) & (SIZE_TYPE_CACHE - 1)];
     uint64_t entry = cached.load(std::memory_order_relaxed);
     if (static_cast<uint32_t>(entry >> 32) == total)
         return static_cast<uint32_t>(entry);
@@ -934,7 +1212,7 @@ uint32_t Heap::register_type(uint32_t total, uint32_t ptr_count, const uint32_t*
     types[id].pointer_offsets = offsets;
     spin_unlock(type_lock);
     if (ptr_count == 0)
-        size_type_cache[(total >> 4) & 63].store((static_cast<uint64_t>(total) << 32) | id,
+        size_type_cache[(total >> 4) & (SIZE_TYPE_CACHE - 1)].store((static_cast<uint64_t>(total) << 32) | id,
                                                  std::memory_order_relaxed);
     return id;
 }
@@ -945,7 +1223,9 @@ void Heap::push_free(uint32_t b) {
     meta[b].state = static_cast<uint8_t>(BlockState::FREE);
     meta[b].holes = LINES_PER_BLOCK;
     meta[b].marked_lines = 0;
+    meta[b].generation = 1;
     free_head = b;
+    nfree++;
     spin_unlock(block_lock);
 }
 
@@ -957,13 +1237,69 @@ void Heap::push_recyclable(uint32_t b) {
     spin_unlock(block_lock);
 }
 
+bool Heap::is_old(const void* p) const {
+    if (!p)
+        return false;
+    if (is_large_object(p))
+        return true;
+    if (!in_heap(p))
+        return false;
+    uint32_t b = block_index(p);
+    return b < fresh_next && meta[b].generation != 0;
+}
+
+void Heap::remember(void* object) {
+    if (!object)
+        return;
+    Header* h = static_cast<Header*>(object);
+    uint8_t flags = AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire);
+    if (flags & REMEMBERED)
+        return;
+    uint8_t desired = static_cast<uint8_t>(flags | REMEMBERED);
+    if (!AtomicRef<uint8_t>(h->flags).compare_exchange_strong(flags, desired,
+                                                              std::memory_order_acq_rel,
+                                                              std::memory_order_acquire))
+        return;
+    uint32_t i = remembered_count.fetch_add(1, std::memory_order_relaxed);
+    if (i < REMEMBER_CAP) {
+        remembered[i] = object;
+    } else {
+        remembered_overflow.store(1, std::memory_order_release);
+        remembered_count.store(REMEMBER_CAP, std::memory_order_relaxed);
+    }
+}
+
+void Heap::clear_remembered() {
+    uint32_t n = remembered_count.load(std::memory_order_acquire);
+    if (n > REMEMBER_CAP)
+        n = REMEMBER_CAP;
+    for (uint32_t i = 0; i < n; i++) {
+        void* p = remembered[i];
+        if (!p)
+            continue;
+        Header* h = static_cast<Header*>(p);
+        AtomicRef<uint8_t>(h->flags).fetch_and(static_cast<uint8_t>(~REMEMBERED),
+                                                std::memory_order_acq_rel);
+        remembered[i] = nullptr;
+    }
+    remembered_count.store(0, std::memory_order_release);
+}
+
 uint32_t Heap::acquire_block(Mutator* m) {
+    return acquire_block(m, false);
+}
+
+uint32_t Heap::acquire_block(Mutator* m, bool nursery) {
     for (;;) {
         uint32_t b = NO_BLOCK;
         bool from_free = false;
         bool fresh = false;
         spin_lock(block_lock);
-        if (recyclable_head != NO_BLOCK) {
+        // Nursery allocation may only use wholly-free blocks: a block's
+        // generation is a block-level property, so mixing young objects into
+        // old blocks would make them invisible to a minor collection.
+        bool use_recyclable = !(real_mode && generational && nursery);
+        if (use_recyclable && recyclable_head != NO_BLOCK) {
             b = recyclable_head;
             recyclable_head = meta[b].next;
             meta[b].next = NO_BLOCK;
@@ -972,6 +1308,8 @@ uint32_t Heap::acquire_block(Mutator* m) {
             free_head = meta[b].next;
             meta[b].next = NO_BLOCK;
             from_free = true;
+            if (nfree)
+                nfree--;
         } else if (fresh_next < nblocks) {
             b = fresh_next++;
             from_free = true;
@@ -984,6 +1322,7 @@ uint32_t Heap::acquire_block(Mutator* m) {
         meta[b].state = static_cast<uint8_t>(BlockState::ALLOCATING);
         meta[b].owner = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(m) & 0xffffffffu);
         meta[b].age = 0;
+        meta[b].generation = nursery ? 0 : 1;
         spin_unlock(block_lock);
 
         if (from_free) {
@@ -1000,22 +1339,28 @@ uint32_t Heap::acquire_block(Mutator* m) {
                 committed = end;
             }
             if (!fresh) {
-                // Objects allocated in a reused block are cleared one by one
-                // in try_alloc; only the line marks need bulk clearing.
                 std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0,
                             LINES_PER_BLOCK);
             }
             meta[b].holes = LINES_PER_BLOCK;
             meta[b].marked_lines = 0;
         }
-        // Never-used blocks are still zero; reused blocks are cleared per object.
         m->fresh = fresh ? 1 : 0;
 
         uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
+        // In real mode, all payload memory handed to the inline allocator must
+        // already be zero.  Fresh pages are zero; recycled blocks and holes are
+        // cleared here, outside the allocation fast path.
+        if (real_mode && from_free && !fresh)
+            std::memset(block, 0, BLOCK_SIZE);
         m->current_block = b;
+        m->block_base = block;
+        m->line_base = line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK;
         m->cursor = block;
         m->limit = block + BLOCK_SIZE;
         bytes_since_gc.fetch_add(BLOCK_SIZE, std::memory_order_relaxed);
+        if (real_mode && generational && nursery)
+            nursery_bytes += BLOCK_SIZE;
 
         if (meta[b].marked_lines == 0 && !from_free) {
             std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0, LINES_PER_BLOCK);
@@ -1046,8 +1391,14 @@ bool Heap::find_hole(Mutator* m, uint32_t total) {
             end++;
         uint32_t bytes = (end - line) * LINE_SIZE;
         if (bytes >= total) {
+            m->block_base = block;
+            m->line_base = line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK;
             m->cursor = block + static_cast<size_t>(line) * LINE_SIZE;
             m->limit = block + static_cast<size_t>(end) * LINE_SIZE;
+            // Recycled holes hold stale pointers, so they are cleared outside
+            // the allocation fast path before the inline allocator sees them.
+            if (real_mode)
+                std::memset(m->cursor, 0, bytes);
             return true;
         }
         line = end;
@@ -1076,10 +1427,10 @@ HAZE_ALWAYS_INLINE bool Heap::try_alloc(Mutator* m, uint32_t total, uint32_t typ
     h->mark = 0;
     h->flags = 0;
     h->aux = 0;
-    // Most allocations are small; a short store loop avoids a libc memset
-    // call on every allocation while still zeroing reused memory.  Blocks that
-    // were just committed (or fully cleared) do not need it at all.
-    {
+    // Mark-and-sweep clears each object as it is handed out.  The real
+    // allocator guarantees zeroed blocks/holes up front so this store can be
+    // skipped on the hot path.
+    if (!real_mode) {
         uint32_t zero_bytes = total - HEADER_SIZE;
         if (zero_bytes <= 128) {
             uint64_t* words = reinterpret_cast<uint64_t*>(p + HEADER_SIZE);
@@ -1099,14 +1450,44 @@ HAZE_ALWAYS_INLINE bool Heap::try_alloc(Mutator* m, uint32_t total, uint32_t typ
     return true;
 }
 
+static uint32_t los_class_for(uint32_t total) {
+    uint32_t size = total < LOS_MIN_CLASS ? LOS_MIN_CLASS : total;
+    uint32_t cls = 0;
+    while (cls + 1 < LOS_CLASSES && (LOS_MIN_CLASS << cls) < size)
+        cls++;
+    return cls;
+}
+
+static uint32_t los_class_size(uint32_t cls) {
+    return LOS_MIN_CLASS << cls;
+}
+
 void* Heap::allocate_large(uint32_t total, uint32_t type_id) {
     if (nlarge >= MAX_LARGE) {
         report("large object table exhausted");
         std::abort();
     }
-    void* p = os_alloc_zeroed(total);
-    if (!p)
-        return nullptr;
+    void* p = nullptr;
+    if (real_mode && total <= LOS_MAX_OBJECT) {
+        uint32_t cls = los_class_for(total);
+        p = los_free[cls];
+        if (p) {
+            los_free[cls] = *static_cast<void**>(p);
+            std::memset(p, 0, los_class_size(cls));
+        } else {
+            uint32_t size = los_class_size(cls);
+            if (los_cursor && static_cast<size_t>(los_end - los_cursor) >= size) {
+                p = los_cursor;
+                los_cursor += size;
+            }
+        }
+        if (!p)
+            return nullptr;
+    } else {
+        p = os_alloc_zeroed(total);
+        if (!p)
+            return nullptr;
+    }
     Header* h = static_cast<Header*>(p);
     h->type_id = type_id;
     h->mark = 0;
@@ -1116,11 +1497,16 @@ void* Heap::allocate_large(uint32_t total, uint32_t type_id) {
     large[nlarge].size = total;
     nlarge++;
     bytes_since_gc.fetch_add(total, std::memory_order_relaxed);
+    // Large objects are old from birth, so any nursery reference installed
+    // while constructing them must be discovered by the next minor collection.
+    if (real_mode && generational)
+        remember(p);
     return p;
 }
 
 void* Heap::allocate_ordinary(uint32_t total, uint32_t type_id, Mutator* m) {
-    for (uint32_t attempt = 0; attempt < 2; attempt++) {
+    bool nursery = real_mode && generational;
+    for (uint32_t attempt = 0; attempt < 4; attempt++) {
         for (;;) {
             if (m->current_block != NO_BLOCK) {
                 void* p = nullptr;
@@ -1133,7 +1519,7 @@ void* Heap::allocate_ordinary(uint32_t total, uint32_t type_id, Mutator* m) {
                 m->cursor = m->limit = nullptr;
             }
 
-            uint32_t b = acquire_block(m);
+            uint32_t b = acquire_block(m, nursery);
             if (b == NO_BLOCK)
                 break;
             m->current_block = b;
@@ -1158,7 +1544,27 @@ void* Heap::allocate_ordinary(uint32_t total, uint32_t type_id, Mutator* m) {
             m->current_block = NO_BLOCK;
             m->cursor = m->limit = nullptr;
         }
+
+        if (real_mode && generational) {
+            if (remembered_overflow.load(std::memory_order_acquire)) {
+                collect();
+                continue;
+            }
+            if (attempt == 0) {
+                collect_minor();
+                continue;
+            }
+            if (attempt == 1) {
+                collect();
+                continue;
+            }
+            // A full collection should have produced free nursery blocks.  If
+            // not, fall through: acquire_block will hand out fresh blocks.
+            break;
+        }
         collect();
+        if (attempt > 0)
+            break;
     }
     return nullptr;
 }
@@ -1169,7 +1575,7 @@ HAZE_ALWAYS_INLINE void* Heap::allocate_fast(uint32_t payload, uint32_t type_id,
     uint32_t total = align_up(HEADER_SIZE + payload, GRANULE);
     uint32_t tid = type_id;
     if (tid == 0) {
-        uint64_t entry = size_type_cache[(total >> 4) & 63].load(std::memory_order_relaxed);
+        uint64_t entry = size_type_cache[(total >> 4) & (SIZE_TYPE_CACHE - 1)].load(std::memory_order_relaxed);
         if (static_cast<uint32_t>(entry >> 32) != total)
             return nullptr;
         tid = static_cast<uint32_t>(entry);
@@ -1190,9 +1596,14 @@ void* Heap::allocate(uint32_t payload, uint32_t type_id) {
     if (!initialized.load(std::memory_order_relaxed))
         init();
 
-    if (bytes_since_gc.load(std::memory_order_relaxed) >=
-        gc_threshold.load(std::memory_order_relaxed))
+    if (real_mode && generational) {
+        if (remembered_overflow.load(std::memory_order_acquire) ||
+            nursery_bytes >= nursery_threshold)
+            collect_minor();
+    } else if (bytes_since_gc.load(std::memory_order_relaxed) >=
+               gc_threshold.load(std::memory_order_relaxed)) {
         collect();
+    }
 
     if (stress_n) {
         if (++stress_counter >= stress_n) {
@@ -1233,7 +1644,7 @@ void* Heap::allocate(uint32_t payload, uint32_t type_id) {
     return p;
 }
 
-void Heap::scan_object(void* obj, MarkWorkerCtx& ctx) {
+void Heap::scan_fields_only(void* obj, MarkWorkerCtx& ctx) {
     if (!obj)
         return;
     bool large_object = is_large_object(obj);
@@ -1241,33 +1652,10 @@ void Heap::scan_object(void* obj, MarkWorkerCtx& ctx) {
         return;
     if (reinterpret_cast<uintptr_t>(obj) & (GRANULE - 1))
         return;
-
     Header* h = reinterpret_cast<Header*>(obj);
-    uint8_t previous = h->mark;
-    if (previous == epoch)
+    if (h->type_id >= ntypes)
         return;
-    AtomicRef<uint8_t> mark(h->mark);
-    uint8_t expected = previous;
-    if (!mark.compare_exchange_strong(expected, epoch, std::memory_order_acq_rel,
-                                      std::memory_order_acquire))
-        return;
-
     uint8_t header_flags = AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire);
-    if (!(header_flags & LARGE) && !large_object) {
-        uint32_t b = block_index(obj);
-        uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
-        uint32_t first = static_cast<uint32_t>(static_cast<uint8_t*>(obj) - block) / LINE_SIZE;
-        uint32_t total = types[h->type_id].size;
-        if (total == 0)
-            return;
-        uint32_t last =
-            static_cast<uint32_t>((static_cast<uint8_t*>(obj) + total - 1) - block) / LINE_SIZE;
-        uint32_t base_line = b * LINES_PER_BLOCK;
-        for (uint32_t line = first; line <= last; line++)
-            AtomicRef<uint8_t>(line_marks[base_line + line])
-                .store(epoch, std::memory_order_relaxed);
-    }
-
     const TypeDesc& td = types[h->type_id];
     if (td.pointer_count && td.pointer_offsets) {
         for (uint32_t i = 0; i < td.pointer_count; i++) {
@@ -1293,6 +1681,86 @@ void Heap::scan_object(void* obj, MarkWorkerCtx& ctx) {
     }
 }
 
+void Heap::scan_object(void* obj, MarkWorkerCtx& ctx) {
+    if (!obj)
+        return;
+    bool large_object = is_large_object(obj);
+    if (!in_heap(obj) && !large_object)
+        return;
+    if (reinterpret_cast<uintptr_t>(obj) & (GRANULE - 1))
+        return;
+
+    Header* h = reinterpret_cast<Header*>(obj);
+    uint8_t previous = h->mark;
+    if (previous == epoch)
+        return;
+    AtomicRef<uint8_t> mark(h->mark);
+    uint8_t expected = previous;
+    if (!mark.compare_exchange_strong(expected, epoch, std::memory_order_acq_rel,
+                                      std::memory_order_acquire))
+        return;
+
+    if (h->type_id >= ntypes)
+        return;
+    uint8_t header_flags = AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire);
+    // A full mark refreshes the remembered bit; dead objects that survive in
+    // partially live lines keep a stale bit which is harmless.
+    if (real_mode && generational)
+        AtomicRef<uint8_t>(h->flags).fetch_and(static_cast<uint8_t>(~REMEMBERED),
+                                                std::memory_order_acq_rel);
+    if (!(header_flags & LARGE) && !large_object) {
+        uint32_t b = block_index(obj);
+        uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
+        uint32_t first = static_cast<uint32_t>(static_cast<uint8_t*>(obj) - block) / LINE_SIZE;
+        uint32_t total = types[h->type_id].size;
+        if (total == 0)
+            return;
+        uint32_t last =
+            static_cast<uint32_t>((static_cast<uint8_t*>(obj) + total - 1) - block) / LINE_SIZE;
+        uint32_t base_line = b * LINES_PER_BLOCK;
+        for (uint32_t line = first; line <= last; line++)
+            AtomicRef<uint8_t>(line_marks[base_line + line])
+                .store(epoch, std::memory_order_relaxed);
+    }
+    scan_fields_only(obj, ctx);
+}
+
+void Heap::scan_object_young(void* obj, MarkWorkerCtx& ctx) {
+    if (!obj)
+        return;
+    if (is_large_object(obj))
+        return;
+    if (!in_heap(obj))
+        return;
+    if (reinterpret_cast<uintptr_t>(obj) & (GRANULE - 1))
+        return;
+    uint32_t b = block_index(obj);
+    if (b >= fresh_next || meta[b].generation != 0)
+        return;
+    Header* h = reinterpret_cast<Header*>(obj);
+    if (h->mark == epoch)
+        return;
+    AtomicRef<uint8_t> mark(h->mark);
+    uint8_t expected = h->mark;
+    if (!mark.compare_exchange_strong(expected, epoch, std::memory_order_acq_rel,
+                                      std::memory_order_acquire))
+        return;
+    if (h->type_id >= ntypes)
+        return;
+    uint32_t total = types[h->type_id].size;
+    if (total == 0)
+        return;
+    uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
+    uint32_t first = static_cast<uint32_t>(static_cast<uint8_t*>(obj) - block) / LINE_SIZE;
+    uint32_t last =
+        static_cast<uint32_t>((static_cast<uint8_t*>(obj) + total - 1) - block) / LINE_SIZE;
+    uint32_t base_line = b * LINES_PER_BLOCK;
+    for (uint32_t line = first; line <= last; line++)
+        AtomicRef<uint8_t>(line_marks[base_line + line])
+            .store(epoch, std::memory_order_relaxed);
+    scan_fields_only(obj, ctx);
+}
+
 void Heap::mark_worker(MarkWorkerCtx& ctx) {
     for (;;) {
         void* obj = nullptr;
@@ -1308,7 +1776,10 @@ void Heap::mark_worker(MarkWorkerCtx& ctx) {
         }
         if (got) {
             ctx.busy->fetch_add(1, std::memory_order_acq_rel);
-            scan_object(obj, ctx);
+            if (ctx.minor)
+                scan_object_young(obj, ctx);
+            else
+                scan_object(obj, ctx);
             ctx.busy->fetch_sub(1, std::memory_order_acq_rel);
             continue;
         }
@@ -1323,14 +1794,14 @@ void Heap::mark_worker_entry(void* arg) {
     ctx->heap->mark_worker(*ctx);
 }
 
-void Heap::parallel_mark() {
+void Heap::parallel_mark(bool minor) {
     uint32_t count = workers;
     if (count < 1)
         count = 1;
     if (count > MAX_WORKERS)
         count = MAX_WORKERS;
     // Spawning threads costs more than it saves for small heaps.
-    if (fresh_next < 1024)
+    if (fresh_next < 1024 || minor)
         count = 1;
 
     MarkWork works[MAX_WORKERS];
@@ -1348,13 +1819,17 @@ void Heap::parallel_mark() {
         contexts[i].count = count;
         contexts[i].index = i;
         contexts[i].busy = &busy;
+        contexts[i].minor = minor;
     }
 
     uint32_t seed_index = 0;
     auto seed = [&](void* obj) {
         if (!obj)
             return;
-        scan_object(obj, contexts[seed_index]);
+        if (minor)
+            scan_object_young(obj, contexts[seed_index]);
+        else
+            scan_object(obj, contexts[seed_index]);
         seed_index = (seed_index + 1) % count;
     };
 
@@ -1382,9 +1857,29 @@ void Heap::parallel_mark() {
         seed(pinned[i]);
     spin_unlock(pinned_lock);
 
+    if (minor) {
+        // Mutable old objects are the roots of the remembered set: scan their
+        // fields, but do not trace through the old object itself.
+        uint32_t n = remembered_count.load(std::memory_order_acquire);
+        if (n > REMEMBER_CAP)
+            n = REMEMBER_CAP;
+        for (uint32_t i = 0; i < n; i++) {
+            void* obj = remembered[i];
+            if (obj)
+                scan_fields_only(obj, contexts[seed_index]);
+        }
+    }
+
     if (count == 1) {
         mark_worker(contexts[0]);
         works[0].release();
+        return;
+    }
+
+    if (real_mode && pool.ready && count == workers) {
+        pool_run(&Heap::pool_mark_task, contexts);
+        for (uint32_t i = 0; i < count; i++)
+            works[i].release();
         return;
     }
 
@@ -1448,6 +1943,8 @@ void Heap::sweep_block(uint32_t b, std::atomic<uint64_t>& live_total) {
     uint32_t base_line = b * LINES_PER_BLOCK;
     uint32_t live = count_live_lines(line_marks + base_line, epoch);
     live_total.fetch_add(live, std::memory_order_relaxed);
+    if (real_mode && live != 0)
+        meta[b].generation = 1;
 
     if (live == 0) {
         if (poison) {
@@ -1511,32 +2008,356 @@ void Heap::parallel_sweep() {
         contexts[i].limit = limit;
     }
 
-    ThreadStart starts[MAX_WORKERS];
-    OsThread threads[MAX_WORKERS];
-    bool started[MAX_WORKERS] = {};
-    for (uint32_t i = 1; i < count; i++) {
-        starts[i].fn = &Heap::sweep_worker_entry;
-        starts[i].arg = &contexts[i];
-        started[i] = os_thread_start(threads[i], &starts[i]);
+    if (real_mode && pool.ready && count == workers && count > 1) {
+        pool_run(&Heap::pool_sweep_task, contexts);
+    } else {
+        ThreadStart starts[MAX_WORKERS];
+        OsThread threads[MAX_WORKERS];
+        bool started[MAX_WORKERS] = {};
+        for (uint32_t i = 1; i < count; i++) {
+            starts[i].fn = &Heap::sweep_worker_entry;
+            starts[i].arg = &contexts[i];
+            started[i] = os_thread_start(threads[i], &starts[i]);
+        }
+
+        sweep_worker(contexts[0]);
+
+        for (uint32_t i = 1; i < count; i++)
+            if (started[i])
+                os_thread_join(threads[i]);
     }
 
-    sweep_worker(contexts[0]);
-
-    for (uint32_t i = 1; i < count; i++)
-        if (started[i])
-            os_thread_join(threads[i]);
-
+    uint64_t large_live = 0;
     for (uint32_t i = 0; i < nlarge;) {
         Header* h = static_cast<Header*>(large[i].base);
         if (h->mark != epoch) {
-            os_free(large[i].base, large[i].size);
+            uint8_t* p = static_cast<uint8_t*>(large[i].base);
+            if (real_mode && los_base && p >= los_base && p < los_end) {
+                uint32_t cls = los_class_for(static_cast<uint32_t>(large[i].size));
+                *reinterpret_cast<void**>(p) = los_free[cls];
+                los_free[cls] = p;
+            } else {
+                os_free(large[i].base, large[i].size);
+            }
             large[i] = large[--nlarge];
         } else {
+            large_live += large[i].size;
             i++;
         }
     }
 
     live_lines_last = live_total.load(std::memory_order_relaxed);
+    live_large_last = large_live;
+}
+
+// Opportunistic evacuation is implemented below.  The selection is driven by
+// per-block live-line statistics from the preceding full collection.
+void Heap::collect_candidates() {
+    nevac_candidates = 0;
+    if (!real_mode || !evac_enabled)
+        return;
+    for (uint32_t b = 0; b < fresh_next && nevac_candidates < MAX_EVAC_CANDIDATES; b++) {
+        if (meta[b].state != static_cast<uint8_t>(BlockState::RECYCLABLE))
+            continue;
+        if (meta[b].generation == 0)
+            continue;
+        if (meta[b].marked_lines == 0 || meta[b].marked_lines > LINES_PER_BLOCK / 4)
+            continue;
+        evac_candidates[nevac_candidates++] = b;
+    }
+}
+
+void Heap::choose_evac_set() {
+    evac_active = false;
+    if (!evac_enabled || nevac_candidates == 0)
+        return;
+    // Evacuation only pays off once the heap is large enough for partial-line
+    // waste to matter.  Small heaps are fully covered by line recycling.
+    if (fresh_next < 1024 || nfree < 16)
+        return;
+    uint32_t capacity_lines = nfree * (LINES_PER_BLOCK / 2);
+    if (capacity_lines == 0)
+        return;
+    uint32_t chosen = 0;
+    uint64_t need = 0;
+    spin_lock(pinned_lock);
+    for (uint32_t i = 0; i < nevac_candidates && chosen < MAX_EVAC_BLOCKS; i++) {
+        uint32_t b = evac_candidates[i];
+        if (meta[b].state != static_cast<uint8_t>(BlockState::RECYCLABLE))
+            continue;
+        bool pinned_block = false;
+        for (uint32_t p = 0; p < npinned; p++) {
+            if (in_heap(pinned[p]) && block_index(pinned[p]) == b) {
+                pinned_block = true;
+                break;
+            }
+        }
+        if (pinned_block)
+            continue;
+        uint64_t live = meta[b].marked_lines;
+        if (need + live > capacity_lines)
+            break;
+        need += live;
+        meta[b].state = static_cast<uint8_t>(BlockState::EVAC_SOURCE);
+        chosen++;
+    }
+    spin_unlock(pinned_lock);
+    evac_active = chosen > 0;
+    evac_cursor = evac_limit = nullptr;
+    evac_block = NO_BLOCK;
+}
+
+void* Heap::evac_alloc(uint32_t total) {
+    for (;;) {
+        if (evac_cursor && static_cast<size_t>(evac_limit - evac_cursor) >= total) {
+            void* p = evac_cursor;
+            evac_cursor += align_up(total, GRANULE);
+            return p;
+        }
+        // Retire the current target block.
+        if (evac_block != NO_BLOCK) {
+            meta[evac_block].state = static_cast<uint8_t>(BlockState::FULL);
+            evac_block = NO_BLOCK;
+        }
+        spin_lock(block_lock);
+        uint32_t b = NO_BLOCK;
+        bool from_free = false;
+        bool fresh = false;
+        if (free_head != NO_BLOCK) {
+            b = free_head;
+            free_head = meta[b].next;
+            meta[b].next = NO_BLOCK;
+            from_free = true;
+            if (nfree)
+                nfree--;
+        } else if (fresh_next < nblocks) {
+            b = fresh_next++;
+            from_free = true;
+            fresh = true;
+        }
+        if (b == NO_BLOCK) {
+            spin_unlock(block_lock);
+            return nullptr;
+        }
+        meta[b].state = static_cast<uint8_t>(BlockState::EVAC_TARGET);
+        meta[b].generation = 1;
+        meta[b].marked_lines = 0;
+        meta[b].holes = 0;
+        spin_unlock(block_lock);
+        uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
+        if (from_free && !fresh) {
+            std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0, LINES_PER_BLOCK);
+            std::memset(block, 0, BLOCK_SIZE);
+        } else {
+            std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0, LINES_PER_BLOCK);
+        }
+        evac_block = b;
+        evac_cursor = block;
+        evac_limit = block + BLOCK_SIZE;
+    }
+}
+
+void* Heap::resolve_forward(void* obj) {
+    if (!obj)
+        return nullptr;
+    if (!in_heap(obj) && !is_large_object(obj))
+        return obj;
+    if (reinterpret_cast<uintptr_t>(obj) & (GRANULE - 1))
+        return obj;
+    Header* h = static_cast<Header*>(obj);
+    for (;;) {
+        uint8_t flags = AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire);
+        if (flags & FORWARDED) {
+            void* dest = nullptr;
+            std::memcpy(&dest, reinterpret_cast<uint8_t*>(obj) + 8, sizeof(dest));
+            return dest;
+        }
+        if (!(flags & BUSY))
+            return obj;
+        os_yield();
+    }
+}
+
+void* Heap::evacuate_object(void* obj) {
+    Header* h = static_cast<Header*>(obj);
+    uint8_t flags = AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire);
+    if (flags & PINNED)
+        return obj;
+    uint32_t type_id = h->type_id;
+    if (type_id >= ntypes)
+        return obj;
+    uint32_t total = types[type_id].size;
+    if (total == 0 || total > BLOCK_SIZE)
+        return obj;
+    uint8_t expected = flags;
+    if (!AtomicRef<uint8_t>(h->flags).compare_exchange_strong(expected,
+                                                              static_cast<uint8_t>(flags | BUSY),
+                                                              std::memory_order_acq_rel,
+                                                              std::memory_order_acquire)) {
+        return resolve_forward(obj);
+    }
+    void* dest = evac_alloc(total);
+    if (!dest) {
+        // No target space: fall back to marking in place.
+        AtomicRef<uint8_t>(h->flags).store(flags, std::memory_order_release);
+        return obj;
+    }
+    std::memcpy(dest, obj, total);
+    Header* dh = static_cast<Header*>(dest);
+    dh->flags = static_cast<uint8_t>(flags & ~(BUSY | FORWARDED));
+    uint32_t b = block_index(dest);
+    uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
+    uint32_t first = static_cast<uint32_t>(static_cast<uint8_t*>(dest) - block) / LINE_SIZE;
+    uint32_t last =
+        static_cast<uint32_t>((static_cast<uint8_t*>(dest) + total - 1) - block) / LINE_SIZE;
+    uint32_t base_line = b * LINES_PER_BLOCK;
+    for (uint32_t line = first; line <= last; line++)
+        line_marks[base_line + line] = epoch;
+    std::memcpy(reinterpret_cast<uint8_t*>(obj) + 8, &dest, sizeof(dest));
+    AtomicRef<uint8_t>(h->flags).store(static_cast<uint8_t>(flags | FORWARDED),
+                                        std::memory_order_release);
+    return dest;
+}
+
+void* Heap::mark_or_evacuate(void* obj) {
+    if (!obj)
+        return nullptr;
+    bool large_object = is_large_object(obj);
+    if (!in_heap(obj) && !large_object)
+        return obj;
+    if (reinterpret_cast<uintptr_t>(obj) & (GRANULE - 1))
+        return obj;
+    Header* h = static_cast<Header*>(obj);
+    uint8_t flags = AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire);
+    if (flags & (FORWARDED | BUSY))
+        return resolve_forward(obj);
+    if (in_heap(obj) && !large_object) {
+        uint32_t b = block_index(obj);
+        if (meta[b].state == static_cast<uint8_t>(BlockState::EVAC_SOURCE) &&
+            !(flags & PINNED))
+            return evacuate_object(obj);
+    }
+    return obj;
+}
+
+void Heap::evacuate_mark() {
+    // Sequential mark+evacuate.  It is only used when a full collection has
+    // selected fragmented source blocks; the common full collection still
+    // uses the parallel in-place marker.
+    MarkWork work;
+    work.items = g_mark_items;
+    work.capacity = MARK_STACK;
+    MarkWorkerCtx ctx;
+    ctx.heap = this;
+    ctx.work = &work;
+    ctx.all = &work;
+    ctx.count = 1;
+    ctx.index = 0;
+    ctx.busy = nullptr;
+    ctx.minor = false;
+    auto visit = [&](void*& slot) {
+        void* child = slot;
+        if (!child)
+            return;
+        void* resolved = mark_or_evacuate(child);
+        slot = resolved;
+        if (resolved && resolved != child) {
+            // The new copy still needs to be traced below.
+        }
+        if (resolved && !work.push(resolved)) {
+            report("mark work queue exhausted");
+            std::abort();
+        }
+    };
+    spin_lock(mutator_lock);
+    for (uint32_t mi = 0; mi < nmutators; mi++) {
+        Mutator* m = mutators[mi];
+        for (HazeRootFrame* f = m->root_frame; f; f = f->previous) {
+            if (!f->descriptor || !f->slots)
+                continue;
+            const RootMap* map = reinterpret_cast<const RootMap*>(f->descriptor);
+            for (uint32_t i = 0; i < map->count; i++)
+                visit(f->slots[i]);
+        }
+    }
+    spin_unlock(mutator_lock);
+    spin_lock(root_lock);
+    for (uint32_t i = 0; i < nroots; i++)
+        if (global_roots[i])
+            visit(*global_roots[i]);
+    spin_unlock(root_lock);
+    spin_lock(pinned_lock);
+    for (uint32_t i = 0; i < npinned; i++)
+        visit(pinned[i]);
+    spin_unlock(pinned_lock);
+
+    for (;;) {
+        void* obj = nullptr;
+        if (!work.pop(obj))
+            break;
+        bool large_object = is_large_object(obj);
+        if (!in_heap(obj) && !large_object)
+            continue;
+        Header* h = static_cast<Header*>(obj);
+        uint8_t flags = AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire);
+        if (flags & (FORWARDED | BUSY)) {
+            void* resolved = resolve_forward(obj);
+            if (resolved != obj && resolved && !work.push(resolved)) {
+                report("mark work queue exhausted");
+                std::abort();
+            }
+            continue;
+        }
+        if (h->mark == epoch)
+            continue;
+        h->mark = epoch;
+        if (h->type_id >= ntypes)
+            continue;
+        uint32_t total = types[h->type_id].size;
+        if (!(flags & LARGE) && !large_object && total != 0) {
+            uint32_t b = block_index(obj);
+            uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
+            uint32_t first =
+                static_cast<uint32_t>(static_cast<uint8_t*>(obj) - block) / LINE_SIZE;
+            uint32_t last = static_cast<uint32_t>(
+                                (static_cast<uint8_t*>(obj) + total - 1) - block) /
+                            LINE_SIZE;
+            for (uint32_t line = first; line <= last; line++)
+                line_marks[b * LINES_PER_BLOCK + line] = epoch;
+        }
+        const TypeDesc& td = types[h->type_id];
+        if (td.pointer_count && td.pointer_offsets) {
+            for (uint32_t i = 0; i < td.pointer_count; i++) {
+                void** slot = reinterpret_cast<void**>(
+                    static_cast<uint8_t*>(obj) + td.pointer_offsets[i]);
+                void* child = *slot;
+                void* resolved = mark_or_evacuate(child);
+                *slot = resolved;
+                if (resolved && !work.push(resolved)) {
+                    report("mark work queue exhausted");
+                    std::abort();
+                }
+            }
+        }
+        if (flags & LIST_PTR) {
+            for (uint32_t off = 16; off + 8 <= td.size; off += 8) {
+                void** slot = reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + off);
+                void* child = *slot;
+                void* resolved = mark_or_evacuate(child);
+                *slot = resolved;
+                if (resolved && !work.push(resolved)) {
+                    report("mark work queue exhausted");
+                    std::abort();
+                }
+            }
+        }
+    }
+    work.release();
+    // Retire the final target block.
+    if (evac_block != NO_BLOCK) {
+        meta[evac_block].state = static_cast<uint8_t>(BlockState::FULL);
+        evac_block = NO_BLOCK;
+    }
 }
 
 void Heap::reset_mutator(Mutator* m) {
@@ -1544,8 +2365,98 @@ void Heap::reset_mutator(Mutator* m) {
     m->limit = nullptr;
     m->ocursor = nullptr;
     m->olimit = nullptr;
+    m->block_base = nullptr;
+    m->line_base = nullptr;
     m->current_block = NO_BLOCK;
     m->overflow_block = NO_BLOCK;
+}
+
+void Heap::minor_sweep() {
+    uint64_t promoted = 0;
+    for (uint32_t b = 0; b < fresh_next; b++) {
+        uint8_t state = meta[b].state;
+        if (state == static_cast<uint8_t>(BlockState::FREE) ||
+            state == static_cast<uint8_t>(BlockState::LOS_RESERVED))
+            continue;
+        if (meta[b].generation != 0)
+            continue;
+        uint32_t base_line = b * LINES_PER_BLOCK;
+        uint32_t live = count_live_lines(line_marks + base_line, epoch);
+        if (live == 0) {
+            if (poison) {
+                uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
+                std::memset(block, 0xDD, BLOCK_SIZE);
+            }
+            push_free(b);
+            continue;
+        }
+        meta[b].generation = 1;
+        promoted += live;
+        if (live == LINES_PER_BLOCK) {
+            meta[b].state = static_cast<uint8_t>(BlockState::FULL);
+            meta[b].marked_lines = LINES_PER_BLOCK;
+            meta[b].holes = 0;
+        } else {
+            uint32_t holes = 0;
+            bool in_hole = false;
+            for (uint32_t i = 0; i < LINES_PER_BLOCK; i++) {
+                bool dead = line_marks[base_line + i] != epoch;
+                if (dead && !in_hole) {
+                    holes++;
+                    in_hole = true;
+                } else if (!dead) {
+                    in_hole = false;
+                }
+            }
+            meta[b].marked_lines = static_cast<uint16_t>(live);
+            meta[b].holes = static_cast<uint16_t>(holes);
+            push_recyclable(b);
+        }
+    }
+    live_lines_last = promoted;
+    old_live_bytes += promoted * LINE_SIZE;
+}
+
+void Heap::minor_collect_locked() {
+    if (remembered_overflow.load(std::memory_order_acquire)) {
+        // The remembered set did not fit; a full trace is the safe fallback.
+        collect_locked();
+        return;
+    }
+    if (verify_mode)
+        verify(false);
+    minor_collections++;
+
+    // Nursery lines are re-derived from reachability during a minor GC.
+    for (uint32_t b = 0; b < fresh_next; b++) {
+        uint8_t state = meta[b].state;
+        if (state == static_cast<uint8_t>(BlockState::FREE) ||
+            state == static_cast<uint8_t>(BlockState::LOS_RESERVED))
+            continue;
+        if (meta[b].generation == 0)
+            std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0,
+                        LINES_PER_BLOCK);
+    }
+
+    spin_lock(mutator_lock);
+    for (uint32_t i = 0; i < nmutators; i++)
+        reset_mutator(mutators[i]);
+    spin_unlock(mutator_lock);
+
+    parallel_mark(true);
+    clear_remembered();
+    minor_sweep();
+
+    nursery_bytes = 0;
+    bytes_since_gc.store(0, std::memory_order_relaxed);
+    minors_since_full++;
+    gc_requested.store(false, std::memory_order_release);
+
+    if (log)
+        report("minor #%llu epoch=%u promoted_lines=%llu old_bytes=%llu free=%u",
+               static_cast<unsigned long long>(minor_collections), epoch,
+               static_cast<unsigned long long>(live_lines_last), 
+               static_cast<unsigned long long>(old_live_bytes), nfree);
 }
 
 void Heap::collect_locked() {
@@ -1561,6 +2472,7 @@ void Heap::collect_locked() {
     } else {
         epoch++;
     }
+    haze_epoch = epoch;
 
     for (uint32_t i = 0; i < nlarge; i++) {
         Header* h = static_cast<Header*>(large[i].base);
@@ -1576,12 +2488,27 @@ void Heap::collect_locked() {
     recyclable_head = NO_BLOCK;
     spin_unlock(block_lock);
 
-    parallel_mark();
+    if (evac_enabled)
+        choose_evac_set();
+    if (evac_active)
+        evacuate_mark();
+    else
+        parallel_mark();
+    // Clear remembered bits before sweeping: freed large objects reuse their
+    // header word for the free-list link, so no later header write is legal.
+    if (real_mode && generational)
+        clear_remembered();
     parallel_sweep();
 
     bytes_since_gc.store(0, std::memory_order_relaxed);
+    nursery_bytes = 0;
+    minors_since_full = 0;
+    if (real_mode && generational)
+        old_live_bytes = live_lines_last * LINE_SIZE + live_large_last;
+    if (evac_enabled)
+        collect_candidates();
     {
-        uint64_t live_bytes = live_lines_last * LINE_SIZE;
+        uint64_t live_bytes = live_lines_last * LINE_SIZE + live_large_last;
         uint64_t next = live_bytes + live_bytes / 2;
         if (next < min_gc_threshold)
             next = min_gc_threshold;
@@ -1594,12 +2521,13 @@ void Heap::collect_locked() {
         verify(true);
 
     if (log)
-        report("gc #%llu epoch=%u live_lines=%llu large=%u free_head=%u",
+        report("gc #%llu epoch=%u live_lines=%llu live_large=%llu large=%u free_head=%u",
                static_cast<unsigned long long>(collections), epoch,
-               static_cast<unsigned long long>(live_lines_last), nlarge, free_head);
+               static_cast<unsigned long long>(live_lines_last),
+               static_cast<unsigned long long>(live_large_last), nlarge, free_head);
 }
 
-void Heap::collect() {
+void Heap::collect(bool minor) {
     if (!init())
         return;
 
@@ -1629,7 +2557,11 @@ void Heap::collect() {
         os_yield();
     }
 
-    collect_locked();
+    if (minor && minors_since_full < FULL_GC_AFTER_MINORS &&
+        !remembered_overflow.load(std::memory_order_acquire))
+        minor_collect_locked();
+    else
+        collect_locked();
 
     safepoint_request.store(0, std::memory_order_release);
     if (!gc_requested.load(std::memory_order_acquire))
@@ -1637,6 +2569,13 @@ void Heap::collect() {
     if (self && self->safepoint_state)
         leave_safepoint();
     collector_lock.clear(std::memory_order_release);
+}
+
+void Heap::collect_minor() {
+    if (real_mode && generational)
+        collect(true);
+    else
+        collect(false);
 }
 
 void Heap::verify(bool after) {
@@ -2000,7 +2939,7 @@ void haze_memo_put(void** slot, uint64_t key, uint64_t value) {
 }
 
 void* haze_alloc_slow(uint32_t payload_size, uint32_t type_id) {
-    Mutator* m = tls_mutator;
+    Mutator* m = tls_mutator();
     if (m) {
         if (void* p = g_heap.allocate_fast(payload_size, type_id, m))
             return p;
@@ -2078,12 +3017,12 @@ int haze_gc_object_alive(void* object) {
 
 void haze_thread_attach(void) {
     g_heap.init();
-    if (!tls_mutator)
+    if (!tls_mutator())
         g_heap.attach_current();
 }
 
 void haze_thread_detach(void) {
-    Mutator* m = tls_mutator;
+    Mutator* m = tls_mutator();
     if (!m)
         return;
     if (g_heap.safepoint_request.load(std::memory_order_acquire)) {
@@ -2091,7 +3030,7 @@ void haze_thread_detach(void) {
         g_heap.leave_safepoint();
     }
     g_heap.unregister_mutator(m);
-    tls_mutator = nullptr;
+    set_tls_mutator(nullptr);
     if (m != &g_heap.main_mutator)
         os_free(m, sizeof(Mutator));
 }
@@ -2292,8 +3231,16 @@ void haze_wb(void* object, void** slot, void* value) {
     if (!object || !slot)
         return;
     *slot = value;
-    Header* h = static_cast<Header*>(object);
-    AtomicRef<uint8_t>(h->flags).fetch_or(REMEMBERED, std::memory_order_acq_rel);
+    if (!g_heap.real_mode || !g_heap.generational)
+        return;
+    if (g_heap.is_old(object))
+        g_heap.remember(object);
+}
+
+void haze_gc_configure(uint32_t mode) {
+    g_heap.real_mode = mode != 0;
+    if (!g_heap.real_mode)
+        g_heap.generational = false;
 }
 
 void haze_print_i32(int32_t value) {
@@ -2470,6 +3417,13 @@ void* haze_bytes_append(void* object, uint32_t byte) {
     return grown;
 }
 
+static void note_store(void* owner) {
+    if (!owner || !g_heap.real_mode || !g_heap.generational)
+        return;
+    if (g_heap.is_old(owner))
+        g_heap.remember(owner);
+}
+
 static void* haze_list_alloc(uint32_t capacity, uint32_t stride, int32_t scan) {
     uint64_t payload = 8 + static_cast<uint64_t>(capacity) * stride;
     payload = (payload + 7) & ~static_cast<uint64_t>(7);
@@ -2518,8 +3472,10 @@ void* haze_list_extend_scan(void* dest, void* src, uint32_t stride, int32_t scan
         std::memmove(d + 16 + static_cast<size_t>(dlen) * stride, s + 16,
                      static_cast<size_t>(slen) * stride);
         *reinterpret_cast<uint32_t*>(d + 8) = static_cast<uint32_t>(needed);
-        if (scan)
+        if (scan) {
             reinterpret_cast<Header*>(d)->flags |= LIST_PTR;
+            note_store(d);
+        }
         return dest;
     }
 
@@ -2542,7 +3498,8 @@ void* haze_list_push_scan(void* dest, uint64_t bits, uint32_t stride, int32_t sc
     uint32_t len = *reinterpret_cast<uint32_t*>(d + 8);
     uint32_t capacity = *reinterpret_cast<uint32_t*>(d + 12);
     uint8_t* slot = nullptr;
-    if (len < capacity) {
+    bool in_place = len < capacity;
+    if (in_place) {
         slot = d + 16 + static_cast<size_t>(len) * stride;
         if (scan)
             reinterpret_cast<Header*>(d)->flags |= LIST_PTR;
@@ -2563,6 +3520,8 @@ void* haze_list_push_scan(void* dest, uint64_t bits, uint32_t stride, int32_t sc
         std::memcpy(slot, &bits, stride);
     }
     *reinterpret_cast<uint32_t*>(d + 8) = len + 1;
+    if (in_place && scan)
+        note_store(d);
     return d;
 }
 
@@ -2624,8 +3583,11 @@ void* haze_list_resize(void* dest, uint64_t length, uint64_t bits, uint32_t stri
         if (wanted > len)
             haze_list_fill(d, len, wanted, bits, stride);
         *reinterpret_cast<uint32_t*>(d + 8) = wanted;
-        if (scan)
+        if (scan) {
             reinterpret_cast<Header*>(d)->flags |= LIST_PTR;
+            if (wanted > len)
+                note_store(d);
+        }
         return d;
     }
 
@@ -3181,6 +4143,9 @@ void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t kind) {
     uint64_t* values = map_slots(map_ptr(map, MAP_VALUES_OFF));
     if (existing >= 0) {
         values[existing] = value;
+        if (map_u32(map, MAP_FLAGS_OFF) & MAP_VALUE_SCAN)
+            note_store(map_ptr(map, MAP_VALUES_OFF));
+        note_store(map);
         return;
     }
 
@@ -3215,6 +4180,9 @@ void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t kind) {
                 map_store_u32(map, MAP_TABLE_USED_OFF,
                               map_u32(map, MAP_TABLE_USED_OFF) + 1);
             }
+            if (map_u32(map, MAP_FLAGS_OFF) & MAP_VALUE_SCAN)
+                note_store(map_ptr(map, MAP_VALUES_OFF));
+            note_store(map);
             return;
         }
         if (slot < 0 && tombstone < 0)

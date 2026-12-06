@@ -45,6 +45,7 @@ int32_t haze_map_has(void* map, uint64_t key, uint32_t key_kind);
 void* haze_map_keys(void* map, uint32_t stride, int32_t scan);
 void* haze_map_values(void* map, uint32_t stride, int32_t scan);
 
+void haze_gc_configure(uint32_t mode);
 void haze_gc_poll(void);
 void haze_gc_request(void);
 void haze_gc_collect(void);
