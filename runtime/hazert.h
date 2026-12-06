@@ -87,6 +87,9 @@ void haze_print_str(const char* value);
 void haze_test_ok(const char* name);
 void haze_test_fail(const char* name);
 void haze_panic(const char* message);
+void haze_define(const char* name, const char* value);
+const char* haze_define_get(const char* name);
+int32_t haze_define_emit(const char* name, const char* value);
 
 #ifdef __cplusplus
 }

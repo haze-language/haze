@@ -1991,6 +1991,11 @@ private:
         if (fn.name == "main") {
             emit("call $haze_runtime_init()");
             emit("call $haze_set_args(w %argc, l %argv)");
+            for (auto& define : program_.defines) {
+                std::string name = intern_string(define.first);
+                std::string value = intern_string(define.second);
+                emit("call $haze_define(l $" + name + ", l $" + value + ")");
+            }
         }
 
         if (has_root_frame_)

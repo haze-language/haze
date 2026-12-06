@@ -1122,6 +1122,8 @@ void parse_build_entry(Manifest& manifest, const TomlEntry& entry) {
         build.cc = expect_non_empty_string(entry.value, entry.key);
     } else if (entry.key == "runtime") {
         build.runtime = expect_non_empty_string(entry.value, entry.key);
+    } else if (entry.key == "script") {
+        build.script = expect_non_empty_string(entry.value, entry.key);
     } else if (entry.key == "release") {
         build.release = expect_bool_value(entry.value, entry.key);
     } else if (entry.key == "dynamic") {
@@ -1133,8 +1135,8 @@ void parse_build_entry(Manifest& manifest, const TomlEntry& entry) {
     } else if (entry.key == "cc-flags") {
         build.cc_flags = expect_string_array(entry);
     } else {
-        unknown_key(entry, {"target", "cc", "runtime", "release", "dynamic", "libs", "lib-dirs",
-                            "cc-flags"});
+        unknown_key(entry, {"target", "cc", "runtime", "script", "release", "dynamic", "libs",
+                            "lib-dirs", "cc-flags"});
     }
 }
 
