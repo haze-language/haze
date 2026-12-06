@@ -125,12 +125,8 @@ pub fn args() List[str] {
     for i in 0..count {
         const value = haze_arg(i)
         if !cstr::is_null(value) {
-            match cstr::to_str(value) {
-                Success(text) => {
-                    out += [text]
-                }
-                Error(err)    => {
-                }
+            if cstr::to_str(value) is Success(text) {
+                out += [text]
             }
         }
     }

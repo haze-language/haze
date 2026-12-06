@@ -233,13 +233,9 @@ pub fn list_dir(path str) Result[List[str], FsError] {
             if entry == ptr::null()
                 break
             const name_ptr = ptr::add(entry, DIRENT_NAME_OFFSET)
-            match cstr::to_str(cstr::from_ptr(name_ptr)) {
-                Success(name) => {
-                    if name != "." && name != ".."
-                        names += [name]
-                }
-                Error(err)    => {
-                }
+            if cstr::to_str(cstr::from_ptr(name_ptr)) is Success(name) {
+                if name != "." && name != ".."
+                    names += [name]
             }
         }
         closedir(directory)
