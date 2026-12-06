@@ -375,6 +375,7 @@ struct DocItem {
     std::vector<DocField> fields;
     std::vector<DocVariant> variants;
     std::vector<DocItem> methods;
+    bool is_private = false;
 };
 
 struct DocModule {
@@ -566,6 +567,7 @@ DocItem function_item(const Function& fn, const std::vector<std::string>& lines)
     DocItem item;
     item.kind = fn.is_extern ? "externfn" : "fn";
     item.name = fn.name;
+    item.is_private = !fn.pub;
     item.signature = function_signature(fn);
     item.doc = doc_before(lines, fn.pos.line);
     for (auto& contract : fn.contracts) {
@@ -610,6 +612,7 @@ DocModule build_module(const fs::path& path, const std::string& name) {
         DocItem item;
         item.kind = "const";
         item.name = global.name;
+        item.is_private = !global.pub;
         std::ostringstream sig;
         if (global.pub)
             sig << "pub ";
@@ -627,6 +630,7 @@ DocModule build_module(const fs::path& path, const std::string& name) {
         DocItem item;
         item.kind = type_kind(type);
         item.name = type->name;
+        item.is_private = !type->pub;
         item.signature = type_signature(type);
         item.doc = doc_before(lines, type->pos.line);
         for (auto& field : type->fields) {
@@ -659,6 +663,7 @@ DocModule build_module(const fs::path& path, const std::string& name) {
         DocItem item;
         item.kind = "trait";
         item.name = trait->name;
+        item.is_private = !trait->pub;
         std::ostringstream sig;
         if (trait->pub)
             sig << "pub ";
@@ -686,6 +691,7 @@ DocModule build_module(const fs::path& path, const std::string& name) {
             DocItem m;
             m.kind = "fn";
             m.name = trait->name + "." + method.name;
+            m.is_private = !method.pub;
             m.signature = trait_method_signature(method);
             m.doc = doc_before(lines, method.pos.line);
             for (auto& contract : method.contracts) {
@@ -703,6 +709,7 @@ DocModule build_module(const fs::path& path, const std::string& name) {
         DocItem item;
         item.kind = "contract";
         item.name = contract->name;
+        item.is_private = !contract->pub;
         std::ostringstream sig;
         if (contract->pub)
             sig << "pub ";
@@ -935,7 +942,7 @@ std::string render_item_html(const DocItem& item, int level) {
     std::ostringstream out;
     std::string heading = level <= 2 ? "h2" : (level == 3 ? "h3" : "h4");
     out << "<section id=\"" << escape_html(item.id) << "\" class=\"doc-node "
-        << escape_html(item.kind) << "\">";
+        << escape_html(item.kind) << (item.is_private ? " private" : "") << "\">";
     out << "<div class=\"title\"><" << heading << ">" << escape_html(item.name) << "</" << heading
         << "><a class=\"link\" href=\"#" << escape_html(item.id) << "\">#</a></div>";
     out << "<pre class=\"signature\"><code>" << escape_html(item.signature) << "</code></pre>";
@@ -974,7 +981,9 @@ std::string render_module_html(const DocModule& module, const std::vector<DocMod
         << "</div>"
            "<div class=\"toggle-version-container\"><span>v" HAZE_VERSION "</span>"
            "<div id=\"dark-mode-toggle\" role=\"switch\" aria-checked=\"false\" "
-           "title=\"Toggle dark mode\">&#9788;</div></div></div>";
+           "title=\"Toggle dark mode\">&#9788;</div>"
+           "<div id=\"private-toggle\" role=\"switch\" aria-checked=\"false\" "
+           "title=\"Show private declarations\">&#8981;</div></div></div>";
     out << "<div id=\"search\"><input id=\"search-input\" type=\"text\" "
            "placeholder=\"Search...\" autocomplete=\"off\">"
            "<div id=\"search-results\" class=\"search-results\"></div></div>";
@@ -993,12 +1002,18 @@ std::string render_module_html(const DocModule& module, const std::vector<DocMod
 
     for (auto& group : group_order()) {
         bool any = false;
-        for (auto& item : module.items)
-            if (item_group(item) == group)
-                any = true;
+        bool any_public = false;
+        for (auto& item : module.items) {
+            if (item_group(item) != group)
+                continue;
+            any = true;
+            if (!item.is_private)
+                any_public = true;
+        }
         if (!any)
             continue;
-        out << "<h2 class=\"group\">" << escape_html(group) << "</h2>";
+        out << "<h2 class=\"group" << (any_public ? "" : " private-only") << "\">"
+            << escape_html(group) << "</h2>";
         for (auto& item : module.items)
             if (item_group(item) == group)
                 out << render_item_html(item, 3);
@@ -1031,7 +1046,9 @@ std::string render_index_html(const std::vector<DocModule>& modules,
         << "</div>"
            "<div class=\"toggle-version-container\"><span>v" HAZE_VERSION "</span>"
            "<div id=\"dark-mode-toggle\" role=\"switch\" aria-checked=\"false\" "
-           "title=\"Toggle dark mode\">&#9788;</div></div></div>";
+           "title=\"Toggle dark mode\">&#9788;</div>"
+           "<div id=\"private-toggle\" role=\"switch\" aria-checked=\"false\" "
+           "title=\"Show private declarations\">&#8981;</div></div></div>";
     out << "<div id=\"search\"><input id=\"search-input\" type=\"text\" "
            "placeholder=\"Search...\" autocomplete=\"off\">"
            "<div id=\"search-results\" class=\"search-results\"></div></div>";
@@ -1072,7 +1089,10 @@ std::string render_search_index(const std::vector<DocModule>& modules) {
         out << "{\"name\":\"" << escape_json(item.name) << "\",\"kind\":\""
             << escape_json(item.kind) << "\",\"module\":\"" << escape_json(module.name)
             << "\",\"url\":\"" << escape_json(module.outfile + "#" + item.id)
-            << "\",\"description\":\"" << escape_json(desc) << "\"}";
+            << "\",\"description\":\"" << escape_json(desc) << "\"";
+        if (item.is_private)
+            out << ",\"private\":true";
+        out << "}";
     };
     for (auto& module : modules) {
         for (auto& item : module.items) {
@@ -1168,7 +1188,16 @@ a { color: var(--link-color); }
     font-size: 0.8rem;
     opacity: 0.9;
 }
-#dark-mode-toggle { cursor: pointer; font-size: 1.2rem; user-select: none; }
+#dark-mode-toggle, #private-toggle {
+    cursor: pointer;
+    font-size: 1.2rem;
+    user-select: none;
+    color: #fff;
+    transition: color 0.15s ease;
+}
+html.dark #dark-mode-toggle, html.show-private #private-toggle { color: #ff5c5c; }
+html:not(.show-private) .doc-node.private,
+html:not(.show-private) h2.group.private-only { display: none; }
 .doc-nav #search { position: relative; margin: 0.6rem 1.2rem 1rem 1.2rem; }
 .doc-nav #search input {
     width: 100%;
@@ -1274,13 +1303,30 @@ table th { border-bottom: 2px solid var(--code-signature-border-color); }
 const char* kDarkModeJs = R"JS((function () {
     var root = document.documentElement;
     var saved = null;
-    try { saved = localStorage.getItem('haze-doc-theme'); } catch (e) {}
+    var savedPrivate = null;
+    try {
+        saved = localStorage.getItem('haze-doc-theme');
+        savedPrivate = localStorage.getItem('haze-doc-show-private');
+    } catch (e) {}
     if (saved === 'dark') root.classList.add('dark');
+    if (savedPrivate === 'true') root.classList.add('show-private');
     function updateButton() {
         var button = document.getElementById('dark-mode-toggle');
         if (!button) return;
         var dark = root.classList.contains('dark');
         button.setAttribute('aria-checked', dark ? 'true' : 'false');
+    }
+    function updatePrivateButton() {
+        var button = document.getElementById('private-toggle');
+        if (!button) return;
+        var shown = root.classList.contains('show-private');
+        button.setAttribute('aria-checked', shown ? 'true' : 'false');
+        button.title = shown ? 'Hide private declarations' : 'Show private declarations';
+    }
+    function refreshSearch() {
+        var input = document.getElementById('search-input');
+        if (input && input.value)
+            input.dispatchEvent(new Event('input'));
     }
     document.addEventListener('DOMContentLoaded', function () {
         var button = document.getElementById('dark-mode-toggle');
@@ -1294,7 +1340,20 @@ const char* kDarkModeJs = R"JS((function () {
                 updateButton();
             });
         }
+        var privateButton = document.getElementById('private-toggle');
+        if (privateButton) {
+            privateButton.addEventListener('click', function () {
+                root.classList.toggle('show-private');
+                try {
+                    localStorage.setItem('haze-doc-show-private',
+                        root.classList.contains('show-private') ? 'true' : 'false');
+                } catch (e) {}
+                updatePrivateButton();
+                refreshSearch();
+            });
+        }
         updateButton();
+        updatePrivateButton();
     });
 })();
 )JS";
@@ -1428,8 +1487,10 @@ const char* kSearchJs = R"JS((function () {
         var query = input.value.trim().toLowerCase();
         if (!query) { close(); return; }
         var matches = [];
+        var showPrivate = document.documentElement.classList.contains('show-private');
         for (var i = 0; i < index.length; i++) {
             var entry = index[i];
+            if (entry.private && !showPrivate) continue;
             var haystack = (entry.name + ' ' + entry.module + ' ' + entry.description).toLowerCase();
             if (haystack.indexOf(query) === -1) continue;
             matches.push(entry);
