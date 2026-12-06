@@ -3,5 +3,13 @@ name = "haze2"
 version = "0.1.0"
 haze = "0.0.3"
 license = "GPL-3.0-only"
+entry = "main.hz"
+
+[build]
+# target = "amd64_sysv"
+# release = true
+# libs = ["m"]
+# lib-dirs = ["vendor/lib"]
+# cc-flags = []
 
 [dependencies]

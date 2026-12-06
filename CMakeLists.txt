@@ -131,6 +131,7 @@ add_executable(haze
     src/driver.cpp
     src/eval.cpp
     src/formatter.cpp
+    src/install.cpp
     src/lexer.cpp
     src/lsp.cpp
     src/module.cpp
@@ -155,7 +156,7 @@ target_include_directories(haze PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(haze PRIVATE hazert qbe)
 if(WIN32)
-    target_link_libraries(haze PRIVATE advapi32)
+    target_link_libraries(haze PRIVATE advapi32 user32)
 endif()
 
 find_package(Threads REQUIRED)

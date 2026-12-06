@@ -108,6 +108,7 @@ void usage(FILE* f) {
                     "  remove  [name]    remove a dependency\n"
                     "  restore [name]    restore dependencies from haze.lock\n"
                     "  upgrade [name]    upgrade dependencies and refresh haze.lock\n"
+                    "  install [path]    build a haze project and add its binary to PATH\n"
                     "  doc     [path]    generate module documentation\n"
                     "  version           print version\n"
                     "  doctor            show information about this installation\n"
@@ -274,6 +275,21 @@ int command_help(const std::string& name) {
     if (name == "upgrade") {
         std::fprintf(f, "usage: haze upgrade [name]\n\n"
                         "Upgrade dependencies and refresh haze.lock.\n");
+        return 0;
+    }
+    if (name == "install") {
+        std::fprintf(f, "usage: haze install <url|dir>\n"
+                        "       haze install .\n"
+                        "\n"
+                        "Clone a haze project (git, veins, or svn), build it, and add\n"
+                        "the resulting binary to your PATH. With a local directory or\n"
+                        "'.', the project in that directory is built in place.\n"
+                        "\n"
+                        "options:\n"
+                        "  -vcs:name  override the version control system (git, vn, svn)\n"
+                        "\n"
+                        "compiler options such as -release and -target:name are\n"
+                        "forwarded to the build.\n");
         return 0;
     }
     if (name == "version") {
@@ -2483,6 +2499,41 @@ int main(int argc, char** argv) {
             }
             try {
                 return haze::project_upgrade(positional.size() == 2 ? positional[1] : "");
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "haze: %s\n", e.what());
+                return 1;
+            }
+        }
+        if (first == "install") {
+            if (positional.size() != 2) {
+                std::fprintf(stderr, "haze: install expects a repository URL or directory\n");
+                return 2;
+            }
+            std::vector<std::string> build_args;
+            if (opt.release)
+                build_args.push_back("-release");
+            if (opt.dynamic)
+                build_args.push_back("-d");
+            if (!opt.target.empty())
+                build_args.push_back("-target:" + opt.target);
+            if (!opt.cc.empty())
+                build_args.push_back("-cc:" + opt.cc);
+            if (!opt.runtime.empty())
+                build_args.push_back("-runtime:" + opt.runtime);
+            for (auto& dir : opt.link_dirs)
+                build_args.push_back("-L:" + dir);
+            for (auto& lib : opt.link_libs)
+                build_args.push_back("-l:" + lib);
+            for (auto& define : opt.defines)
+                build_args.push_back("-D:" + define.first + "=" + define.second);
+            if (!opt.immix_real)
+                build_args.push_back("-immix:ms");
+            if (opt.keep)
+                build_args.push_back("-keep");
+            try {
+                return haze::project_install(positional[1], opt.dependency_vcs,
+                                             executable_path(argv[0]).string(), build_args,
+                                             opt.verbose);
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "haze: %s\n", e.what());
                 return 1;
