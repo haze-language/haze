@@ -1,0 +1,27 @@
+// Regression: an affine expression over an outer range loop must not be
+// advanced by a nested range loop's induction variable.
+
+fn scaled_values() List[i32] {
+    var values List[i32] = []
+    for outer in 0..3 {
+        const scaled = outer * 10
+        var inner_total = 0
+        for inner in 0..4
+            inner_total += inner
+        values += [scaled]
+    }
+    return values
+}
+
+fn main() {
+    for value in scaled_values()
+        print(value)
+}
+
+test "nested range loops keep outer affine values" {
+    const values = scaled_values()
+    assert values.len == 3
+    assert values[0] == 0
+    assert values[1] == 10
+    assert values[2] == 20
+}

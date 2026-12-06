@@ -1,0 +1,851 @@
+//! SLH-DSA-SHA2-128s signatures (FIPS 205).
+//!
+//! This is a Haze port of the single-file `slh-dsa.h` implementation by Frank
+//! Denis. It exposes deterministic stateless hash-based signatures with the
+//! `SLH-DSA-SHA2-128s` parameter set: 32-byte public keys, 64-byte secret
+//! keys, and 7856-byte signatures.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/crypto/hashing {sha256, sha256_hex}
+use std/crypto/core {hmac_sha256, ct_eq}
+use std/encoding {
+    read_u32_be, write_u32_be, write_u64_be, hex_encode
+}
+
+/// The size of a public key in bytes.
+pub const PUBLICKEYBYTES u64 = 32
+
+/// The size of a secret key in bytes.
+pub const SECRETKEYBYTES u64 = 64
+
+/// The size of the seed used to derive a key pair.
+pub const SEEDBYTES u64 = 48
+
+/// The recommended size of the optional signing randomness.
+pub const RNDBYTES u64 = 16
+
+/// The size of a signature in bytes.
+pub const BYTES u64 = 7856
+
+/// The largest allowed context string.
+pub const CONTEXTBYTES_MAX u64 = 255
+
+/// The default number of signing passes.
+pub const PASSES_DEFAULT u64 = 2
+
+/// The largest allowed number of signing passes.
+pub const PASSES_MAX u64 = 16
+
+/// The algorithm name.
+pub const PRIMITIVE str = "SLH-DSA-SHA2-128s"
+
+/// Describe why an SLH-DSA operation failed.
+pub type SlhDsaError enum {
+    SlhDsaInvalidKey
+    SlhDsaInvalidSignature
+    SlhDsaInvalidContext
+    SlhDsaSigningFailed
+}
+
+/// A derived SLH-DSA key pair.
+pub type SlhDsaKeyPair {
+    public_key bytes
+    secret_key bytes
+}
+
+const n u64 = 16
+const d u64 = 7
+const xmss_height u64 = 9
+const xmss_leaf_mask u64 = 0x1ff
+const xmss_leaf_mask_u32 u32 = 0x1ff
+const fors_trees u64 = 14
+const fors_height u64 = 12
+const wots_chains u64 = 35
+const wots_max_digit u64 = 15
+const adrs_bytes u64 = 22
+const fors_sigbytes u64 = (1 + fors_height) * n
+const xmss_sigbytes u64 = (wots_chains + xmss_height) * n
+
+const adrs_wots_hash u8 = 0
+const adrs_wots_pk u8 = 1
+const adrs_tree u8 = 2
+const adrs_fors_tree u8 = 3
+const adrs_fors_roots u8 = 4
+const adrs_wots_prf u8 = 5
+const adrs_fors_prf u8 = 6
+
+const tree_mask u64 = 0x3fffffffffffff
+const one_u32 u32 = 1
+
+type ThashContext {
+    seeded List[u32]
+}
+
+type SelectedKeys {
+    fors_leaves List[u32]
+    tree        u64
+    key_pair    u32
+}
+
+type TreeHashResult {
+    root     bytes
+    path     bytes
+    complete bool
+}
+
+type SigWriter {
+    sig          bytes
+    pos          u64
+    diff         u32
+    compare_only bool
+    err          bool
+}
+
+/// Truncate a 64-bit integer to `u32`, keeping the low 32 bits.
+fn u32c(value i64) u32 => trunc[u32](value)
+
+/// Copy a byte buffer.
+fn copy_bytes(data bytes) bytes {
+    var out = bytes::new(data.len)
+    for i in 0..data.len
+        out[i] = data[i]
+    return out
+}
+
+/// Copy `source` into `destination` starting at `offset`.
+fn copy_into(destination bytes, offset u64, source bytes) {
+    for i in 0..source.len
+        destination[offset + i] = source[i]
+}
+
+/// Concatenate two byte buffers.
+fn concat_bytes(first bytes, second bytes) bytes {
+    var out = bytes::new(first.len + second.len)
+    copy_into(out, 0, first)
+    copy_into(out, first.len, second)
+    return out
+}
+
+/// Rotate a 32-bit value right by `n` bits.
+fn rotr(x u32, n u32) u32 => (x >> n) | (x << (32 - n))
+
+/// SHA-256 choose function.
+fn ch(x u32, y u32, z u32) u32 => (x & y) ^ (~x & z)
+
+/// SHA-256 majority function.
+fn maj(x u32, y u32, z u32) u32 => (x & y) ^ (x & z) ^ (y & z)
+
+/// SHA-256 upper-case sigma-0 mixing function.
+fn big0(x u32) u32 => rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
+
+/// SHA-256 upper-case sigma-1 mixing function.
+fn big1(x u32) u32 => rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
+
+/// SHA-256 lower-case sigma-0 mixing function.
+fn small0(x u32) u32 => rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+
+/// SHA-256 lower-case sigma-1 mixing function.
+fn small1(x u32) u32 => rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
+
+/// The SHA-256 initial hash values.
+const SHA256_IV List[u32] = [
+    u32c(0x6a09e667), u32c(0xbb67ae85), u32c(0x3c6ef372), u32c(0xa54ff53a),
+    u32c(0x510e527f), u32c(0x9b05688c), u32c(0x1f83d9ab), u32c(0x5be0cd19)
+]
+
+/// The 64 SHA-256 round constants.
+const SHA256_K List[u32] = [
+    u32c(0x428a2f98), u32c(0x71374491), u32c(0xb5c0fbcf),
+    u32c(0xe9b5dba5), u32c(0x3956c25b), u32c(0x59f111f1),
+    u32c(0x923f82a4), u32c(0xab1c5ed5), u32c(0xd807aa98),
+    u32c(0x12835b01), u32c(0x243185be), u32c(0x550c7dc3),
+    u32c(0x72be5d74), u32c(0x80deb1fe), u32c(0x9bdc06a7),
+    u32c(0xc19bf174), u32c(0xe49b69c1), u32c(0xefbe4786),
+    u32c(0x0fc19dc6), u32c(0x240ca1cc), u32c(0x2de92c6f),
+    u32c(0x4a7484aa), u32c(0x5cb0a9dc), u32c(0x76f988da),
+    u32c(0x983e5152), u32c(0xa831c66d), u32c(0xb00327c8),
+    u32c(0xbf597fc7), u32c(0xc6e00bf3), u32c(0xd5a79147),
+    u32c(0x06ca6351), u32c(0x14292967), u32c(0x27b70a85),
+    u32c(0x2e1b2138), u32c(0x4d2c6dfc), u32c(0x53380d13),
+    u32c(0x650a7354), u32c(0x766a0abb), u32c(0x81c2c92e),
+    u32c(0x92722c85), u32c(0xa2bfe8a1), u32c(0xa81a664b),
+    u32c(0xc24b8b70), u32c(0xc76c51a3), u32c(0xd192e819),
+    u32c(0xd6990624), u32c(0xf40e3585), u32c(0x106aa070),
+    u32c(0x19a4c116), u32c(0x1e376c08), u32c(0x2748774c),
+    u32c(0x34b0bcb5), u32c(0x391c0cb3), u32c(0x4ed8aa4a),
+    u32c(0x5b9cca4f), u32c(0x682e6ff3), u32c(0x748f82ee),
+    u32c(0x78a5636f), u32c(0x84c87814), u32c(0x8cc70208),
+    u32c(0x90befffa), u32c(0xa4506ceb), u32c(0xbef9a3f7),
+    u32c(0xc67178f2)
+]
+
+/// Compress one 64-byte block starting at `offset` and return the new state.
+fn sha256_block_at(state List[u32], block bytes, offset u64) List[u32] {
+    var w List[u32] = []
+    for i in 0..16
+        w += [read_u32_be(block, offset + cast[u64](i) * 4)]
+    for i in 16..64 {
+        const s0 = small0(w[i - 15])
+        const s1 = small1(w[i - 2])
+        w += [w[i - 16] + s0 + w[i - 7] + s1]
+    }
+
+    var a = state[0]
+    var b = state[1]
+    var c = state[2]
+    var d = state[3]
+    var e = state[4]
+    var f = state[5]
+    var g = state[6]
+    var h = state[7]
+
+    for i in 0..64 {
+        const s1 = big1(e)
+        const choose = ch(e, f, g)
+        const t1 = h + s1 + choose + SHA256_K[i] + w[i]
+        const s0 = big0(a)
+        const majority = maj(a, b, c)
+        const t2 = s0 + majority
+        h = g
+        g = f
+        f = e
+        e = d + t1
+        d = c
+        c = b
+        b = a
+        a = t1 + t2
+    }
+
+    return [
+        state[0] + a, state[1] + b, state[2] + c, state[3] + d,
+        state[4] + e, state[5] + f, state[6] + g, state[7] + h
+    ]
+}
+
+/// Compress one 64-byte block and return the new state.
+fn sha256_block(state List[u32], block bytes) List[u32] =>
+    sha256_block_at(state, block, 0)
+
+/// Convert the first four SHA-256 state words into a 16-byte digest.
+fn sha256_words_to_digest(words List[u32]) bytes {
+    var out = bytes::new(n)
+    for i in 0..4
+        out = write_u32_be(out, cast[u64](i) * 4, words[i])
+    return out
+}
+
+/// Hash `adrs || input` starting from a state that has absorbed the 64-byte
+/// public-seed block, and return the first 16 digest bytes.
+fn sha256_seeded(seeded List[u32], adrs bytes, input bytes) bytes {
+    const prefix_len = adrs.len + input.len
+    if prefix_len <= 54 {
+        var block = bytes::new(64)
+        copy_into(block, 0, adrs)
+        copy_into(block, adrs.len, input)
+        block[prefix_len] = 128
+        block = write_u64_be(block, 56,(64 + prefix_len) * 8)
+        return sha256_words_to_digest(sha256_block(seeded, block))
+    }
+
+    var message = bytes::new(prefix_len)
+    copy_into(message, 0, adrs)
+    copy_into(message, adrs.len, input)
+
+    var state = seeded
+    var offset u64 = 0
+    for offset + 64 <= prefix_len {
+        state = sha256_block_at(state, message, offset)
+        offset += 64
+    }
+
+    const remaining = prefix_len - offset
+    var last = bytes::new(64)
+    for i in 0..remaining
+        last[i] = message[offset + i]
+    last[remaining] = 128
+    if remaining >= 56 {
+        state = sha256_block(state, last)
+        last = bytes::new(64)
+    }
+    last = write_u64_be(last, 56,(64 + prefix_len) * 8)
+    state = sha256_block(state, last)
+    return sha256_words_to_digest(state)
+}
+
+/// Build the public-seed hash context used by every T-function.
+fn thash_context(pk_seed bytes) ThashContext {
+    var block = bytes::new(64)
+    for i in 0..n
+        block[i] = pk_seed[i]
+    return ThashContext { seeded = sha256_block(SHA256_IV, block) }
+}
+
+/// Compute the FIPS 205 T-function and return 16 bytes.
+fn thash(context ThashContext, adrs bytes, input bytes) bytes =>
+    sha256_seeded(context.seeded, adrs, input)
+
+/// Start an address with a layer and tree.
+fn adrs_set_layer_tree(layer u8, tree u64) bytes {
+    var adrs = bytes::new(adrs_bytes)
+    adrs[0] = layer
+    adrs = write_u64_be(adrs, 1, tree)
+    return adrs
+}
+
+/// Derive an address of `kind` for `key_pair` from a base address.
+fn adrs_init(base bytes, kind u8, key_pair u32) bytes {
+    var adrs = copy_bytes(base)
+    adrs[9] = kind
+    adrs = write_u32_be(adrs, 10, key_pair)
+    for i in 14..adrs_bytes
+        adrs[i] = 0
+    return adrs
+}
+
+/// Set the two trailing address words.
+fn adrs_set_words(adrs bytes, first u32, second u32) bytes {
+    var out = adrs
+    out = write_u32_be(out, 14, first)
+    out = write_u32_be(out, 18, second)
+    return out
+}
+
+/// Return an empty context string.
+pub fn empty_context() bytes => bytes::new(0)
+
+/// Derive a key pair from a 48-byte seed.
+pub fn seed_keypair(seed bytes) SlhDsaKeyPair
+    : pre(seed.len == SEEDBYTES)
+    : post r => (r.public_key.len == PUBLICKEYBYTES)
+    : post r => (r.secret_key.len == SECRETKEYBYTES)
+{
+    const sk_seed = bytes::slice(seed, 0, n)
+    const pk_seed = bytes::slice(seed, 2 * n, 3 * n)
+    const context = thash_context(pk_seed)
+    const adrs = adrs_set_layer_tree(trunc[u8](d - 1), 0)
+    const tree = treehash(context, sk_seed, adrs, 0, 0, false)
+
+    var secret_key = bytes::new(SECRETKEYBYTES)
+    copy_into(secret_key, 0, seed)
+    copy_into(secret_key, SEEDBYTES, tree.root)
+
+    var public_key = bytes::new(PUBLICKEYBYTES)
+    copy_into(public_key, 0, pk_seed)
+    copy_into(public_key, n, tree.root)
+
+    return SlhDsaKeyPair { public_key = public_key, secret_key = secret_key }
+}
+
+/// Extract the public key from a secret key.
+pub fn sk_to_pk(secret_key bytes) bytes
+    : pre secret_key.len == SECRETKEYBYTES
+    : post r => r.len == PUBLICKEYBYTES
+    => copy_bytes(bytes::slice(secret_key, 2 * n, 4 * n))
+
+/// Return the `[0, ctxlen] || ctx || message` header used by FIPS 205.
+fn pure_message(context bytes, message bytes) bytes {
+    var out = bytes::new(2 + context.len + message.len)
+    out[0] = 0
+    out[1] = trunc[u8](context.len)
+    copy_into(out, 2, context)
+    copy_into(out, 2 + context.len, message)
+    return out
+}
+
+/// Compute the message randomizer `r`.
+fn prf_msg(sk_prf bytes, opt_rand bytes, context bytes, message bytes) bytes {
+    const body = pure_message(context, message)
+    const digest = hmac_sha256(sk_prf, concat_bytes(opt_rand, body))
+    return bytes::slice(digest, 0, n)
+}
+
+/// Select the FORS leaves, tree, and key pair from the randomized message.
+fn select_keys(r bytes, pk bytes, context bytes, message bytes) SelectedKeys {
+    const body = pure_message(context, message)
+    const digest = sha256(concat_bytes(concat_bytes(r, pk), body))
+
+    var second_input = bytes::new(n + n + 32 + 4)
+    copy_into(second_input, 0, r)
+    copy_into(second_input, n, bytes::slice(pk, 0, n))
+    copy_into(second_input, 2 * n, digest)
+    const selected = sha256(second_input)
+
+    var leaves List[u32] = []
+    for i in 0..fors_trees / 2 {
+        const offset = i * 3
+        const first = trunc[u32]((i * 2) << fors_height) |
+        (cast[u32](selected[offset]) << 4) |
+        (cast[u32](selected[offset + 1]) >> 4)
+        const second = trunc[u32]((i * 2 + 1) << fors_height) |
+        ((cast[u32](selected[offset + 1]) & cast[u32](0x0f)) << 8) |
+        cast[u32](selected[offset + 2])
+        leaves += [first, second]
+    }
+
+    var tree u64 = 0
+    for i in 21..28
+        tree = (tree << 8) | cast[u64](selected[i])
+    tree = tree & tree_mask
+    const key_pair = ((cast[u32](selected[28]) << 8) |
+        cast[u32](selected[29])) & xmss_leaf_mask_u32
+    return SelectedKeys {
+        fors_leaves = leaves, tree = tree, key_pair = key_pair
+    }
+}
+
+/// Compute the WOTS+ base-w digits of a message.
+fn wots_digits(message bytes) List[u32] {
+    var digits List[u32] = []
+    var checksum u32 = 0
+    for i in 0..n {
+        const value = cast[u32](message[i])
+        const high = value >> 4
+        const low = value & cast[u32](0x0f)
+        digits += [high, low]
+        checksum += (trunc[u32](wots_max_digit) - high) +
+        (trunc[u32](wots_max_digit) - low)
+    }
+    digits += [
+        (checksum >> 8) & cast[u32](0x0f),
+        (checksum >> 4) & cast[u32](0x0f),
+        checksum & cast[u32](0x0f)
+    ]
+    return digits
+}
+
+/// Compute a WOTS+ PRF value.
+fn prf(context ThashContext, sk_seed bytes, base_adrs bytes, kind u8,
+    key_pair u32, first u32, second u32) bytes {
+    var adrs = adrs_init(base_adrs, kind, key_pair)
+    adrs = adrs_set_words(adrs, first, second)
+    return thash(context, adrs, sk_seed)
+}
+
+/// Apply `steps` WOTS+ hash-chain steps to `node`.
+fn wots_chain(node bytes, context ThashContext, base_adrs bytes, key_pair u32,
+    chain_index u32, steps u32) bytes {
+    var current = node
+    var adrs = adrs_init(base_adrs, adrs_wots_hash, key_pair)
+    var step u32 = 0
+    for step < steps {
+        adrs = adrs_set_words(adrs, chain_index, step)
+        current = thash(context, adrs, current)
+        step += 1
+    }
+    return current
+}
+
+/// Compute a WOTS+ public key from a list of chain nodes.
+fn wots_pk(nodes List[bytes], context ThashContext, base_adrs bytes,
+    key_pair u32, digits List[u32]) bytes {
+    var adrs = adrs_init(base_adrs, adrs_wots_hash, key_pair)
+    var step u64 = 0
+    for step < wots_max_digit {
+        var i u64 = 0
+        for i < wots_chains {
+            if step >= cast[u64](digits[i]) {
+                adrs = adrs_set_words(adrs, trunc[u32](i), trunc[u32](step))
+                nodes[i] = thash(context, adrs, nodes[i])
+            }
+            i += 1
+        }
+        step += 1
+    }
+
+    const pk_adrs = adrs_init(base_adrs, adrs_wots_pk, key_pair)
+    var all = bytes::new(wots_chains * n)
+    for i in 0..wots_chains
+        copy_into(all, i * n, nodes[i])
+    return thash(context, pk_adrs, all)
+}
+
+/// Compute a WOTS+ leaf public key.
+fn wots_leaf(context ThashContext, sk_seed bytes, base_adrs bytes,
+    key_pair u32) bytes {
+    var nodes List[bytes] = []
+    for i in 0..wots_chains
+        nodes += [prf(context, sk_seed, base_adrs, adrs_wots_prf, key_pair,
+                trunc[u32](i), 0)]
+    var digits List[u32] = []
+    for i in 0..wots_chains
+        digits += [cast[u32](0)]
+    return wots_pk(nodes, context, base_adrs, key_pair, digits)
+}
+
+/// Compute a FORS leaf.
+fn fors_leaf(context ThashContext, sk_seed bytes, base_adrs bytes,
+    key_pair u32, index u32) bytes {
+    const secret = prf(context, sk_seed, base_adrs, adrs_fors_prf, key_pair,
+        0, index)
+    var adrs = adrs_init(base_adrs, adrs_fors_tree, key_pair)
+    adrs = adrs_set_words(adrs, 0, index)
+    return thash(context, adrs, secret)
+}
+
+/// Compute a subtree, optionally collecting the authentication path.
+fn treehash(context ThashContext, sk_seed bytes, base_adrs bytes,
+    key_pair u32, signed_leaf u32, is_fors bool) TreeHashResult {
+    const height = if is_fors {
+        fors_height
+    } else {
+        xmss_height
+    }
+    var path = bytes::new(height * n)
+    var stack List[bytes] = []
+    for i in 0.. (height + 1)
+        stack += [bytes::new(n)]
+
+    const signed = cast[u64](signed_leaf)
+    const first_leaf = (signed >> height) << height
+    const one u64 = 1
+    const leaf_count = one << height
+    var tree_adrs = if is_fors {
+        adrs_init(base_adrs, adrs_fors_tree, key_pair)
+    } else {
+        adrs_init(base_adrs, adrs_tree, 0)
+    }
+    var node u64 = 0
+    var seen u32 = 0
+
+    for i in 0..leaf_count {
+        var index = first_leaf + i
+        const leaf = if is_fors {
+            fors_leaf(context, sk_seed, base_adrs, key_pair,
+                trunc[u32](index))
+        } else {
+            wots_leaf(context, sk_seed, base_adrs, trunc[u32](index))
+        }
+        stack[node] = leaf
+
+        var z u64 = 0
+        for {
+            if z < height && index == ((signed >> z) ^ one) {
+                copy_into(path, z * n, stack[node])
+                seen = seen | (one_u32 << trunc[u32](z))
+            }
+            if ((i >> z) & one) == 0
+                break
+            index = index >> 1
+            node -= 1
+            tree_adrs = adrs_set_words(tree_adrs, trunc[u32](z + 1),
+                trunc[u32](index))
+            stack[node] = thash(context, tree_adrs,
+                concat_bytes(stack[node], stack[node + 1]))
+            z += 1
+        }
+        node += 1
+    }
+
+    const expected = (one_u32 << trunc[u32](height)) - 1
+    return TreeHashResult {
+        root = stack[0], path = path, complete = seen == expected
+    }
+}
+
+/// Recompute a root from a leaf and an authentication path.
+fn root_from_path(node bytes, context ThashContext, tree_adrs bytes, index u32,
+    path bytes, height u64) bytes {
+    var current = node
+    var current_index = index
+    var adrs = tree_adrs
+    for z in 0..height {
+        var children = bytes::new(2 * n)
+        if (current_index & 1) == 0 {
+            copy_into(children, 0, current)
+            copy_into(children, n, bytes::slice(path, z * n, z * n + n))
+        } else {
+            copy_into(children, 0, bytes::slice(path, z * n, z * n + n))
+            copy_into(children, n, current)
+        }
+        current_index = current_index >> 1
+        adrs = adrs_set_words(adrs, trunc[u32](z + 1), current_index)
+        current = thash(context, adrs, children)
+    }
+    return current
+}
+
+/// Append `chunk` to a signature, or compare it against an existing signature.
+fn sig_write(writer SigWriter, chunk bytes) {
+    if writer.err || writer.pos > BYTES || chunk.len > BYTES - writer.pos {
+        writer.err = true
+        return
+    }
+    if !writer.compare_only {
+        copy_into(writer.sig, writer.pos, chunk)
+    } else {
+        var i u64 = 0
+        for i < chunk.len {
+            writer.diff = writer.diff |
+            (cast[u32](writer.sig[writer.pos + i]) ^ cast[u32](chunk[i]))
+            i += 1
+        }
+    }
+    writer.pos += chunk.len
+}
+
+/// Produce one complete signature pass.
+fn sign_pass(writer SigWriter, context_bytes bytes, message bytes, sk bytes,
+    opt_rand bytes) bool {
+    const sk_seed = bytes::slice(sk, 0, n)
+    const sk_prf = bytes::slice(sk, n, 2 * n)
+    const pk = bytes::slice(sk, 2 * n, 4 * n)
+    const pk_seed = bytes::slice(sk, 2 * n, 3 * n)
+    const pk_root = bytes::slice(sk, 3 * n, 4 * n)
+    const context = thash_context(pk_seed)
+    const r = prf_msg(sk_prf, opt_rand, context_bytes, message)
+    sig_write(writer, r)
+
+    const selected = select_keys(r, pk, context_bytes, message)
+    const adrs = adrs_set_layer_tree(0, selected.tree)
+    var roots = bytes::new(fors_trees * n)
+    var complete = true
+
+    for i in 0..fors_trees {
+        const secret = prf(context, sk_seed, adrs, adrs_fors_prf,
+            selected.key_pair, 0, selected.fors_leaves[i])
+        sig_write(writer, secret)
+        const tree = treehash(context, sk_seed, adrs, selected.key_pair,
+            selected.fors_leaves[i], true)
+        sig_write(writer, tree.path)
+        copy_into(roots, i * n, tree.root)
+        if !tree.complete
+            complete = false
+    }
+
+    const roots_adrs = adrs_init(adrs, adrs_fors_roots, selected.key_pair)
+    var node = thash(context, roots_adrs, roots)
+    var tree = selected.tree
+    var key_pair = selected.key_pair
+
+    for layer in 0..d {
+        const layer_adrs = adrs_set_layer_tree(trunc[u8](layer), tree)
+        const digits = wots_digits(node)
+        for i in 0..wots_chains {
+            var secret = prf(context, sk_seed, layer_adrs, adrs_wots_prf,
+                key_pair, trunc[u32](i), 0)
+            secret = wots_chain(secret, context, layer_adrs, key_pair,
+                trunc[u32](i), digits[i])
+            sig_write(writer, secret)
+        }
+        const path_tree = treehash(context, sk_seed, layer_adrs, key_pair,
+            key_pair, false)
+        sig_write(writer, path_tree.path)
+        if !path_tree.complete
+            complete = false
+        key_pair = trunc[u32](tree & xmss_leaf_mask)
+        tree = tree >> xmss_height
+        node = path_tree.root
+    }
+
+    return complete && ct_eq(node, pk_root)
+}
+
+/// Verify a signature against a public key.
+fn verify_core(signature bytes, context_bytes bytes, message bytes, pk bytes)
+bool {
+    const r = bytes::slice(signature, 0, n)
+    const fors_end = n + fors_trees * fors_sigbytes
+    const fors_sig = bytes::slice(signature, n, fors_end)
+    const ht_sig = bytes::slice(signature, fors_end, BYTES)
+    const context = thash_context(pk)
+    const selected = select_keys(r, pk, context_bytes, message)
+    const adrs = adrs_set_layer_tree(0, selected.tree)
+    const roots_adrs = adrs_init(adrs, adrs_fors_roots, selected.key_pair)
+    var roots = bytes::new(fors_trees * n)
+
+    for i in 0..fors_trees {
+        const fors_offset = i * fors_sigbytes
+        var tree_adrs = adrs_init(adrs, adrs_fors_tree, selected.key_pair)
+        tree_adrs = adrs_set_words(tree_adrs, 0, selected.fors_leaves[i])
+        const secret = bytes::slice(fors_sig, fors_offset, fors_offset + n)
+        var node = thash(context, tree_adrs, secret)
+        node = root_from_path(node, context, tree_adrs,
+            selected.fors_leaves[i],
+            bytes::slice(fors_sig, fors_offset + n,
+                fors_offset + fors_sigbytes),
+            fors_height)
+        copy_into(roots, i * n, node)
+    }
+
+    var node = thash(context, roots_adrs, roots)
+    var tree = selected.tree
+    var key_pair = selected.key_pair
+
+    for layer in 0..d {
+        const ht_offset = layer * xmss_sigbytes
+        const layer_adrs = adrs_set_layer_tree(trunc[u8](layer), tree)
+        const digits = wots_digits(node)
+        var nodes List[bytes] = []
+        for i in 0..wots_chains {
+            const start = ht_offset + i * n
+            nodes += [bytes::slice(ht_sig, start, start + n)]
+        }
+        node = wots_pk(nodes, context, layer_adrs, key_pair, digits)
+        const tree_adrs = adrs_init(layer_adrs, adrs_tree, 0)
+        node = root_from_path(node, context, tree_adrs, key_pair,
+            bytes::slice(ht_sig, ht_offset + wots_chains * n,
+                ht_offset + xmss_sigbytes),
+            xmss_height)
+        key_pair = trunc[u32](tree & xmss_leaf_mask)
+        tree = tree >> xmss_height
+    }
+
+    return ct_eq(node, bytes::slice(pk, n, 2 * n))
+}
+
+/// Sign `message` with `secret_key`, using `rnd` as optional randomness and
+/// applying `passes` deterministic signing passes.
+pub fn sign_detached_passes(message bytes, context bytes, secret_key bytes,
+    rnd bytes, passes u64) Result[bytes, SlhDsaError]
+    : pre secret_key.len == SECRETKEYBYTES
+    : pre rnd.len == RNDBYTES
+    : pre context.len <= CONTEXTBYTES_MAX
+    : pre passes >= 1
+    : pre passes <= PASSES_MAX
+    : post r => match r {
+    Success(signature) => signature.len == BYTES
+    Error(_)           => true
+} {
+    var signature = bytes::new(BYTES)
+    var pass u64 = 0
+    for pass < passes {
+        const writer = SigWriter {
+            sig = signature,
+            pos = 0,
+            diff = 0,
+            compare_only = pass != 0,
+            err = false
+        }
+        const ok = sign_pass(writer, context, message, secret_key, rnd)
+        if !ok || writer.err || writer.pos != BYTES
+            return Error(SlhDsaError.SlhDsaSigningFailed)
+        if writer.diff != 0
+            return Error(SlhDsaError.SlhDsaSigningFailed)
+        pass += 1
+    }
+
+    if !verify_core(signature, context, message,
+        bytes::slice(secret_key, 2 * n, 4 * n))
+        return Error(SlhDsaError.SlhDsaSigningFailed)
+    return Success(signature)
+}
+
+/// Sign `message` with an optional context string.
+pub fn sign_detached_ctx(message bytes, context bytes, secret_key bytes,
+    rnd bytes) Result[bytes, SlhDsaError]
+    : pre secret_key.len == SECRETKEYBYTES
+    : pre rnd.len == RNDBYTES
+    : pre context.len <= CONTEXTBYTES_MAX
+    => sign_detached_passes(message, context, secret_key, rnd, PASSES_DEFAULT)
+
+/// Sign `message` without a context string.
+pub fn sign_detached(message bytes, secret_key bytes, rnd bytes)
+Result[bytes, SlhDsaError]
+    : pre secret_key.len == SECRETKEYBYTES
+    : pre rnd.len == RNDBYTES
+    => sign_detached_passes(message, bytes::new(0), secret_key, rnd,
+    PASSES_DEFAULT)
+
+/// Verify `signature` over `message` with an optional context string.
+pub fn verify_detached_ctx(signature bytes, message bytes, context bytes,
+    public_key bytes) Result[bool, SlhDsaError] {
+    if signature.len != BYTES
+        return Error(SlhDsaError.SlhDsaInvalidSignature)
+    if public_key.len != PUBLICKEYBYTES
+        return Error(SlhDsaError.SlhDsaInvalidKey)
+    if context.len > CONTEXTBYTES_MAX
+        return Error(SlhDsaError.SlhDsaInvalidContext)
+    return Success(verify_core(signature, context, message, public_key))
+}
+
+/// Verify `signature` over `message` without a context string.
+pub fn verify_detached(signature bytes, message bytes, public_key bytes)
+Result[bool, SlhDsaError] =>
+    verify_detached_ctx(signature, message, bytes::new(0), public_key)
+
+/// Return the fixed seed used by the known-answer tests.
+fn test_seed() bytes {
+    var seed = bytes::new(SEEDBYTES)
+    for i in 0..SEEDBYTES
+        seed[i] = trunc[u8](i)
+    return seed
+}
+
+/// Return the fixed randomness used by the known-answer tests.
+fn test_rnd() bytes {
+    var rnd = bytes::new(RNDBYTES)
+    for i in 0..RNDBYTES
+        rnd[i] = trunc[u8](0xa0 + i)
+    return rnd
+}
+
+/// Sign for a test, returning an empty signature on failure.
+fn test_sign(message bytes, context bytes, secret_key bytes, rnd bytes,
+    passes u64) bytes => match sign_detached_passes(message, context,
+    secret_key, rnd, passes) {
+    Success(signature) => signature
+    Error(_) => bytes::new(0)
+}
+
+/// Sign without a context string for a test.
+fn test_sign_default(message bytes, secret_key bytes, rnd bytes) bytes =>
+    match sign_detached(message, secret_key, rnd) {
+        Success(signature) => signature
+        Error(_)           => bytes::new(0)
+    }
+
+/// Verify for a test, treating malformed input as a failed verification.
+fn test_verify(signature bytes, message bytes, public_key bytes) bool =>
+    match verify_detached(signature, message, public_key) {
+        Success(valid) => valid
+        Error(_)       => false
+    }
+
+test "SLH-DSA key derivation vector" {
+    const pair = seed_keypair(test_seed())
+    assert hex_encode(pair.public_key) ==
+    "202122232425262728292a2b2c2d2e2f990ce6298792b128846a8e4a3a68954c"
+    assert hex_encode(pair.secret_key) ==
+    "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f" +
+    "202122232425262728292a2b2c2d2e2f990ce6298792b128846a8e4a3a68954c"
+    assert hex_encode(sk_to_pk(pair.secret_key)) ==
+    hex_encode(pair.public_key)
+}
+
+test "SLH-DSA known-answer signature" {
+    const pair = seed_keypair(test_seed())
+    const message = bytes::from_str("SLH-DSA-SHA2-128s test message")
+    const context = bytes::from_str("slhdsa-test")
+    const signature = test_sign(message, context, pair.secret_key,
+        test_rnd(), 1)
+    assert signature.len == BYTES
+    assert sha256_hex(signature) ==
+    "ba21ae24370e50fefbdedd48bacbd12ac1582d11596a1f928611f6feebabb371"
+}
+
+test "SLH-DSA sign and verify round trip" {
+    const pair = seed_keypair(test_seed())
+    const message = bytes::from_str("round trip")
+    const signature = test_sign(message, bytes::new(0), pair.secret_key,
+        test_rnd(), 1)
+    assert test_verify(signature, message, pair.public_key)
+    assert test_verify(signature, bytes::from_str("other"),
+        pair.public_key) == false
+
+    var tampered = copy_bytes(signature)
+    tampered[100] = trunc[u8](cast[u32](tampered[100]) ^ cast[u32](1))
+    assert test_verify(tampered, message, pair.public_key) == false
+    assert test_verify(signature, message,
+        bytes::new(PUBLICKEYBYTES)) == false
+}
+
+test "SLH-DSA default signing pass count" {
+    const pair = seed_keypair(test_seed())
+    const message = bytes::from_str("SLH-DSA-SHA2-128s test message")
+    const signature = test_sign_default(message, pair.secret_key, test_rnd())
+    assert sha256_hex(signature) ==
+    "151ae91cdf174188ba776bc427cea139ebaad8073545e4dfbd31363c78036052"
+    assert test_verify(signature, message, pair.public_key)
+}
