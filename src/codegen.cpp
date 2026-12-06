@@ -269,14 +269,14 @@ private:
     std::unordered_map<std::string, uint8_t> alloc_summary_;
     std::string root_frame_;
     std::string root_slots_;
+    std::string temp_root_slots_;
     std::string rootmap_sym_;
     std::string rootoffs_sym_;
     std::string gc_pending_addr_;
     int root_count_ = 0;
+    size_t root_alloc_index_ = 0;
 
-    static constexpr int kLocalRootSlots = 64;
     static constexpr int kTempRootSlots = 1024;
-    static constexpr int kRootSlots = kLocalRootSlots + kTempRootSlots;
     int temp_root_high_ = 0;
     bool word_return_ = false;
     bool has_post_ = false;
@@ -804,8 +804,8 @@ private:
         f << "export function w $haze_type_init() {\n@start\n";
         for (size_t i = 0; i < type_inits_.size(); i++) {
             const TypeInit& t = type_inits_[i];
-            f << "\t%tid" << i << " =w call $haze_register_type(w " << t.total << ", w "
-              << t.count << ", ";
+            f << "\t%tid" << i << " =w call $haze_register_type(w " << t.total << ", w " << t.count
+              << ", ";
             if (t.offsets.empty())
                 f << "l 0";
             else
@@ -943,8 +943,7 @@ private:
 
         start_block(call);
         std::string p2 = new_temp();
-        emit(p2 + " =l call $haze_alloc_slow(w " + std::to_string(payload) + ", w " + tid2 +
-             ")");
+        emit(p2 + " =l call $haze_alloc_slow(w " + std::to_string(payload) + ", w " + tid2 + ")");
         emit("storel " + p2 + ", " + slot);
         jump(done);
 
@@ -1016,17 +1015,17 @@ private:
             v = copy_extern(v, l.ty);
         emit("store" + store_suffix(l.ty) + " " + v.s + ", " + l.slot);
         if (l.root_index >= 0)
-            store_root(l.root_index, v);
+            store_root(root_slots_, l.root_index, v);
     }
 
-    void store_root(int index, const Value& v) {
+    void store_root(const std::string& base, int index, const Value& v) {
         std::string addr = new_temp();
-        emit(addr + " =l add " + root_slots_ + ", " + std::to_string(index * 8));
+        emit(addr + " =l add " + base + ", " + std::to_string(index * 8));
         emit("storel " + v.s + ", " + addr);
     }
 
     int root_slot_count() const {
-        return temp_root_high_ > 0 ? kLocalRootSlots + temp_root_high_ : root_count_;
+        return root_count_ + temp_root_high_;
     }
 
     // Keep a freshly produced heap value reachable from the shadow stack.  The
@@ -1037,8 +1036,8 @@ private:
             return v;
         if (temp_root_high_ >= kTempRootSlots)
             throw Error(fn_->pos, "function has too many managed temporaries");
-        int index = kLocalRootSlots + temp_root_high_++;
-        store_root(index, v);
+        int index = temp_root_high_++;
+        store_root(temp_root_slots_, index, v);
         return v;
     }
 
@@ -1066,11 +1065,8 @@ private:
         Local l;
         l.ty = ty;
         l.slot = alloc_slot(ty);
-        if (is_managed(ty)) {
-            if (root_count_ >= kLocalRootSlots)
-                throw Error(fn_->pos, "too many managed locals in function '" + fn_->name + "'");
+        if (is_managed(ty))
             l.root_index = root_count_++;
-        }
         scopes_.back()[name] = l;
         store_local(scopes_.back()[name], std::move(init));
         return scopes_.back()[name];
@@ -2095,11 +2091,13 @@ private:
     void emit_root_frame_init() {
         root_frame_ = new_temp();
         root_slots_ = new_temp();
+        temp_root_slots_ = new_temp();
         rootmap_sym_ = "haze_rootmap_" + std::to_string(rootmap_counter_++);
         rootoffs_sym_ = "haze_rootoffs_" + std::to_string(rootmap_counter_ - 1);
 
         allocs_.push_back(root_frame_ + " =l alloc16 24");
-        allocs_.push_back(root_slots_ + " =l alloc16 " + std::to_string(kRootSlots * 8));
+        root_alloc_index_ = allocs_.size();
+        allocs_.push_back(root_slots_ + " =l alloc16 8");
 
         std::string a = new_temp();
         emit_entry(a + " =l add " + root_frame_ + ", 0");
@@ -2203,8 +2201,7 @@ private:
             emit("call $haze_prof_enter(w " + std::to_string(prof_id_) + ")");
 
         if (fn.name == "main") {
-            emit("call $haze_gc_configure(w " + std::string(program_.immix_real ? "1" : "0") +
-                 ")");
+            emit("call $haze_gc_configure(w " + std::string(program_.immix_real ? "1" : "0") + ")");
             emit("call $haze_runtime_init()");
             emit("call $haze_type_init()");
             emit("call $haze_set_args(w %argc, l %argv)");
@@ -2218,8 +2215,7 @@ private:
                 emit("call $haze_prof_start(l $" + path + ")");
                 for (size_t i = 0; i < prof_names_.size(); i++) {
                     std::string name = intern_string(prof_names_[i]);
-                    emit("call $haze_prof_register(w " + std::to_string(i) + ", l $" + name +
-                         ")");
+                    emit("call $haze_prof_register(w " + std::to_string(i) + ", l $" + name + ")");
                 }
                 if (prof_id_ >= 0)
                     emit("call $haze_prof_enter(w " + std::to_string(prof_id_) + ")");
@@ -2245,11 +2241,8 @@ private:
             Local l;
             l.ty = p.type;
             l.slot = alloc_slot(p.type);
-            if (is_managed(p.type)) {
-                if (root_count_ >= kLocalRootSlots)
-                    throw Error(fn.pos, "too many managed parameters");
+            if (is_managed(p.type))
                 l.root_index = root_count_++;
-            }
             scopes_.back()[p.name] = l;
             std::string pv = "%p" + std::to_string(i);
             entry_.push_back("store" + store_suffix(p.type) + " " + pv + ", " + l.slot);
@@ -2313,8 +2306,6 @@ private:
                 if (is_managed(fn.ret)) {
                     if (!has_root_frame_)
                         throw Error(fn.pos, "managed contract result needs a root frame");
-                    if (root_count_ >= kLocalRootSlots)
-                        throw Error(fn.pos, "too many managed locals");
                     l.root_index = root_count_++;
                 }
                 scopes_.back()[c.result_name] = l;
@@ -2349,6 +2340,10 @@ private:
         pop_scope();
 
         if (has_root_frame_) {
+            const int slots = std::max(1, root_slot_count());
+            allocs_[root_alloc_index_] = root_slots_ + " =l alloc16 " + std::to_string(slots * 8);
+            entry_.push_back(temp_root_slots_ + " =l add " + root_slots_ + ", " +
+                             std::to_string(root_count_ * 8));
             emit_root_frame_zero();
             emit_root_map();
         }
@@ -2876,8 +2871,8 @@ private:
             std::string equal = new_temp();
             if (field_type->kind == Type::Kind::Str) {
                 std::string ordering = new_temp();
-                emit(ordering + " =w call $haze_str_cmp(l " + value.s + ", l " +
-                     literal_value.s + ")");
+                emit(ordering + " =w call $haze_str_cmp(l " + value.s + ", l " + literal_value.s +
+                     ")");
                 emit(equal + " =w ceqw " + ordering + ", 0");
             } else if (field_type->kind == Type::Kind::F64) {
                 emit(equal + " =w ceqd " + value.s + ", " + literal_value.s);

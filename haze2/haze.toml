@@ -8,8 +8,8 @@ entry = "main.hz"
 [build]
 # target = "amd64_sysv"
 # release = true
-# libs = ["m"]
-# lib-dirs = ["vendor/lib"]
+libs = ["qbe"]
+lib-dirs = ["../build"]
 # cc-flags = []
 
 [dependencies]
