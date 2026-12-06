@@ -1,34 +1,62 @@
+//! OS-level threads and mutexes backed by the Haze runtime. Threads run a
+//! parameterless function, and mutexes offer explicit locking plus a scoped
+//! `with_lock` helper.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Describe a thread or mutex creation/operation failure.
 pub type ThreadError =
     | ThreadSpawnFailed
     | ThreadJoinFailed
     | MutexCreateFailed
 
+/// An opaque handle to a spawned OS thread.
 pub type Thread {
     handle ptr
 }
 
+/// An opaque handle to a runtime mutex.
 pub type Mutex {
     handle ptr
 }
 
+/// A mutable flag shared with a spawned thread in tests.
 type ThreadFlag {
     value i32
 }
 
+/// A counter incremented under a mutex in tests.
 type ThreadCounter {
     n i32
 }
 
+/// Start `entry` on a new OS thread and return its handle, or null on failure.
 extern (C) haze_thread_spawn(entry fn()) ptr = "haze_thread_spawn"
+
+/// Wait for a thread to finish and release its handle.
 extern (C) haze_thread_join(handle ptr) i32 = "haze_thread_join"
+
+/// Suspend the calling thread for `milliseconds`.
 extern (C) haze_thread_sleep(milliseconds i64) = "haze_thread_sleep"
+
+/// Voluntarily yield the CPU to another runnable thread.
 extern (C) haze_thread_yield() = "haze_thread_yield"
 
+/// Create a mutex and return its handle, or null on failure.
 extern (C) haze_mutex_new() ptr = "haze_mutex_new"
+
+/// Acquire a mutex, blocking while it is held by another thread.
 extern (C) haze_mutex_lock(handle ptr) = "haze_mutex_lock"
+
+/// Release a mutex previously acquired by the calling thread.
 extern (C) haze_mutex_unlock(handle ptr) = "haze_mutex_unlock"
+
+/// Destroy a mutex and release its resources.
 extern (C) haze_mutex_free(handle ptr) = "haze_mutex_free"
 
+/// Start `entry` on a new OS thread, returning `Error(ThreadSpawnFailed)` when
+/// the thread could not be created.
 pub fn spawn(entry fn()) Result[Thread, ThreadError] {
     const handle = haze_thread_spawn(entry)
     if handle == ptr::null()
@@ -36,20 +64,25 @@ pub fn spawn(entry fn()) Result[Thread, ThreadError] {
     return Success(Thread { handle = handle })
 }
 
+/// Wait for `thread` to finish, returning `Error(ThreadJoinFailed)` when the
+/// join itself fails.
 pub fn join(thread Thread) Result[bool, ThreadError] {
     if haze_thread_join(thread.handle) != 0
         return Error(ThreadJoinFailed)
     return Success(true)
 }
 
+/// Suspend the calling thread for `milliseconds`.
 pub fn sleep(milliseconds i64) {
     haze_thread_sleep(milliseconds)
 }
 
+/// Yield the remainder of the calling thread's time slice.
 pub fn yield() {
     haze_thread_yield()
 }
 
+/// Create a mutex, returning `Error(MutexCreateFailed)` when allocation fails.
 pub fn mutex() Result[Mutex, ThreadError] {
     const handle = haze_mutex_new()
     if handle == ptr::null()
@@ -57,24 +90,30 @@ pub fn mutex() Result[Mutex, ThreadError] {
     return Success(Mutex { handle = handle })
 }
 
+/// Block until `m` has been acquired.
 pub fn lock(m Mutex) {
     haze_mutex_lock(m.handle)
 }
 
+/// Release `m`.
 pub fn unlock(m Mutex) {
     haze_mutex_unlock(m.handle)
 }
 
+/// Destroy `m`; it must not be locked or otherwise in use.
 pub fn destroy(m Mutex) {
     haze_mutex_free(m.handle)
 }
 
+/// Run `body` while holding `m`, releasing the lock afterward or on early
+/// return.
 pub fn with_lock[T](m Mutex, body fn() T) T {
     lock(m)
     defer unlock(m)
     return body()
 }
 
+/// Test entry point that yields once before finishing.
 fn named_thread_entry() {
     yield()
 }

@@ -1,60 +1,97 @@
+//! File system access over the C standard library: reading and writing
+//! files, inspecting and traversing directories, and pure path string
+//! helpers.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Describe a file system failure.
+///
+/// - `FsNotFound`: the path is missing or could not be opened.
+/// - `FsPermissionDenied`: the system refused the operation.
+/// - `FsIo`: an I/O call failed; carries the operation and path.
+/// - `FsUnsupported`: the operation is unavailable on this platform.
 pub type FsError =
     | FsNotFound(path str)
     | FsPermissionDenied(path str)
     | FsIo(operation str, path str)
     | FsUnsupported(path str)
 
+/// Open a file with a C mode string, returning a `FILE` pointer or null on failure.
 extern (C) fopen(path cstr, mode cstr) ptr = "fopen"
+/// Close a C `FILE` handle, returning zero on success.
 extern (C) fclose(file ptr) i32 = "fclose"
+/// Read up to `count` items of `size` bytes from a C file, returning items read.
 extern (C) fread(buffer ptr, size u64, count u64, file ptr) u64 = "fread"
+/// Write `count` items of `size` bytes to a C file, returning items written.
 extern (C) fwrite(buffer ptr, size u64, count u64, file ptr) u64 = "fwrite"
+/// Move the position of a C file relative to `whence`, returning zero on success.
 extern (C) fseek(file ptr, offset i64, whence i32) i32 = "fseek"
+/// Return the current position of a C file, or a negative value on failure.
 extern (C) ftell(file ptr) i64 = "ftell"
+/// Delete a file by path, returning zero on success.
 extern (C) remove(path cstr) i32 = "remove"
+/// Rename or move a file, returning zero on success.
 extern (C) rename(from cstr, to cstr) i32 = "rename"
 
+/// Check access permissions for a path on Unix.
 @cfg(family == unix)
 extern (C) access(path cstr, mode i32) i32 = "access"
 
+/// Check access permissions for a path on Windows.
 @cfg(family == windows)
 extern (C) _access(path cstr, mode i32) i32 = "_access"
 
+/// Create a directory on Unix with the given permission bits.
 @cfg(family == unix)
 extern (C) mkdir(path cstr, mode u32) i32 = "mkdir"
 
+/// Create a directory on Windows.
 @cfg(family == windows)
 extern (C) _mkdir(path cstr) i32 = "_mkdir"
 
+/// Remove an empty directory on Unix, returning zero on success.
 @cfg(family == unix)
 extern (C) rmdir(path cstr) i32 = "rmdir"
 
+/// Remove an empty directory on Windows, returning zero on success.
 @cfg(family == windows)
 extern (C) _rmdir(path cstr) i32 = "_rmdir"
 
+/// Open a directory stream for iteration on Unix, returning null on failure.
 @cfg(family == unix)
 extern (C) opendir(path cstr) ptr = "opendir"
 
+/// Read the next entry from a directory stream, returning null at the end.
 @cfg(family == unix)
 extern (C) readdir(directory ptr) ptr = "readdir"
 
+/// Close a directory stream, returning zero on success.
 @cfg(family == unix)
 extern (C) closedir(directory ptr) i32 = "closedir"
 
+/// Copy the current working directory into `buffer` on Unix.
 @cfg(family == unix)
 extern (C) getcwd(buffer ptr, size u64) ptr = "getcwd"
 
+/// Change the current working directory on Unix, returning zero on success.
 @cfg(family == unix)
 extern (C) chdir(path cstr) i32 = "chdir"
 
+/// Copy the current working directory into `buffer` on Windows.
 @cfg(family == windows)
 extern (C) _getcwd(buffer ptr, size u64) ptr = "_getcwd"
 
+/// Change the current working directory on Windows, returning zero on success.
 @cfg(family == windows)
 extern (C) _chdir(path cstr) i32 = "_chdir"
 
+/// `fseek` origin selecting the start of the file.
 pub const SEEKDIR_SET i32 = 0
+/// `fseek` origin selecting the end of the file.
 pub const SEEKDIR_END i32 = 2
 
+/// Byte offset of the `d_name` field in the platform's native directory entry struct.
 const DIRENT_NAME_OFFSET i64 = @cfg {
     os == linux => 19
     os == macos => 21
@@ -65,8 +102,13 @@ const DIRENT_NAME_OFFSET i64 = @cfg {
     family == windows => 0
 }
 
+/// Convert a failed file open into `FsNotFound` for `path`.
 fn open_failed(path str) FsError => FsNotFound(path)
 
+/// Read an entire file into a new byte buffer.
+///
+/// Returns `FsNotFound` when the file cannot be opened, and `FsIo` with the
+/// failing operation for seek, tell, or short-read errors.
 pub fn read_bytes(path str) Result[bytes, FsError] {
     const file = fopen(cstr::from_str(path), cstr::from_str("rb"))
     if file == ptr::null()
@@ -93,11 +135,13 @@ pub fn read_bytes(path str) Result[bytes, FsError] {
     return Success(data)
 }
 
+/// Read an entire file as UTF-8 text, forwarding any error from `read_bytes`.
 pub fn read_file(path str) Result[str, FsError] => match read_bytes(path) {
     Success(data) => Success(bytes::to_str(data))
     Error(err)    => Error(err)
 }
 
+/// Write bytes to a file, truncating and replacing any existing contents.
 pub fn write_bytes(path str, data bytes) Result[bool, FsError] {
     const file = fopen(cstr::from_str(path), cstr::from_str("wb"))
     if file == ptr::null()
@@ -113,6 +157,7 @@ pub fn write_bytes(path str, data bytes) Result[bool, FsError] {
     return Success(true)
 }
 
+/// Append bytes to a file, creating it when it does not exist.
 pub fn append_bytes(path str, data bytes) Result[bool, FsError] {
     const file = fopen(cstr::from_str(path), cstr::from_str("ab"))
     if file == ptr::null()
@@ -128,12 +173,15 @@ pub fn append_bytes(path str, data bytes) Result[bool, FsError] {
     return Success(true)
 }
 
+/// Write UTF-8 text to a file, truncating and replacing any existing contents.
 pub fn write_file(path str, text str) Result[bool, FsError] =>
     write_bytes(path, bytes::from_str(text))
 
+/// Append UTF-8 text to a file, creating it when it does not exist.
 pub fn append_file(path str, text str) Result[bool, FsError] =>
     append_bytes(path, bytes::from_str(text))
 
+/// Return whether `path` exists and the process may access it.
 pub fn exists(path str) bool {
     @cfg(family == unix) {
         return access(cstr::from_str(path), 0) == 0
@@ -144,18 +192,21 @@ pub fn exists(path str) bool {
     return false
 }
 
+/// Delete a file, returning `FsNotFound` when removal fails.
 pub fn remove_file(path str) Result[bool, FsError] {
     if remove(cstr::from_str(path)) != 0
         return Error(FsNotFound(path))
     return Success(true)
 }
 
+/// Rename or move a path, reporting `FsIo("rename")` on failure.
 pub fn rename_path(from str, to str) Result[bool, FsError] {
     if rename(cstr::from_str(from), cstr::from_str(to)) != 0
         return Error(FsIo("rename", from))
     return Success(true)
 }
 
+/// Create a single directory with mode `0o777` on Unix; parents are not created.
 pub fn make_dir(path str) Result[bool, FsError] {
     @cfg(family == unix) {
         if mkdir(cstr::from_str(path), 511) != 0
@@ -170,6 +221,7 @@ pub fn make_dir(path str) Result[bool, FsError] {
     return Error(FsUnsupported(path))
 }
 
+/// Remove an empty directory.
 pub fn remove_dir(path str) Result[bool, FsError] {
     @cfg(family == unix) {
         if rmdir(cstr::from_str(path)) != 0
@@ -184,6 +236,7 @@ pub fn remove_dir(path str) Result[bool, FsError] {
     return Error(FsUnsupported(path))
 }
 
+/// Return the current working directory as text.
 pub fn cwd() Result[str, FsError] {
     @cfg(family == unix) {
         const buffer = bytes::new(4096)
@@ -208,6 +261,7 @@ pub fn cwd() Result[str, FsError] {
     return Error(FsUnsupported("."))
 }
 
+/// Change the current working directory, reporting `FsPermissionDenied` on failure.
 pub fn chdir_to(path str) Result[bool, FsError] {
     @cfg(family == unix) {
         if chdir(cstr::from_str(path)) != 0
@@ -222,6 +276,10 @@ pub fn chdir_to(path str) Result[bool, FsError] {
     return Error(FsUnsupported(path))
 }
 
+/// List entry names in a directory, skipping `.` and `..`.
+///
+/// Returns `FsUnsupported` on Windows and `FsNotFound` when the directory
+/// cannot be opened.
 pub fn list_dir(path str) Result[List[str], FsError] {
     @cfg(family == unix) {
         const directory = opendir(cstr::from_str(path))
@@ -247,11 +305,13 @@ pub fn list_dir(path str) Result[List[str], FsError] {
     return Error(FsUnsupported(path))
 }
 
+/// Return the size of a file in bytes, forwarding any error from `read_bytes`.
 pub fn file_size(path str) Result[u64, FsError] => match read_bytes(path) {
     Success(data) => Success(data.len)
     Error(err)    => Error(err)
 }
 
+/// Return whether `path` is a directory; always `false` on Windows.
 pub fn is_dir(path str) bool {
     @cfg(family == unix) {
         const directory = opendir(cstr::from_str(path))
@@ -266,12 +326,16 @@ pub fn is_dir(path str) bool {
     return false
 }
 
+/// Return whether `path` exists and is not a directory.
 pub fn is_file(path str) bool {
     if is_dir(path)
         return false
     return exists(path)
 }
 
+/// Join two path segments with `/` unless `left` already ends in a separator.
+///
+/// An empty side returns the other side unchanged.
 pub pure fn join(left str, right str) str {
     if left.len == 0
         return right
@@ -283,6 +347,7 @@ pub pure fn join(left str, right str) str {
     return left + "/" + right
 }
 
+/// Return the final component of a path, treating both `/` and `\` as separators.
 pub pure fn basename(path str) str {
     var start u64 = 0
     for i in 0..path.len {
@@ -293,6 +358,7 @@ pub pure fn basename(path str) str {
     return str::slice(path, start, path.len)
 }
 
+/// Return the path before the last separator, or `.` when there is none.
 pub pure fn dirname(path str) str {
     var end u64 = 0
     for i in 0..path.len {

@@ -1,36 +1,62 @@
+//! Run child processes and capture their output. Commands are interpreted by
+//! the shell, so quoting and redirection follow shell rules; `spawn` and
+//! `wait` expose the lower-level handle-based API.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Describe why a process operation failed.
 pub type ProcessError =
     | ProcessSpawnFailed(command str)
     | ProcessIo(command str)
 
+/// The exit status and captured standard output of a command.
 pub type ProcessResult {
     code   i32
     output str
 }
 
+/// A handle to a spawned child process.
 pub type Process {
     pid i64
 }
 
+/// Start `command` through the shell and return its process id, or a negative
+/// value on failure.
 extern (C) haze_process_spawn(command cstr) i64 = "haze_process_spawn"
+
+/// Wait for process `pid` to exit, returning its raw status or a negative value
+/// on failure.
 extern (C) haze_process_wait(pid i64) i32 = "haze_process_wait"
+
+/// Send `signal` to process `pid`, returning non-zero on failure.
 extern (C) haze_process_kill(pid i64, signal i32) i32 = "haze_process_kill"
 
+/// Run `command` through the shell and return its raw status.
 extern (C) system(command cstr) i32 = "system"
 
 @cfg(family == unix)
+/// Start `command` with the given `mode` and return a stdio stream, or null on
+/// failure.
 extern (C) popen(command cstr, mode cstr) ptr = "popen"
 
 @cfg(family == unix)
+/// Close a stream from `popen` and return its raw exit status.
 extern (C) pclose(stream ptr) i32 = "pclose"
 
 @cfg(family == windows)
+/// Windows equivalent of `popen`; open `command` with the given `mode`.
 extern (C) _popen(command cstr, mode cstr) ptr = "_popen"
 
 @cfg(family == windows)
+/// Windows equivalent of `pclose`; close a stream and return its status.
 extern (C) _pclose(stream ptr) i32 = "_pclose"
 
+/// Read the next byte from `file`, returning a negative value at end of file.
 extern (C) fgetc(file ptr) i32 = "fgetc"
 
+/// Extract the exit code from a raw `system`/`popen` status. Windows already
+/// reports the exit code directly.
 fn decode_status(status i32) i32 {
     @cfg(family == unix) {
         return (status >> 8) & 255
@@ -41,6 +67,8 @@ fn decode_status(status i32) i32 {
     return status
 }
 
+/// Start `command` through the shell and return a `Process` handle. Standard
+/// output is not captured.
 pub fn spawn(command str) Result[Process, ProcessError] {
     const pid = haze_process_spawn(cstr::from_str(command))
     if pid < 0
@@ -48,6 +76,7 @@ pub fn spawn(command str) Result[Process, ProcessError] {
     return Success(Process { pid = pid })
 }
 
+/// Wait for `process` to exit and return its exit code.
 pub fn wait(process Process) Result[i32, ProcessError] {
     const code = haze_process_wait(process.pid)
     if code < 0
@@ -55,18 +84,23 @@ pub fn wait(process Process) Result[i32, ProcessError] {
     return Success(code)
 }
 
+/// Send `signal` to `process`.
 pub fn kill(process Process, signal i32) Result[bool, ProcessError] {
     if haze_process_kill(process.pid, signal) != 0
         return Error(ProcessIo("kill"))
     return Success(true)
 }
 
+/// Run `command` with `directory` as the working directory, returning its exit
+/// code.
 pub fn run_in(directory str, command str) Result[i32, ProcessError] =>
     run("cd " + directory + " && " + command)
 
+/// Run `command` in `directory` and return its captured standard output.
 pub fn output_in(directory str, command str) Result[str, ProcessError] =>
     output("cd " + directory + " && " + command)
 
+/// Run `command` through the shell and return its exit code.
 pub fn run(command str) Result[i32, ProcessError] {
     const status = system(cstr::from_str(command))
     if status == -1
@@ -74,6 +108,7 @@ pub fn run(command str) Result[i32, ProcessError] {
     return Success(decode_status(status))
 }
 
+/// Run `command` through the shell and return its standard output as a string.
 pub fn output(command str) Result[str, ProcessError] {
     @cfg(family == unix) {
         const stream = popen(cstr::from_str(command), cstr::from_str("r"))

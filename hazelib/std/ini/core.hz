@@ -1,16 +1,21 @@
 //! INI configuration parsing and writing with sections, comments, quoted
 //! values, continuation lines, configurable separators, and optional
 //! case-insensitive keys.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
 use std/string {lines, trim, trim_start, trim_end, starts_with, ends_with,
     index_of_byte, remove_suffix, to_lower, slice }
 
+/// Classify the failure encountered while parsing INI text.
 pub type IniErrorKind =
     | IniInvalidSection
     | IniInvalidEntry
     | IniInvalidOptions
     | IniEmptyName
 
+/// Parse failure carrying its source position and the section being read.
 pub type IniError {
     kind    IniErrorKind
     line    i32
@@ -18,6 +23,8 @@ pub type IniError {
     section str
 }
 
+/// Configure comment and separator characters, trimming, inline comments,
+/// continuation lines, case sensitivity, and line endings.
 pub type IniOptions {
     comment_chars         str
     separator_chars       str
@@ -28,16 +35,22 @@ pub type IniOptions {
     crlf                  bool
 }
 
+/// Named section holding an ordered map of keys to values.
 pub type IniSection {
     name    str
     entries Map[str, str]
 }
 
+/// Parsed INI file made of sections, including the unnamed global section,
+/// plus its case-sensitivity mode.
 pub type IniDocument {
     sections       List[IniSection]
     case_sensitive bool
 }
 
+/// Return default options: `#;` comment characters, `=:` separators, trimming,
+/// inline comments, and continuation lines enabled, case-sensitive keys, and LF
+/// line endings.
 pub fn default_options() IniOptions =>
     IniOptions {
         comment_chars = "#;",
@@ -49,6 +62,8 @@ pub fn default_options() IniOptions =>
         crlf = false
     }
 
+/// Report whether the options are usable, requiring a non-empty separator set
+/// free of newline and NUL bytes.
 fn valid_options(options IniOptions) bool {
     if options.separator_chars.len == 0
         return false
@@ -60,10 +75,12 @@ fn valid_options(options IniOptions) bool {
     return true
 }
 
+/// Create a positioned error for the given line, column, section, and kind.
 fn error_at(line i32, column i32, section str,
     kind IniErrorKind) IniError =>
     IniError { kind = kind, line = line, column = column, section = section }
 
+/// Report whether `ch` occurs in the comment character set.
 fn is_comment_start(ch u8, chars str) bool {
     for i in 0..chars.len
         if chars[i] == ch
@@ -71,9 +88,12 @@ fn is_comment_start(ch u8, chars str) bool {
     return false
 }
 
+/// Report whether `ch` is a space, tab, or vertical tab or form feed.
 fn is_space(ch u8) bool =>
     ch == 32 || ch == 9 || ch == 11 || ch == 12
 
+/// Return the index of the first byte in `text` that appears in `chars`, or
+/// `None` when absent.
 fn separator_at(text str, chars str) Option[i32] {
     for i in 0..text.len
         if is_comment_start(text[i], chars)
@@ -81,6 +101,8 @@ fn separator_at(text str, chars str) Option[i32] {
     return None
 }
 
+/// Remove an unquoted trailing comment from `text` and trim the remaining
+/// trailing whitespace, leaving escaped and quoted text untouched.
 fn strip_comment(text str, options IniOptions) str {
     if !options.allow_inline_comments || options.comment_chars.len == 0
         return text
@@ -104,6 +126,8 @@ fn strip_comment(text str, options IniOptions) str {
     return text
 }
 
+/// Expand backslash escapes in `text`; unknown escapes keep their leading
+/// backslash.
 fn unescape_value(text str) str {
     var out = ""
     var i u64 = 0
@@ -141,6 +165,8 @@ fn unescape_value(text str) str {
     return out
 }
 
+/// Trim and unquote a raw value, unescaping the contents when it is wrapped in
+/// matching single or double quotes.
 fn decode_value(text str, options IniOptions) str {
     var value = if options.trim_values {
         trim(text)
@@ -156,6 +182,7 @@ fn decode_value(text str, options IniOptions) str {
     return value
 }
 
+/// Return the section whose name matches exactly, or `None` when absent.
 fn find_section(document IniDocument, name str) Option[IniSection] {
     for section in document.sections
         if section.name == name
@@ -163,12 +190,16 @@ fn find_section(document IniDocument, name str) Option[IniSection] {
     return None
 }
 
+/// Lowercase `name` when options are case-insensitive, otherwise return it
+/// unchanged.
 fn normalize(name str, options IniOptions) str {
     if options.case_sensitive
         return name
     return to_lower(name)
 }
 
+/// Return the named section, appending a new empty one to the document when it
+/// does not exist.
 fn ensure_section(document IniDocument, name str) IniSection => match find_section(document, name) {
     Some(section) => section
     None          => {
@@ -179,6 +210,8 @@ fn ensure_section(document IniDocument, name str) IniSection => match find_secti
     }
 }
 
+/// Parse INI text using the supplied options, returning a document or the first
+/// syntax error.
 pub fn parse_with(text str, options IniOptions) Result[IniDocument, IniError] {
     if !valid_options(options)
         return Error(error_at(1, 1, "", IniInvalidOptions))
@@ -242,9 +275,11 @@ pub fn parse_with(text str, options IniOptions) Result[IniDocument, IniError] {
     return Success(document)
 }
 
+/// Parse INI text with default options.
 pub fn parse(text str) Result[IniDocument, IniError] =>
     parse_with(text, default_options())
 
+/// Return the value for `key` in an entries map, or `None` when missing.
 fn entry_lookup(entries Map[str, str], key str) Option[str] {
     for name in entries
         if name == key
@@ -252,12 +287,15 @@ fn entry_lookup(entries Map[str, str], key str) Option[str] {
     return None
 }
 
+/// Lowercase `name` for document lookups when the document is case-insensitive.
 fn lookup_name(document IniDocument, name str) str {
     if document.case_sensitive
         return name
     return to_lower(name)
 }
 
+/// Return the value of `key` in `section_name`, or `None` when the section or
+/// key is missing.
 pub fn get(document IniDocument, section_name str, key str) Option[str] {
     const name = lookup_name(document, section_name)
     const wanted = lookup_name(document, key)
@@ -267,21 +305,27 @@ pub fn get(document IniDocument, section_name str, key str) Option[str] {
     }
 }
 
+/// Return the value of `key` in `section_name`, falling back to `fallback` when
+/// absent.
 pub fn get_or(document IniDocument, section_name str, key str, fallback str) str =>
     match get(document, section_name, key) {
         Some(value) => value
         None        => fallback
     }
 
+/// Report whether `section_name` contains `key`.
 pub fn has(document IniDocument, section_name str, key str) bool =>
     match get(document, section_name, key) {
         Some(_) => true
         None    => false
     }
 
+/// Return the named section using the document's case-sensitivity rules, or
+/// `None` when absent.
 pub fn section(document IniDocument, name str) Option[IniSection] =>
     find_section(document, lookup_name(document, name))
 
+/// Return section names in document order.
 pub fn section_names(document IniDocument) List[str] {
     var out List[str] = []
     for section in document.sections
@@ -289,6 +333,8 @@ pub fn section_names(document IniDocument) List[str] {
     return out
 }
 
+/// Return the keys of `section_name`, or an empty list when the section is
+/// missing.
 pub fn keys(document IniDocument, section_name str) List[str] {
     var out List[str] = []
     const name = lookup_name(document, section_name)
@@ -302,6 +348,8 @@ pub fn keys(document IniDocument, section_name str) List[str] {
     }
 }
 
+/// Return the values of `section_name`, or an empty list when the section is
+/// missing.
 pub fn values(document IniDocument, section_name str) List[str] {
     var out List[str] = []
     const name = lookup_name(document, section_name)
@@ -315,6 +363,8 @@ pub fn values(document IniDocument, section_name str) List[str] {
     }
 }
 
+/// Quote and escape `text` only when it contains characters that require
+/// quoting.
 fn quote_value(text str, options IniOptions) str {
     var needs_quote = text.len == 0
     if text.len > 0 && (is_space(text[0]) || is_space(text[text.len - 1]))
@@ -347,6 +397,8 @@ fn quote_value(text str, options IniOptions) str {
     return out + "\""
 }
 
+/// Serialize the document using the supplied options, quoting values as needed
+/// and applying the configured line ending.
 pub fn write_with(document IniDocument, options IniOptions) str {
     const ending = if options.crlf {
         "\r\n"
@@ -367,9 +419,11 @@ pub fn write_with(document IniDocument, options IniOptions) str {
     return out
 }
 
+/// Serialize the document with default options.
 pub fn write(document IniDocument) str =>
     write_with(document, default_options())
 
+/// Format an error as a human-readable line and column message.
 pub fn message(reason IniError) str => "INI error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
     IniInvalidSection => "invalid section header"
@@ -378,6 +432,7 @@ $"{reason.column}" + ": " + match reason.kind {
     IniEmptyName      => "empty key or section name"
 }
 
+/// Parse `text`, falling back to an empty document on failure.
 fn must_parse(text str) IniDocument => match parse(text) {
     Success(value) => value
     Error(_)       => IniDocument { sections = [], case_sensitive = true }

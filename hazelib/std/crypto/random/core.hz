@@ -1,18 +1,32 @@
+//! Cryptographically secure random bytes from the platform entropy source:
+//! `getrandom` on Linux, `arc4random_buf` on macOS and the BSDs, and
+//! `BCryptGenRandom` on Windows.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
 use std/encoding {read_u32_le, read_u64_le}
 
+/// Describe why random data could not be obtained.
 pub type RandomError enum {
     Unavailable
 }
 
 @cfg(os == linux)
+/// Fill `buffer` with `length` random bytes via the Linux `getrandom` call.
 extern (C) getrandom(buffer ptr, length u64, flags u32) i64 = "getrandom"
 
 @cfg(any(os == macos, os == freebsd, os == dragonflybsd, os == netbsd, os == openbsd))
+/// Fill `buffer` with `length` random bytes from the BSD `arc4random` source.
 extern (C) arc4random_buf(buffer ptr, length u64) void = "arc4random_buf"
 
 @cfg(family == windows)
+/// Fill `buffer` with `length` random bytes from the Windows BCrypt provider.
 extern (C) BCryptGenRandom(algorithm ptr, buffer ptr, length u32, flags u32) i32 = "BCryptGenRandom"
 
+/// Fill `data` in place from the platform entropy source and return it.
+/// Returns `Error(Unavailable)` when the platform reports failure or supplies
+/// fewer bytes than requested.
 pub fn fill(data bytes) Result[bytes, RandomError] {
     @cfg(os == linux) {
         const result = getrandom(bytes::ptr(data), data.len, 0)
@@ -35,21 +49,26 @@ pub fn fill(data bytes) Result[bytes, RandomError] {
     return Error(RandomError.Unavailable)
 }
 
+/// Allocate `length` bytes and fill them with random data.
 pub fn bytes(length u64) Result[bytes, RandomError] {
     const data = bytes::new(length)
     return fill(data)
 }
 
+/// Return a random 32-bit value assembled in little-endian order.
 pub fn u32() Result[u32, RandomError] {
     const data = bytes(4)?
     return Success(read_u32_le(data, 0))
 }
 
+/// Return a random 64-bit value assembled in little-endian order.
 pub fn u64() Result[u64, RandomError] {
     const data = bytes(8)?
     return Success(read_u64_le(data, 0))
 }
 
+/// Return a random value in `0..limit`. `limit` must be greater than zero; the
+/// modulo reduction introduces a slight bias for non-power-of-two limits.
 pub fn u32_below(limit u32) Result[u32, RandomError]
     : pre limit > 0
 {

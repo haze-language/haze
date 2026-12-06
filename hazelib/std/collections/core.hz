@@ -1,43 +1,56 @@
-// Generic list-backed maps. The hash builtin is available for key hashing,
-// while the immutable API preserves insertion order for all map variants.
+//! Generic list-backed maps. The `hash` builtin is available for key hashing,
+//! while the immutable API preserves insertion order for all map variants.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
+/// A single key-value pair held in a map's entry list.
 pub type Entry[K, V] {
     key   K
     value V
 }
 
+/// General-purpose map backed by an insertion-ordered entry list.
 pub type ListMap[K, V] {
     entries List[Entry[K, V]]
 }
 
+/// Hash-map variant backed by an insertion-ordered entry list.
 pub type HashMap[K, V] {
     entries List[Entry[K, V]]
 }
 
+/// Dictionary variant backed by an insertion-ordered entry list.
 pub type Dictionary[K, V] {
     entries List[Entry[K, V]]
 }
 
+/// Index-map variant backed by an insertion-ordered entry list.
 pub type IndexMap[K, V] {
     entries List[Entry[K, V]]
 }
 
+/// Map variant served by the `mut_map_*` helpers, backed by an ordered entry list.
 pub type MutMap[K, V] {
     entries List[Entry[K, V]]
 }
 
+/// Hash-map variant served by the `mut_hash_map_*` helpers, backed by an ordered entry list.
 pub type MutHashMap[K, V] {
     entries List[Entry[K, V]]
 }
 
+/// Dictionary variant served by the `mut_dict_*` helpers, backed by an ordered entry list.
 pub type MutDictionary[K, V] {
     entries List[Entry[K, V]]
 }
 
+/// Index-map variant served by the `mut_index_map_*` helpers, backed by an ordered entry list.
 pub type MutIndexMap[K, V] {
     entries List[Entry[K, V]]
 }
 
+/// Return the first entry whose key equals `key`, or `None` when absent.
 fn find_entry[K, V](entries List[Entry[K, V]], key K) Option[Entry[K, V]] {
     for entry in entries
         if entry.key == key
@@ -45,6 +58,8 @@ fn find_entry[K, V](entries List[Entry[K, V]], key K) Option[Entry[K, V]] {
     return None
 }
 
+/// Return entries with `key` bound to `value`, replacing an existing pair in place
+/// or appending a new one at the end.
 fn put_entry[K, V](entries List[Entry[K, V]], key K, value V) List[Entry[K, V]] {
     var out List[Entry[K, V]] = []
     var replaced = false
@@ -61,6 +76,7 @@ fn put_entry[K, V](entries List[Entry[K, V]], key K, value V) List[Entry[K, V]] 
     return out
 }
 
+/// Return entries with every pair whose key equals `key` removed.
 fn remove_entry[K, V](entries List[Entry[K, V]], key K) List[Entry[K, V]] {
     var out List[Entry[K, V]] = []
     for entry in entries
@@ -69,6 +85,7 @@ fn remove_entry[K, V](entries List[Entry[K, V]], key K) List[Entry[K, V]] {
     return out
 }
 
+/// Collect the keys of `entries` in order.
 fn entry_keys[K, V](entries List[Entry[K, V]]) List[K] {
     var out List[K] = []
     for entry in entries
@@ -76,6 +93,7 @@ fn entry_keys[K, V](entries List[Entry[K, V]]) List[K] {
     return out
 }
 
+/// Collect the values of `entries` in order.
 fn entry_values[K, V](entries List[Entry[K, V]]) List[V] {
     var out List[V] = []
     for entry in entries
@@ -83,223 +101,295 @@ fn entry_values[K, V](entries List[Entry[K, V]]) List[V] {
     return out
 }
 
+/// Create a `ListMap` containing the single `key`/`value` pair.
 pub fn map_of[K, V](key K, value V) ListMap[K, V] =>
     ListMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
 
+/// Return a `ListMap` with `key` bound to `value`, replacing an existing pair in place
+/// or appending a new one.
 pub fn map_put[K, V](container ListMap[K, V], key K, value V) ListMap[K, V] =>
     ListMap[K, V] { entries = put_entry(container.entries, key, value) }
 
+/// Look up `key` and return its value, or `None` when it is absent.
 pub fn map_get[K, V](container ListMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
         None        => None
     }
 
+/// Return whether `key` is present in the map.
 pub fn map_contains[K, V](container ListMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
         None        => false
     }
 
+/// Return a `ListMap` with `key` and its value removed.
 pub fn map_remove[K, V](container ListMap[K, V], key K) ListMap[K, V] =>
     ListMap[K, V] { entries = remove_entry(container.entries, key) }
 
+/// Return the number of entries in the map.
 pub fn map_len[K, V](container ListMap[K, V]) i32 => container.entries.len
 
+/// Return the map's keys in insertion order.
 pub fn map_keys[K, V](container ListMap[K, V]) List[K] => entry_keys(container.entries)
 
+/// Return the map's values in insertion order.
 pub fn map_values[K, V](container ListMap[K, V]) List[V] => entry_values(container.entries)
 
+/// Create a `HashMap` containing the single `key`/`value` pair.
 pub fn hash_map_of[K, V](key K, value V) HashMap[K, V] =>
     HashMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
 
+/// Return a `HashMap` with `key` bound to `value`, replacing an existing pair in place
+/// or appending a new one.
 pub fn hash_map_put[K, V](container HashMap[K, V], key K, value V) HashMap[K, V] =>
     HashMap[K, V] { entries = put_entry(container.entries, key, value) }
 
+/// Look up `key` and return its value, or `None` when it is absent.
 pub fn hash_map_get[K, V](container HashMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
         None        => None
     }
 
+/// Return whether `key` is present in the map.
 pub fn hash_map_contains[K, V](container HashMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
         None        => false
     }
 
+/// Return a `HashMap` with `key` and its value removed.
 pub fn hash_map_remove[K, V](container HashMap[K, V], key K) HashMap[K, V] =>
     HashMap[K, V] { entries = remove_entry(container.entries, key) }
 
+/// Return the number of entries in the map.
 pub fn hash_map_len[K, V](container HashMap[K, V]) i32 => container.entries.len
 
+/// Return the map's keys in insertion order.
 pub fn hash_map_keys[K, V](container HashMap[K, V]) List[K] => entry_keys(container.entries)
 
+/// Return the map's values in insertion order.
 pub fn hash_map_values[K, V](container HashMap[K, V]) List[V] => entry_values(container.entries)
 
+/// Create a `Dictionary` containing the single `key`/`value` pair.
 pub fn dict_of[K, V](key K, value V) Dictionary[K, V] =>
     Dictionary[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
 
+/// Return a `Dictionary` with `key` bound to `value`, replacing an existing pair in place
+/// or appending a new one.
 pub fn dict_put[K, V](container Dictionary[K, V], key K, value V) Dictionary[K, V] =>
     Dictionary[K, V] { entries = put_entry(container.entries, key, value) }
 
+/// Look up `key` and return its value, or `None` when it is absent.
 pub fn dict_get[K, V](container Dictionary[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
         None        => None
     }
 
+/// Return whether `key` is present in the map.
 pub fn dict_contains[K, V](container Dictionary[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
         None        => false
     }
 
+/// Return a `Dictionary` with `key` and its value removed.
 pub fn dict_remove[K, V](container Dictionary[K, V], key K) Dictionary[K, V] =>
     Dictionary[K, V] { entries = remove_entry(container.entries, key) }
 
+/// Return the number of entries in the map.
 pub fn dict_len[K, V](container Dictionary[K, V]) i32 => container.entries.len
 
+/// Return the map's keys in insertion order.
 pub fn dict_keys[K, V](container Dictionary[K, V]) List[K] => entry_keys(container.entries)
 
+/// Return the map's values in insertion order.
 pub fn dict_values[K, V](container Dictionary[K, V]) List[V] => entry_values(container.entries)
 
+/// Create a `IndexMap` containing the single `key`/`value` pair.
 pub fn index_map_of[K, V](key K, value V) IndexMap[K, V] =>
     IndexMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
 
+/// Return a `IndexMap` with `key` bound to `value`, replacing an existing pair in place
+/// or appending a new one.
 pub fn index_map_put[K, V](container IndexMap[K, V], key K, value V) IndexMap[K, V] =>
     IndexMap[K, V] { entries = put_entry(container.entries, key, value) }
 
+/// Look up `key` and return its value, or `None` when it is absent.
 pub fn index_map_get[K, V](container IndexMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
         None        => None
     }
 
+/// Return whether `key` is present in the map.
 pub fn index_map_contains[K, V](container IndexMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
         None        => false
     }
 
+/// Return a `IndexMap` with `key` and its value removed.
 pub fn index_map_remove[K, V](container IndexMap[K, V], key K) IndexMap[K, V] =>
     IndexMap[K, V] { entries = remove_entry(container.entries, key) }
 
+/// Return the number of entries in the map.
 pub fn index_map_len[K, V](container IndexMap[K, V]) i32 => container.entries.len
 
+/// Return the map's keys in insertion order.
 pub fn index_map_keys[K, V](container IndexMap[K, V]) List[K] => entry_keys(container.entries)
 
+/// Return the map's values in insertion order.
 pub fn index_map_values[K, V](container IndexMap[K, V]) List[V] => entry_values(container.entries)
 
+/// Create a `MutMap` containing the single `key`/`value` pair.
 pub fn mut_map_of[K, V](key K, value V) MutMap[K, V] =>
     MutMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
 
+/// Return a `MutMap` with `key` bound to `value`, replacing an existing pair in place
+/// or appending a new one.
 pub fn mut_map_put[K, V](container MutMap[K, V], key K, value V) MutMap[K, V] =>
     MutMap[K, V] { entries = put_entry(container.entries, key, value) }
 
+/// Look up `key` and return its value, or `None` when it is absent.
 pub fn mut_map_get[K, V](container MutMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
         None        => None
     }
 
+/// Return whether `key` is present in the map.
 pub fn mut_map_contains[K, V](container MutMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
         None        => false
     }
 
+/// Return a `MutMap` with `key` and its value removed.
 pub fn mut_map_remove[K, V](container MutMap[K, V], key K) MutMap[K, V] =>
     MutMap[K, V] { entries = remove_entry(container.entries, key) }
 
+/// Return the number of entries in the map.
 pub fn mut_map_len[K, V](container MutMap[K, V]) i32 => container.entries.len
 
+/// Return the map's keys in insertion order.
 pub fn mut_map_keys[K, V](container MutMap[K, V]) List[K] => entry_keys(container.entries)
 
+/// Return the map's values in insertion order.
 pub fn mut_map_values[K, V](container MutMap[K, V]) List[V] => entry_values(container.entries)
 
+/// Create a `MutHashMap` containing the single `key`/`value` pair.
 pub fn mut_hash_map_of[K, V](key K, value V) MutHashMap[K, V] =>
     MutHashMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
 
+/// Return a `MutHashMap` with `key` bound to `value`, replacing an existing pair in place
+/// or appending a new one.
 pub fn mut_hash_map_put[K, V](container MutHashMap[K, V], key K, value V) MutHashMap[K, V] =>
     MutHashMap[K, V] { entries = put_entry(container.entries, key, value) }
 
+/// Look up `key` and return its value, or `None` when it is absent.
 pub fn mut_hash_map_get[K, V](container MutHashMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
         None        => None
     }
 
+/// Return whether `key` is present in the map.
 pub fn mut_hash_map_contains[K, V](container MutHashMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
         None        => false
     }
 
+/// Return a `MutHashMap` with `key` and its value removed.
 pub fn mut_hash_map_remove[K, V](container MutHashMap[K, V], key K) MutHashMap[K, V] =>
     MutHashMap[K, V] { entries = remove_entry(container.entries, key) }
 
+/// Return the number of entries in the map.
 pub fn mut_hash_map_len[K, V](container MutHashMap[K, V]) i32 => container.entries.len
 
+/// Return the map's keys in insertion order.
 pub fn mut_hash_map_keys[K, V](container MutHashMap[K, V]) List[K] => entry_keys(container.entries)
 
+/// Return the map's values in insertion order.
 pub fn mut_hash_map_values[K, V](container MutHashMap[K, V]) List[V] =>
     entry_values(container.entries)
 
+/// Create a `MutDictionary` containing the single `key`/`value` pair.
 pub fn mut_dict_of[K, V](key K, value V) MutDictionary[K, V] =>
     MutDictionary[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
 
+/// Return a `MutDictionary` with `key` bound to `value`, replacing an existing pair in place
+/// or appending a new one.
 pub fn mut_dict_put[K, V](container MutDictionary[K, V], key K, value V) MutDictionary[K, V] =>
     MutDictionary[K, V] { entries = put_entry(container.entries, key, value) }
 
+/// Look up `key` and return its value, or `None` when it is absent.
 pub fn mut_dict_get[K, V](container MutDictionary[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
         None        => None
     }
 
+/// Return whether `key` is present in the map.
 pub fn mut_dict_contains[K, V](container MutDictionary[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
         None        => false
     }
 
+/// Return a `MutDictionary` with `key` and its value removed.
 pub fn mut_dict_remove[K, V](container MutDictionary[K, V], key K) MutDictionary[K, V] =>
     MutDictionary[K, V] { entries = remove_entry(container.entries, key) }
 
+/// Return the number of entries in the map.
 pub fn mut_dict_len[K, V](container MutDictionary[K, V]) i32 => container.entries.len
 
+/// Return the map's keys in insertion order.
 pub fn mut_dict_keys[K, V](container MutDictionary[K, V]) List[K] => entry_keys(container.entries)
 
+/// Return the map's values in insertion order.
 pub fn mut_dict_values[K, V](container MutDictionary[K, V]) List[V] =>
     entry_values(container.entries)
 
+/// Create a `MutIndexMap` containing the single `key`/`value` pair.
 pub fn mut_index_map_of[K, V](key K, value V) MutIndexMap[K, V] =>
     MutIndexMap[K, V] { entries = [Entry[K, V] { key = key, value = value }] }
 
+/// Return a `MutIndexMap` with `key` bound to `value`, replacing an existing pair in place
+/// or appending a new one.
 pub fn mut_index_map_put[K, V](container MutIndexMap[K, V], key K, value V) MutIndexMap[K, V] =>
     MutIndexMap[K, V] { entries = put_entry(container.entries, key, value) }
 
+/// Look up `key` and return its value, or `None` when it is absent.
 pub fn mut_index_map_get[K, V](container MutIndexMap[K, V], key K) Option[V] =>
     match find_entry(container.entries, key) {
         Some(entry) => Some(entry.value)
         None        => None
     }
 
+/// Return whether `key` is present in the map.
 pub fn mut_index_map_contains[K, V](container MutIndexMap[K, V], key K) bool =>
     match find_entry(container.entries, key) {
         Some(entry) => true
         None        => false
     }
 
+/// Return a `MutIndexMap` with `key` and its value removed.
 pub fn mut_index_map_remove[K, V](container MutIndexMap[K, V], key K) MutIndexMap[K, V] =>
     MutIndexMap[K, V] { entries = remove_entry(container.entries, key) }
 
+/// Return the number of entries in the map.
 pub fn mut_index_map_len[K, V](container MutIndexMap[K, V]) i32 => container.entries.len
 
+/// Return the map's keys in insertion order.
 pub fn mut_index_map_keys[K, V](container MutIndexMap[K, V]) List[K] =>
     entry_keys(container.entries)
 
+/// Return the map's values in insertion order.
 pub fn mut_index_map_values[K, V](container MutIndexMap[K, V]) List[V] =>
     entry_values(container.entries)
 

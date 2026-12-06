@@ -1,16 +1,38 @@
+//! Cryptographic hashing helpers: SHA-256 and the non-cryptographic FNV-1a
+//! hash, computed over raw bytes or UTF-8 strings.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
 use std/encoding {
     read_u32_be, write_u32_be, write_u64_be, hex_encode
 }
 
+/// Truncate a 64-bit integer to `u32`, keeping the low 32 bits.
 fn u32c(value i64) u32 => trunc[u32](value)
+
+/// Rotate a 32-bit value right by `n` bits.
 fn rotr(x u32, n u32) u32 => (x >> n) | (x << (32 - n))
+
+/// SHA-256 choose function: select bits from `y` where `x` is set, else `z`.
 fn ch(x u32, y u32, z u32) u32 => (x & y) ^ (~x & z)
+
+/// SHA-256 majority function: the bitwise majority of `x`, `y`, and `z`.
 fn maj(x u32, y u32, z u32) u32 => (x & y) ^ (x & z) ^ (y & z)
+
+/// SHA-256 upper-case sigma-0 mixing function.
 fn big0(x u32) u32 => rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
+
+/// SHA-256 upper-case sigma-1 mixing function.
 fn big1(x u32) u32 => rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
+
+/// SHA-256 lower-case sigma-0 mixing function.
 fn small0(x u32) u32 => rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
+
+/// SHA-256 lower-case sigma-1 mixing function.
 fn small1(x u32) u32 => rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
 
+/// Return the 64 SHA-256 round constants.
 fn constants() List[u32] => [
     u32c(0x428a2f98), u32c(0x71374491), u32c(0xb5c0fbcf),
     u32c(0xe9b5dba5), u32c(0x3956c25b), u32c(0x59f111f1),
@@ -36,6 +58,7 @@ fn constants() List[u32] => [
     u32c(0xc67178f2)
 ]
 
+/// Compute the SHA-256 digest of `data`, returning 32 raw bytes.
 pub fn sha256(data bytes) bytes {
     const original_len = data.len
     const total = ((original_len + 9 + 63) / 64) * 64
@@ -115,12 +138,16 @@ pub fn sha256(data bytes) bytes {
     return digest
 }
 
+/// Compute the SHA-256 digest of a UTF-8 string.
 pub fn sha256_str(text str) bytes => sha256(bytes::from_str(text))
 
+/// Return the SHA-256 digest of `data` as lowercase hexadecimal.
 pub fn sha256_hex(data bytes) str => hex_encode(sha256(data))
 
+/// Return the SHA-256 digest of a UTF-8 string as lowercase hexadecimal.
 pub fn sha256_str_hex(text str) str => sha256_hex(bytes::from_str(text))
 
+/// Compute the 32-bit FNV-1a non-cryptographic hash of `data`.
 pub fn fnv1a32(data bytes) u32 {
     var hash u32 = 2166136261
     for i in 0..data.len {
@@ -130,6 +157,7 @@ pub fn fnv1a32(data bytes) u32 {
     return hash
 }
 
+/// Compute the 64-bit FNV-1a non-cryptographic hash of `data`.
 pub fn fnv1a64(data bytes) u64 {
     var hash u64 = 14695981039346656037
     for i in 0..data.len {
@@ -139,8 +167,10 @@ pub fn fnv1a64(data bytes) u64 {
     return hash
 }
 
+/// Compute the 32-bit FNV-1a hash of a UTF-8 string.
 pub fn fnv1a32_str(text str) u32 => fnv1a32(bytes::from_str(text))
 
+/// Compute the 64-bit FNV-1a hash of a UTF-8 string.
 pub fn fnv1a64_str(text str) u64 => fnv1a64(bytes::from_str(text))
 
 test "sha256 vectors" {

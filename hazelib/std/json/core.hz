@@ -1,8 +1,13 @@
 //! JSON parse and serialization. Parsing is strict about grammar and reports
 //! a structured position; it never aborts on malformed input.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
 use std/string {parse_i64, parse_f64}
 
+/// JSON value tree of null, booleans, integers, floats, strings, arrays, and
+/// objects.
 pub type Json =
     | JsonNull
     | JsonBool(value bool)
@@ -12,6 +17,7 @@ pub type Json =
     | JsonArray(items List[Json])
     | JsonObject(fields Map[str, Json])
 
+/// Classify the syntax error found while parsing JSON.
 pub type JsonErrorKind =
     | JsonUnexpectedEnd
     | JsonUnexpectedByte(byte u8)
@@ -22,6 +28,7 @@ pub type JsonErrorKind =
     | JsonTrailingData
     | JsonDepthExceeded
 
+/// Syntax error with its byte position and one-based line and column.
 pub type JsonError {
     kind     JsonErrorKind
     position i32
@@ -29,13 +36,17 @@ pub type JsonError {
     column   i32
 }
 
+/// Cursor over the input text shared by the parser helpers.
 type JsonReader {
     text  str
     index u64
 }
 
+/// Maximum nesting depth accepted before reporting `JsonDepthExceeded`.
 pub const MAX_DEPTH i32 = 512
 
+/// Build an error at the reader's current position, computing line and column
+/// from the preceding bytes.
 fn error_at(reader JsonReader, kind JsonErrorKind) JsonError {
     var line = 1
     var column = 1
@@ -57,20 +68,25 @@ fn error_at(reader JsonReader, kind JsonErrorKind) JsonError {
     }
 }
 
+/// Report whether `ch` is a JSON whitespace byte.
 fn is_space(ch u8) bool =>
     ch == 32 || ch == 9 || ch == 10 || ch == 13
 
+/// Advance the reader past any whitespace.
 fn skip_space(reader JsonReader) {
     for reader.index < reader.text.len && is_space(reader.text[reader.index])
         reader.index += 1
 }
 
+/// Return the current byte without consuming it, or 0 at end of input.
 fn peek(reader JsonReader) u8 {
     if reader.index >= reader.text.len
         return 0
     return reader.text[reader.index]
 }
 
+/// Consume `expected`, returning an error with `kind` when it is missing or
+/// differs.
 fn expect_byte(reader JsonReader, expected u8,
     kind JsonErrorKind) Result[bool, JsonError] {
     if reader.index >= reader.text.len
@@ -81,6 +97,8 @@ fn expect_byte(reader JsonReader, expected u8,
     return Success(true)
 }
 
+/// Consume the literal `word`, returning an error with `kind` when it does not
+/// match.
 fn expect_word(reader JsonReader, word str,
     kind JsonErrorKind) Result[bool, JsonError] {
     if reader.index + word.len > reader.text.len
@@ -93,6 +111,7 @@ fn expect_word(reader JsonReader, word str,
     return Success(true)
 }
 
+/// Convert a hexadecimal digit to its numeric value, or -1 when it is not one.
 fn hex_value(ch u8) i32 {
     if ch >= 48 && ch <= 57
         return cast[i32](ch - 48)
@@ -103,6 +122,7 @@ fn hex_value(ch u8) i32 {
     return -1
 }
 
+/// Read four hexadecimal digits and return their combined code unit.
 fn parse_hex4(reader JsonReader) Result[u32, JsonError] {
     if reader.index + 4 > reader.text.len
         return Error(error_at(reader, JsonUnexpectedEnd))
@@ -117,6 +137,7 @@ fn parse_hex4(reader JsonReader) Result[u32, JsonError] {
     return Success(value)
 }
 
+/// Append the UTF-8 encoding of `code` to `data`.
 fn append_utf8(data bytes, code u32) bytes {
     var out = data
     if code <= 127 {
@@ -137,6 +158,8 @@ fn append_utf8(data bytes, code u32) bytes {
     return out
 }
 
+/// Parse a quoted string, decoding escapes and surrogate pairs, and return its
+/// contents.
 fn parse_string(reader JsonReader) Result[str, JsonError] {
     if reader.index >= reader.text.len || reader.text[reader.index] != 34
         return Error(error_at(reader, JsonInvalidString))
@@ -205,8 +228,11 @@ fn parse_string(reader JsonReader) Result[str, JsonError] {
     return Error(error_at(reader, JsonUnexpectedEnd))
 }
 
+/// Report whether `ch` is an ASCII decimal digit.
 fn is_digit(ch u8) bool => ch >= 48 && ch <= 57
 
+/// Parse an integer or float token, returning `JsonInteger` when it fits in
+/// `i64` and `JsonFloat` otherwise.
 fn parse_number(reader JsonReader) Result[Json, JsonError] {
     const start = reader.index
     if peek(reader) == 45
@@ -262,6 +288,7 @@ fn parse_number(reader JsonReader) Result[Json, JsonError] {
     }
 }
 
+/// Parse a bracketed array, rejecting trailing commas and excessive depth.
 fn parse_array(reader JsonReader, depth i32) Result[Json, JsonError] {
     if depth > MAX_DEPTH
         return Error(error_at(reader, JsonDepthExceeded))
@@ -295,6 +322,8 @@ fn parse_array(reader JsonReader, depth i32) Result[Json, JsonError] {
     return Error(error_at(reader, JsonUnexpectedEnd))
 }
 
+/// Parse a braced object, rejecting trailing commas and excessive depth; later
+/// duplicate keys replace earlier values.
 fn parse_object(reader JsonReader, depth i32) Result[Json, JsonError] {
     if depth > MAX_DEPTH
         return Error(error_at(reader, JsonDepthExceeded))
@@ -334,6 +363,7 @@ fn parse_object(reader JsonReader, depth i32) Result[Json, JsonError] {
     return Error(error_at(reader, JsonUnexpectedEnd))
 }
 
+/// Dispatch on the current byte and parse one JSON value.
 fn parse_value(reader JsonReader, depth i32) Result[Json, JsonError] {
     if depth > MAX_DEPTH
         return Error(error_at(reader, JsonDepthExceeded))
@@ -366,6 +396,8 @@ fn parse_value(reader JsonReader, depth i32) Result[Json, JsonError] {
     return Error(error_at(reader, JsonUnexpectedByte(ch)))
 }
 
+/// Parse a complete JSON document, requiring all input to be consumed and
+/// returning `Error` on any grammar violation.
 pub fn parse(text str) Result[Json, JsonError] {
     var reader = JsonReader { text = text, index = 0 }
     skip_space(reader)
@@ -378,12 +410,14 @@ pub fn parse(text str) Result[Json, JsonError] {
     return Success(value)
 }
 
+/// Return the lowercase hexadecimal character for a value below 16.
 fn hex_digit(value u32) u8 {
     if value < 10
         return trunc[u8](48 + value)
     return trunc[u8](87 + value)
 }
 
+/// Format a byte as two lowercase hexadecimal characters.
 fn hex_byte(value u8) str {
     var out = bytes::new(2)
     out[0] = hex_digit(cast[u32](value >> 4))
@@ -391,6 +425,8 @@ fn hex_byte(value u8) str {
     return bytes::to_str(out)
 }
 
+/// Escape and double-quote `text` for JSON output, using `\u00XX` for other
+/// control bytes.
 fn escape_string(text str) str {
     var out = "\""
     for i in 0..text.len {
@@ -419,6 +455,7 @@ fn escape_string(text str) str {
     return out + "\""
 }
 
+/// Return `count` spaces, or an empty string when `count` is not positive.
 fn indent_text(count i32) str {
     if count <= 0
         return ""
@@ -428,6 +465,7 @@ fn indent_text(count i32) str {
     return bytes::to_str(out)
 }
 
+/// Serialize `value` as compact JSON.
 pub fn stringify(value Json) str => match value {
     JsonNull            => "null"
     JsonBool(flag)      => if flag { "true" } else { "false" }
@@ -457,6 +495,7 @@ pub fn stringify(value Json) str => match value {
     }
 }
 
+/// Serialize `value` with newlines and indentation at the given nesting depth.
 fn stringify_pretty_at(value Json, indent i32, depth i32) str => match value {
     JsonArray(items)   => {
         if items.len == 0 {
@@ -494,12 +533,15 @@ fn stringify_pretty_at(value Json, indent i32, depth i32) str => match value {
     _                  => stringify(value)
 }
 
+/// Serialize `value` with `indent` spaces per level, falling back to compact
+/// output when `indent` is negative.
 pub fn stringify_pretty(value Json, indent i32) str {
     if indent < 0
         return stringify(value)
     return stringify_pretty_at(value, indent, 0)
 }
 
+/// Return the value for `key` in an object field map, or `None`.
 fn object_lookup(fields Map[str, Json], key str) Option[Json] {
     for name in fields
         if name == key
@@ -507,11 +549,13 @@ fn object_lookup(fields Map[str, Json], key str) Option[Json] {
     return None
 }
 
+/// Return the value of `key` when `value` is an object, otherwise `None`.
 pub fn get(value Json, key str) Option[Json] => match value {
     JsonObject(fields) => object_lookup(fields, key)
     _                  => None
 }
 
+/// Report whether `value` is an object containing `key`.
 pub fn has(value Json, key str) bool => match value {
     JsonObject(fields) => {
         for name in fields
@@ -522,6 +566,8 @@ pub fn has(value Json, key str) bool => match value {
     _                  => false
 }
 
+/// Return the item at `index` when `value` is an array and the index is in
+/// range, otherwise `None`.
 pub fn at(value Json, index i32) Option[Json] => match value {
     JsonArray(items) => {
         if index < 0 || index >= items.len
@@ -532,42 +578,51 @@ pub fn at(value Json, index i32) Option[Json] => match value {
     _                => None
 }
 
+/// Return the string contents, or `None` for other types.
 pub fn as_string(value Json) Option[str] => match value {
     JsonString(text) => Some(text)
     _                => None
 }
 
+/// Return the boolean contents, or `None` for other types.
 pub fn as_bool(value Json) Option[bool] => match value {
     JsonBool(flag) => Some(flag)
     _              => None
 }
 
+/// Return the integer contents, or `None` for other types.
 pub fn as_integer(value Json) Option[i64] => match value {
     JsonInteger(number) => Some(number)
     _                   => None
 }
 
+/// Return the number as `f64`, widening integers, or `None` for other types.
 pub fn as_float(value Json) Option[f64] => match value {
     JsonFloat(number)   => Some(number)
     JsonInteger(number) => Some(cast[f64](number))
     _                   => None
 }
 
+/// Return the items when `value` is an array, otherwise `None`.
 pub fn as_array(value Json) Option[List[Json]] => match value {
     JsonArray(items) => Some(items)
     _                => None
 }
 
+/// Return the fields when `value` is an object, otherwise `None`.
 pub fn as_object(value Json) Option[Map[str, Json]] => match value {
     JsonObject(fields) => Some(fields)
     _                  => None
 }
 
+/// Report whether `value` is `JsonNull`.
 pub fn is_null(value Json) bool => match value {
     JsonNull => true
     _        => false
 }
 
+/// Return the item count, field count, or byte length for arrays, objects, and
+/// strings; 0 for scalars.
 pub fn length(value Json) i32 => match value {
     JsonArray(items)   => items.len
     JsonObject(fields) => fields.len
@@ -575,6 +630,7 @@ pub fn length(value Json) i32 => match value {
     _                  => 0
 }
 
+/// Return the JSON type name of `value`.
 pub fn type_name(value Json) str => match value {
     JsonNull       => "null"
     JsonBool(_)    => "bool"
@@ -585,6 +641,7 @@ pub fn type_name(value Json) str => match value {
     JsonObject(_)  => "object"
 }
 
+/// Format an error as a human-readable line and column message.
 pub fn message(reason JsonError) str => "JSON error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
     JsonUnexpectedEnd      => "unexpected end of input"
@@ -597,6 +654,7 @@ $"{reason.column}" + ": " + match reason.kind {
     JsonDepthExceeded      => "nesting depth exceeded"
 }
 
+/// Parse `text`, falling back to `JsonNull` on failure.
 fn must_parse(text str) Json => match parse(text) {
     Success(value) => value
     Error(_)       => JsonNull

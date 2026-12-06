@@ -1,7 +1,17 @@
+//! Sequence helpers over `List[T]`: construction, transformation, searching,
+//! indexing, and reduction, with contracts where the bounds matter.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Return the smaller of `a` and `b`.
 pub pure fn min(a i32, b i32) i32 => if a < b { a } else { b }
 
+/// Return the larger of `a` and `b`.
 pub pure fn max(a i32, b i32) i32 => if a > b { a } else { b }
 
+/// Return the integers from `lo` up to but excluding `hi`; requires
+/// `0 <= lo <= hi`.
 pub fn range(lo i32, hi i32) List[i32]
     : pre lo >= 0
     : pre lo <= hi
@@ -13,6 +23,7 @@ pub fn range(lo i32, hi i32) List[i32]
     return out
 }
 
+/// Apply `f` to each element and return the results in order.
 pub fn map[T, U](xs List[T], f fn(T) U) List[U]
     : post r => r.len == xs.len
 {
@@ -22,6 +33,7 @@ pub fn map[T, U](xs List[T], f fn(T) U) List[U]
     return out
 }
 
+/// Return the elements for which `keep` returns `true`, preserving order.
 pub fn filter[T](xs List[T], keep fn(T) bool) List[T]
     : post r => r.len <= xs.len
 {
@@ -32,6 +44,7 @@ pub fn filter[T](xs List[T], keep fn(T) bool) List[T]
     return out
 }
 
+/// Fold `xs` into an accumulator starting at `init`, combining left to right.
 pub fn fold[T, A](xs List[T], init A, f fn(A, T) A) A {
     var acc = init
     for x in xs
@@ -39,6 +52,7 @@ pub fn fold[T, A](xs List[T], init A, f fn(A, T) A) A {
     return acc
 }
 
+/// Return at most the first `n` elements of `xs`; requires `n >= 0`.
 pub fn take[T](xs List[T], n i32) List[T]
     : pre n >= 0
     : post r => r.len == min(n, xs.len)
@@ -50,6 +64,8 @@ pub fn take[T](xs List[T], n i32) List[T]
     return out
 }
 
+/// Return `xs` without its first `n` elements, or an empty list when `n`
+/// exceeds the length; requires `n >= 0`.
 pub fn drop[T](xs List[T], n i32) List[T]
     : pre n >= 0
 {
@@ -60,6 +76,7 @@ pub fn drop[T](xs List[T], n i32) List[T]
     return out
 }
 
+/// Return `xs` in reverse order.
 pub fn reverse[T](xs List[T]) List[T]
     : post r => r.len == xs.len
 {
@@ -69,6 +86,7 @@ pub fn reverse[T](xs List[T]) List[T]
     return out
 }
 
+/// Return whether `ok` holds for every element; `true` for an empty list.
 pub fn all[T](xs List[T], ok fn(T) bool) bool {
     for x in xs
         if !ok(x)
@@ -76,6 +94,7 @@ pub fn all[T](xs List[T], ok fn(T) bool) bool {
     return true
 }
 
+/// Return whether `ok` holds for at least one element; `false` for an empty list.
 pub fn any[T](xs List[T], ok fn(T) bool) bool {
     for x in xs
         if ok(x)
@@ -83,6 +102,7 @@ pub fn any[T](xs List[T], ok fn(T) bool) bool {
     return false
 }
 
+/// Return whether `value` occurs in `xs`, compared with `==`.
 pub fn contains[T](xs List[T], value T) bool {
     for x in xs
         if x == value
@@ -90,6 +110,8 @@ pub fn contains[T](xs List[T], value T) bool {
     return false
 }
 
+/// Return the index of the first element equal to `value`, or `None` when
+/// it is absent.
 pub fn index_of[T](xs List[T], value T) Option[i32] {
     for i in 0..xs.len
         if xs[i] == value
@@ -97,26 +119,31 @@ pub fn index_of[T](xs List[T], value T) Option[i32] {
     return None
 }
 
+/// Return the element at `index`, or `None` when `index` is out of bounds.
 pub fn get[T](xs List[T], index i32) Option[T] {
     if index < 0 || index >= xs.len
         return None
     return Some(xs[index])
 }
 
+/// Return the first element, or `None` when the list is empty.
 pub fn head[T](xs List[T]) Option[T] {
     if xs.len == 0
         return None
     return Some(xs[0])
 }
 
+/// Return the last element, or `None` when the list is empty.
 pub fn last[T](xs List[T]) Option[T] {
     if xs.len == 0
         return None
     return Some(xs[xs.len - 1])
 }
 
+/// Return the elements of `a` followed by those of `b`.
 pub fn concat[T](a List[T], b List[T]) List[T] => a + b
 
+/// Concatenate a list of lists into one list, preserving order.
 pub fn flatten[T](xs List[List[T]]) List[T] {
     var out List[T] = []
     for ys in xs
@@ -125,8 +152,10 @@ pub fn flatten[T](xs List[List[T]]) List[T] {
     return out
 }
 
+/// Return the sum of `xs`, or `0` for an empty list.
 pub fn sum_i32(xs List[i32]) i32 => fold(xs, 0, fn(a i32, b i32) => a + b)
 
+/// Return the sum of `xs` as `f64`, or `0.0` for an empty list.
 pub fn sum_f64(xs List[f64]) f64 => fold(xs, 0.0, fn(a f64, b f64) => a + b)
 
 test "range and transforms" {

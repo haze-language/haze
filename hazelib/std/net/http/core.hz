@@ -2,9 +2,13 @@
 //!     - Link with libcurl: haze app.hz -l:curl
 //!     - ...Or add libs = ["curl"] to a project manifest.
 //! Response bodies are collected in memory through a C write callback.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
 
 use std/string {trim, to_lower, starts_with, index_of_byte}
 
+/// Failure modes reported by the HTTP client.
 pub type HttpError =
     | HttpInitFailed
     | HttpInvalidUrl(url str)
@@ -12,6 +16,7 @@ pub type HttpError =
     | HttpIo(operation str)
     | HttpTooLarge
 
+/// HTTP verbs supported by `execute`.
 pub type HttpMethod enum {
     GET
     POST
@@ -22,6 +27,7 @@ pub type HttpMethod enum {
     OPTIONS
 }
 
+/// Mutable request description consumed by `execute`.
 pub type HttpRequest {
     method             HttpMethod
     url                str
@@ -35,6 +41,7 @@ pub type HttpRequest {
     include_headers    bool
 }
 
+/// Completed response including status, body, and optional headers.
 pub type HttpResponse {
     status  i32
     body    bytes
@@ -42,50 +49,88 @@ pub type HttpResponse {
     url     str
 }
 
+/// Internal split of a raw curl buffer into headers and body.
 type ParsedResponse {
     headers List[str]
     body    bytes
 }
 
+/// Curl initialization flag set enabling every feature.
 const CURL_GLOBAL_ALL i32 = 3
+/// Curl option holding the user data passed to the write callback.
 const CURLOPT_WRITEDATA i32 = 10001
+/// Curl option setting the request URL.
 const CURLOPT_URL i32 = 10002
+/// Curl option attaching a request body buffer.
 const CURLOPT_POSTFIELDS i32 = 10015
+/// Curl option setting the `User-Agent` header.
 const CURLOPT_USERAGENT i32 = 10018
+/// Curl option attaching a list of request headers.
 const CURLOPT_HTTPHEADER i32 = 10023
+/// Curl option including response headers in the written output.
 const CURLOPT_HEADER i32 = 42
+/// Curl option switching the request to `POST`.
 const CURLOPT_POST i32 = 47
+/// Curl option enabling redirect following.
 const CURLOPT_FOLLOWLOCATION i32 = 52
+/// Curl option sizing the body passed through `CURLOPT_POSTFIELDS`.
 const CURLOPT_POSTFIELDSIZE i32 = 60
+/// Curl option controlling peer certificate verification.
 const CURLOPT_SSL_VERIFYPEER i32 = 64
+/// Curl option limiting the number of followed redirects.
 const CURLOPT_MAXREDIRS i32 = 68
+/// Curl option suppressing the response body, used for `HEAD`.
 const CURLOPT_NOBODY i32 = 44
+/// Curl option controlling host name verification against the certificate.
 const CURLOPT_SSL_VERIFYHOST i32 = 81
+/// Curl option disabling signals so requests stay thread safe.
 const CURLOPT_NOSIGNAL i32 = 99
+/// Curl option setting the total request timeout in milliseconds.
 const CURLOPT_TIMEOUT_MS i32 = 155
+/// Curl option setting the connection timeout in milliseconds.
 const CURLOPT_CONNECTTIMEOUT_MS i32 = 156
+/// Curl option overriding the HTTP method verb.
 const CURLOPT_CUSTOMREQUEST i32 = 10036
+/// Curl option enabling automatic response decompression.
 const CURLOPT_ACCEPT_ENCODING i32 = 10102
+/// Curl option registering the body write callback.
 const CURLOPT_WRITEFUNCTION i32 = 20011
+/// Curl info key retrieving the numeric response status.
 const CURLINFO_RESPONSE_CODE i32 = 2097154
 
+/// Initialize libcurl's global state; return zero on success.
 extern (C) curl_global_init(flags i32) i32 = "curl_global_init"
+/// Create a new easy handle, or return null on failure.
 extern (C) curl_easy_init() ptr = "curl_easy_init"
+/// Release an easy handle and its resources.
 extern (C) curl_easy_cleanup(handle ptr) = "curl_easy_cleanup"
+/// Run a prepared request; return a curl status code.
 extern (C) curl_easy_perform(handle ptr) i32 = "curl_easy_perform"
+/// Return the human-readable message for a curl status code.
 extern (C) curl_easy_strerror(code i32) cstr = "curl_easy_strerror"
+/// Append a header line to a curl string list; return the new list head.
 extern (C) curl_slist_append(list ptr, text cstr) ptr = "curl_slist_append"
+/// Free a curl string list and every entry in it.
 extern (C) curl_slist_free_all(list ptr) = "curl_slist_free_all"
+/// Copy handle information of the given kind into `out`; return zero on success.
 extern (C) curl_easy_getinfo(handle ptr, info i32, out ptr) i32 = "curl_easy_getinfo"
+/// Set an integer option on an easy handle; return zero on success.
 extern (C) curl_setopt_long(handle ptr, option i32, value i64) i32 = "curl_easy_setopt"
+/// Set a pointer option on an easy handle; return zero on success.
 extern (C) curl_setopt_ptr(handle ptr, option i32, value ptr) i32 = "curl_easy_setopt"
 
+/// Allocate a growable byte buffer used for response bodies.
 extern (C) haze_buf_new() ptr = "haze_buf_new"
+/// Append `len` bytes from `data` to the buffer; return zero on success.
 extern (C) haze_buf_append(buffer ptr, data ptr, len u64) i32 = "haze_buf_append"
+/// Return the number of bytes currently stored in the buffer.
 extern (C) haze_buf_len(buffer ptr) u64 = "haze_buf_len"
+/// Return a pointer to the buffer's raw bytes.
 extern (C) haze_buf_data(buffer ptr) ptr = "haze_buf_data"
+/// Free a buffer allocated by `haze_buf_new`.
 extern (C) haze_buf_free(buffer ptr) = "haze_buf_free"
 
+/// Curl write callback that appends received chunks to the user buffer.
 extern (C) curl_write_callback(data ptr, size u64, count u64,
     userdata ptr) u64 {
     if size == 0 || count == 0
@@ -96,6 +141,8 @@ extern (C) curl_write_callback(data ptr, size u64, count u64,
     return total
 }
 
+/// Create a request with sensible defaults: 30s timeout, redirects and TLS
+/// verification enabled, and an empty header list.
 pub fn request(url str, method HttpMethod, body bytes) HttpRequest =>
     HttpRequest {
         method = method,
@@ -110,12 +157,15 @@ pub fn request(url str, method HttpMethod, body bytes) HttpRequest =>
         include_headers = false
     }
 
+/// Create a `GET` request for `url` with an empty body.
 pub fn request_get(url str) HttpRequest =>
     request(url, HttpMethod.GET, bytes::new(0))
 
+/// Create a `POST` request for `url` carrying `body`.
 pub fn request_post(url str, body bytes) HttpRequest =>
     request(url, HttpMethod.POST, body)
 
+/// Return the uppercase wire verb for `method`.
 fn method_text(method HttpMethod) str => match method {
     HttpMethod.GET     => "GET"
     HttpMethod.POST    => "POST"
@@ -126,6 +176,7 @@ fn method_text(method HttpMethod) str => match method {
     HttpMethod.OPTIONS => "OPTIONS"
 }
 
+/// Release the handle, header list, and buffer, skipping any null pointers.
 fn cleanup(handle ptr, buffer ptr, list ptr) {
     if list != ptr::null()
         curl_slist_free_all(list)
@@ -135,11 +186,13 @@ fn cleanup(handle ptr, buffer ptr, list ptr) {
         haze_buf_free(buffer)
 }
 
+/// Release request resources and return `reason` unchanged.
 fn fail(handle ptr, buffer ptr, list ptr, reason HttpError) HttpError {
     cleanup(handle, buffer, list)
     return reason
 }
 
+/// Read up to eight little-endian bytes at `offset` as a signed integer.
 fn read_i64_le(data bytes, offset u64) i64 {
     var value u64 = 0
     for i in 0..8 {
@@ -150,6 +203,7 @@ fn read_i64_le(data bytes, offset u64) i64 {
     return cast[i64](value)
 }
 
+/// Return the first index of `needle` in `data` at or after `start`, if any.
 fn bytes_index_of(data bytes, needle str, start u64) Option[u64] {
     if needle.len == 0
         return Some(start)
@@ -171,6 +225,7 @@ fn bytes_index_of(data bytes, needle str, start u64) Option[u64] {
     return None
 }
 
+/// Split a raw header block into individual lines, dropping the status line.
 fn parse_header_lines(block bytes) List[str] {
     var out List[str] = []
     var start u64 = 0
@@ -193,6 +248,7 @@ fn parse_header_lines(block bytes) List[str] {
     return out
 }
 
+/// Split a raw response into headers and body, honoring `include_headers`.
 fn parse_response(raw bytes, include_headers bool) ParsedResponse {
     if !include_headers
         return ParsedResponse { headers = [], body = raw }
@@ -207,6 +263,9 @@ fn parse_response(raw bytes, include_headers bool) ParsedResponse {
     }
 }
 
+/// Perform `request` through libcurl and collect the response in memory.
+/// - Returns `Error` with the curl status and message on transport failure.
+/// - Bodies above 4 GiB fail with `HttpTooLarge`.
 pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
     if request.url.len == 0
         return Error(HttpInvalidUrl(request.url))
@@ -343,23 +402,30 @@ pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
         })
 }
 
+/// Perform a `GET` request for `url`.
 pub fn get(url str) Result[HttpResponse, HttpError] =>
     execute(request_get(url))
 
+/// Perform a `GET` request and return the body decoded as text.
 pub fn get_text(url str) Result[str, HttpError] =>
     match get(url) {
         Success(response) => Success(bytes::to_str(response.body))
         Error(reason)     => Error(reason)
     }
 
+/// Perform a `POST` request with `body`.
 pub fn post(url str, body bytes) Result[HttpResponse, HttpError] =>
     execute(request_post(url, body))
 
+/// Perform a `POST` request with a text body.
 pub fn post_text(url str, body str) Result[HttpResponse, HttpError] =>
     post(url, bytes::from_str(body))
 
+/// Return a response body decoded as text.
 pub fn text(response HttpResponse) str => bytes::to_str(response.body)
 
+/// Return the first header value named `name`, compared case-insensitively,
+/// or `None` when the header is absent.
 pub fn header(response HttpResponse, name str) Option[str] {
     const wanted = to_lower(name)
     for line in response.headers {
@@ -373,12 +439,14 @@ pub fn header(response HttpResponse, name str) Option[str] {
     return None
 }
 
+/// Convert a nibble to its uppercase hexadecimal ASCII code.
 fn hex_digit(value u32) u8 {
     if value < 10
         return trunc[u8](48 + value)
     return trunc[u8](65 + value - 10)
 }
 
+/// Format a single byte as two uppercase hexadecimal characters.
 fn hex_byte(value u8) str {
     var out = bytes::new(2)
     out[0] = hex_digit(cast[u32](value >> 4))
@@ -386,6 +454,7 @@ fn hex_byte(value u8) str {
     return bytes::to_str(out)
 }
 
+/// Percent-encode `text`, preserving only RFC 3986 unreserved characters.
 pub fn url_encode(text str) str {
     const safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~"
     var out = ""
@@ -405,6 +474,7 @@ pub fn url_encode(text str) str {
     return out
 }
 
+/// Return the numeric value of a hexadecimal character, or `-1` when invalid.
 fn hex_value(ch u8) i32 {
     if ch >= 48 && ch <= 57
         return cast[i32](ch - 48)
@@ -415,6 +485,8 @@ fn hex_value(ch u8) i32 {
     return -1
 }
 
+/// Decode percent escapes and `+` characters in `text`, returning
+/// `HttpInvalidUrl` for truncated or malformed escapes.
 pub fn url_decode(text str) Result[str, HttpError] {
     var out = bytes::new(0)
     var i u64 = 0
@@ -440,6 +512,7 @@ pub fn url_decode(text str) Result[str, HttpError] {
     return Success(bytes::to_str(out))
 }
 
+/// Return a human-readable description of `reason`.
 pub fn message(reason HttpError) str => match reason {
     HttpInitFailed                  => "could not initialize HTTP client"
     HttpInvalidUrl(url)             => "invalid URL: " + url
