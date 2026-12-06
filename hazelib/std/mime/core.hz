@@ -285,11 +285,11 @@ fn path_extension(path str) str {
 
 /// Look up a media type by file extension, accepting a leading dot.
 pub fn from_extension(extension str) Option[str]
-    : post r => match r {
-        Some(value) => value.len > 0
-        None        => true
-    }
+    : post r => match r
 {
+    Some(value) => value.len > 0
+    None => true
+} {
     const key = normalize_extension(extension)
     if key.len == 0 {
         return None
@@ -352,11 +352,11 @@ pub fn is_known(media_type str) bool {
 
 /// Parse a `Content-Type` value such as `text/html; charset=utf-8`.
 pub fn parse(text str) Result[Mime, MimeError]
-    : post r => match r {
-        Success(value) => value.media_type.len > 0 && value.subtype.len > 0
-        Error(_)       => true
-    }
+    : post r => match r
 {
+    Success(value) => value.media_type.len > 0 && value.subtype.len > 0
+    Error(_) => true
+} {
     var reader = MimeReader { text = text, index = 0 }
     skip_ows(reader)
     if reader.index >= text.len {
@@ -416,10 +416,10 @@ pub fn parse(text str) Result[Mime, MimeError]
         skip_ows(reader)
     }
     return Success(Mime {
-        media_type = to_lower(kind),
-        subtype = to_lower(subtype),
-        parameters = parameters
-    })
+            media_type = to_lower(kind),
+            subtype = to_lower(subtype),
+            parameters = parameters
+        })
 }
 
 /// Return the canonical `type/subtype` form without parameters.

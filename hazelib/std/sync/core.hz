@@ -157,11 +157,9 @@ pub fn wait_group_wait(value WaitGroup) {
 /// non-negative.
 pub fn new_semaphore(permits i32) Result[Semaphore, SyncError]
     : pre permits >= 0
-{
-    return match new_mutex() {
-        Success(value) => Success(Semaphore { permits = permits, lock = value })
-        Error(reason)  => Error(reason)
-    }
+    => match new_mutex() {
+    Success(value) => Success(Semaphore { permits = permits, lock = value })
+    Error(reason)  => Error(reason)
 }
 
 /// Try to take `count` permits without blocking; `count` must be positive.
@@ -270,8 +268,8 @@ pub fn message(reason SyncError) str => match reason {
 /// Initialise `hits` exactly once; used by the concurrency tests.
 fn once_bump(once Once, hits Atomic[i32]) {
     call_once(once, fn() {
-        atomic_store(hits, 1)
-    })
+            atomic_store(hits, 1)
+        })
 }
 
 test "locks serialize updates" {
@@ -301,7 +299,7 @@ test "locks serialize updates" {
         const spawned = spawn(fn() {
                 for step in 0..250
                     atomic_add_i32(counter, 1)
-            })
+                })
         match spawned {
             Success(thread) => {
                 workers += [thread]

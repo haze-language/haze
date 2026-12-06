@@ -111,7 +111,11 @@ pub fn parse_i64_radix(text str, radix u32) Result[i64, StrconvError] {
     const base = cast[u64](radix)
     const positive_limit u64 = 9223372036854775807
     const negative_limit u64 = 9223372036854775808
-    const limit = if negative { negative_limit } else { positive_limit }
+    const limit = if negative {
+        negative_limit
+    } else {
+        positive_limit
+    }
     var value u64 = 0
     for i in start..text.len {
         const digit = digit_value(text[i])
@@ -383,7 +387,11 @@ pub fn parse_f64(text str) Result[f64, StrconvError] {
     }
     if index != text.len
         return Error(StrconvInvalidSyntax)
-    var count = if exponent < 0 { -exponent } else { exponent }
+    var count = if exponent < 0 {
+            -exponent
+    } else {
+        exponent
+    }
     if count > 400
         count = 400
     if exponent < 0 {
@@ -668,12 +676,12 @@ pub pure fn clamp_to_u8(value i64) u8 {
 
 /// Return a human-readable description of a `StrconvError`.
 pub fn message(reason StrconvError) str => match reason {
-    StrconvEmpty               => "empty input"
-    StrconvInvalidChar(pos)    => "invalid character at byte " + $"{pos}"
-    StrconvInvalidRadix        => "radix must be between 2 and 36"
-    StrconvOverflow            => "value exceeds the target range"
-    StrconvUnderflow           => "negative value for an unsigned target"
-    StrconvInvalidSyntax       => "invalid syntax"
+    StrconvEmpty            => "empty input"
+    StrconvInvalidChar(pos) => "invalid character at byte " + $"{pos}"
+    StrconvInvalidRadix     => "radix must be between 2 and 36"
+    StrconvOverflow         => "value exceeds the target range"
+    StrconvUnderflow        => "negative value for an unsigned target"
+    StrconvInvalidSyntax    => "invalid syntax"
 }
 
 test "decimal parsing" {

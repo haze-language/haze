@@ -168,7 +168,11 @@ fn trim_nul(data bytes) str {
 /// Write `value` as a zero-padded octal field of `width` bytes; the final byte
 /// is a NUL terminator.
 fn write_octal(target bytes, offset u64, width u64, value i64) {
-    var remaining = if value < 0 { 0 } else { value }
+    var remaining = if value < 0 {
+        0
+    } else {
+        value
+    }
     var index i64 = cast[i64](offset + width - 2)
     for index >= cast[i64](offset) {
         target[cast[u64](index)] = trunc[u8](48 + remaining % 8)
@@ -194,7 +198,11 @@ fn tar_header(name str, size i64, mode u32, modified i64, typeflag u8) bytes {
     write_octal(header, 108, 8, 0)
     write_octal(header, 116, 8, 0)
     write_octal(header, 124, 12, size)
-    const stamp = if modified < 0 { 0 } else { modified }
+    const stamp = if modified < 0 {
+        0
+    } else {
+        modified
+    }
     write_octal(header, 136, 12, stamp)
     for i in 148..156
         header[i] = 32
@@ -273,7 +281,11 @@ pub fn tar_create(entries List[Entry]) Result[bytes, ArchiveError] {
             size = cast[i64](value.data.len)
         }
         const mode = if value.mode == 0 {
-            if (value.is_dir) { DEFAULT_DIR_MODE } else { DEFAULT_FILE_MODE }
+            if (value.is_dir) {
+                DEFAULT_DIR_MODE
+            } else {
+                DEFAULT_FILE_MODE
+            }
         } else {
             value.mode
         }
@@ -281,11 +293,15 @@ pub fn tar_create(entries List[Entry]) Result[bytes, ArchiveError] {
             var payload = zeroed(name.len + 1)
             copy_text(payload, 0, name, name.len)
             out = append_bytes(out, tar_header("././@LongLink", cast[i64](payload.len),
-                mode, value.modified, 76))
+                    mode, value.modified, 76))
             out = append_padded(out, payload)
             name = str::slice(name, 0, 100)
         }
-        const typeflag = if (value.is_dir) { trunc[u8](53) } else { trunc[u8](48) }
+        const typeflag = if (value.is_dir) {
+            trunc[u8](53)
+        } else {
+            trunc[u8](48)
+        }
         out = append_bytes(out, tar_header(name, size, mode, value.modified, typeflag))
         if !value.is_dir
             out = append_padded(out, value.data)
@@ -416,18 +432,22 @@ pub fn tar_entries(data bytes) Result[List[Entry], ArchiveError] {
         const is_directory = typeflag == 53 || ends_with_slash(final_name)
         if typeflag == 49 || typeflag == 50 {
             offset = data_start + cast[u64](final_size) +
-                cast[u64](tar_padding(final_size))
+            cast[u64](tar_padding(final_size))
             continue
         }
         if typeflag != 48 && typeflag != 53 && typeflag != 0 {
             offset = data_start + cast[u64](final_size) +
-                cast[u64](tar_padding(final_size))
+            cast[u64](tar_padding(final_size))
             continue
         }
         var content = bytes::new(0)
         if !is_directory && final_size > 0
             content = bytes::slice(data, data_start, data_start + cast[u64](final_size))
-        const stored_name = if is_directory { strip_slash(final_name) } else { final_name }
+        const stored_name = if is_directory {
+            strip_slash(final_name)
+        } else {
+            final_name
+        }
         out += [Entry {
                 name = stored_name,
                 data = content,
@@ -471,9 +491,9 @@ pub fn crc32(data bytes) u32 {
 
 /// A half-open range of bits used by the DEFLATE decoder.
 type BitReader {
-    data  bytes
-    byte  u64
-    bit   u32
+    data bytes
+    byte u64
+    bit  u32
 }
 
 /// Create a bit reader over `data`.
@@ -595,10 +615,10 @@ fn decode_symbol(value BitReader, tree Huffman) Result[u32, ArchiveError] {
         if code >= tree.first_code[slot] &&
             code < tree.first_code[slot] + tree.counts[slot] {
                 const offset = code - tree.first_code[slot]
-                const at = tree.first_index[slot] + offset
-                if cast[u64](at) >= tree.symbols.len
-                    return Error(ArchiveInvalidFormat)
-                return Success(tree.symbols[cast[u64](at)])
+            const at = tree.first_index[slot] + offset
+            if cast[u64](at) >= tree.symbols.len
+                return Error(ArchiveInvalidFormat)
+            return Success(tree.symbols[cast[u64](at)])
         }
         length += 1
     }
@@ -853,17 +873,25 @@ fn dos_unix(stamp DosStamp) i64 {
         return 0
     const date = Date { year = year, month = month, day = day }
     return unix_from_date(date) + cast[i64](hour) * 3600 +
-        cast[i64](minute) * 60 + cast[i64](second)
+    cast[i64](minute) * 60 + cast[i64](second)
 }
 
 /// The central-directory external attribute for an entry.
 fn zip_external(value Entry) u32 {
     const mode = if value.mode == 0 {
-        if (value.is_dir) { DEFAULT_DIR_MODE } else { DEFAULT_FILE_MODE }
+        if (value.is_dir) {
+            DEFAULT_DIR_MODE
+        } else {
+            DEFAULT_FILE_MODE
+        }
     } else {
         value.mode
     }
-    const kind = if (value.is_dir) { cast[u32](16384) } else { cast[u32](0) }
+    const kind = if (value.is_dir) {
+        cast[u32](16384)
+    } else {
+        cast[u32](0)
+    }
     return (mode << 16) | kind
 }
 
@@ -1004,8 +1032,8 @@ pub fn zip_entries(data bytes) Result[List[Entry], ArchiveError] {
     var directory_offset u64 = cast[u64](read_u32_le(data, eocd + 16))
     if count == 65535 || directory_size == cast[u64](u32_max()) ||
         directory_offset == cast[u64](u32_max()) {
-        if eocd < 20
-            return Error(ArchiveTruncated)
+            if eocd < 20
+                return Error(ArchiveTruncated)
         const locator = eocd - 20
         if read_u32_le(data, locator) != u32c(117853008)
             return Error(ArchiveInvalidFormat)
@@ -1054,8 +1082,8 @@ pub fn zip_entries(data bytes) Result[List[Entry], ArchiveError] {
         if compressed_size == cast[u64](u32_max()) ||
             uncompressed_size == cast[u64](u32_max()) ||
             local_offset == cast[u64](u32_max()) {
-            const extra = bytes::slice(data, name_start + name_length,
-                name_start + name_length + extra_length)
+                const extra = bytes::slice(data, name_start + name_length,
+                    name_start + name_length + extra_length)
             const values = zip64_extra(extra,
                 uncompressed_size == cast[u64](u32_max()),
                 compressed_size == cast[u64](u32_max()),
@@ -1102,11 +1130,19 @@ pub fn zip_entries(data bytes) Result[List[Entry], ArchiveError] {
         if crc32(content) != checksum
             return Error(ArchiveCrcMismatch)
         const is_directory = ends_with_slash(name) || (external & cast[u32](16)) != 0
-        const stored_name = if is_directory { strip_slash(name) } else { name }
+        const stored_name = if is_directory {
+            strip_slash(name)
+        } else {
+            name
+        }
         const stored_mode = if (external >> 16) != 0 {
             external >> 16
         } else {
-            if is_directory { DEFAULT_DIR_MODE } else { DEFAULT_FILE_MODE }
+            if is_directory {
+                DEFAULT_DIR_MODE
+            } else {
+                DEFAULT_FILE_MODE
+            }
         }
         out += [Entry {
                 name = stored_name,
@@ -1214,14 +1250,14 @@ pub fn zip_extract(data bytes, directory str) Result[bool, ArchiveError] =>
 
 /// Return a human-readable description of an `ArchiveError`.
 pub fn message(reason ArchiveError) str => match reason {
-    ArchiveInvalidFormat                   => "invalid archive format"
-    ArchiveTruncated                       => "archive is truncated"
-    ArchiveUnsupportedCompression(method)  => "unsupported compression method " + $"{method}"
-    ArchiveCrcMismatch                     => "checksum mismatch"
-    ArchiveNameTooLong                     => "archive member name is too long"
-    ArchiveTooLarge                        => "archive member is too large"
-    ArchiveUnsafePath(path)                => "unsafe archive path: " + path
-    ArchiveIo(path)                        => "archive I/O failed for " + path
+    ArchiveInvalidFormat                  => "invalid archive format"
+    ArchiveTruncated                      => "archive is truncated"
+    ArchiveUnsupportedCompression(method) => "unsupported compression method " + $"{method}"
+    ArchiveCrcMismatch                    => "checksum mismatch"
+    ArchiveNameTooLong                    => "archive member name is too long"
+    ArchiveTooLarge                       => "archive member is too large"
+    ArchiveUnsafePath(path)               => "unsafe archive path: " + path
+    ArchiveIo(path)                       => "archive I/O failed for " + path
 }
 
 test "crc32 vectors" {
