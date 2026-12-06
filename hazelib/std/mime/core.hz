@@ -1,0 +1,657 @@
+//! MIME media types: extension lookup, content-type parsing and formatting,
+//! parameter handling, and common classification predicates.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/string {ends_with, to_lower, trim}
+
+/// One extension-to-media-type mapping.
+pub type MimeEntry {
+    extension  str
+    media_type str
+}
+
+/// A parsed media type with its parameters.
+pub type Mime {
+    media_type str
+    subtype    str
+    parameters Map[str, str]
+}
+
+/// Classify why a media type could not be parsed.
+pub type MimeErrorKind =
+    | MimeEmpty
+    | MimeMissingSlash
+    | MimeInvalidToken
+    | MimeInvalidParameter
+    | MimeUnexpectedByte(byte u8)
+    | MimeUnexpectedEnd
+
+/// A parse failure with its zero-based byte position.
+pub type MimeError {
+    kind     MimeErrorKind
+    position i32
+}
+
+/// Track the input text and current byte offset.
+type MimeReader {
+    text  str
+    index u64
+}
+
+/// Common extension mappings. Extensions do not include the leading dot.
+pub const MIME_EXTENSIONS List[MimeEntry] = [
+    MimeEntry { extension = "aac", media_type = "audio/aac" },
+    MimeEntry { extension = "abw", media_type = "application/x-abiword" },
+    MimeEntry { extension = "7z", media_type = "application/x-7z-compressed" },
+    MimeEntry { extension = "apk", media_type = "application/vnd.android.package-archive" },
+    MimeEntry { extension = "atom", media_type = "application/atom+xml" },
+    MimeEntry { extension = "avi", media_type = "video/x-msvideo" },
+    MimeEntry { extension = "avif", media_type = "image/avif" },
+    MimeEntry { extension = "azw", media_type = "application/vnd.amazon.ebook" },
+    MimeEntry { extension = "bin", media_type = "application/octet-stream" },
+    MimeEntry { extension = "bmp", media_type = "image/bmp" },
+    MimeEntry { extension = "bz", media_type = "application/x-bzip" },
+    MimeEntry { extension = "bz2", media_type = "application/x-bzip2" },
+    MimeEntry { extension = "c", media_type = "text/x-c" },
+    MimeEntry { extension = "cc", media_type = "text/x-c++" },
+    MimeEntry { extension = "crt", media_type = "application/x-x509-ca-cert" },
+    MimeEntry { extension = "css", media_type = "text/css" },
+    MimeEntry { extension = "csv", media_type = "text/csv" },
+    MimeEntry { extension = "cxx", media_type = "text/x-c++" },
+    MimeEntry { extension = "dart", media_type = "application/vnd.dart" },
+    MimeEntry { extension = "deb", media_type = "application/vnd.debian.binary-package" },
+    MimeEntry { extension = "der", media_type = "application/x-x509-ca-cert" },
+    MimeEntry { extension = "dmg", media_type = "application/x-apple-diskimage" },
+    MimeEntry { extension = "doc", media_type = "application/msword" },
+    MimeEntry { extension = "docx", media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+    MimeEntry { extension = "dtd", media_type = "application/xml-dtd" },
+    MimeEntry { extension = "eot", media_type = "application/vnd.ms-fontobject" },
+    MimeEntry { extension = "epub", media_type = "application/epub+zip" },
+    MimeEntry { extension = "exe", media_type = "application/vnd.microsoft.portable-executable" },
+    MimeEntry { extension = "flac", media_type = "audio/flac" },
+    MimeEntry { extension = "flv", media_type = "video/x-flv" },
+    MimeEntry { extension = "gif", media_type = "image/gif" },
+    MimeEntry { extension = "go", media_type = "text/x-go" },
+    MimeEntry { extension = "gz", media_type = "application/gzip" },
+    MimeEntry { extension = "h", media_type = "text/x-c" },
+    MimeEntry { extension = "heic", media_type = "image/heic" },
+    MimeEntry { extension = "heif", media_type = "image/heif" },
+    MimeEntry { extension = "hpp", media_type = "text/x-c++" },
+    MimeEntry { extension = "html", media_type = "text/html" },
+    MimeEntry { extension = "htm", media_type = "text/html" },
+    MimeEntry { extension = "ico", media_type = "image/vnd.microsoft.icon" },
+    MimeEntry { extension = "ics", media_type = "text/calendar" },
+    MimeEntry { extension = "ini", media_type = "text/plain" },
+    MimeEntry { extension = "iso", media_type = "application/x-iso9660-image" },
+    MimeEntry { extension = "jar", media_type = "application/java-archive" },
+    MimeEntry { extension = "java", media_type = "text/x-java-source" },
+    MimeEntry { extension = "jpg", media_type = "image/jpeg" },
+    MimeEntry { extension = "jpe", media_type = "image/jpeg" },
+    MimeEntry { extension = "jpeg", media_type = "image/jpeg" },
+    MimeEntry { extension = "js", media_type = "text/javascript" },
+    MimeEntry { extension = "json", media_type = "application/json" },
+    MimeEntry { extension = "jxl", media_type = "image/jxl" },
+    MimeEntry { extension = "kml", media_type = "application/vnd.google-earth.kml+xml" },
+    MimeEntry { extension = "kmz", media_type = "application/vnd.google-earth.kmz" },
+    MimeEntry { extension = "log", media_type = "text/plain" },
+    MimeEntry { extension = "m4a", media_type = "audio/mp4" },
+    MimeEntry { extension = "mp4", media_type = "video/mp4" },
+    MimeEntry { extension = "m4v", media_type = "video/mp4" },
+    MimeEntry { extension = "md", media_type = "text/markdown" },
+    MimeEntry { extension = "mht", media_type = "multipart/related" },
+    MimeEntry { extension = "mhtml", media_type = "multipart/related" },
+    MimeEntry { extension = "mid", media_type = "audio/midi" },
+    MimeEntry { extension = "midi", media_type = "audio/midi" },
+    MimeEntry { extension = "mjs", media_type = "text/javascript" },
+    MimeEntry { extension = "mkv", media_type = "video/x-matroska" },
+    MimeEntry { extension = "mov", media_type = "video/quicktime" },
+    MimeEntry { extension = "mp3", media_type = "audio/mpeg" },
+    MimeEntry { extension = "mpeg", media_type = "video/mpeg" },
+    MimeEntry { extension = "mpg", media_type = "video/mpeg" },
+    MimeEntry { extension = "odp", media_type = "application/vnd.oasis.opendocument.presentation" },
+    MimeEntry { extension = "ods", media_type = "application/vnd.oasis.opendocument.spreadsheet" },
+    MimeEntry { extension = "odt", media_type = "application/vnd.oasis.opendocument.text" },
+    MimeEntry { extension = "ogg", media_type = "audio/ogg" },
+    MimeEntry { extension = "oga", media_type = "audio/ogg" },
+    MimeEntry { extension = "ogv", media_type = "video/ogg" },
+    MimeEntry { extension = "opus", media_type = "audio/opus" },
+    MimeEntry { extension = "otf", media_type = "font/otf" },
+    MimeEntry { extension = "p12", media_type = "application/x-pkcs12" },
+    MimeEntry { extension = "pdf", media_type = "application/pdf" },
+    MimeEntry { extension = "pem", media_type = "application/x-pem-file" },
+    MimeEntry { extension = "pfx", media_type = "application/x-pkcs12" },
+    MimeEntry { extension = "php", media_type = "application/x-httpd-php" },
+    MimeEntry { extension = "png", media_type = "image/png" },
+    MimeEntry { extension = "ppt", media_type = "application/vnd.ms-powerpoint" },
+    MimeEntry { extension = "pptx", media_type = "application/vnd.openxmlformats-officedocument.presentationml.presentation" },
+    MimeEntry { extension = "ps", media_type = "application/postscript" },
+    MimeEntry { extension = "psd", media_type = "image/vnd.adobe.photoshop" },
+    MimeEntry { extension = "py", media_type = "text/x-python" },
+    MimeEntry { extension = "rar", media_type = "application/vnd.rar" },
+    MimeEntry { extension = "rb", media_type = "application/x-ruby" },
+    MimeEntry { extension = "rpm", media_type = "application/x-rpm" },
+    MimeEntry { extension = "rs", media_type = "text/rust" },
+    MimeEntry { extension = "rss", media_type = "application/rss+xml" },
+    MimeEntry { extension = "rtf", media_type = "application/rtf" },
+    MimeEntry { extension = "sh", media_type = "application/x-sh" },
+    MimeEntry { extension = "svg", media_type = "image/svg+xml" },
+    MimeEntry { extension = "swf", media_type = "application/x-shockwave-flash" },
+    MimeEntry { extension = "tar", media_type = "application/x-tar" },
+    MimeEntry { extension = "tif", media_type = "image/tiff" },
+    MimeEntry { extension = "tiff", media_type = "image/tiff" },
+    MimeEntry { extension = "toml", media_type = "application/toml" },
+    MimeEntry { extension = "ts", media_type = "video/mp2t" },
+    MimeEntry { extension = "ttf", media_type = "font/ttf" },
+    MimeEntry { extension = "txt", media_type = "text/plain" },
+    MimeEntry { extension = "vcf", media_type = "text/vcard" },
+    MimeEntry { extension = "wasm", media_type = "application/wasm" },
+    MimeEntry { extension = "wav", media_type = "audio/wav" },
+    MimeEntry { extension = "webm", media_type = "video/webm" },
+    MimeEntry { extension = "webp", media_type = "image/webp" },
+    MimeEntry { extension = "woff", media_type = "font/woff" },
+    MimeEntry { extension = "woff2", media_type = "font/woff2" },
+    MimeEntry { extension = "xhtml", media_type = "application/xhtml+xml" },
+    MimeEntry { extension = "xls", media_type = "application/vnd.ms-excel" },
+    MimeEntry { extension = "xlsx", media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+    MimeEntry { extension = "xml", media_type = "application/xml" },
+    MimeEntry { extension = "xsl", media_type = "application/xslt+xml" },
+    MimeEntry { extension = "xslt", media_type = "application/xslt+xml" },
+    MimeEntry { extension = "xz", media_type = "application/x-xz" },
+    MimeEntry { extension = "yaml", media_type = "application/yaml" },
+    MimeEntry { extension = "yml", media_type = "application/yaml" },
+    MimeEntry { extension = "zip", media_type = "application/zip" }
+]
+
+/// Build a positioned parse error.
+fn error_at(index u64, kind MimeErrorKind) MimeError =>
+    MimeError { kind = kind, position = trunc[i32](index) }
+
+/// Return the current byte without advancing, or 0 at end of input.
+fn peek(reader MimeReader) u8 {
+    if reader.index >= reader.text.len {
+        return 0
+    }
+    return reader.text[reader.index]
+}
+
+/// Advance past optional whitespace.
+fn skip_ows(reader MimeReader) {
+    for reader.index < reader.text.len &&
+        (reader.text[reader.index] == 32 || reader.text[reader.index] == 9)
+        : invariant reader.index <= reader.text.len
+    {
+        reader.index += 1
+    }
+}
+
+/// Report whether `ch` is an RFC token character.
+fn is_token_char(ch u8) bool =>
+    (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) ||
+    ch == 33 || ch == 35 || ch == 36 || ch == 37 || ch == 38 || ch == 39 ||
+    ch == 42 || ch == 43 || ch == 45 || ch == 46 || ch == 94 || ch == 95 ||
+    ch == 96 || ch == 124 || ch == 126
+
+/// Read a token, returning an empty string when the cursor is not on one.
+fn read_token(reader MimeReader) str {
+    const start = reader.index
+    for reader.index < reader.text.len && is_token_char(reader.text[reader.index])
+        : invariant reader.index >= start
+        : invariant reader.index <= reader.text.len
+    {
+        reader.index += 1
+    }
+    return str::slice(reader.text, start, reader.index)
+}
+
+/// Read a quoted parameter value.
+fn read_quoted(reader MimeReader) Result[str, MimeError] {
+    if peek(reader) != 34 {
+        return Error(error_at(reader.index, MimeInvalidParameter))
+    }
+    reader.index += 1
+    var out = ""
+    for reader.index < reader.text.len
+        : invariant reader.index <= reader.text.len
+    {
+        const ch = reader.text[reader.index]
+        if ch == 34 {
+            reader.index += 1
+            return Success(out)
+        }
+        if ch == 92 {
+            reader.index += 1
+            if reader.index >= reader.text.len {
+                return Error(error_at(reader.index, MimeUnexpectedEnd))
+            }
+            out += str::slice(reader.text, reader.index, reader.index + 1)
+            reader.index += 1
+            continue
+        }
+        out += str::slice(reader.text, reader.index, reader.index + 1)
+        reader.index += 1
+    }
+    return Error(error_at(reader.index, MimeUnexpectedEnd))
+}
+
+/// Normalize a media type by trimming parameters and lowercasing it.
+fn essence_text(text str) str {
+    const value = trim(text)
+    for i in 0..value.len
+        : invariant i >= 0
+        : invariant i <= value.len
+    {
+        if value[i] == 59 {
+            return to_lower(trim(str::slice(value, 0, i)))
+        }
+    }
+    return to_lower(value)
+}
+
+/// Normalize an extension by trimming whitespace, removing leading dots, and
+/// lowercasing it.
+pub fn normalize_extension(extension str) str {
+    var value = to_lower(trim(extension))
+    for value.len > 0 && value[0] == 46
+        : invariant value.len >= 0
+    {
+        value = str::slice(value, 1, value.len)
+    }
+    return value
+}
+
+/// Return the extension of a path without its leading dot.
+fn path_extension(path str) str {
+    var slash i64 = -1
+    var dot i64 = -1
+    for i in 0..path.len
+        : invariant i >= 0
+        : invariant i <= path.len
+    {
+        const ch = path[i]
+        if ch == 47 || ch == 92 {
+            slash = cast[i64](i)
+            dot = -1
+        } else if ch == 46 {
+            dot = cast[i64](i)
+        }
+    }
+    if dot < 0 || dot <= slash || dot + 1 >= cast[i64](path.len) {
+        return ""
+    }
+    return str::slice(path, cast[u64](dot) + 1, path.len)
+}
+
+/// Look up a media type by file extension, accepting a leading dot.
+pub fn from_extension(extension str) Option[str]
+    : post r => match r {
+        Some(value) => value.len > 0
+        None        => true
+    }
+{
+    const key = normalize_extension(extension)
+    if key.len == 0 {
+        return None
+    }
+    for entry in MIME_EXTENSIONS
+        : invariant true
+    {
+        if entry.extension == key {
+            return Some(entry.media_type)
+        }
+    }
+    return None
+}
+
+/// Look up a media type from a path's final extension.
+pub fn from_path(path str) Option[str] => from_extension(path_extension(path))
+
+/// Return the preferred canonical extension for a media type.
+pub fn preferred_extension(media_type str) Option[str] {
+    const key = essence_text(media_type)
+    if key.len == 0 {
+        return None
+    }
+    for entry in MIME_EXTENSIONS
+        : invariant true
+    {
+        if entry.media_type == key {
+            return Some(entry.extension)
+        }
+    }
+    return None
+}
+
+/// Return every known extension for a media type.
+pub fn extensions_for(media_type str) List[str] {
+    const key = essence_text(media_type)
+    var out List[str] = []
+    for entry in MIME_EXTENSIONS
+        : invariant out.len >= 0
+    {
+        if entry.media_type == key {
+            out += [entry.extension]
+        }
+    }
+    return out
+}
+
+/// Report whether a media type appears in the extension table.
+pub fn is_known(media_type str) bool {
+    const key = essence_text(media_type)
+    for entry in MIME_EXTENSIONS
+        : invariant true
+    {
+        if entry.media_type == key {
+            return true
+        }
+    }
+    return false
+}
+
+/// Parse a `Content-Type` value such as `text/html; charset=utf-8`.
+pub fn parse(text str) Result[Mime, MimeError]
+    : post r => match r {
+        Success(value) => value.media_type.len > 0 && value.subtype.len > 0
+        Error(_)       => true
+    }
+{
+    var reader = MimeReader { text = text, index = 0 }
+    skip_ows(reader)
+    if reader.index >= text.len {
+        return Error(error_at(reader.index, MimeEmpty))
+    }
+    const start = reader.index
+    const kind = read_token(reader)
+    if kind.len == 0 {
+        return Error(error_at(start, MimeInvalidToken))
+    }
+    if peek(reader) != 47 {
+        return Error(error_at(reader.index, MimeMissingSlash))
+    }
+    reader.index += 1
+    const subtype_start = reader.index
+    const subtype = read_token(reader)
+    if subtype.len == 0 {
+        return Error(error_at(subtype_start, MimeInvalidToken))
+    }
+    var parameters Map[str, str] = [:]
+    skip_ows(reader)
+    for reader.index < text.len
+        : invariant reader.index <= text.len
+    {
+        if peek(reader) != 59 {
+            return Error(error_at(reader.index, MimeUnexpectedByte(peek(reader))))
+        }
+        reader.index += 1
+        skip_ows(reader)
+        if reader.index >= text.len {
+            break
+        }
+        const name_start = reader.index
+        const name = read_token(reader)
+        if name.len == 0 {
+            return Error(error_at(name_start, MimeInvalidParameter))
+        }
+        skip_ows(reader)
+        if peek(reader) != 61 {
+            return Error(error_at(reader.index, MimeInvalidParameter))
+        }
+        reader.index += 1
+        skip_ows(reader)
+        if reader.index >= text.len {
+            return Error(error_at(reader.index, MimeUnexpectedEnd))
+        }
+        var content = ""
+        if peek(reader) == 34 {
+            content = read_quoted(reader)?
+        } else {
+            content = read_token(reader)
+            if content.len == 0 {
+                return Error(error_at(reader.index, MimeInvalidParameter))
+            }
+        }
+        parameters[to_lower(name)] = content
+        skip_ows(reader)
+    }
+    return Success(Mime {
+        media_type = to_lower(kind),
+        subtype = to_lower(subtype),
+        parameters = parameters
+    })
+}
+
+/// Return the canonical `type/subtype` form without parameters.
+pub fn essence(value Mime) str => value.media_type + "/" + value.subtype
+
+/// Render a parameter value, quoting it when it is not a bare token.
+fn format_parameter(text str) str {
+    var needs_quote = text.len == 0
+    for i in 0..text.len
+        : invariant i >= 0
+        : invariant i <= text.len
+    {
+        if !is_token_char(text[i]) {
+            needs_quote = true
+        }
+    }
+    if !needs_quote {
+        return text
+    }
+    var out = "\""
+    for i in 0..text.len
+        : invariant i >= 0
+        : invariant i <= text.len
+    {
+        const ch = text[i]
+        if ch == 92 {
+            out += "\\\\"
+        } else if ch == 34 {
+            out += "\\\""
+        } else {
+            out += str::slice(text, i, i + 1)
+        }
+    }
+    return out + "\""
+}
+
+/// Render a media type and all parameters.
+pub fn format(value Mime) str
+    : pre value.media_type.len > 0
+    : pre value.subtype.len > 0
+{
+    var out = essence(value)
+    for name in value.parameters
+        : invariant out.len >= 0
+    {
+        out += "; " + name + "=" + format_parameter(value.parameters[name])
+    }
+    return out
+}
+
+/// Return the value of a parameter by case-insensitive name.
+pub fn parameter(value Mime, name str) Option[str] {
+    const key = to_lower(trim(name))
+    for existing in value.parameters
+        : invariant true
+    {
+        if existing == key {
+            return Some(value.parameters[existing])
+        }
+    }
+    return None
+}
+
+/// Return a copy of `value` with `name` set to `content`.
+pub fn with_parameter(value Mime, name str, content str) Mime
+    : post r => r.media_type == value.media_type
+    : post r => r.subtype == value.subtype
+{
+    var parameters Map[str, str] = [:]
+    for existing in value.parameters
+        : invariant parameters.len >= 0
+    {
+        parameters[existing] = value.parameters[existing]
+    }
+    parameters[to_lower(trim(name))] = content
+    return Mime {
+        media_type = value.media_type,
+        subtype = value.subtype,
+        parameters = parameters
+    }
+}
+
+/// Return a copy of `value` without `name`.
+pub fn without_parameter(value Mime, name str) Mime {
+    const key = to_lower(trim(name))
+    var parameters Map[str, str] = [:]
+    for existing in value.parameters
+        : invariant parameters.len >= 0
+    {
+        if existing != key {
+            parameters[existing] = value.parameters[existing]
+        }
+    }
+    return Mime {
+        media_type = value.media_type,
+        subtype = value.subtype,
+        parameters = parameters
+    }
+}
+
+/// Return the charset parameter when present.
+pub fn charset(value Mime) Option[str] => parameter(value, "charset")
+
+/// Report whether the media type is `text/*`.
+pub fn is_text(value Mime) bool => value.media_type == "text"
+
+/// Report whether the media type is `image/*`.
+pub fn is_image(value Mime) bool => value.media_type == "image"
+
+/// Report whether the media type is `audio/*`.
+pub fn is_audio(value Mime) bool => value.media_type == "audio"
+
+/// Report whether the media type is `video/*`.
+pub fn is_video(value Mime) bool => value.media_type == "video"
+
+/// Report whether the media type is `font/*`.
+pub fn is_font(value Mime) bool => value.media_type == "font"
+
+/// Report whether the media type is `application/*`.
+pub fn is_application(value Mime) bool => value.media_type == "application"
+
+/// Report whether the media type is `multipart/*`.
+pub fn is_multipart(value Mime) bool => value.media_type == "multipart"
+
+/// Report whether the media type is `message/*`.
+pub fn is_message(value Mime) bool => value.media_type == "message"
+
+/// Report whether the subtype is JSON or has a `+json` suffix.
+pub fn is_json(value Mime) bool =>
+    value.subtype == "json" || ends_with(value.subtype, "+json")
+
+/// Report whether the subtype is XML or has a `+xml` suffix.
+pub fn is_xml(value Mime) bool =>
+    value.subtype == "xml" || ends_with(value.subtype, "+xml")
+
+/// Report whether the media type is textual.
+pub fn is_textual(value Mime) bool =>
+    is_text(value) || is_json(value) || is_xml(value) ||
+    value.subtype == "javascript" || value.subtype == "ecmascript" ||
+    value.subtype == "yaml" || value.subtype == "toml" ||
+    value.subtype == "x-sh" || value.subtype == "x-python"
+
+/// Report whether the media type denotes compressed content.
+pub fn is_compressed(value Mime) bool =>
+    value.subtype == "gzip" || value.subtype == "zip" ||
+    value.subtype == "x-tar" || value.subtype == "x-bzip" ||
+    value.subtype == "x-bzip2" || value.subtype == "x-xz" ||
+    value.subtype == "x-7z-compressed" || value.subtype == "vnd.rar"
+
+/// Report whether `text` parses as a media type.
+pub fn is_valid(text str) bool => parse(text) is Success(_)
+
+/// Format an error as a human-readable message.
+pub fn message(reason MimeError) str => "MIME error at byte " + $"{reason.position}" + ": " +
+match reason.kind {
+    MimeEmpty              => "empty media type"
+    MimeMissingSlash       => "missing '/' between type and subtype"
+    MimeInvalidToken       => "invalid token"
+    MimeInvalidParameter   => "invalid parameter"
+    MimeUnexpectedByte(ch) => "unexpected byte " + $"{ch}"
+    MimeUnexpectedEnd      => "unexpected end of input"
+}
+
+fn must_parse(text str) Mime => match parse(text) {
+    Success(value) => value
+    Error(_)       => Mime { media_type = "", subtype = "", parameters = [:] }
+}
+
+test "maps extensions and paths" {
+    assert from_extension("png") is Some("image/png")
+    assert from_extension(".JPEG") is Some("image/jpeg")
+    assert from_extension("unknown") is None
+    assert from_path("assets/logo.svg") is Some("image/svg+xml")
+    assert from_path("archive.tar.gz") is Some("application/gzip")
+    assert from_path("no-extension") is None
+    assert preferred_extension("text/html; charset=utf-8") is Some("html")
+    assert preferred_extension("image/jpeg") is Some("jpg")
+    assert extensions_for("application/yaml").len == 2
+    assert is_known("application/json")
+    assert !is_known("application/x-nope")
+}
+
+test "parses content types and parameters" {
+    const value = must_parse(" Text/HTML ; Charset=UTF-8; boundary=\"a b\" ")
+    assert value.media_type == "text"
+    assert value.subtype == "html"
+    assert essence(value) == "text/html"
+    assert match charset(value) {
+        Some(text) => text == "UTF-8"
+        None       => false
+    }
+    assert match parameter(value, "BOUNDARY") {
+        Some(text) => text == "a b"
+        None       => false
+    }
+    assert format(value) == "text/html; charset=UTF-8; boundary=\"a b\""
+    const changed = with_parameter(value, "profile", "web")
+    assert match parameter(changed, "profile") {
+        Some(text) => text == "web"
+        None       => false
+    }
+    const removed = without_parameter(changed, "boundary")
+    assert parameter(removed, "boundary") is None
+}
+
+test "classifies media types" {
+    const html = must_parse("text/html")
+    const json = must_parse("application/problem+json")
+    const png = must_parse("image/png")
+    const zip = must_parse("application/zip")
+    assert is_text(html)
+    assert is_textual(html)
+    assert is_json(json)
+    assert is_textual(json)
+    assert is_image(png)
+    assert is_compressed(zip)
+    assert !is_text(png)
+    assert is_valid("application/json")
+    assert !is_valid("not a media type")
+}
+
+test "rejects malformed types" {
+    assert parse("") is Error(_)
+    assert parse("text") is Error(_)
+    assert parse("text/") is Error(_)
+    assert parse("/plain") is Error(_)
+    assert parse("text/plain; charset") is Error(_)
+    assert parse("text/plain; charset=") is Error(_)
+    assert parse("text/plain; charset=\"unterminated") is Error(_)
+    const reason = match parse("text") {
+        Success(_) => MimeError { kind = MimeEmpty, position = 0 }
+        Error(err) => err
+    }
+    assert message(reason).len > 0
+}

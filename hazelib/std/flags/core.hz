@@ -1,0 +1,662 @@
+//! Command-line flag parsing. The default syntax is Plan 9 style: `-name`,
+//! `-name:value`, or `-name value`. GNU-style `--name` long flags are opt-in
+//! with `with_gnu`. A single-dash `-name` is always preferred, so `-help` is
+//! recognized even when `--help` is enabled.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/env {args}
+use std/string {parse_f64, parse_i64, to_lower, trim}
+
+/// The typed value stored for a flag.
+pub type FlagValue =
+    | FlagBoolValue(value bool)
+    | FlagStringValue(value str)
+    | FlagIntegerValue(value i64)
+    | FlagFloatValue(value f64)
+
+/// The type of value a flag accepts.
+pub type FlagKind enum {
+    FlagBool
+    FlagString
+    FlagInteger
+    FlagFloat
+}
+
+/// A declared flag with its primary name, aliases, default, and help text.
+pub type FlagDef {
+    name          str
+    aliases       List[str]
+    kind          FlagKind
+    default_value FlagValue
+    help          str
+}
+
+/// A collection of flag declarations plus parsing options.
+pub type FlagSet {
+    program   str
+    defs      List[FlagDef]
+    allow_gnu bool
+}
+
+/// The outcome of parsing the arguments not consumed as flags.
+pub type Parsed {
+    program     str
+    values      Map[str, FlagValue]
+    positionals List[str]
+}
+
+/// Classify a flag parsing failure.
+pub type FlagErrorKind =
+    | FlagUnknown(name str)
+    | FlagMissingValue(name str)
+    | FlagInvalidValue(name str, value str)
+    | FlagGnuStyleDisabled(name str)
+    | FlagBadDefinition(name str)
+
+/// A parsing failure carrying the offending argument and its zero-based index.
+pub type FlagError {
+    kind     FlagErrorKind
+    argument str
+    index    i32
+}
+
+/// A split option before name resolution.
+type RawOption {
+    name      str
+    value     str
+    has_value bool
+}
+
+/// Create an empty flag set for `program`.
+pub fn new(program str) FlagSet
+    : post r => r.program == program
+    : post r => r.defs.len == 0
+    : post r => !r.allow_gnu
+=>
+    FlagSet { program = program, defs = [], allow_gnu = false }
+
+/// Enable or disable GNU-style `--name` long flags. Plan 9 style is always
+/// enabled.
+pub fn with_gnu(set FlagSet, enabled bool) FlagSet
+    : post r => r.allow_gnu == enabled
+    : post r => r.defs.len == set.defs.len
+=>
+    FlagSet { program = set.program, defs = set.defs, allow_gnu = enabled }
+
+/// Add a low-level flag definition.
+pub fn define(set FlagSet, def FlagDef) FlagSet
+    : post r => r.defs.len == set.defs.len + 1
+=>
+    FlagSet { program = set.program, defs = set.defs + [def], allow_gnu = set.allow_gnu }
+
+/// Add a boolean flag defaulting to `false`.
+pub fn bool_flag(set FlagSet, name str, help str) FlagSet
+    : post r => r.defs.len == set.defs.len + 1
+=>
+    define(set, FlagDef {
+        name = name,
+        aliases = [],
+        kind = FlagKind.FlagBool,
+        default_value = FlagBoolValue(false),
+        help = help
+    })
+
+/// Add a boolean flag with an explicit default.
+pub fn bool_flag_with(set FlagSet, name str, default bool, help str) FlagSet
+    : post r => r.defs.len == set.defs.len + 1
+=>
+    define(set, FlagDef {
+        name = name,
+        aliases = [],
+        kind = FlagKind.FlagBool,
+        default_value = FlagBoolValue(default),
+        help = help
+    })
+
+/// Add a string flag.
+pub fn string_flag(set FlagSet, name str, default str, help str) FlagSet
+    : post r => r.defs.len == set.defs.len + 1
+=>
+    define(set, FlagDef {
+        name = name,
+        aliases = [],
+        kind = FlagKind.FlagString,
+        default_value = FlagStringValue(default),
+        help = help
+    })
+
+/// Add a signed integer flag.
+pub fn int_flag(set FlagSet, name str, default i64, help str) FlagSet
+    : post r => r.defs.len == set.defs.len + 1
+=>
+    define(set, FlagDef {
+        name = name,
+        aliases = [],
+        kind = FlagKind.FlagInteger,
+        default_value = FlagIntegerValue(default),
+        help = help
+    })
+
+/// Add a floating-point flag.
+pub fn float_flag(set FlagSet, name str, default f64, help str) FlagSet
+    : post r => r.defs.len == set.defs.len + 1
+=>
+    define(set, FlagDef {
+        name = name,
+        aliases = [],
+        kind = FlagKind.FlagFloat,
+        default_value = FlagFloatValue(default),
+        help = help
+    })
+
+/// Add an alias to an existing flag. An unknown primary name leaves the set
+/// unchanged; parsing then reports the invalid definition.
+pub fn alias(set FlagSet, name str, alternate str) FlagSet
+    : post r => r.defs.len == set.defs.len
+{
+    var defs List[FlagDef] = []
+    for def in set.defs
+        : invariant defs.len <= set.defs.len
+    {
+        if def.name == name {
+            defs += [FlagDef {
+                name = def.name,
+                aliases = def.aliases + [alternate],
+                kind = def.kind,
+                default_value = def.default_value,
+                help = def.help
+            }]
+        } else {
+            defs += [def]
+        }
+    }
+    return FlagSet { program = set.program, defs = defs, allow_gnu = set.allow_gnu }
+}
+
+/// Return the definition for a primary name or alias.
+fn find_def(defs List[FlagDef], name str) Option[FlagDef] {
+    for def in defs {
+        if def.name == name {
+            return Some(def)
+        }
+        for alternate in def.aliases {
+            if alternate == name {
+                return Some(def)
+            }
+        }
+    }
+    return None
+}
+
+/// Return whether two definitions share a primary name or alias.
+fn names_overlap(left FlagDef, right FlagDef) bool {
+    if left.name == right.name {
+        return true
+    }
+    for alternate in left.aliases {
+        if alternate == right.name {
+            return true
+        }
+        for other in right.aliases {
+            if alternate == other {
+                return true
+            }
+        }
+    }
+    for other in right.aliases {
+        if left.name == other {
+            return true
+        }
+    }
+    return false
+}
+
+/// Report whether the set has valid, unique, dash-free flag names.
+fn valid_set(set FlagSet) bool {
+    for i in 0..set.defs.len
+        : invariant i >= 0
+        : invariant i <= set.defs.len
+    {
+        const def = set.defs[i]
+        if def.name.len == 0 || def.name[0] == 45 || def.name[0] == 58 || def.name[0] == 61 {
+            return false
+        }
+        for alternate in def.aliases {
+            if alternate.len == 0 || alternate[0] == 45 ||
+                alternate[0] == 58 || alternate[0] == 61 {
+                return false
+            }
+        }
+        for j in i + 1..set.defs.len
+            : invariant j >= i + 1
+            : invariant j <= set.defs.len
+        {
+            if names_overlap(def, set.defs[j]) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+/// Return a copy of the declared defaults keyed by primary name.
+fn default_values(set FlagSet) Map[str, FlagValue] {
+    var values Map[str, FlagValue] = [:]
+    for def in set.defs
+        : invariant values.len >= 0
+    {
+        values[def.name] = def.default_value
+    }
+    return values
+}
+
+/// Split `arg` into a flag name and an optional attached value.
+fn split_option(arg str, dashes i32, allow_equals bool) RawOption {
+    const start = cast[u64](dashes)
+    var separator i64 = -1
+    for i in start..arg.len
+        : invariant i >= start
+        : invariant i <= arg.len
+    {
+        const ch = arg[i]
+        if ch == 58 || (allow_equals && ch == 61) {
+            separator = cast[i64](i)
+            break
+        }
+    }
+    if separator < 0 {
+        return RawOption {
+            name = str::slice(arg, start, arg.len),
+            value = "",
+            has_value = false
+        }
+    }
+    const at = cast[u64](separator)
+    return RawOption {
+        name = str::slice(arg, start, at),
+        value = str::slice(arg, at + 1, arg.len),
+        has_value = true
+    }
+}
+
+/// Parse a boolean word.
+fn parse_bool_word(text str) Option[bool] {
+    const value = to_lower(trim(text))
+    if value == "true" || value == "1" || value == "yes" || value == "on" {
+        return Some(true)
+    }
+    if value == "false" || value == "0" || value == "no" || value == "off" {
+        return Some(false)
+    }
+    return None
+}
+
+/// Build a positioned error.
+fn make_error(kind FlagErrorKind, argument str, index i32) FlagError =>
+    FlagError { kind = kind, argument = argument, index = index }
+
+/// Convert `text` to a typed value for `def`.
+fn typed_value(def FlagDef, text str, argument str, index i32) Result[FlagValue, FlagError] {
+    if (def.kind == FlagKind.FlagBool) {
+        return match parse_bool_word(text) {
+            Some(value) => Success(FlagBoolValue(value))
+            None        => Error(make_error(FlagInvalidValue(def.name, text), argument, index))
+        }
+    }
+    if (def.kind == FlagKind.FlagString) {
+        return Success(FlagStringValue(text))
+    }
+    if (def.kind == FlagKind.FlagInteger) {
+        return match parse_i64(text) {
+            Success(value) => Success(FlagIntegerValue(value))
+            Error(_)       => Error(make_error(FlagInvalidValue(def.name, text), argument, index))
+        }
+    }
+    return match parse_f64(text) {
+        Success(value) => Success(FlagFloatValue(value))
+        Error(_)       => Error(make_error(FlagInvalidValue(def.name, text), argument, index))
+    }
+}
+
+/// Parse arguments after the program name. Flags may appear before or after
+/// positional values; `--` ends flag parsing.
+pub fn parse(set FlagSet, argv List[str]) Result[Parsed, FlagError]
+    : post r => match r {
+        Success(parsed) => parsed.program == set.program && parsed.positionals.len >= 0
+        Error(_)        => true
+    }
+{
+    if !valid_set(set) {
+        return Error(make_error(FlagBadDefinition(""), "", 0))
+    }
+    var values = default_values(set)
+    var positionals List[str] = []
+    var options_done = false
+    var i = 0
+    for i < argv.len
+        : invariant i >= 0
+        : invariant i <= argv.len
+    {
+        const arg = argv[i]
+        if options_done {
+            positionals += [arg]
+            i += 1
+            continue
+        }
+        if arg == "--" {
+            options_done = true
+            i += 1
+            continue
+        }
+        if arg.len == 0 || arg[0] != 45 || arg == "-" {
+            positionals += [arg]
+            i += 1
+            continue
+        }
+        var dashes = 1
+        if arg.len >= 2 && arg[1] == 45 {
+            dashes = 2
+        }
+        if dashes == 2 && !set.allow_gnu {
+            return Error(make_error(FlagGnuStyleDisabled(arg), arg, i))
+        }
+        const raw = split_option(arg, dashes, set.allow_gnu)
+        const found = find_def(set.defs, raw.name)
+        if found is None {
+            const negative_number = dashes == 1 && arg.len > 1 &&
+                ((arg[1] >= 48 && arg[1] <= 57) || arg[1] == 46)
+            if negative_number {
+                positionals += [arg]
+                i += 1
+                continue
+            }
+            return Error(make_error(FlagUnknown(raw.name), arg, i))
+        }
+        const def = match found {
+            Some(value) => value
+            None        => FlagDef {
+                name = raw.name,
+                aliases = [],
+                kind = FlagKind.FlagString,
+                default_value = FlagStringValue(""),
+                help = ""
+            }
+        }
+        if raw.has_value {
+            const converted = typed_value(def, raw.value, arg, i)?
+            values[def.name] = converted
+            i += 1
+            continue
+        }
+        if (def.kind == FlagKind.FlagBool) {
+            values[def.name] = FlagBoolValue(true)
+            i += 1
+            continue
+        }
+        if i + 1 >= argv.len {
+            return Error(make_error(FlagMissingValue(def.name), arg, i))
+        }
+        const text = argv[i + 1]
+        const converted = typed_value(def, text, arg, i)?
+        values[def.name] = converted
+        i += 2
+    }
+    return Success(Parsed {
+        program = set.program,
+        values = values,
+        positionals = positionals
+    })
+}
+
+/// Parse the process arguments after the program name.
+pub fn parse_env(set FlagSet) Result[Parsed, FlagError] {
+    const all = args()
+    var rest List[str] = []
+    for i in 1..all.len
+        : invariant rest.len == i - 1
+    {
+        rest += [all[i]]
+    }
+    return parse(set, rest)
+}
+
+/// Look up a parsed value by primary flag name.
+pub fn value(parsed Parsed, name str) Option[FlagValue] {
+    for key in parsed.values {
+        if key == name {
+            return Some(parsed.values[key])
+        }
+    }
+    return None
+}
+
+/// Report whether a flag value is present.
+pub fn has(parsed Parsed, name str) bool => value(parsed, name) is Some(_)
+
+/// Return a parsed boolean, or `None` when the flag is missing or mistyped.
+pub fn boolean(parsed Parsed, name str) Option[bool] {
+    return match value(parsed, name) {
+        Some(found) => match found {
+            FlagBoolValue(inner) => Some(inner)
+            _                    => None
+        }
+        None        => None
+    }
+}
+
+/// Return a parsed string, or `None` when the flag is missing or mistyped.
+pub fn string(parsed Parsed, name str) Option[str] {
+    return match value(parsed, name) {
+        Some(found) => match found {
+            FlagStringValue(inner) => Some(inner)
+            _                      => None
+        }
+        None        => None
+    }
+}
+
+/// Return a parsed integer, or `None` when the flag is missing or mistyped.
+pub fn integer(parsed Parsed, name str) Option[i64] {
+    return match value(parsed, name) {
+        Some(found) => match found {
+            FlagIntegerValue(inner) => Some(inner)
+            _                       => None
+        }
+        None        => None
+    }
+}
+
+/// Return a parsed float, or `None` when the flag is missing or mistyped.
+pub fn float(parsed Parsed, name str) Option[f64] {
+    return match value(parsed, name) {
+        Some(found) => match found {
+            FlagFloatValue(inner) => Some(inner)
+            _                     => None
+        }
+        None        => None
+    }
+}
+
+/// Return a parsed boolean or `fallback`.
+pub fn get_bool(parsed Parsed, name str, fallback bool) bool => match boolean(parsed, name) {
+    Some(found) => found
+    None        => fallback
+}
+
+/// Return a parsed string or `fallback`.
+pub fn get_string(parsed Parsed, name str, fallback str) str => match string(parsed, name) {
+    Some(found) => found
+    None        => fallback
+}
+
+/// Return a parsed integer or `fallback`.
+pub fn get_int(parsed Parsed, name str, fallback i64) i64 => match integer(parsed, name) {
+    Some(found) => found
+    None        => fallback
+}
+
+/// Return a parsed float or `fallback`.
+pub fn get_float(parsed Parsed, name str, fallback f64) f64 => match float(parsed, name) {
+    Some(found) => found
+    None        => fallback
+}
+
+/// Return the positional arguments in order.
+pub fn positionals(parsed Parsed) List[str] => parsed.positionals
+
+/// Return the number of positional arguments.
+pub fn positional_count(parsed Parsed) i32 => parsed.positionals.len
+
+/// Render a value for help output.
+fn value_text(value FlagValue) str => match value {
+    FlagBoolValue(inner)    => if inner { "true" } else { "false" }
+    FlagStringValue(inner)  => "\"" + inner + "\""
+    FlagIntegerValue(inner) => $"{inner}"
+    FlagFloatValue(inner)   => $"{inner}"
+}
+
+/// Build the option list shown by `usage`.
+fn options_text(set FlagSet) str {
+    var out = ""
+    for def in set.defs {
+        out += "  -" + def.name
+        for alternate in def.aliases {
+            out += ", -" + alternate
+        }
+        if (def.kind != FlagKind.FlagBool) {
+            out += " value"
+        }
+        out += "  " + def.help
+        if (def.kind != FlagKind.FlagBool) {
+            out += " (default: " + value_text(def.default_value) + ")"
+        }
+        out += "\n"
+    }
+    return out
+}
+
+/// Render a usage summary for the flag set.
+pub fn usage(set FlagSet) str {
+    var out = "usage: " + set.program + " [options] [arguments]\n"
+    if set.defs.len > 0 {
+        out += "\noptions:\n"
+        out += options_text(set)
+    }
+    if set.allow_gnu {
+        out += "\nGNU-style --long flags are enabled.\n"
+    }
+    return out
+}
+
+/// Format a parse error as a human-readable message.
+pub fn message(reason FlagError) str => match reason.kind {
+    FlagUnknown(name)          => "unknown flag '-" + name + "'"
+    FlagMissingValue(name)     => "missing value for flag '-" + name + "'"
+    FlagInvalidValue(name, raw) => "invalid value '" + raw + "' for flag '-" + name + "'"
+    FlagGnuStyleDisabled(name) => "GNU-style flag '" + name + "' is disabled"
+    FlagBadDefinition(name)    => "invalid or duplicate flag definition '" + name + "'"
+}
+
+fn sample_set() FlagSet {
+    var set = new("app")
+    set = bool_flag(set, "help", "show help")
+    set = bool_flag(set, "verbose", "enable verbose output")
+    set = string_flag(set, "target", "native", "build target")
+    set = int_flag(set, "jobs", 1, "worker count")
+    set = float_flag(set, "ratio", 1.0, "work ratio")
+    return alias(alias(set, "verbose", "v"), "target", "t")
+}
+
+fn must_parse(set FlagSet, argv List[str]) Parsed => match parse(set, argv) {
+    Success(value) => value
+    Error(_)       => Parsed { program = set.program, values = [:], positionals = [] }
+}
+
+test "parses plan 9 flags and positionals" {
+    const set = sample_set()
+    const parsed = must_parse(set,
+        ["-v", "-target:linux", "file.hz", "-jobs", "4", "-ratio:2.5"])
+    assert get_bool(parsed, "verbose", false)
+    assert get_string(parsed, "target", "") == "linux"
+    assert get_int(parsed, "jobs", 0) == 4
+    assert get_float(parsed, "ratio", 0.0) == 2.5
+    assert positional_count(parsed) == 1
+    assert positionals(parsed)[0] == "file.hz"
+}
+
+test "uses defaults and supports aliases" {
+    const set = sample_set()
+    const parsed = must_parse(set, [])
+    assert !get_bool(parsed, "verbose", false)
+    assert get_string(parsed, "target", "") == "native"
+    assert get_int(parsed, "jobs", 0) == 1
+    const short = must_parse(set, ["-v", "-t:arm64"])
+    assert get_bool(short, "verbose", false)
+    assert get_string(short, "target", "") == "arm64"
+}
+
+test "gnu style is opt in" {
+    const set = sample_set()
+    assert parse(set, ["--verbose"]) is Error(_)
+    const gnu = with_gnu(set, true)
+    const parsed = must_parse(gnu, ["--verbose", "--target=wasm", "--jobs:3"])
+    assert get_bool(parsed, "verbose", false)
+    assert get_string(parsed, "target", "") == "wasm"
+    assert get_int(parsed, "jobs", 0) == 3
+    const single = must_parse(gnu, ["-help"])
+    assert positional_count(single) == 0
+}
+
+test "double dash ends options and negatives are positionals" {
+    const set = sample_set()
+    const parsed = must_parse(set, ["-jobs", "-5", "--", "-v", "name"])
+    assert get_int(parsed, "jobs", 0) == -5
+    assert !get_bool(parsed, "verbose", false)
+    assert positional_count(parsed) == 2
+    const negative = must_parse(set, ["-3", "-0.5"])
+    assert positional_count(negative) == 2
+}
+
+test "reports malformed flags" {
+    const set = sample_set()
+    assert parse(set, ["-missing"]) is Error(_)
+    assert parse(set, ["-jobs"]) is Error(_)
+    assert parse(set, ["-jobs:many"]) is Error(_)
+    assert parse(set, ["-ratio:fast"]) is Error(_)
+    assert parse(set, ["-v:maybe"]) is Error(_)
+}
+
+test "renders help" {
+    const set = sample_set()
+    const text = usage(set)
+    assert text.len > 0
+    assert text_index(text, "-verbose") >= 0
+    assert text_index(text, "-target") >= 0
+}
+
+pure fn text_index(text str, needle str) i32 {
+    if needle.len > text.len {
+        return -1
+    }
+    for i in 0..text.len - needle.len + 1
+        : invariant i >= 0
+        : invariant i <= text.len
+    {
+        var equal = true
+        for j in 0..needle.len
+            : invariant j >= 0
+            : invariant j <= needle.len
+        {
+            if text[i + j] != needle[j] {
+                equal = false
+                break
+            }
+        }
+        if equal {
+            return trunc[i32](i)
+        }
+    }
+    return -1
+}
