@@ -1,0 +1,200 @@
+//! Base32 encoding and decoding as specified by RFC 4648, with both the
+//! standard and extended-hexadecimal alphabets. Encoding is padded by default;
+//! the `_no_pad` variants omit trailing `=` characters, and decoding accepts
+//! either form. Letters are accepted in either ASCII case.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding {EncodingError}
+
+/// The standard Base32 alphabet from RFC 4648 section 6.
+const BASE32_ALPHABET str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+/// The extended-hexadecimal Base32 alphabet from RFC 4648 section 7.
+const BASE32HEX_ALPHABET str = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+
+/// Return the number of characters in a Base32 encoding of `length` bytes.
+fn encoded_length(length u64, padded bool) u64 {
+    const full = length / 5
+    const remainder = length % 5
+    if padded
+        return full * 8 + (if remainder == 0 { 0 } else { 8 })
+    if remainder == 0
+        return full * 8
+    if remainder == 1
+        return full * 8 + 2
+    if remainder == 2
+        return full * 8 + 4
+    if remainder == 3
+        return full * 8 + 5
+    return full * 8 + 7
+}
+
+/// Encode `data` with `alphabet`, appending padding when requested.
+fn encode_with(data bytes, alphabet str, padded bool) str {
+    var out = bytes::new(encoded_length(data.len, padded))
+    var oi u64 = 0
+    var i u64 = 0
+    for i < data.len {
+        var buffer u64 = 0
+        var available u64 = 0
+        for k in 0..5 {
+            if i + k < data.len {
+                buffer = (buffer << 8) | cast[u64](data[i + k])
+                available += 1
+            }
+        }
+        const bits = available * 8
+        buffer = buffer << (40 - bits)
+        const chars = (bits + 4) / 5
+        for k in 0..chars {
+            const shift = 35 - k * 5
+            out[oi] = alphabet[cast[u64]((buffer >> shift) & cast[u64](31))]
+            oi += 1
+        }
+        if padded {
+            for k in chars..8 {
+                out[oi] = trunc[u8](61)
+                oi += 1
+            }
+        }
+        i += 5
+    }
+    return bytes::to_str(out)
+}
+
+/// Return the value of a Base32 character in `alphabet`, or `-1`.
+fn value_of(ch u8, alphabet str) i32 {
+    const upper = if ch >= 97 && ch <= 122 {
+        trunc[u8](cast[u32](ch) - cast[u32](32))
+    } else {
+        ch
+    }
+    for i in 0..alphabet.len
+        if alphabet[i] == upper
+            return trunc[i32](i)
+    return -1
+}
+
+/// Decode Base32 text with `alphabet`, accepting optional trailing padding.
+fn decode_with(text str, alphabet str) Result[bytes, EncodingError] {
+    var end u64 = text.len
+    for end > 0 && text[end - 1] == 61
+        end -= 1
+    const padding = text.len - end
+    if padding > 6
+        return Error(EncodingError.InvalidBase32)
+    if padding > 0 && text.len % 8 != 0
+        return Error(EncodingError.InvalidBase32)
+    const remainder = end % 8
+    if remainder == 1 || remainder == 3 || remainder == 6
+        return Error(EncodingError.InvalidBase32)
+    if padding > 0 {
+        const expected = if remainder == 0 {
+            0
+        } else if remainder == 2 {
+            6
+        } else if remainder == 4 {
+            4
+        } else if remainder == 5 {
+            3
+        } else {
+            1
+        }
+        if padding != expected
+            return Error(EncodingError.InvalidBase32)
+    }
+
+    var out = bytes::new(end * 5 / 8)
+    var buffer u64 = 0
+    var bits u64 = 0
+    var oi u64 = 0
+    for i in 0..end {
+        const value = value_of(text[i], alphabet)
+        if value < 0
+            return Error(EncodingError.InvalidBase32)
+        buffer = (buffer << 5) | cast[u64](value)
+        bits += 5
+        if bits >= 8 {
+            bits -= 8
+            out[oi] = trunc[u8]((buffer >> bits) & 255)
+            oi += 1
+        }
+    }
+    return Success(out)
+}
+
+/// Encode bytes as standard padded Base32 text.
+pub fn base32_encode(data bytes) str => encode_with(data, BASE32_ALPHABET, true)
+
+/// Encode bytes as standard Base32 text without trailing padding.
+pub fn base32_encode_no_pad(data bytes) str => encode_with(data, BASE32_ALPHABET, false)
+
+/// Encode bytes as padded extended-hexadecimal Base32 text.
+pub fn base32hex_encode(data bytes) str => encode_with(data, BASE32HEX_ALPHABET, true)
+
+/// Encode bytes as extended-hexadecimal Base32 text without trailing padding.
+pub fn base32hex_encode_no_pad(data bytes) str =>
+    encode_with(data, BASE32HEX_ALPHABET, false)
+
+/// Decode standard Base32 text, returning `InvalidBase32` on bad input.
+pub fn base32_decode(text str) Result[bytes, EncodingError] =>
+    decode_with(text, BASE32_ALPHABET)
+
+/// Decode extended-hexadecimal Base32 text, returning `InvalidBase32` on bad input.
+pub fn base32hex_decode(text str) Result[bytes, EncodingError] =>
+    decode_with(text, BASE32HEX_ALPHABET)
+
+test "standard Base32 vectors" {
+    assert base32_encode(bytes::from_str("")) == ""
+    assert base32_encode(bytes::from_str("f")) == "MY======"
+    assert base32_encode(bytes::from_str("fo")) == "MZXQ===="
+    assert base32_encode(bytes::from_str("foo")) == "MZXW6==="
+    assert base32_encode(bytes::from_str("foob")) == "MZXW6YQ="
+    assert base32_encode(bytes::from_str("fooba")) == "MZXW6YTB"
+    assert base32_encode(bytes::from_str("foobar")) == "MZXW6YTBOI======"
+    assert base32_encode(bytes::from_str("hello")) == "NBSWY3DP"
+}
+
+test "standard Base32 round trip" {
+    const inputs = ["", "f", "fo", "foo", "foob", "fooba", "foobar", "hello, world"]
+    for input in inputs {
+        const data = bytes::from_str(input)
+        assert match base32_decode(base32_encode(data)) {
+            Success(value) => bytes::to_str(value) == input
+            Error(_)       => false
+        }
+        assert match base32_decode(base32_encode_no_pad(data)) {
+            Success(value) => bytes::to_str(value) == input
+            Error(_)       => false
+        }
+    }
+}
+
+test "extended-hex Base32 vectors" {
+    assert base32hex_encode(bytes::from_str("foobar")) == "CPNMUOJ1E8======"
+    assert match base32hex_decode("CPNMUOJ1E8======") {
+        Success(value) => bytes::to_str(value) == "foobar"
+        Error(_)       => false
+    }
+}
+
+test "Base32 accepts lowercase and rejects malformed input" {
+    assert match base32_decode("nbswy3dp") {
+        Success(value) => bytes::to_str(value) == "hello"
+        Error(_)       => false
+    }
+    assert match base32_decode("A") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match base32_decode("MZXW6YTB!") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match base32_decode("MZXW6YTB==") {
+        Success(_) => false
+        Error(_)   => true
+    }
+}

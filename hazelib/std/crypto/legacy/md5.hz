@@ -1,0 +1,149 @@
+//! MD5 message digest as specified by RFC 1321. MD5 is cryptographically
+//! broken and must not be used for signatures or password storage; it remains
+//! useful for non-security checksums and for RFC 9562 version 3 UUIDs.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding {read_u32_le, write_u32_le, write_u64_le, hex_encode}
+
+/// Truncate a 64-bit integer to `u32`, keeping the low 32 bits.
+fn u32c(value i64) u32 => trunc[u32](value)
+
+/// Rotate a 32-bit value left by `n` bits.
+fn rotl(x u32, n u32) u32 => (x << n) | (x >> (32 - n))
+
+/// Return the 64 MD5 round constants.
+fn constants() List[u32] => [
+    u32c(0xd76aa478), u32c(0xe8c7b756), u32c(0x242070db), u32c(0xc1bdceee),
+    u32c(0xf57c0faf), u32c(0x4787c62a), u32c(0xa8304613), u32c(0xfd469501),
+    u32c(0x698098d8), u32c(0x8b44f7af), u32c(0xffff5bb1), u32c(0x895cd7be),
+    u32c(0x6b901122), u32c(0xfd987193), u32c(0xa679438e), u32c(0x49b40821),
+    u32c(0xf61e2562), u32c(0xc040b340), u32c(0x265e5a51), u32c(0xe9b6c7aa),
+    u32c(0xd62f105d), u32c(0x02441453), u32c(0xd8a1e681), u32c(0xe7d3fbc8),
+    u32c(0x21e1cde6), u32c(0xc33707d6), u32c(0xf4d50d87), u32c(0x455a14ed),
+    u32c(0xa9e3e905), u32c(0xfcefa3f8), u32c(0x676f02d9), u32c(0x8d2a4c8a),
+    u32c(0xfffa3942), u32c(0x8771f681), u32c(0x6d9d6122), u32c(0xfde5380c),
+    u32c(0xa4beea44), u32c(0x4bdecfa9), u32c(0xf6bb4b60), u32c(0xbebfbc70),
+    u32c(0x289b7ec6), u32c(0xeaa127fa), u32c(0xd4ef3085), u32c(0x04881d05),
+    u32c(0xd9d4d039), u32c(0xe6db99e5), u32c(0x1fa27cf8), u32c(0xc4ac5665),
+    u32c(0xf4292244), u32c(0x432aff97), u32c(0xab9423a7), u32c(0xfc93a039),
+    u32c(0x655b59c3), u32c(0x8f0ccc92), u32c(0xffeff47d), u32c(0x85845dd1),
+    u32c(0x6fa87e4f), u32c(0xfe2ce6e0), u32c(0xa3014314), u32c(0x4e0811a1),
+    u32c(0xf7537e82), u32c(0xbd3af235), u32c(0x2ad7d2bb), u32c(0xeb86d391)
+]
+
+/// Return the 64 per-round left-rotation amounts.
+fn shifts() List[u32] => [
+    u32c(7), u32c(12), u32c(17), u32c(22), u32c(7), u32c(12), u32c(17), u32c(22),
+    u32c(7), u32c(12), u32c(17), u32c(22), u32c(7), u32c(12), u32c(17), u32c(22),
+    u32c(5), u32c(9), u32c(14), u32c(20), u32c(5), u32c(9), u32c(14), u32c(20),
+    u32c(5), u32c(9), u32c(14), u32c(20), u32c(5), u32c(9), u32c(14), u32c(20),
+    u32c(4), u32c(11), u32c(16), u32c(23), u32c(4), u32c(11), u32c(16), u32c(23),
+    u32c(4), u32c(11), u32c(16), u32c(23), u32c(4), u32c(11), u32c(16), u32c(23),
+    u32c(6), u32c(10), u32c(15), u32c(21), u32c(6), u32c(10), u32c(15), u32c(21),
+    u32c(6), u32c(10), u32c(15), u32c(21), u32c(6), u32c(10), u32c(15), u32c(21)
+]
+
+/// Compute the MD5 digest of `data`, returning 16 raw bytes.
+pub fn md5(data bytes) bytes {
+    const original_len = data.len
+    const total = ((original_len + 9 + 63) / 64) * 64
+    var message = bytes::new(total)
+    for i in 0..original_len
+        message[i] = data[i]
+    message[original_len] = 128
+    message = write_u64_le(message, total - 8, original_len * 8)
+
+    const k = constants()
+    const s = shifts()
+    var h0 u32 = u32c(0x67452301)
+    var h1 u32 = u32c(0xefcdab89)
+    var h2 u32 = u32c(0x98badcfe)
+    var h3 u32 = u32c(0x10325476)
+
+    const blocks = total / 64
+    for chunk in 0..blocks {
+        var w List[u32] = []
+        for i in 0..16
+            w += [read_u32_le(message, chunk * 64 + cast[u64](i) * 4)]
+
+        var a = h0
+        var b = h1
+        var c = h2
+        var d = h3
+
+        for i in 0..64 {
+            var f u32 = 0
+            var g u32 = 0
+            if i < 16 {
+                f = (b & c) | (~b & d)
+                g = cast[u32](i)
+            } else if i < 32 {
+                f = (d & b) | (~d & c)
+                g = (cast[u32](i) * cast[u32](5) + cast[u32](1)) %
+                cast[u32](16)
+            } else if i < 48 {
+                f = b ^ c ^ d
+                g = (cast[u32](i) * cast[u32](3) + cast[u32](5)) %
+                cast[u32](16)
+            } else {
+                f = c ^ (b | ~d)
+                g = (cast[u32](i) * cast[u32](7)) % cast[u32](16)
+            }
+            const previous = d
+            d = c
+            c = b
+            b = b + rotl(a + f + k[i] + w[cast[i32](g)], s[i])
+            a = previous
+        }
+
+        h0 = h0 + a
+        h1 = h1 + b
+        h2 = h2 + c
+        h3 = h3 + d
+    }
+
+    var digest = bytes::new(16)
+    digest = write_u32_le(digest, 0, h0)
+    digest = write_u32_le(digest, 4, h1)
+    digest = write_u32_le(digest, 8, h2)
+    digest = write_u32_le(digest, 12, h3)
+    return digest
+}
+
+/// Compute the MD5 digest of a UTF-8 string.
+pub fn md5_str(text str) bytes => md5(bytes::from_str(text))
+
+/// Return the MD5 digest of `data` as lowercase hexadecimal.
+pub fn md5_hex(data bytes) str => hex_encode(md5(data))
+
+/// Return the MD5 digest of a UTF-8 string as lowercase hexadecimal.
+pub fn md5_str_hex(text str) str => md5_hex(bytes::from_str(text))
+
+test "MD5 vectors" {
+    assert md5_str_hex("") == "d41d8cd98f00b204e9800998ecf8427e"
+    assert md5_str_hex("a") == "0cc175b9c0f1b6a831c399e269772661"
+    assert md5_str_hex("abc") == "900150983cd24fb0d6963f7d28e17f72"
+    assert md5_str_hex("message digest") == "f96b697d7cb7938d525a2f31aaf161d0"
+    assert md5_str_hex("abcdefghijklmnopqrstuvwxyz") ==
+    "c3fcd3d76192e4007dfb496cca67e13b"
+    assert md5_str_hex("The quick brown fox jumps over the lazy dog") ==
+    "9e107d9d372bb6826bd81d3542a419d6"
+}
+
+test "MD5 padding boundaries" {
+    assert md5_str_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") ==
+    "ef1772b6dff9a122358552954ad0df65"
+    assert md5_str_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") ==
+    "3b0c8ac703f828b04c6c197006d17218"
+    assert md5_str_hex("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") ==
+    "014842d480b571495a4a0363793f7367"
+}
+
+test "MD5 long input" {
+    var data = bytes::new(1000)
+    for i in 0..1000
+        data[i] = trunc[u8](97)
+    assert md5_hex(data) == "cabe45dcc9ae5b66ba86600cca6b8ba8"
+}
