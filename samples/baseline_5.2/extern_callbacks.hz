@@ -1,0 +1,41 @@
+// C callbacks: a Haze function declared with the C ABI can be passed to a
+// foreign function pointer parameter.
+
+extern (C) strcmp(a cstr, b cstr) i32 = "strcmp"
+extern (C) qsort(base ptr, count u64, size u64, compare ptr) = "qsort"
+
+extern (C) add(a i32, b i32) i32 => a + b
+
+extern (C) compare(a ptr, b ptr) i32 =>
+    strcmp(cstr::from_ptr(a), cstr::from_ptr(b))
+
+fn sort_letters() bytes {
+    var data = bytes::new(6)
+    data[0] = 98
+    data[1] = 0
+    data[2] = 97
+    data[3] = 0
+    data[4] = 99
+    data[5] = 0
+    qsort(bytes::ptr(data), 3, 2, compare)
+    return data
+}
+
+fn main() {
+    const data = sort_letters()
+    print(bytes::to_str(bytes::slice(data, 0, 1)))
+    print(bytes::to_str(bytes::slice(data, 2, 3)))
+    print(bytes::to_str(bytes::slice(data, 4, 5)))
+    const callback = add
+    print(callback(2, 3))
+}
+
+test "C callback sorts through a function pointer" {
+    const data = sort_letters()
+    assert data[0] == 97
+    assert data[2] == 98
+    assert data[4] == 99
+    assert add(2, 3) == 5
+    const callback = add
+    assert callback(4, 5) == 9
+}

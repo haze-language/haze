@@ -506,6 +506,7 @@ public:
             FuncSig sig;
             sig.ret = fn->ret;
             sig.is_extern = fn->is_extern;
+            sig.c_abi = fn->c_abi || fn->is_extern;
             sig.extern_symbol = fn->extern_symbol;
             for (auto& p : fn->params)
                 sig.params.push_back(p.type);
@@ -1517,6 +1518,36 @@ private:
         }
     }
 
+    static bool c_callback_value_type(const TypePtr& t) {
+        if (!t)
+            return false;
+        switch (t->kind) {
+        case Type::Kind::I32:
+        case Type::Kind::U32:
+        case Type::Kind::I64:
+        case Type::Kind::U64:
+        case Type::Kind::F64:
+        case Type::Kind::Bool:
+        case Type::Kind::Ptr:
+        case Type::Kind::CStr:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    void validate_c_callback(Function& fn) {
+        if (fn.ret->kind != Type::Kind::Void && !c_callback_value_type(fn.ret))
+            throw Error(fn.pos,
+                        "C callback return type must be a C-compatible scalar, ptr, or cstr; got " +
+                            type_name(fn.ret));
+        for (auto& p : fn.params)
+            if (!c_callback_value_type(p.type))
+                throw Error(p.pos,
+                            "C callback parameter must be a C-compatible scalar, ptr, or cstr; got " +
+                                type_name(p.type));
+    }
+
     std::vector<Contract> contract_clauses(ContractDecl& decl, std::vector<ContractDecl*>& stack) {
         if (std::find(stack.begin(), stack.end(), &decl) != stack.end())
             throw Error(decl.pos, "recursive contract composition involving '" + decl.name + "'");
@@ -1980,6 +2011,8 @@ private:
             scope_->declare(p.name, p.type, false, p.pos);
         }
         validate_type(fn.ret, fn.pos);
+        if (fn.c_abi)
+            validate_c_callback(fn);
 
         expand_contracts(fn);
 
@@ -2383,7 +2416,7 @@ private:
     }
 
     TypePtr function_type(const FuncSig& sig) {
-        return t_function(sig.params, sig.ret);
+        return sig.c_abi ? t_cfunction(sig.params, sig.ret) : t_function(sig.params, sig.ret);
     }
 
     void infer_type(const TypePtr& pattern, const TypePtr& actual, TypeSubst& subst, Pos p) {
@@ -2453,6 +2486,7 @@ private:
         auto instance = instantiate_function_ast(*original, subst, instance_name);
         FuncSig sig;
         sig.ret = instance->ret;
+        sig.c_abi = original->c_abi;
         for (auto& param : instance->params)
             sig.params.push_back(param.type);
         sigs_[instance_name] = std::move(sig);
@@ -2935,9 +2969,9 @@ private:
             return t_str();
         }
 
-        if (name == "bytes::new" || name == "bytes::from_str" || name == "bytes::to_str" ||
-            name == "bytes::append" || name == "bytes::slice" || name == "str::slice" ||
-            name == "bytes::ptr") {
+        if (name == "bytes::new" || name == "bytes::from_str" || name == "bytes::from_ptr" ||
+            name == "bytes::to_str" || name == "bytes::append" || name == "bytes::slice" ||
+            name == "str::slice" || name == "bytes::ptr") {
             for (auto& a : e.args)
                 check_expr(*a);
             auto require = [&](size_t count) {
@@ -2954,6 +2988,12 @@ private:
                 require(1);
                 if (e.args[0]->ty->kind != Type::Kind::Str)
                     throw Error(e.pos, "bytes::from_str expects str");
+                return t_bytes();
+            }
+            if (name == "bytes::from_ptr") {
+                require(2);
+                if (e.args[0]->ty->kind != Type::Kind::Ptr || !is_int(e.args[1]->ty))
+                    throw Error(e.pos, "bytes::from_ptr expects (ptr, u64)");
                 return t_bytes();
             }
             if (name == "bytes::to_str") {

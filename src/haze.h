@@ -118,6 +118,7 @@ struct Type {
     std::vector<Variant> variants;
     std::vector<TypePtr> params;
     TypePtr ret;
+    bool c_abi = false;
     bool pub = false;
     bool refinement = false;
     std::vector<std::shared_ptr<Expr>> invariants;
@@ -159,6 +160,7 @@ TypePtr t_generic_ref(const std::string& name, std::vector<TypePtr> args);
 TypePtr instantiate_generic_type(const TypePtr& tmpl, const std::vector<TypePtr>& args);
 bool contains_type_param(const TypePtr& t);
 TypePtr t_function(std::vector<TypePtr> params, TypePtr ret);
+TypePtr t_cfunction(std::vector<TypePtr> params, TypePtr ret);
 TypePtr t_param(const std::string& name);
 TypePtr t_unknown(const std::string& name);
 TypePtr unrefined(const TypePtr& t);
@@ -460,6 +462,7 @@ struct Function {
     std::string module;
     std::string extern_symbol;
     bool is_extern = false;
+    bool c_abi = false;
     bool pure = false;
     bool pub = false;
     bool is_lambda = false;
@@ -602,6 +605,7 @@ struct FuncSig {
     std::vector<TypePtr> params;
     std::string extern_symbol;
     bool is_extern = false;
+    bool c_abi = false;
 };
 
 using SigMap = std::unordered_map<std::string, FuncSig>;

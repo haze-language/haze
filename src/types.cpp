@@ -262,7 +262,9 @@ TypePtr substitute_generic_type(const TypePtr& t, const GenericSubst& subst,
         std::vector<TypePtr> params;
         for (auto& p : t->params)
             params.push_back(substitute_generic_type(p, subst, cache));
-        return t_function(std::move(params), substitute_generic_type(t->ret, subst, cache));
+        TypePtr ret = substitute_generic_type(t->ret, subst, cache);
+        return t->c_abi ? t_cfunction(std::move(params), std::move(ret))
+                        : t_function(std::move(params), std::move(ret));
     }
     case Type::Kind::GenericRef: {
         std::vector<TypePtr> args;
@@ -290,6 +292,12 @@ TypePtr t_function(std::vector<TypePtr> params, TypePtr ret) {
     auto t = make(Type::Kind::Function);
     t->params = std::move(params);
     t->ret = std::move(ret);
+    return t;
+}
+
+TypePtr t_cfunction(std::vector<TypePtr> params, TypePtr ret) {
+    auto t = t_function(std::move(params), std::move(ret));
+    t->c_abi = true;
     return t;
 }
 
@@ -335,6 +343,8 @@ bool same_type(const TypePtr& a, const TypePtr& b) {
         return true;
     }
     if (a->kind == Type::Kind::Function) {
+        if (a->c_abi != b->c_abi)
+            return false;
         if (!same_type(a->ret, b->ret) || a->params.size() != b->params.size())
             return false;
         for (size_t i = 0; i < a->params.size(); i++)
@@ -462,7 +472,8 @@ bool is_managed(const TypePtr& t) {
                  t->kind == Type::Kind::List || t->kind == Type::Kind::Map ||
                  t->kind == Type::Kind::Bytes || t->kind == Type::Kind::Record ||
                  t->kind == Type::Kind::Sum || t->kind == Type::Kind::Option ||
-                 t->kind == Type::Kind::Result || t->kind == Type::Kind::Function);
+                 t->kind == Type::Kind::Result ||
+                 (t->kind == Type::Kind::Function && !t->c_abi));
 }
 
 std::string type_name(const TypePtr& t) {
@@ -520,7 +531,7 @@ std::string type_name(const TypePtr& t) {
         return s;
     }
     case Type::Kind::Function: {
-        std::string s = "fn(";
+        std::string s = t->c_abi ? "extern (C) fn(" : "fn(";
         for (size_t i = 0; i < t->params.size(); i++) {
             if (i)
                 s += ", ";
@@ -609,6 +620,8 @@ bool assignable(const TypePtr& to, const TypePtr& from) {
         }
         return true;
     }
+    if (to->kind == Type::Kind::Ptr && from->kind == Type::Kind::Function && from->c_abi)
+        return true;
     if (to->kind == Type::Kind::Unknown || from->kind == Type::Kind::Unknown)
         return true;
     return false;

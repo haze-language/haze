@@ -93,6 +93,14 @@ const char* haze_str_concat(const char* a, const char* b);
 const char* haze_str_slice(const char* value, uint64_t start, uint64_t end);
 const char* haze_str_builder_new(const char* init);
 const char* haze_str_builder_append(const char* value, const char* suffix);
+void* haze_bytes_from_ptr(const void* value, uint64_t len);
+
+/* Growable native buffer used to receive data from C callbacks. */
+void* haze_buf_new(void);
+int32_t haze_buf_append(void* buffer, const void* data, uint64_t len);
+uint64_t haze_buf_len(const void* buffer);
+const void* haze_buf_data(const void* buffer);
+void haze_buf_free(void* buffer);
 void haze_print_i32(int32_t value);
 void haze_print_i64(int64_t value);
 void haze_print_bool(int32_t value);

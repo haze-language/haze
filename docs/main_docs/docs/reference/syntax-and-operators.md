@@ -61,6 +61,7 @@ Whitespace and newlines separate tokens. There are no semicolons. A control body
 | Pure function         | `pure fn name(...) ...`                                          |
 | Public function       | `pub fn name(...) ...`                                           |
 | Extern function       | `extern (C) name(param Type, ...) Ret = "symbol"`                |
+| C callback            | `extern (C) name(param Type, ...) Ret { ... }`                   |
 | Module constant       | `[pub] const Name Type = expr`                                   |
 | Record                | `type Name { field Type ... }`                                   |
 | Record with invariant | `type Name : invariant expr { field Type ... }`                  |
