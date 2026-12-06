@@ -15,6 +15,7 @@ namespace {
 namespace fs = std::filesystem;
 
 fs::path g_stdlib_root;
+fs::path g_project_root;
 
 std::string read_source(const fs::path& path,
                         const std::unordered_map<std::string, std::string>* overrides) {
@@ -727,6 +728,10 @@ void set_stdlib_root(const std::string& path) {
     g_stdlib_root = fs::path(path);
 }
 
+void set_project_root(const std::string& path) {
+    g_project_root = fs::path(path);
+}
+
 std::string stdlib_root() {
     return g_stdlib_root.string();
 }
@@ -756,14 +761,22 @@ Program load_program(const std::string& entry_path,
     auto module_name = [&](const fs::path& resolved) {
         fs::path rel;
         std::error_code rel_ec;
-        if (!g_stdlib_root.empty()) {
-            fs::path root = fs::weakly_canonical(fs::absolute(g_stdlib_root), rel_ec);
-            if (rel_ec)
-                root = fs::absolute(g_stdlib_root);
-            fs::path candidate = fs::relative(resolved, root, rel_ec);
-            if (!rel_ec && !candidate.empty() && candidate.generic_string().rfind("..", 0) != 0)
-                rel = candidate;
-        }
+        auto relative_to = [&](const fs::path& root_path) -> fs::path {
+            if (root_path.empty())
+                return {};
+            std::error_code local_ec;
+            fs::path root = fs::weakly_canonical(fs::absolute(root_path), local_ec);
+            if (local_ec)
+                root = fs::absolute(root_path);
+            fs::path candidate = fs::relative(resolved, root, local_ec);
+            if (!local_ec && !candidate.empty() && candidate.generic_string().rfind("..", 0) != 0)
+                return candidate;
+            return {};
+        };
+        if (!g_project_root.empty())
+            rel = relative_to(g_project_root);
+        if (rel.empty() && !g_stdlib_root.empty())
+            rel = relative_to(g_stdlib_root);
         if (rel.empty()) {
             rel = fs::relative(resolved, entry_dir, rel_ec);
             if (rel_ec)
@@ -806,7 +819,29 @@ Program load_program(const std::string& entry_path,
         order.push_back(name);
 
         for (auto& use : modules[name].program.uses) {
-            fs::path target = find_module_file(path.parent_path(), use.module);
+            std::vector<fs::path> bases = {path.parent_path()};
+            if (!g_project_root.empty()) {
+                bases.push_back(g_project_root);
+                bases.push_back(g_project_root / "lib");
+                std::error_code lib_ec;
+                fs::directory_iterator deps(g_project_root / "lib",
+                                            fs::directory_options::skip_permission_denied,
+                                            lib_ec);
+                if (!lib_ec) {
+                    for (auto& entry : deps) {
+                        if (!entry.is_directory())
+                            continue;
+                        bases.push_back(entry.path());
+                        bases.push_back(entry.path() / "src");
+                    }
+                }
+            }
+            fs::path target;
+            for (auto& base : bases) {
+                target = find_module_file(base, use.module);
+                if (fs::is_regular_file(target))
+                    break;
+            }
             if (!fs::is_regular_file(target) && !g_stdlib_root.empty() &&
                 use.module.rfind("std/", 0) == 0) {
                 target = find_module_file(g_stdlib_root, use.module);

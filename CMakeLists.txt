@@ -126,6 +126,7 @@ add_executable(haze
     src/ast.cpp
     src/cfg.cpp
     src/codegen.cpp
+    src/docgen.cpp
     src/driver.cpp
     src/eval.cpp
     src/formatter.cpp
@@ -133,6 +134,7 @@ add_executable(haze
     src/lsp.cpp
     src/module.cpp
     src/parser.cpp
+    src/project.cpp
     src/sema.cpp
     src/types.cpp
     ${EMBEDDED_RUNTIME}
