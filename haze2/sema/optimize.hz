@@ -1138,7 +1138,7 @@ fn candidate_of(function FunctionDecl) Option[InlineCandidate] {
             calls_name(expr, "Error") || calls_name(expr, "Success") || calls_name(expr, "Some") ||
             count_name(expr, "None") > 0 {
                 return None
-            }
+        }
         var params List[str] = []
         for param in function.params {
             params = params + [param.name]

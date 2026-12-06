@@ -750,7 +750,7 @@ fn check_binary(
         if (is_numeric(left_ty) && is_numeric(right_ty)) ||
             left_ty is TUnknown || right_ty is TUnknown {
                 return Success(TBool)
-            }
+        }
         return Error(type_error("ordering requires numeric operands", at))
     }
     if op == BinaryOp.Add {
@@ -1919,7 +1919,7 @@ fn check_cast(
     if target is TStr || target is TBool || target is TList(_) || target is TRecord(_) ||
         target is TSum(_) || target is TEnum(_) || target is TBytes {
             return Error(type_error("cannot cast to " + type_name(target), at))
-        }
+    }
     const source = check_expr(state, inner, None)?
     if !is_integer(source) && !is_float(source) {
         return Error(type_error("cannot cast " + type_name(source) + " to " + type_name(target), at))

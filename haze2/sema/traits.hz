@@ -97,9 +97,9 @@ fn sanitize(text str) str {
         if (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) ||
             (byte >= 48 && byte <= 57) || byte == 95 {
                 out += str::slice(text, i, i + 1)
-            } else {
-                out += "_"
-            }
+        } else {
+            out += "_"
+        }
     }
     return out
 }

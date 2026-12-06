@@ -223,45 +223,45 @@ fn lex_ident(state LexState, start Pos) Token {
 fn lex_number(state LexState, start Pos) Token {
     if peek(state, 0) == 48 &&
         (peek(state, 1) == 120 || peek(state, 1) == 88 ||
-            peek(state, 1) == 98 || peek(state, 1) == 66) {
+        peek(state, 1) == 98 || peek(state, 1) == 66) {
             const base = if peek(state, 1) == 120 || peek(state, 1) == 88 {
                 16
             } else {
                 2
             }
-            advance(state)
-            advance(state)
-            var number u64 = 0
-            var found = false
-            for !at_end(state) {
-                const ch = peek(state, 0)
-                var digit = -1
-                if is_digit(ch) {
-                    digit = cast[i32](ch - 48)
-                } else if base == 16 && ch >= 65 && ch <= 70 {
-                    digit = cast[i32](ch - 65) + 10
-                } else if base == 16 && ch >= 97 && ch <= 102 {
-                    digit = cast[i32](ch - 97) + 10
-                } else if ch == 95 {
-                    advance(state)
-                    continue
-                }
-                if digit < 0 || digit >= base {
-                    break
-                }
+        advance(state)
+        advance(state)
+        var number u64 = 0
+        var found = false
+        for !at_end(state) {
+            const ch = peek(state, 0)
+            var digit = -1
+            if is_digit(ch) {
+                digit = cast[i32](ch - 48)
+            } else if base == 16 && ch >= 65 && ch <= 70 {
+                digit = cast[i32](ch - 65) + 10
+            } else if base == 16 && ch >= 97 && ch <= 102 {
+                digit = cast[i32](ch - 97) + 10
+            } else if ch == 95 {
                 advance(state)
-                number = number * cast[u64](base) + cast[u64](digit)
-                found = true
+                continue
             }
-            if !found {
-                return int_token(0, str::slice(state.source, start.offset, state.index), span_from(state, start))
+            if digit < 0 || digit >= base {
+                break
             }
-            return int_token(
-                cast[i64](number),
-                str::slice(state.source, start.offset, state.index),
-                span_from(state, start),
-            )
+            advance(state)
+            number = number * cast[u64](base) + cast[u64](digit)
+            found = true
         }
+        if !found {
+            return int_token(0, str::slice(state.source, start.offset, state.index), span_from(state, start))
+        }
+        return int_token(
+            cast[i64](number),
+            str::slice(state.source, start.offset, state.index),
+            span_from(state, start),
+        )
+    }
     var value i64 = 0
     var float_value f64 = 0.0
     var is_float = false

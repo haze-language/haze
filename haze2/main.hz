@@ -223,15 +223,15 @@ fn canonical_target(name str) str {
         value == "arm64" || value == "arm64_apple" || value == "arm64_win" ||
         value == "rv64" {
             return value
-        }
+    }
     if value == "linux/amd64" || value == "freebsd/amd64" || value == "openbsd/amd64" ||
         value == "netbsd/amd64" || value == "dragonfly/amd64" {
             return "amd64_sysv"
-        }
+    }
     if value == "linux/arm64" || value == "freebsd/arm64" || value == "openbsd/arm64" ||
         value == "netbsd/arm64" {
             return "arm64"
-        }
+    }
     if value == "linux/riscv64" {
         return "rv64"
     }
