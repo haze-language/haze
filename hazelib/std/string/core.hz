@@ -1,0 +1,1319 @@
+//! Byte-oriented string helpers with rune-aware conveniences where the
+//! standard library exposes them. Functions never abort on ordinary malformed
+//! input; fallible conversions return Result or Option.
+
+pub type ParseError =
+    | ParseEmpty
+    | ParseInvalid(position i32)
+    | ParseOverflow
+
+pub pure fn is_empty(text str) bool => text.len == 0
+
+pub pure fn len(text str) u64 => text.len
+
+pub pure fn is_ascii(text str) bool {
+    for i in 0..text.len
+        if text[i] >= 128
+            return false
+    return true
+}
+
+pub pure fn is_digit_byte(ch u8) bool => ch >= 48 && ch <= 57
+
+pub pure fn is_alpha_byte(ch u8) bool =>
+    (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+
+pub pure fn is_alphanumeric_byte(ch u8) bool =>
+    is_alpha_byte(ch) || is_digit_byte(ch)
+
+pub pure fn is_hex_byte(ch u8) bool =>
+    is_digit_byte(ch) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)
+
+pub pure fn is_space_byte(ch u8) bool =>
+    ch == 32 || ch == 9 || ch == 10 || ch == 13 || ch == 11 || ch == 12
+
+pub pure fn is_upper_byte(ch u8) bool => ch >= 65 && ch <= 90
+
+pub pure fn is_lower_byte(ch u8) bool => ch >= 97 && ch <= 122
+
+pub pure fn is_ascii_punctuation_byte(ch u8) bool =>
+    ch >= 33 && ch <= 47 || ch >= 58 && ch <= 64 || ch >= 91 && ch <= 96 ||
+    ch >= 123 && ch <= 126
+
+pub pure fn is_digit(text str) bool {
+    if text.len == 0
+        return false
+    for i in 0..text.len
+        if !is_digit_byte(text[i])
+            return false
+    return true
+}
+
+pub pure fn is_alpha(text str) bool {
+    if text.len == 0
+        return false
+    for i in 0..text.len
+        if !is_alpha_byte(text[i])
+            return false
+    return true
+}
+
+pub pure fn is_alphanumeric(text str) bool {
+    if text.len == 0
+        return false
+    for i in 0..text.len
+        if !is_alphanumeric_byte(text[i])
+            return false
+    return true
+}
+
+pub pure fn is_whitespace(text str) bool {
+    if text.len == 0
+        return false
+    for i in 0..text.len
+        if !is_space_byte(text[i])
+            return false
+    return true
+}
+
+pub pure fn is_blank(text str) bool {
+    for i in 0..text.len
+        if !is_space_byte(text[i])
+            return false
+    return true
+}
+
+pub pure fn is_hex(text str) bool {
+    if text.len == 0
+        return false
+    for i in 0..text.len
+        if !is_hex_byte(text[i])
+            return false
+    return true
+}
+
+pub pure fn is_upper(text str) bool {
+    if text.len == 0
+        return false
+    for i in 0..text.len
+        if is_lower_byte(text[i])
+            return false
+    return true
+}
+
+pub pure fn is_lower(text str) bool {
+    if text.len == 0
+        return false
+    for i in 0..text.len
+        if is_upper_byte(text[i])
+            return false
+    return true
+}
+
+pub pure fn is_valid_utf8(text str) bool => match str::rune_count(text) {
+    Success(_) => true
+    Error(_)   => false
+}
+
+pub pure fn byte_at(text str, index u64) Option[u8] {
+    if index >= text.len
+        return None
+    return Some(text[index])
+}
+
+pub pure fn ascii_lower(ch u8) u8 {
+    if ch >= 65 && ch <= 90
+        return trunc[u8](cast[u32](ch) + 32)
+    return ch
+}
+
+pub pure fn ascii_upper(ch u8) u8 {
+    if ch >= 97 && ch <= 122
+        return trunc[u8](cast[u32](ch) - 32)
+    return ch
+}
+
+pub fn to_lower(text str) str {
+    var out = bytes::new(text.len)
+    for i in 0..text.len
+        out[i] = ascii_lower(text[i])
+    return bytes::to_str(out)
+}
+
+pub fn to_upper(text str) str {
+    var out = bytes::new(text.len)
+    for i in 0..text.len
+        out[i] = ascii_upper(text[i])
+    return bytes::to_str(out)
+}
+
+pub fn capitalize(text str) str {
+    if text.len == 0
+        return text
+    var out = bytes::new(text.len)
+    for i in 0..text.len
+        out[i] = text[i]
+    out[0] = ascii_upper(out[0])
+    return bytes::to_str(out)
+}
+
+pub fn uncapitalize(text str) str {
+    if text.len == 0
+        return text
+    var out = bytes::new(text.len)
+    for i in 0..text.len
+        out[i] = text[i]
+    out[0] = ascii_lower(out[0])
+    return bytes::to_str(out)
+}
+
+pub fn swap_case(text str) str {
+    var out = bytes::new(text.len)
+    for i in 0..text.len {
+        const ch = text[i]
+        if is_upper_byte(ch)
+            out[i] = ascii_lower(ch)
+        else if is_lower_byte(ch)
+            out[i] = ascii_upper(ch)
+        else
+            out[i] = ch
+    }
+    return bytes::to_str(out)
+}
+
+pub fn trim_start(text str) str {
+    var start u64 = 0
+    for start < text.len {
+        if !is_space_byte(text[start])
+            break
+        start += 1
+    }
+    return str::slice(text, start, text.len)
+}
+
+pub fn trim_end(text str) str {
+    var end u64 = text.len
+    for end > 0 {
+        if !is_space_byte(text[end - 1])
+            break
+        end -= 1
+    }
+    return str::slice(text, 0, end)
+}
+
+pub fn trim(text str) str => trim_start(trim_end(text))
+
+fn contains_byte_in(ch u8, chars str) bool {
+    for i in 0..chars.len
+        if chars[i] == ch
+            return true
+    return false
+}
+
+pub fn trim_start_matches(text str, chars str) str {
+    var start u64 = 0
+    for start < text.len {
+        if !contains_byte_in(text[start], chars)
+            break
+        start += 1
+    }
+    return str::slice(text, start, text.len)
+}
+
+pub fn trim_end_matches(text str, chars str) str {
+    var end u64 = text.len
+    for end > 0 {
+        if !contains_byte_in(text[end - 1], chars)
+            break
+        end -= 1
+    }
+    return str::slice(text, 0, end)
+}
+
+pub fn trim_matches(text str, chars str) str =>
+    trim_start_matches(trim_end_matches(text, chars), chars)
+
+pub fn trim_newlines(text str) str => trim_matches(text, "\r\n")
+
+pub fn trim_char(text str, ch u8) str {
+    var start u64 = 0
+    var end u64 = text.len
+    for start < end && text[start] == ch
+        start += 1
+    for end > start && text[end - 1] == ch
+        end -= 1
+    return str::slice(text, start, end)
+}
+
+pub fn starts_with(text str, prefix str) bool {
+    if prefix.len > text.len
+        return false
+    for i in 0..prefix.len
+        if text[i] != prefix[i]
+            return false
+    return true
+}
+
+pub fn ends_with(text str, suffix str) bool {
+    if suffix.len > text.len
+        return false
+    const offset = text.len - suffix.len
+    for i in 0..suffix.len
+        if text[offset + i] != suffix[i]
+            return false
+    return true
+}
+
+pub fn index_of_from(text str, needle str, start u64) Option[i32] {
+    if needle.len == 0
+        return Some(trunc[i32](if start < text.len { start } else { text.len }))
+    if needle.len > text.len || start > text.len - needle.len
+        return None
+    var i u64 = start
+    for i + needle.len <= text.len {
+        if str::slice(text, i, i + needle.len) == needle
+            return Some(trunc[i32](i))
+        i += 1
+    }
+    return None
+}
+
+pub fn index_of(text str, needle str) Option[i32] => index_of_from(text, needle, 0)
+
+pub fn last_index_of(text str, needle str) Option[i32] {
+    if needle.len == 0
+        return Some(trunc[i32](text.len))
+    if needle.len > text.len
+        return None
+    var i i64 = cast[i64](text.len - needle.len)
+    for i >= 0 {
+        const at = cast[u64](i)
+        if str::slice(text, at, at + needle.len) == needle
+            return Some(trunc[i32](at))
+        i -= 1
+    }
+    return None
+}
+
+pub fn index_of_byte(text str, ch u8) Option[i32] {
+    for i in 0..text.len
+        if text[i] == ch
+            return Some(trunc[i32](i))
+    return None
+}
+
+pub fn last_index_of_byte(text str, ch u8) Option[i32] {
+    var end u64 = text.len
+    for end > 0 {
+        end -= 1
+        if text[end] == ch
+            return Some(trunc[i32](end))
+    }
+    return None
+}
+
+pub fn contains(text str, needle str) bool => match index_of(text, needle) {
+    Some(_) => true
+    None    => false
+}
+
+pub fn contains_byte(text str, ch u8) bool => match index_of_byte(text, ch) {
+    Some(_) => true
+    None    => false
+}
+
+pub fn count(text str, needle str) i32 {
+    if needle.len == 0
+        return 0
+    var found = 0
+    var start u64 = 0
+    for start + needle.len <= text.len {
+        if str::slice(text, start, start + needle.len) == needle {
+            found += 1
+            start += needle.len
+        } else {
+            start += 1
+        }
+    }
+    return found
+}
+
+pub fn count_byte(text str, ch u8) i32 {
+    var found = 0
+    for i in 0..text.len
+        if text[i] == ch
+            found += 1
+    return found
+}
+
+pub fn remove_prefix(text str, prefix str) str {
+    if starts_with(text, prefix)
+        return str::slice(text, prefix.len, text.len)
+    return text
+}
+
+pub fn remove_suffix(text str, suffix str) str {
+    if ends_with(text, suffix)
+        return str::slice(text, 0, text.len - suffix.len)
+    return text
+}
+
+pub fn strip_prefix(text str, prefix str) Option[str] {
+    if starts_with(text, prefix)
+        return Some(str::slice(text, prefix.len, text.len))
+    return None
+}
+
+pub fn strip_suffix(text str, suffix str) Option[str] {
+    if ends_with(text, suffix)
+        return Some(str::slice(text, 0, text.len - suffix.len))
+    return None
+}
+
+pub fn ensure_prefix(text str, prefix str) str {
+    if starts_with(text, prefix)
+        return text
+    return prefix + text
+}
+
+pub fn ensure_suffix(text str, suffix str) str {
+    if ends_with(text, suffix)
+        return text
+    return text + suffix
+}
+
+pub fn repeat(text str, count i32) str {
+    if count <= 0 || text.len == 0
+        return ""
+    var out = bytes::new(text.len * cast[u64](count))
+    var at u64 = 0
+    for n in 0..count {
+        for i in 0..text.len {
+            out[at] = text[i]
+            at += 1
+        }
+    }
+    return bytes::to_str(out)
+}
+
+pub fn concat(parts List[str]) str {
+    var out = ""
+    for part in parts
+        out += part
+    return out
+}
+
+pub fn join(parts List[str], separator str) str {
+    if parts.len == 0
+        return ""
+    var out = parts[0]
+    for i in 1..parts.len {
+        out += separator
+        out += parts[i]
+    }
+    return out
+}
+
+pub fn split(text str, separator str) List[str] {
+    var out List[str] = []
+    if separator.len == 0 {
+        for i in 0..text.len
+            out += [str::slice(text, i, i + 1)]
+        return out
+    }
+    var start u64 = 0
+    var i u64 = 0
+    for i < text.len {
+        if i + separator.len <= text.len &&
+            str::slice(text, i, i + separator.len) == separator {
+                out += [str::slice(text, start, i)]
+                i += separator.len
+                start = i
+            } else {
+                i += 1
+            }
+    }
+    out += [str::slice(text, start, text.len)]
+    return out
+}
+
+pub fn splitn(text str, separator str, limit i32) List[str] {
+    var out List[str] = []
+    if limit <= 0
+        return out
+    if limit == 1 {
+        out += [text]
+        return out
+    }
+    if separator.len == 0
+        return split(text, separator)
+    var start u64 = 0
+    var i u64 = 0
+    for i < text.len && out.len < limit - 1 {
+        if i + separator.len <= text.len &&
+            str::slice(text, i, i + separator.len) == separator {
+                out += [str::slice(text, start, i)]
+                i += separator.len
+                start = i
+            } else {
+                i += 1
+            }
+    }
+    out += [str::slice(text, start, text.len)]
+    return out
+}
+
+pub fn split_at(text str, index u64) Option[List[str]] {
+    if index > text.len
+        return None
+    return Some([str::slice(text, 0, index), str::slice(text, index, text.len)])
+}
+
+pub fn split_once(text str, separator str) Option[List[str]] =>
+    match index_of(text, separator) {
+        Some(value) => {
+            const at = cast[u64](value)
+            Some([
+                    str::slice(text, 0, at),
+                    str::slice(text, at + separator.len, text.len)
+            ])
+        }
+        None        => None
+    }
+
+pub fn rsplit_once(text str, separator str) Option[List[str]] =>
+    match last_index_of(text, separator) {
+        Some(value) => {
+            const at = cast[u64](value)
+            Some([
+                    str::slice(text, 0, at),
+                    str::slice(text, at + separator.len, text.len)
+            ])
+        }
+        None        => None
+    }
+
+pub fn split_whitespace(text str) List[str] {
+    var out List[str] = []
+    var i u64 = 0
+    for i < text.len {
+        for i < text.len && is_space_byte(text[i])
+            i += 1
+        const start = i
+        for i < text.len && !is_space_byte(text[i])
+            i += 1
+        if i > start
+            out += [str::slice(text, start, i)]
+    }
+    return out
+}
+
+pub fn fields(text str) List[str] => split_whitespace(text)
+
+pub fn words(text str) List[str] => split_whitespace(text)
+
+pub fn lines(text str) List[str] {
+    if text.len == 0
+        return []
+    var raw = split(text, "\n")
+    var out List[str] = []
+    for i in 0..raw.len {
+        if i == raw.len - 1 && raw[i].len == 0 && ends_with(text, "\n")
+            continue
+        out += [remove_suffix(raw[i], "\r")]
+    }
+    return out
+}
+
+pub fn line_count(text str) i32 {
+    if text.len == 0
+        return 0
+    return count_byte(text, 10) + 1
+}
+
+pub fn replace(text str, from str, to str) str {
+    if from.len == 0
+        return text
+    var out = ""
+    var i u64 = 0
+    for i < text.len {
+        if i + from.len <= text.len && str::slice(text, i, i + from.len) == from {
+            out += to
+            i += from.len
+        } else {
+            out += str::slice(text, i, i + 1)
+            i += 1
+        }
+    }
+    return out
+}
+
+pub fn replace_first(text str, from str, to str) str {
+    if from.len == 0
+        return text
+    return match index_of(text, from) {
+        Some(value) => {
+            const at = cast[u64](value)
+            str::slice(text, 0, at) + to +
+            str::slice(text, at + from.len, text.len)
+        }
+        None        => text
+    }
+}
+
+pub fn replace_byte(text str, from u8, to u8) str {
+    var out = bytes::new(text.len)
+    for i in 0..text.len
+        out[i] = if text[i] == from { to } else { text[i] }
+    return bytes::to_str(out)
+}
+
+pub fn remove(text str, needle str) str => replace(text, needle, "")
+
+pub fn remove_byte(text str, ch u8) str {
+    var out = bytes::new(text.len)
+    var at u64 = 0
+    for i in 0..text.len {
+        if text[i] != ch {
+            out[at] = text[i]
+            at += 1
+        }
+    }
+    return bytes::to_str(bytes::slice(out, 0, at))
+}
+
+pub fn slice(text str, start u64, end u64) str => str::slice(text, start, end)
+
+pub fn slice_safe(text str, start u64, end u64) Option[str] {
+    if start > end || end > text.len
+        return None
+    return Some(str::slice(text, start, end))
+}
+
+pub fn substring(text str, start u64, end u64) str {
+    if start > text.len
+        return ""
+    if end > text.len
+        return str::slice(text, start, text.len)
+    return str::slice(text, start, end)
+}
+
+pub fn take_prefix(text str, count u64) str {
+    if count >= text.len
+        return text
+    return str::slice(text, 0, count)
+}
+
+pub fn take_suffix(text str, count u64) str {
+    if count >= text.len
+        return text
+    return str::slice(text, text.len - count, text.len)
+}
+
+pub fn drop_prefix(text str, count u64) str {
+    if count >= text.len
+        return ""
+    return str::slice(text, count, text.len)
+}
+
+pub fn drop_suffix(text str, count u64) str {
+    if count >= text.len
+        return ""
+    return str::slice(text, 0, text.len - count)
+}
+
+pub fn truncate(text str, max_bytes u64) str => take_prefix(text, max_bytes)
+
+pub fn truncate_ellipsis(text str, max_bytes u64, ellipsis str) str {
+    if text.len <= max_bytes
+        return text
+    if max_bytes <= ellipsis.len
+        return take_prefix(text, max_bytes)
+    return take_prefix(text, max_bytes - ellipsis.len) + ellipsis
+}
+
+pub fn pad_left(text str, width i32, pad u8) str {
+    if width <= 0 || cast[u64](width) <= text.len
+        return text
+    const count = cast[u64](width) - text.len
+    var out = bytes::new(cast[u64](width))
+    for i in 0..count
+        out[i] = pad
+    for i in 0..text.len
+        out[count + i] = text[i]
+    return bytes::to_str(out)
+}
+
+pub fn pad_right(text str, width i32, pad u8) str {
+    if width <= 0 || cast[u64](width) <= text.len
+        return text
+    const count = cast[u64](width) - text.len
+    var out = bytes::new(cast[u64](width))
+    for i in 0..text.len
+        out[i] = text[i]
+    for i in 0..count
+        out[text.len + i] = pad
+    return bytes::to_str(out)
+}
+
+pub fn pad_center(text str, width i32, pad u8) str {
+    if width <= 0 || cast[u64](width) <= text.len
+        return text
+    const total = cast[u64](width) - text.len
+    const left = total / 2
+    const right = total - left
+    var out = bytes::new(cast[u64](width))
+    for i in 0..left
+        out[i] = pad
+    for i in 0..text.len
+        out[left + i] = text[i]
+    for i in 0..right
+        out[left + text.len + i] = pad
+    return bytes::to_str(out)
+}
+
+pub fn indent(text str, prefix str) str {
+    var out = ""
+    for line in lines(text)
+        out += prefix + line + "\n"
+    if !ends_with(text, "\n")
+        out = drop_suffix(out, 1)
+    return out
+}
+
+pub fn reverse_bytes(text str) str {
+    var out = bytes::new(text.len)
+    for i in 0..text.len
+        out[i] = text[text.len - 1 - i]
+    return bytes::to_str(out)
+}
+
+pub fn reverse(text str) str => match str::runes(text) {
+    Success(values) => {
+        var out = ""
+        var i i64 = cast[i64](values.len) - 1
+        for i >= 0 {
+            out += $"{values[cast[u64](i)]}"
+            i -= 1
+        }
+        out
+    }
+    Error(_)        => reverse_bytes(text)
+}
+
+pub fn chars(text str) List[str] {
+    var out List[str] = []
+    for i in 0..text.len
+        out += [str::slice(text, i, i + 1)]
+    return out
+}
+
+pub fn runes(text str) Result[List[rune], Utf8Error] => str::runes(text)
+
+pub fn rune_count(text str) Result[u64, Utf8Error] => str::rune_count(text)
+
+pub fn rune_count_lossy(text str) u64 => str::rune_count_lossy(text)
+
+pub fn eq_ignore_case(a str, b str) bool {
+    if a.len != b.len
+        return false
+    for i in 0..a.len
+        if ascii_lower(a[i]) != ascii_lower(b[i])
+            return false
+    return true
+}
+
+pub fn compare(a str, b str) i32 {
+    const limit = if a.len < b.len {
+        a.len
+    } else {
+        b.len
+    }
+    for i in 0..limit {
+        if a[i] < b[i]
+            return -1
+        if a[i] > b[i]
+            return 1
+    }
+    if a.len < b.len
+        return -1
+    if a.len > b.len
+        return 1
+    return 0
+}
+
+pub fn common_prefix(a str, b str) str {
+    const limit = if a.len < b.len {
+        a.len
+    } else {
+        b.len
+    }
+    var i u64 = 0
+    for i < limit {
+        if a[i] != b[i]
+            break
+        i += 1
+    }
+    return str::slice(a, 0, i)
+}
+
+pub fn common_suffix(a str, b str) str {
+    const limit = if a.len < b.len {
+        a.len
+    } else {
+        b.len
+    }
+    var count u64 = 0
+    for count < limit {
+        if a[a.len - 1 - count] != b[b.len - 1 - count]
+            break
+        count += 1
+    }
+    return str::slice(a, a.len - count, a.len)
+}
+
+pub fn is_palindrome(text str) bool {
+    if text.len <= 1
+        return true
+    var lo u64 = 0
+    var hi u64 = text.len
+    for lo < hi {
+        for lo < hi && !is_alphanumeric_byte(text[lo])
+            lo += 1
+        for hi > lo && !is_alphanumeric_byte(text[hi - 1])
+            hi -= 1
+        if lo >= hi
+            break
+        if ascii_lower(text[lo]) != ascii_lower(text[hi - 1])
+            return false
+        lo += 1
+        hi -= 1
+    }
+    return true
+}
+
+pub fn normalize_newlines(text str) str {
+    var out = ""
+    var i u64 = 0
+    for i < text.len {
+        const ch = text[i]
+        if ch == 13 {
+            if i + 1 < text.len && text[i + 1] == 10
+                i += 1
+            out += "\n"
+        } else {
+            out += str::slice(text, i, i + 1)
+        }
+        i += 1
+    }
+    return out
+}
+
+pub fn to_unix_newlines(text str) str => normalize_newlines(text)
+
+pub fn to_windows_newlines(text str) str => replace(normalize_newlines(text), "\n", "\r\n")
+
+pub fn collapse_whitespace(text str) str => join(split_whitespace(text), " ")
+
+pub fn remove_whitespace(text str) str {
+    var out = ""
+    for i in 0..text.len
+        if !is_space_byte(text[i])
+            out += str::slice(text, i, i + 1)
+    return out
+}
+
+pub fn escape(text str) str {
+    var out = ""
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == 92
+            out += "\\\\"
+        else if ch == 34
+            out += "\\\""
+        else if ch == 39
+            out += "\\'"
+        else if ch == 10
+            out += "\\n"
+        else if ch == 13
+            out += "\\r"
+        else if ch == 9
+            out += "\\t"
+        else if ch == 8
+            out += "\\b"
+        else if ch == 12
+            out += "\\f"
+        else
+            out += str::slice(text, i, i + 1)
+    }
+    return out
+}
+
+pub fn quote(text str) str => "\"" + escape(text) + "\""
+
+pub fn unescape(text str) Result[str, ParseError] {
+    var out = ""
+    var i u64 = 0
+    for i < text.len {
+        const ch = text[i]
+        if ch != 92 {
+            out += str::slice(text, i, i + 1)
+            i += 1
+            continue
+        }
+        if i + 1 >= text.len
+            return Error(ParseInvalid(trunc[i32](i)))
+        const next = text[i + 1]
+        if next == 110
+            out += "\n"
+        else if next == 114
+            out += "\r"
+        else if next == 116
+            out += "\t"
+        else if next == 98
+            out += "\x08"
+        else if next == 102
+            out += "\x0c"
+        else if next == 92
+            out += "\\"
+        else if next == 34
+            out += "\""
+        else if next == 39
+            out += "'"
+        else
+            return Error(ParseInvalid(trunc[i32](i + 1)))
+        i += 2
+    }
+    return Success(out)
+}
+
+pub fn escape_html(text str) str {
+    var out = ""
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == 38
+            out += "&amp;"
+        else if ch == 60
+            out += "&lt;"
+        else if ch == 62
+            out += "&gt;"
+        else if ch == 34
+            out += "&quot;"
+        else if ch == 39
+            out += "&#39;"
+        else
+            out += str::slice(text, i, i + 1)
+    }
+    return out
+}
+
+pub fn escape_csv(text str) str {
+    if contains_byte(text, 44) || contains_byte(text, 34) ||
+        contains_byte(text, 10) || contains_byte(text, 13)
+    return "\"" + replace(text, "\"", "\"\"") + "\""
+    return text
+}
+
+pub fn shell_quote(text str) str =>
+    "'" + replace(text, "'", "'\\''") + "'"
+
+pub fn number_of_lines(text str) i32 => line_count(text)
+
+pub fn word_count(text str) i32 => split_whitespace(text).len
+
+fn digit_value(ch u8) i32 {
+    if ch >= 48 && ch <= 57
+        return cast[i32](ch - 48)
+    if ch >= 97 && ch <= 122
+        return cast[i32](ch - 87)
+    if ch >= 65 && ch <= 90
+        return cast[i32](ch - 55)
+    return -1
+}
+
+fn parse_digits(text str, start u64, limit u64) Result[u64, ParseError] {
+    if start >= text.len
+        return Error(ParseEmpty)
+    var value u64 = 0
+    for i in start..text.len {
+        const ch = text[i]
+        if !is_digit_byte(ch)
+            return Error(ParseInvalid(trunc[i32](i)))
+        const digit = cast[u64](ch - 48)
+        if value > (limit - digit) / 10
+            return Error(ParseOverflow)
+        value = value * 10 + digit
+    }
+    return Success(value)
+}
+
+pub fn parse_u64(text str) Result[u64, ParseError] {
+    if text.len == 0
+        return Error(ParseEmpty)
+    var start u64 = 0
+    if text[0] == 43
+        start = 1
+    if start >= text.len
+        return Error(ParseEmpty)
+    if text[start] == 45
+        return Error(ParseInvalid(trunc[i32](start)))
+    return parse_digits(text, start, 18446744073709551615)
+}
+
+pub fn parse_u32(text str) Result[u32, ParseError] {
+    const value = parse_u64(text)?
+    if value > 4294967295
+        return Error(ParseOverflow)
+    return Success(trunc[u32](value))
+}
+
+pub fn parse_i64(text str) Result[i64, ParseError] {
+    if text.len == 0
+        return Error(ParseEmpty)
+    var start u64 = 0
+    var negative = false
+    if text[0] == 45 {
+        negative = true
+        start = 1
+    } else if text[0] == 43 {
+        start = 1
+    }
+    if start >= text.len
+        return Error(ParseEmpty)
+    const limit = if negative {
+        9223372036854775808
+    } else {
+        9223372036854775808 - 1
+    }
+    const magnitude = parse_digits(text, start, limit)?
+    if negative {
+        if magnitude == 9223372036854775808
+            return Success(-9223372036854775807 - 1)
+        return Success(-cast[i64](magnitude))
+    }
+    return Success(cast[i64](magnitude))
+}
+
+pub fn parse_i32(text str) Result[i32, ParseError] {
+    const value = parse_i64(text)?
+    if value < -2147483648 || value > 2147483647
+        return Error(ParseOverflow)
+    return Success(trunc[i32](value))
+}
+
+pub fn parse_f64(text str) Result[f64, ParseError] {
+    if text.len == 0
+        return Error(ParseEmpty)
+    var index u64 = 0
+    var negative = false
+    if text[index] == 45 {
+        negative = true
+        index += 1
+    } else if text[index] == 43 {
+        index += 1
+    }
+    if index >= text.len
+        return Error(ParseEmpty)
+    const rest = str::slice(text, index, text.len)
+    if eq_ignore_case(rest, "inf") || eq_ignore_case(rest, "infinity") {
+        var huge f64 = 1.0
+        for i in 0..400
+            huge = huge * 10.0
+        return Success(if negative { -huge } else { huge })
+    }
+    if eq_ignore_case(rest, "nan") {
+        return Success(0.0 / 0.0)
+    }
+    var value f64 = 0.0
+    var digits = 0
+    for index < text.len && is_digit_byte(text[index]) {
+        value = value * 10.0 + cast[f64](text[index] - 48)
+        index += 1
+        digits += 1
+    }
+    var fraction u64 = 0
+    if index < text.len && text[index] == 46 {
+        index += 1
+        for index < text.len && is_digit_byte(text[index]) {
+            value = value * 10.0 + cast[f64](text[index] - 48)
+            index += 1
+            fraction += 1
+            digits += 1
+        }
+    }
+    if digits == 0
+        return Error(ParseInvalid(trunc[i32](index)))
+    for i in 0..fraction
+        value = value / 10.0
+    var exponent i32 = 0
+    var exponent_negative = false
+    if index < text.len && (text[index] == 101 || text[index] == 69) {
+        index += 1
+        if index < text.len && (text[index] == 43 || text[index] == 45) {
+            exponent_negative = text[index] == 45
+            index += 1
+        }
+        if index >= text.len || !is_digit_byte(text[index])
+            return Error(ParseInvalid(trunc[i32](index)))
+        var exp_value i64 = 0
+        for index < text.len && is_digit_byte(text[index]) {
+            if exp_value < 100000
+                exp_value = exp_value * 10 + cast[i64](text[index] - 48)
+            index += 1
+        }
+        if exponent_negative
+            exponent = -trunc[i32](exp_value)
+        else
+            exponent = trunc[i32](exp_value)
+    }
+    if index != text.len
+        return Error(ParseInvalid(trunc[i32](index)))
+    var count = if exponent < 0 {
+            -exponent
+    } else {
+        exponent
+    }
+    if count > 400
+        count = 400
+    if exponent < 0 {
+        for i in 0..count
+            value = value / 10.0
+    } else {
+        for i in 0..count
+            value = value * 10.0
+    }
+    return Success(if negative { -value } else { value })
+}
+
+pub fn parse_bool(text str) Result[bool, ParseError] {
+    if text.len == 0
+        return Error(ParseEmpty)
+    if text == "true" || eq_ignore_case(text, "true")
+        return Success(true)
+    if text == "false" || eq_ignore_case(text, "false")
+        return Success(false)
+    return Error(ParseInvalid(0))
+}
+
+pub fn to_i32(text str) Option[i32] => match parse_i32(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+pub fn to_i64(text str) Option[i64] => match parse_i64(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+pub fn to_u32(text str) Option[u32] => match parse_u32(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+pub fn to_u64(text str) Option[u64] => match parse_u64(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+pub fn to_f64(text str) Option[f64] => match parse_f64(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+pub fn to_bool(text str) Option[bool] => match parse_bool(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+pub fn from_bool(value bool) str => if value { "true" } else { "false" }
+
+pub fn from_i32(value i32) str => $"{value}"
+
+pub fn from_i64(value i64) str => $"{value}"
+
+pub fn from_u32(value u32) str => $"{value}"
+
+pub fn from_u64(value u64) str => $"{value}"
+
+pub fn from_f64(value f64) str => $"{value}"
+
+fn same(a List[str], b List[str]) bool {
+    if a.len != b.len
+        return false
+    for i in 0..a.len
+        if a[i] != b[i]
+            return false
+    return true
+}
+
+test "classification and case" {
+    assert is_empty("")
+    assert !is_empty("x")
+    assert is_ascii("hello")
+    assert !is_ascii("é")
+    assert is_digit("012345")
+    assert !is_digit("12a")
+    assert is_alpha("Abc")
+    assert is_alphanumeric("Abc123")
+    assert is_whitespace(" \t\r\n")
+    assert is_blank("")
+    assert is_hex("deadBEEF")
+    assert is_upper("ABC")
+    assert is_lower("abc")
+    assert to_upper("aBcé") == "ABCé"
+    assert to_lower("AbCÉ") == "abcÉ"
+    assert capitalize("hello") == "Hello"
+    assert uncapitalize("HELLO") == "hELLO"
+    assert swap_case("aBc") == "AbC"
+}
+
+test "trimming and searching" {
+    assert trim("  hi \n") == "hi"
+    assert trim_start("  hi ") == "hi "
+    assert trim_end("  hi ") == "  hi"
+    assert trim_matches("xxhixx", "x") == "hi"
+    assert trim_char("---a---", 45) == "a"
+    assert starts_with("hello", "he")
+    assert ends_with("hello", "lo")
+    assert !starts_with("he", "hello")
+    assert match index_of("hello", "ll") {
+        Some(i) => i == 2
+        None    => false
+    }
+    assert match last_index_of("ababa", "ba") {
+        Some(i) => i == 3
+        None    => false
+    }
+    assert match index_of_byte("abc", 98) {
+        Some(i) => i == 1
+        None    => false
+    }
+    assert contains("hello", "ell")
+    assert contains_byte("hello", 104)
+    assert count("aaaa", "aa") == 2
+    assert count_byte("abaca", 97) == 3
+    assert remove_prefix("foobar", "foo") == "bar"
+    assert remove_suffix("foobar", "bar") == "foo"
+    assert match strip_prefix("foobar", "foo") {
+        Some(v) => v == "bar"
+        None    => false
+    }
+    assert match strip_suffix("foobar", "bar") {
+        Some(v) => v == "foo"
+        None    => false
+    }
+    assert ensure_prefix("bar", "foo") == "foobar"
+    assert ensure_suffix("foo", "bar") == "foobar"
+}
+
+test "split join replace and slicing" {
+    const parts = split("a,b,,c", ",")
+    assert parts.len == 4
+    assert parts[0] == "a"
+    assert parts[2] == ""
+    assert parts[3] == "c"
+    assert same(splitn("a,b,c", ",", 2), ["a", "b,c"])
+    assert same(split_whitespace("  a \t b\nc "), ["a", "b", "c"])
+    assert same(lines("a\nb\r\nc\n"), ["a", "b", "c"])
+    assert same(lines("a\n\n"), ["a", ""])
+    assert line_count("a\nb") == 2
+    assert join(["a", "b", "c"], "-") == "a-b-c"
+    assert concat(["a", "b"]) == "ab"
+    assert repeat("ab", 3) == "ababab"
+    assert replace("a-b-a", "a", "x") == "x-b-x"
+    assert replace_first("a-b-a", "a", "x") == "x-b-a"
+    assert replace_byte("abc", 98, 66) == "aBc"
+    assert remove("abcabc", "bc") == "aa"
+    assert remove_byte("abc", 98) == "ac"
+    assert slice("hello", 1, 4) == "ell"
+    assert substring("hello", 1, 99) == "ello"
+    assert take_prefix("hello", 2) == "he"
+    assert take_suffix("hello", 2) == "lo"
+    assert drop_prefix("hello", 2) == "llo"
+    assert drop_suffix("hello", 2) == "hel"
+    assert truncate_ellipsis("abcdef", 5, "..") == "abc.."
+    assert pad_left("7", 3, 48) == "007"
+    assert pad_right("7", 3, 48) == "700"
+    assert pad_center("x", 3, 45) == "-x-"
+    assert match split_at("abc", 1) {
+        Some(v) => same(v, ["a", "bc"])
+        None    => false
+    }
+    assert match split_once("a=b=c", "=") {
+        Some(v) => same(v, ["a", "b=c"])
+        None    => false
+    }
+    assert match rsplit_once("a=b=c", "=") {
+        Some(v) => same(v, ["a=b", "c"])
+        None    => false
+    }
+}
+
+test "escaping unicode and misc" {
+    assert escape("a\nb\t\"c\"") == "a\\nb\\t\\\"c\\\""
+    assert quote("hi") == "\"hi\""
+    assert match unescape("a\\nb") {
+        Success(v) => v == "a\nb"
+        Error(_)   => false
+    }
+    assert unescape("a\\q") is Error(_)
+    assert escape_html("<a&b>") == "&lt;a&amp;b&gt;"
+    assert escape_csv("a,b") == "\"a,b\""
+    assert escape_csv("a\"b") == "\"a\"\"b\""
+    assert eq_ignore_case("Hello", "hELLO")
+    assert compare("a", "b") < 0
+    assert compare("b", "a") > 0
+    assert compare("a", "a") == 0
+    assert common_prefix("foobar", "foobaz") == "fooba"
+    assert common_suffix("foobar", "bazbar") == "bar"
+    assert is_palindrome("A man, a plan, a canal: Panama")
+    assert normalize_newlines("a\r\nb\rc") == "a\nb\nc"
+    assert to_windows_newlines("a\nb") == "a\r\nb"
+    assert collapse_whitespace(" a \n b ") == "a b"
+    assert remove_whitespace(" a b ") == "ab"
+    assert reverse("ab") == "ba"
+    assert reverse("aé") == "éa"
+    assert chars("ab").len == 2
+    assert is_valid_utf8("hé")
+    assert word_count("one two three") == 3
+}
+
+test "numeric parsing" {
+    assert parse_i32("42") is Success(_)
+    assert match parse_i32("-42") {
+        Success(v) => v == -42
+        Error(_)   => false
+    }
+    assert parse_i32("12x") is Error(_)
+    assert parse_i32("") is Error(_)
+    assert parse_i32("999999999999") is Error(_)
+    assert match parse_i64("-9223372036854775808") {
+        Success(v) => v == -9223372036854775807 - 1
+        Error(_)   => false
+    }
+    assert parse_i64("9223372036854775808") is Error(_)
+    assert match parse_u64("18446744073709551615") {
+        Success(v) => v == 18446744073709551615
+        Error(_)   => false
+    }
+    assert parse_u32("4294967296") is Error(_)
+    assert match parse_f64("3.5") {
+        Success(v) => v == 3.5
+        Error(_)   => false
+    }
+    assert match parse_f64("-1.25e2") {
+        Success(v) => v == -125.0
+        Error(_)   => false
+    }
+    assert parse_f64("1.2.3") is Error(_)
+    assert match parse_bool("TRUE") {
+        Success(v) => v
+        Error(_)   => false
+    }
+    assert match to_i32("7") {
+        Some(v) => v == 7
+        None    => false
+    }
+    assert from_bool(true) == "true"
+    assert from_i32(-3) == "-3"
+}

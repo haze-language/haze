@@ -58,6 +58,13 @@ int32_t haze_thread_join(void* thread);
 void haze_thread_sleep(int64_t milliseconds);
 void haze_thread_yield(void);
 
+int32_t haze_signal_watch(int32_t signum);
+int32_t haze_signal_ignore(int32_t signum);
+int32_t haze_signal_reset(int32_t signum);
+int32_t haze_signal_pending(int32_t signum);
+int32_t haze_signal_take(int32_t signum);
+int32_t haze_signal_raise(int32_t signum);
+
 void* haze_mutex_new(void);
 void haze_mutex_lock(void* mutex);
 void haze_mutex_unlock(void* mutex);

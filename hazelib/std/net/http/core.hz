@@ -1,0 +1,465 @@
+//! HTTP client built on libcurl's easy interface.
+//!     - Link with libcurl: haze app.hz -l:curl
+//!     - ...Or add libs = ["curl"] to a project manifest.
+//! Response bodies are read
+//! through a temporary file so the module does not need C callbacks.
+
+use std/string {trim, to_lower, starts_with, index_of_byte}
+
+pub type HttpError =
+    | HttpInitFailed
+    | HttpInvalidUrl(url str)
+    | HttpRequestFailed(code i32, message str)
+    | HttpIo(operation str)
+    | HttpTooLarge
+
+pub type HttpMethod enum {
+    GET
+    POST
+    PUT
+    PATCH
+    DELETE
+    HEAD
+    OPTIONS
+}
+
+pub type HttpRequest {
+    method             HttpMethod
+    url                str
+    headers            List[str]
+    body               bytes
+    timeout_ms         i64
+    connect_timeout_ms i64
+    follow_redirects   bool
+    verify_tls         bool
+    user_agent         str
+    include_headers    bool
+}
+
+pub type HttpResponse {
+    status  i32
+    body    bytes
+    headers List[str]
+    url     str
+}
+
+type ParsedResponse {
+    headers List[str]
+    body    bytes
+}
+
+const CURL_GLOBAL_ALL i32 = 3
+const CURLOPT_WRITEDATA i32 = 10001
+const CURLOPT_URL i32 = 10002
+const CURLOPT_POSTFIELDS i32 = 10015
+const CURLOPT_USERAGENT i32 = 10018
+const CURLOPT_HTTPHEADER i32 = 10023
+const CURLOPT_HEADER i32 = 42
+const CURLOPT_POST i32 = 47
+const CURLOPT_FOLLOWLOCATION i32 = 52
+const CURLOPT_POSTFIELDSIZE i32 = 60
+const CURLOPT_SSL_VERIFYPEER i32 = 64
+const CURLOPT_MAXREDIRS i32 = 68
+const CURLOPT_NOBODY i32 = 44
+const CURLOPT_SSL_VERIFYHOST i32 = 81
+const CURLOPT_NOSIGNAL i32 = 99
+const CURLOPT_TIMEOUT_MS i32 = 155
+const CURLOPT_CONNECTTIMEOUT_MS i32 = 156
+const CURLOPT_CUSTOMREQUEST i32 = 10036
+const CURLOPT_ACCEPT_ENCODING i32 = 10102
+const CURLINFO_RESPONSE_CODE i32 = 2097154
+const SEEK_SET i32 = 0
+const SEEK_END i32 = 2
+
+extern (C) curl_global_init(flags i32) i32 = "curl_global_init"
+extern (C) curl_easy_init() ptr = "curl_easy_init"
+extern (C) curl_easy_cleanup(handle ptr) = "curl_easy_cleanup"
+extern (C) curl_easy_perform(handle ptr) i32 = "curl_easy_perform"
+extern (C) curl_easy_strerror(code i32) cstr = "curl_easy_strerror"
+extern (C) curl_slist_append(list ptr, text cstr) ptr = "curl_slist_append"
+extern (C) curl_slist_free_all(list ptr) = "curl_slist_free_all"
+extern (C) curl_easy_getinfo(handle ptr, info i32, out ptr) i32 = "curl_easy_getinfo"
+extern (C) curl_setopt_long(handle ptr, option i32, value i64) i32 = "curl_easy_setopt"
+extern (C) curl_setopt_ptr(handle ptr, option i32, value ptr) i32 = "curl_easy_setopt"
+
+extern (C) tmpfile() ptr = "tmpfile"
+extern (C) fclose(file ptr) i32 = "fclose"
+extern (C) fflush(file ptr) i32 = "fflush"
+extern (C) fseek(file ptr, offset i64, whence i32) i32 = "fseek"
+extern (C) ftell(file ptr) i64 = "ftell"
+extern (C) fread(buffer ptr, size u64, count u64, file ptr) u64 = "fread"
+
+pub fn request(url str, method HttpMethod, body bytes) HttpRequest =>
+    HttpRequest {
+        method = method,
+        url = url,
+        headers = [],
+        body = body,
+        timeout_ms = 30000,
+        connect_timeout_ms = 10000,
+        follow_redirects = true,
+        verify_tls = true,
+        user_agent = "haze-http/1.0",
+        include_headers = false
+    }
+
+pub fn request_get(url str) HttpRequest =>
+    request(url, HttpMethod.GET, bytes::new(0))
+
+pub fn request_post(url str, body bytes) HttpRequest =>
+    request(url, HttpMethod.POST, body)
+
+fn method_text(method HttpMethod) str => match method {
+    HttpMethod.GET     => "GET"
+    HttpMethod.POST    => "POST"
+    HttpMethod.PUT     => "PUT"
+    HttpMethod.PATCH   => "PATCH"
+    HttpMethod.DELETE  => "DELETE"
+    HttpMethod.HEAD    => "HEAD"
+    HttpMethod.OPTIONS => "OPTIONS"
+}
+
+fn cleanup(handle ptr, file ptr, list ptr) {
+    if list != ptr::null()
+        curl_slist_free_all(list)
+    if handle != ptr::null()
+        curl_easy_cleanup(handle)
+    if file != ptr::null()
+        fclose(file)
+}
+
+fn fail(handle ptr, file ptr, list ptr, reason HttpError) HttpError {
+    cleanup(handle, file, list)
+    return reason
+}
+
+fn read_i64_le(data bytes, offset u64) i64 {
+    var value u64 = 0
+    for i in 0..8 {
+        if offset + i >= data.len
+            break
+        value = value | (cast[u64](data[offset + i]) << cast[u64](i * 8))
+    }
+    return cast[i64](value)
+}
+
+fn read_file(file ptr) Result[bytes, HttpError] {
+    if fflush(file) != 0
+        return Error(HttpIo("flush"))
+    if fseek(file, 0, SEEK_END) != 0
+        return Error(HttpIo("seek"))
+    const size = ftell(file)
+    if size < 0
+        return Error(HttpIo("tell"))
+    if fseek(file, 0, SEEK_SET) != 0
+        return Error(HttpIo("seek"))
+    if cast[u64](size) > 4294967295
+        return Error(HttpTooLarge)
+    const data = bytes::new(cast[u64](size))
+    if size > 0 {
+        const read = fread(bytes::ptr(data), 1, cast[u64](size), file)
+        if read != cast[u64](size)
+            return Error(HttpIo("read"))
+    }
+    return Success(data)
+}
+
+fn bytes_index_of(data bytes, needle str, start u64) Option[u64] {
+    if needle.len == 0
+        return Some(start)
+    if start > data.len || needle.len > data.len - start
+        return None
+    var i u64 = start
+    for i + needle.len <= data.len {
+        var same = true
+        for j in 0..needle.len {
+            if data[i + j] != needle[j] {
+                same = false
+                break
+            }
+        }
+        if same
+            return Some(i)
+        i += 1
+    }
+    return None
+}
+
+fn parse_header_lines(block bytes) List[str] {
+    var out List[str] = []
+    var start u64 = 0
+    for i in 0..block.len {
+        if block[i] == 10 {
+            var end = i
+            if end > start && block[end - 1] == 13
+                end -= 1
+            const line = bytes::to_str(bytes::slice(block, start, end))
+            if line.len > 0 && !starts_with(line, "HTTP/")
+                out += [line]
+            start = i + 1
+        }
+    }
+    if start < block.len {
+        const line = bytes::to_str(bytes::slice(block, start, block.len))
+        if line.len > 0 && !starts_with(line, "HTTP/")
+            out += [line]
+    }
+    return out
+}
+
+fn parse_response(raw bytes, include_headers bool) ParsedResponse {
+    if !include_headers
+        return ParsedResponse { headers = [], body = raw }
+    return match bytes_index_of(raw, "\r\n\r\n", 0) {
+        Some(offset) => {
+            ParsedResponse {
+                headers = parse_header_lines(bytes::slice(raw, 0, offset)),
+                body = bytes::slice(raw, offset + 4, raw.len)
+            }
+        }
+        None         => ParsedResponse { headers = [], body = raw }
+    }
+}
+
+pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
+    if request.url.len == 0
+        return Error(HttpInvalidUrl(request.url))
+    if request.body.len > 2147483647
+        return Error(HttpTooLarge)
+    if curl_global_init(CURL_GLOBAL_ALL) != 0
+        return Error(HttpInitFailed)
+    const handle = curl_easy_init()
+    if handle == ptr::null()
+        return Error(HttpInitFailed)
+    const file = tmpfile()
+    if file == ptr::null() {
+        curl_easy_cleanup(handle)
+        return Error(HttpInitFailed)
+    }
+    var list = ptr::null()
+    const url = ptr::from_cstr(cstr::from_str(request.url))
+    if curl_setopt_ptr(handle, CURLOPT_URL, url) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
+    if curl_setopt_ptr(handle, CURLOPT_WRITEDATA, file) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
+    if curl_setopt_long(handle, CURLOPT_NOSIGNAL, 1) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
+    if curl_setopt_long(handle, CURLOPT_FOLLOWLOCATION,
+            if request.follow_redirects {
+                1
+            } else {
+                0
+            }) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    if request.follow_redirects &&
+        curl_setopt_long(handle, CURLOPT_MAXREDIRS, 10) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    if curl_setopt_long(handle, CURLOPT_SSL_VERIFYPEER,
+            if request.verify_tls {
+                1
+            } else {
+                0
+            }) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    if curl_setopt_long(handle, CURLOPT_SSL_VERIFYHOST,
+            if request.verify_tls {
+                2
+            } else {
+                0
+            }) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    if curl_setopt_long(handle, CURLOPT_HEADER,
+            if request.include_headers {
+                1
+            } else {
+                0
+            }) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    if request.timeout_ms > 0 &&
+        curl_setopt_long(handle, CURLOPT_TIMEOUT_MS, request.timeout_ms) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    if request.connect_timeout_ms > 0 &&
+        curl_setopt_long(handle, CURLOPT_CONNECTTIMEOUT_MS,
+            request.connect_timeout_ms) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    if request.user_agent.len > 0 &&
+        curl_setopt_ptr(handle, CURLOPT_USERAGENT,
+            ptr::from_cstr(cstr::from_str(request.user_agent))) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    if curl_setopt_ptr(handle, CURLOPT_ACCEPT_ENCODING,
+            ptr::from_cstr(cstr::from_str(""))) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    for header in request.headers {
+        const next = curl_slist_append(list, cstr::from_str(header))
+        if next == ptr::null()
+            return Error(fail(handle, file, list, HttpInitFailed))
+        list = next
+    }
+    if list != ptr::null() &&
+        curl_setopt_ptr(handle, CURLOPT_HTTPHEADER, list) != 0
+    return Error(fail(handle, file, list, HttpInitFailed))
+    if request.method == HttpMethod.HEAD {
+        if curl_setopt_long(handle, CURLOPT_NOBODY, 1) != 0
+            return Error(fail(handle, file, list, HttpInitFailed))
+    } else if request.method == HttpMethod.POST {
+        if curl_setopt_long(handle, CURLOPT_POST, 1) != 0
+            return Error(fail(handle, file, list, HttpInitFailed))
+        if request.body.len > 0 {
+            if curl_setopt_ptr(handle, CURLOPT_POSTFIELDS, bytes::ptr(request.body)) != 0
+                return Error(fail(handle, file, list, HttpInitFailed))
+            if curl_setopt_long(handle, CURLOPT_POSTFIELDSIZE,
+                    cast[i64](request.body.len)) != 0
+            return Error(fail(handle, file, list, HttpInitFailed))
+        }
+    } else if request.method != HttpMethod.GET {
+        const method = method_text(request.method)
+        if curl_setopt_ptr(handle, CURLOPT_CUSTOMREQUEST,
+                ptr::from_cstr(cstr::from_str(method))) != 0
+        return Error(fail(handle, file, list, HttpInitFailed))
+        if request.body.len > 0 {
+            if curl_setopt_ptr(handle, CURLOPT_POSTFIELDS, bytes::ptr(request.body)) != 0
+                return Error(fail(handle, file, list, HttpInitFailed))
+            if curl_setopt_long(handle, CURLOPT_POSTFIELDSIZE,
+                    cast[i64](request.body.len)) != 0
+            return Error(fail(handle, file, list, HttpInitFailed))
+        }
+    }
+    const code = curl_easy_perform(handle)
+    if code != 0 {
+        const message = match cstr::to_str(curl_easy_strerror(code)) {
+            Success(text) => text
+            Error(_)      => "request failed"
+        }
+        return Error(fail(handle, file, list, HttpRequestFailed(code, message)))
+    }
+    var status_buffer = bytes::new(8)
+    for i in 0..8
+        status_buffer[i] = 0
+    var status = 0
+    if curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE,
+            bytes::ptr(status_buffer)) == 0
+    status = trunc[i32](read_i64_le(status_buffer, 0))
+    var raw = bytes::new(0)
+    match read_file(file) {
+        Success(data) => {
+            raw = data
+        }
+        Error(reason) => {
+            cleanup(handle, file, list)
+            return Error(reason)
+        }
+    }
+    const parsed = parse_response(raw, request.include_headers)
+    cleanup(handle, file, list)
+    return Success(HttpResponse {
+            status = status,
+            body = parsed.body,
+            headers = parsed.headers,
+            url = request.url
+        })
+}
+
+pub fn get(url str) Result[HttpResponse, HttpError] =>
+    execute(request_get(url))
+
+pub fn get_text(url str) Result[str, HttpError] =>
+    match get(url) {
+        Success(response) => Success(bytes::to_str(response.body))
+        Error(reason)     => Error(reason)
+    }
+
+pub fn post(url str, body bytes) Result[HttpResponse, HttpError] =>
+    execute(request_post(url, body))
+
+pub fn post_text(url str, body str) Result[HttpResponse, HttpError] =>
+    post(url, bytes::from_str(body))
+
+pub fn text(response HttpResponse) str => bytes::to_str(response.body)
+
+pub fn header(response HttpResponse, name str) Option[str] {
+    const wanted = to_lower(name)
+    for line in response.headers {
+        if index_of_byte(line, 58) is Some(value) {
+            const at = cast[u64](value)
+            const key = to_lower(trim(str::slice(line, 0, at)))
+            if key == wanted
+                return Some(trim(str::slice(line, at + 1, line.len)))
+        }
+    }
+    return None
+}
+
+fn hex_digit(value u32) u8 {
+    if value < 10
+        return trunc[u8](48 + value)
+    return trunc[u8](65 + value - 10)
+}
+
+fn hex_byte(value u8) str {
+    var out = bytes::new(2)
+    out[0] = hex_digit(cast[u32](value >> 4))
+    out[1] = hex_digit(cast[u32](value & 15))
+    return bytes::to_str(out)
+}
+
+pub fn url_encode(text str) str {
+    const safe = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.~"
+    var out = ""
+    for i in 0..text.len {
+        const ch = text[i]
+        var keep = false
+        for j in 0..safe.len
+            if safe[j] == ch
+                keep = true
+        if keep {
+            out += str::slice(text, i, i + 1)
+        } else {
+            out += "%"
+            out += hex_byte(ch)
+        }
+    }
+    return out
+}
+
+fn hex_value(ch u8) i32 {
+    if ch >= 48 && ch <= 57
+        return cast[i32](ch - 48)
+    if ch >= 97 && ch <= 102
+        return cast[i32](ch - 87)
+    if ch >= 65 && ch <= 70
+        return cast[i32](ch - 55)
+    return -1
+}
+
+pub fn url_decode(text str) Result[str, HttpError] {
+    var out = bytes::new(0)
+    var i u64 = 0
+    for i < text.len {
+        const ch = text[i]
+        if ch == 37 {
+            if i + 2 >= text.len
+                return Error(HttpInvalidUrl(text))
+            const high = hex_value(text[i + 1])
+            const low = hex_value(text[i + 2])
+            if high < 0 || low < 0
+                return Error(HttpInvalidUrl(text))
+            out = bytes::append(out, trunc[u8](high * 16 + low))
+            i += 3
+        } else if ch == 43 {
+            out = bytes::append(out, 32)
+            i += 1
+        } else {
+            out = bytes::append(out, ch)
+            i += 1
+        }
+    }
+    return Success(bytes::to_str(out))
+}
+
+pub fn message(reason HttpError) str => match reason {
+    HttpInitFailed                  => "could not initialize HTTP client"
+    HttpInvalidUrl(url)             => "invalid URL: " + url
+    HttpRequestFailed(code, detail) => "request failed (" + $"{code}" + "): " + detail
+    HttpIo(operation)               => "HTTP I/O failed: " + operation
+    HttpTooLarge                    => "HTTP response is too large"
+}

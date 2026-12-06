@@ -1826,6 +1826,69 @@ void install_fatal_signal_handlers() {
 #endif
 }
 
+constexpr int32_t HAZE_SIGNAL_SLOTS = 128;
+volatile sig_atomic_t g_haze_signal_pending[HAZE_SIGNAL_SLOTS] = {};
+
+bool valid_signal_slot(int32_t signum) {
+    return signum > 0 && signum < HAZE_SIGNAL_SLOTS;
+}
+
+void haze_user_signal_handler(int sig) {
+    if (valid_signal_slot(sig))
+        g_haze_signal_pending[sig] = 1;
+}
+
+int32_t install_user_signal_handler(int32_t signum) {
+    if (!valid_signal_slot(signum))
+        return -1;
+#if defined(SIGKILL)
+    if (signum == SIGKILL)
+        return -1;
+#endif
+#if defined(SIGSTOP)
+    if (signum == SIGSTOP)
+        return -1;
+#endif
+    g_haze_signal_pending[signum] = 0;
+#if defined(_WIN32)
+    if (std::signal(signum, haze_user_signal_handler) == SIG_ERR)
+        return -1;
+#else
+    struct sigaction action;
+    std::memset(&action, 0, sizeof(action));
+    action.sa_handler = haze_user_signal_handler;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    if (sigaction(signum, &action, nullptr) != 0)
+        return -1;
+#endif
+    return 0;
+}
+
+int32_t set_signal_disposition(int32_t signum, void (*handler)(int)) {
+    if (!valid_signal_slot(signum))
+        return -1;
+#if defined(SIGKILL)
+    if (signum == SIGKILL)
+        return -1;
+#endif
+#if defined(SIGSTOP)
+    if (signum == SIGSTOP)
+        return -1;
+#endif
+    g_haze_signal_pending[signum] = 0;
+#if defined(_WIN32)
+    return std::signal(signum, handler) == SIG_ERR ? -1 : 0;
+#else
+    struct sigaction action;
+    std::memset(&action, 0, sizeof(action));
+    action.sa_handler = handler;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+    return sigaction(signum, &action, nullptr) == 0 ? 0 : -1;
+#endif
+}
+
 constexpr uint64_t kMemoCapacity = 1ull << 18;
 
 struct MemoTable {
@@ -3241,6 +3304,39 @@ void* haze_map_keys(void* map, uint32_t stride, int32_t scan) {
 
 void* haze_map_values(void* map, uint32_t stride, int32_t scan) {
     return map_collect(map, stride, scan, false);
+}
+
+int32_t haze_signal_watch(int32_t signum) {
+    return install_user_signal_handler(signum);
+}
+
+int32_t haze_signal_ignore(int32_t signum) {
+    return set_signal_disposition(signum, SIG_IGN);
+}
+
+int32_t haze_signal_reset(int32_t signum) {
+    return set_signal_disposition(signum, SIG_DFL);
+}
+
+int32_t haze_signal_pending(int32_t signum) {
+    if (!valid_signal_slot(signum))
+        return 0;
+    return g_haze_signal_pending[signum] != 0 ? 1 : 0;
+}
+
+int32_t haze_signal_take(int32_t signum) {
+    if (!valid_signal_slot(signum))
+        return 0;
+    if (g_haze_signal_pending[signum] == 0)
+        return 0;
+    g_haze_signal_pending[signum] = 0;
+    return 1;
+}
+
+int32_t haze_signal_raise(int32_t signum) {
+    if (!valid_signal_slot(signum))
+        return -1;
+    return std::raise(signum) == 0 ? 0 : -1;
 }
 
 int64_t haze_process_spawn(const char* command) {

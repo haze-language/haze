@@ -1,0 +1,153 @@
+// Portable signal handling. Handlers only record a pending flag; callers
+// poll with pending/take or block with wait_any. This keeps managed Haze code
+// out of the asynchronous signal context.
+//
+// The runtime hook is async-signal-safe and works on Unix and Windows.
+
+pub type SignalError =
+    | SignalUnsupported(signum i32)
+    | SignalFailed(signum i32)
+
+extern (C) haze_signal_watch(signum i32) i32 = "haze_signal_watch"
+extern (C) haze_signal_ignore(signum i32) i32 = "haze_signal_ignore"
+extern (C) haze_signal_reset(signum i32) i32 = "haze_signal_reset"
+extern (C) haze_signal_pending(signum i32) i32 = "haze_signal_pending"
+extern (C) haze_signal_take(signum i32) i32 = "haze_signal_take"
+extern (C) haze_signal_raise(signum i32) i32 = "haze_signal_raise"
+extern (C) haze_thread_sleep(milliseconds i64) = "haze_thread_sleep"
+
+pub const SIGINT i32 = 2
+pub const SIGILL i32 = 4
+pub const SIGFPE i32 = 8
+pub const SIGSEGV i32 = 11
+pub const SIGTERM i32 = 15
+pub const SIGABRT i32 = @cfg {
+    family == unix => 6
+    family == windows => 22
+}
+
+@cfg(family == unix)
+pub const SIGHUP i32 = 1
+
+@cfg(family == unix)
+pub const SIGQUIT i32 = 3
+
+@cfg(family == unix)
+pub const SIGPIPE i32 = 13
+
+@cfg(family == unix)
+pub const SIGALRM i32 = 14
+
+pub fn watch(signum i32) Result[bool, SignalError] {
+    if haze_signal_watch(signum) != 0
+        return Error(SignalUnsupported(signum))
+    return Success(true)
+}
+
+pub fn ignore(signum i32) Result[bool, SignalError] {
+    if haze_signal_ignore(signum) != 0
+        return Error(SignalUnsupported(signum))
+    return Success(true)
+}
+
+pub fn reset(signum i32) Result[bool, SignalError] {
+    if haze_signal_reset(signum) != 0
+        return Error(SignalUnsupported(signum))
+    return Success(true)
+}
+
+pub fn raise(signum i32) Result[bool, SignalError] {
+    if haze_signal_raise(signum) != 0
+        return Error(SignalFailed(signum))
+    return Success(true)
+}
+
+pub fn pending(signum i32) bool => haze_signal_pending(signum) != 0
+
+pub fn take(signum i32) bool => haze_signal_take(signum) != 0
+
+pub fn clear(signum i32) bool {
+    const was_pending = pending(signum)
+    haze_signal_take(signum)
+    return was_pending
+}
+
+pub fn interrupted() bool => pending(SIGINT) || pending(SIGTERM)
+
+pub fn quit_requested() bool => interrupted()
+
+pub fn common_signals() List[i32] => [
+    SIGINT, SIGTERM, SIGABRT, SIGFPE, SIGILL, SIGSEGV
+]
+
+pub fn wait_any(watch_list List[i32], timeout_ms i64) Option[i32] {
+    var remaining = timeout_ms
+    for {
+        for signum in watch_list
+            if take(signum)
+                return Some(signum)
+        if remaining <= 0
+            return None
+        const step = if remaining < 10 { remaining } else { 10 }
+        haze_thread_sleep(step)
+        remaining -= step
+    }
+    return None
+}
+
+pub fn wait(timeout_ms i64) Option[i32] =>
+    wait_any(common_signals(), timeout_ms)
+
+pub fn wait_for(signum i32, timeout_ms i64) Option[i32] =>
+    wait_any([signum], timeout_ms)
+
+pub fn message(reason SignalError) str => match reason {
+    SignalUnsupported(signum) => "signal " + $"{signum}" + " is not supported"
+    SignalFailed(signum) => "signal operation failed for " + $"{signum}"
+}
+
+test "watch take and raise" {
+    assert match watch(SIGINT) {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+    assert !pending(SIGINT)
+    assert match raise(SIGINT) {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+    assert pending(SIGINT)
+    assert take(SIGINT)
+    assert !take(SIGINT)
+    assert !pending(SIGINT)
+    assert match reset(SIGINT) {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+}
+
+test "wait and invalid signals" {
+    assert match watch(SIGTERM) {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+    assert match raise(SIGTERM) {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+    assert match wait_any([SIGTERM], 0) {
+        Some(signum) => signum == SIGTERM
+        None         => false
+    }
+    assert match wait_for(SIGTERM, 0) {
+        Some(_) => false
+        None    => true
+    }
+    assert watch(999) is Error(_)
+    assert !pending(999)
+    assert !take(999)
+    assert match reset(SIGTERM) {
+        Success(ok) => ok
+        Error(_)    => false
+    }
+}

@@ -1,0 +1,403 @@
+//! RFC-4180-style CSV parsing and writing with configurable delimiter,
+//! quoting, trimming, record skipping, and line endings.
+
+pub type CsvErrorKind =
+    | CsvInvalidOptions
+    | CsvUnterminatedQuote
+    | CsvInvalidQuote
+    | CsvUnexpectedEnd
+
+pub type CsvError {
+    kind     CsvErrorKind
+    position i32
+    line     i32
+    column   i32
+    record   i32
+}
+
+pub type CsvOptions {
+    delimiter        u8
+    quote            u8
+    trim_fields      bool
+    skip_empty_lines bool
+    crlf             bool
+}
+
+pub type CsvTable {
+    headers List[str]
+    rows    List[List[str]]
+}
+
+type CsvReader {
+    text  str
+    index u64
+}
+
+pub fn default_options() CsvOptions =>
+    CsvOptions {
+        delimiter = 44,
+        quote = 34,
+        trim_fields = false,
+        skip_empty_lines = false,
+        crlf = false
+    }
+
+fn valid_options(options CsvOptions) bool {
+    if options.delimiter == options.quote
+        return false
+    if options.delimiter == 10 || options.delimiter == 13 || options.delimiter == 0
+        return false
+    if options.quote == 10 || options.quote == 13 || options.quote == 0
+        return false
+    return true
+}
+
+fn error_at(reader CsvReader, record i32, kind CsvErrorKind) CsvError {
+    var line = 1
+    var column = 1
+    var i u64 = 0
+    for i < reader.index && i < reader.text.len {
+        if reader.text[i] == 10 {
+            line += 1
+            column = 1
+        } else {
+            column += 1
+        }
+        i += 1
+    }
+    return CsvError {
+        kind = kind,
+        position = trunc[i32](reader.index),
+        line = line,
+        column = column,
+        record = record
+    }
+}
+
+fn is_space(ch u8) bool =>
+    ch == 32 || ch == 9 || ch == 11 || ch == 12
+
+fn trim_field(text str) str {
+    var start u64 = 0
+    var end u64 = text.len
+    for start < end && is_space(text[start])
+        start += 1
+    for end > start && is_space(text[end - 1])
+        end -= 1
+    return str::slice(text, start, end)
+}
+
+fn finish_field(text str, quoted bool, options CsvOptions) str {
+    if options.trim_fields && !quoted
+        return trim_field(text)
+    return text
+}
+
+fn is_blank_text(text str) bool {
+    for i in 0..text.len
+        if !is_space(text[i])
+            return false
+    return true
+}
+
+pub fn parse_with(text str, options CsvOptions) Result[List[List[str]], CsvError] {
+    var reader = CsvReader { text = text, index = 0 }
+    if !valid_options(options)
+        return Error(error_at(reader, 0, CsvInvalidOptions))
+    var rows List[List[str]] = []
+    var record List[str] = []
+    var field = ""
+    var field_quoted = false
+    var after_quote = false
+    var in_quotes = false
+    var quote_start u64 = 0
+    var record_index i32 = 0
+    for reader.index < text.len {
+        const ch = text[reader.index]
+        if in_quotes {
+            if ch == options.quote {
+                if reader.index + 1 < text.len &&
+                    text[reader.index + 1] == options.quote {
+                        field += str::slice(text, reader.index, reader.index + 1)
+                        reader.index += 2
+                    } else {
+                        in_quotes = false
+                        after_quote = true
+                        reader.index += 1
+                    }
+            } else {
+                field += str::slice(text, reader.index, reader.index + 1)
+                reader.index += 1
+            }
+            continue
+        }
+        if after_quote {
+            if ch == options.delimiter || ch == 10 || ch == 13 {
+                after_quote = false
+            } else if is_space(ch) {
+                reader.index += 1
+                continue
+            } else {
+                return Error(error_at(reader, record_index, CsvInvalidQuote))
+            }
+        }
+        if ch == options.quote {
+            if field.len == 0 || is_blank_text(field) {
+                field = ""
+                in_quotes = true
+                field_quoted = true
+                quote_start = reader.index
+                reader.index += 1
+            } else {
+                return Error(error_at(reader, record_index, CsvInvalidQuote))
+            }
+        } else if ch == options.delimiter {
+            record += [finish_field(field, field_quoted, options)]
+            field = ""
+            field_quoted = false
+            reader.index += 1
+        } else if ch == 10 || ch == 13 {
+            record += [finish_field(field, field_quoted, options)]
+            field = ""
+            field_quoted = false
+            if !(options.skip_empty_lines && record.len == 1 && record[0] == "")
+                rows += [record]
+            record = []
+            record_index += 1
+            if ch == 13 && reader.index + 1 < text.len &&
+                text[reader.index + 1] == 10 {
+                    reader.index += 1
+                }
+            reader.index += 1
+        } else {
+            field += str::slice(text, reader.index, reader.index + 1)
+            reader.index += 1
+        }
+    }
+    if in_quotes {
+        reader.index = quote_start
+        return Error(error_at(reader, record_index, CsvUnterminatedQuote))
+    }
+    if field.len > 0 || field_quoted || record.len > 0 {
+        record += [finish_field(field, field_quoted, options)]
+        rows += [record]
+    }
+    return Success(rows)
+}
+
+pub fn parse(text str) Result[List[List[str]], CsvError] =>
+    parse_with(text, default_options())
+
+pub fn parse_table_with(text str, options CsvOptions) Result[CsvTable, CsvError] {
+    const rows = parse_with(text, options)?
+    if rows.len == 0
+        return Success(CsvTable { headers = [], rows = [] })
+    var headers = rows[0]
+    var body List[List[str]] = []
+    for i in 1..rows.len
+        body += [rows[i]]
+    return Success(CsvTable { headers = headers, rows = body })
+}
+
+pub fn parse_table(text str) Result[CsvTable, CsvError] =>
+    parse_table_with(text, default_options())
+
+fn char_text(ch u8) str {
+    var out = bytes::new(1)
+    out[0] = ch
+    return bytes::to_str(out)
+}
+
+fn needs_quotes(text str, options CsvOptions) bool {
+    if text.len > 0 && (is_space(text[0]) || is_space(text[text.len - 1]))
+        return true
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == options.delimiter || ch == options.quote || ch == 10 || ch == 13
+            return true
+    }
+    return false
+}
+
+fn write_field(text str, options CsvOptions) str {
+    if !needs_quotes(text, options)
+        return text
+    const quote = char_text(options.quote)
+    var escaped = ""
+    for i in 0..text.len {
+        if text[i] == options.quote
+            escaped += quote
+        escaped += str::slice(text, i, i + 1)
+    }
+    return quote + escaped + quote
+}
+
+pub fn write_with(rows List[List[str]], options CsvOptions) str {
+    const delimiter = char_text(options.delimiter)
+    const ending = if options.crlf {
+        "\r\n"
+    } else {
+        "\n"
+    }
+    var out = ""
+    for row in rows {
+        for i in 0..row.len {
+            if i > 0
+                out += delimiter
+            out += write_field(row[i], options)
+        }
+        out += ending
+    }
+    return out
+}
+
+pub fn write(rows List[List[str]]) str =>
+    write_with(rows, default_options())
+
+pub fn write_table_with(table CsvTable, options CsvOptions) str {
+    var rows List[List[str]] = [table.headers]
+    for row in table.rows
+        rows += [row]
+    return write_with(rows, options)
+}
+
+pub fn write_table(table CsvTable) str =>
+    write_table_with(table, default_options())
+
+pub fn row(table CsvTable, index i32) Option[List[str]] {
+    if index < 0 || index >= table.rows.len
+        return None
+    return Some(table.rows[index])
+}
+
+pub fn field(table CsvTable, row_index i32, column i32) Option[str] {
+    if row_index < 0 || row_index >= table.rows.len
+        return None
+    const values = table.rows[row_index]
+    if column < 0 || column >= values.len
+        return None
+    return Some(values[column])
+}
+
+pub fn column_index(table CsvTable, name str) Option[i32] {
+    for i in 0..table.headers.len
+        if table.headers[i] == name
+            return Some(i)
+    return None
+}
+
+pub fn value(table CsvTable, row_index i32, name str) Option[str] =>
+    match column_index(table, name) {
+        Some(column) => field(table, row_index, column)
+        None         => None
+    }
+
+pub fn message(reason CsvError) str => "CSV error at line " + $"{reason.line}" + ", column " +
+$"{reason.column}" + ": " + match reason.kind {
+    CsvInvalidOptions    => "invalid delimiter or quote"
+    CsvUnterminatedQuote => "unterminated quoted field"
+    CsvInvalidQuote      => "invalid quote in unquoted field"
+    CsvUnexpectedEnd     => "unexpected end of input"
+}
+
+fn same(left List[str], right List[str]) bool {
+    if left.len != right.len
+        return false
+    for i in 0..left.len
+        if left[i] != right[i]
+            return false
+    return true
+}
+
+fn must_rows(text str) List[List[str]] {
+    var empty List[List[str]] = []
+    return match parse(text) {
+        Success(value) => value
+        Error(_)       => empty
+    }
+}
+
+fn must_rows_with(text str, options CsvOptions) List[List[str]] {
+    var empty List[List[str]] = []
+    return match parse_with(text, options) {
+        Success(value) => value
+        Error(_)       => empty
+    }
+}
+
+fn must_table(text str) CsvTable => match parse_table(text) {
+    Success(value) => value
+    Error(_)       => CsvTable { headers = [], rows = [] }
+}
+
+test "parses simple records" {
+    const rows = must_rows("a,b,c\n1,2,3\n")
+    assert rows.len == 2
+    assert same(rows[0], ["a", "b", "c"])
+    assert same(rows[1], ["1", "2", "3"])
+}
+
+test "parses quotes newlines and escaped quotes" {
+    const rows = must_rows("\"a,b\",\"line\nbreak\",\"say \"\"hi\"\"\"\n")
+    assert rows.len == 1
+    assert rows[0][0] == "a,b"
+    assert rows[0][1] == "line\nbreak"
+    assert rows[0][2] == "say \"hi\""
+}
+
+test "rejects malformed quotes" {
+    assert parse("\"unterminated") is Error(_)
+    assert parse("a\"b,c") is Error(_)
+    assert parse("a,\"b\"x,c") is Error(_)
+}
+
+test "table headers and accessors" {
+    const table = must_table("name,age\nAda,36\nGrace,85\n")
+    assert table.headers.len == 2
+    assert table.rows.len == 2
+    assert match column_index(table, "age") {
+        Some(index) => index == 1
+        None        => false
+    }
+    assert match value(table, 0, "name") {
+        Some(text) => text == "Ada"
+        None       => false
+    }
+    assert match field(table, 1, 1) {
+        Some(text) => text == "85"
+        None       => false
+    }
+    assert match row(table, 5) {
+        Some(_) => false
+        None    => true
+    }
+}
+
+test "writes and round trips" {
+    var rows List[List[str]] = [
+        ["a", "b,c", "d\"e"],
+        ["1", "line\nbreak", ""]
+    ]
+    const text = write(rows)
+    assert text == "a,\"b,c\",\"d\"\"e\"\n1,\"line\nbreak\",\n"
+    const again = must_rows(text)
+    assert again.len == 2
+    assert same(again[0], ["a", "b,c", "d\"e"])
+    assert same(again[1], ["1", "line\nbreak", ""])
+}
+
+test "options trim and skip" {
+    const options = CsvOptions {
+        delimiter = 59,
+        quote = 39,
+        trim_fields = true,
+        skip_empty_lines = true,
+        crlf = true
+    }
+    const rows = must_rows_with(" a ; ' b ' \n\n c ; d \n", options)
+    assert rows.len == 2
+    assert same(rows[0], ["a", " b "])
+    assert same(rows[1], ["c", "d"])
+    const text = write_with(rows, options)
+    assert text == "a;' b '\r\nc;d\r\n"
+}
