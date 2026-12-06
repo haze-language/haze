@@ -1,0 +1,816 @@
+//! RSA public-key encryption and PKCS#1 v1.5 signatures (RFC 8017).
+//!
+//! The module implements arbitrary-precision modular arithmetic internally, so
+//! keys of any byte length are supported. `generate` is provided for tests and
+//! tooling; production keys should normally be created by a dedicated key
+//! manager and imported with `public_key` and `private_key`. PKCS#1 v1.5
+//! encryption is retained for interoperability; new protocols should prefer
+//! OAEP where available.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/crypto/hashing {sha256}
+use std/crypto/random {fill}
+use std/encoding {hex_decode}
+
+/// Describe why an RSA operation failed.
+pub type RsaError enum {
+    RsaInvalidKey
+    RsaMessageTooLong
+    RsaInvalidCiphertext
+    RsaInvalidPadding
+    RsaRandomUnavailable
+    RsaSignatureInvalid
+}
+
+/// An RSA public key with big-endian modulus and exponent.
+pub type RsaPublicKey {
+    modulus  bytes
+    exponent bytes
+}
+
+/// An RSA private key with big-endian modulus, public exponent, and private exponent.
+pub type RsaPrivateKey {
+    modulus          bytes
+    public_exponent  bytes
+    private_exponent bytes
+}
+
+/// A generated RSA key pair.
+pub type RsaKeyPair {
+    public_key  RsaPublicKey
+    private_key RsaPrivateKey
+}
+
+/// The public exponent used by `generate`.
+pub const DEFAULT_EXPONENT u64 = 65537
+
+/// The DER DigestInfo prefix for SHA-256 signatures.
+const SHA256_DIGEST_INFO str =
+"\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20"
+
+/// Return a list of `count` zero limbs.
+fn nat_zeros(count u64) List[u32] {
+    var out List[u32] = []
+    for i in 0..count
+        out += [cast[u32](0)]
+    return out
+}
+
+/// Return the number of limbs in a natural number.
+fn nat_len(value List[u32]) u64 => cast[u64](value.len)
+
+/// Remove high zero limbs.
+fn nat_trim(value List[u32]) List[u32] {
+    var length = nat_len(value)
+    for (length > 0) && (value[length - 1] == 0)
+        length -= 1
+    if length == nat_len(value)
+        return value
+    var out List[u32] = []
+    for i in 0..length
+        out += [value[i]]
+    return out
+}
+
+/// Build a natural number from an unsigned 64-bit value.
+fn nat_from_u64(value u64) List[u32] {
+    if value == 0
+        return []
+    var out List[u32] = [trunc[u32](value)]
+    const high = trunc[u32](value >> 32)
+    if high != 0
+        out += [high]
+    return out
+}
+
+/// Convert a big-endian byte string into a natural number.
+fn nat_from_bytes(data bytes) List[u32] {
+    var out List[u32] = []
+    var index = data.len
+    var limb u32 = 0
+    var shift u32 = 0
+    for index > 0 {
+        index -= 1
+        limb = limb | (cast[u32](data[index]) << shift)
+        shift += 8
+        if shift == 32 {
+            out += [limb]
+            limb = 0
+            shift = 0
+        }
+    }
+    if shift != 0
+        out += [limb]
+    return nat_trim(out)
+}
+
+/// Convert a natural number into a fixed-length big-endian byte string.
+fn nat_to_bytes(value List[u32], length u64) bytes {
+    var out = bytes::new(length)
+    for i in 0..length {
+        const limb_index = i / 4
+        const offset = i % 4
+        const limb = if limb_index < nat_len(value) {
+            value[limb_index]
+        } else {
+            cast[u32](0)
+        }
+        out[length - 1 - i] = trunc[u8](limb >> trunc[u32](offset * 8))
+    }
+    return out
+}
+
+/// Return the number of significant bits in a natural number.
+fn nat_bitlen(value List[u32]) u64 {
+    const size = nat_len(value)
+    if size == 0
+        return 0
+    var bits = (size - 1) * 32
+    var top = value[size - 1]
+    for top > 0 {
+        top = top >> cast[u32](1)
+        bits += 1
+    }
+    return cast[u64](bits)
+}
+
+/// Return `true` when bit `index` of `value` is set.
+fn nat_test_bit(value List[u32], index u64) bool {
+    const limb = index / 32
+    if limb >= nat_len(value)
+        return false
+    return ((value[limb] >> trunc[u32](index % 32)) & cast[u32](1)) != 0
+}
+
+/// Set bit `index` of `value` and return the result.
+fn nat_set_bit(value List[u32], index u64) List[u32] {
+    var out = value
+    const limb = index / 32
+    for nat_len(out) <= limb {
+        out += [cast[u32](0)]
+    }
+    out[limb] = out[limb] | (cast[u32](1) << trunc[u32](index % 32))
+    return out
+}
+
+/// Compare two natural numbers, returning -1, 0, or 1.
+fn nat_cmp(first List[u32], second List[u32]) i32 {
+    const first_size = nat_len(first)
+    const second_size = nat_len(second)
+    if first_size < second_size
+        return -1
+    if first_size > second_size
+        return 1
+    if first_size == 0
+        return 0
+    var index = first_size
+    for index > 0 {
+        index -= 1
+        if first[index] < second[index]
+            return -1
+        if first[index] > second[index]
+            return 1
+    }
+    return 0
+}
+
+/// Add two natural numbers.
+fn nat_add(first List[u32], second List[u32]) List[u32] {
+    const count = if nat_len(first) > nat_len(second) {
+        nat_len(first)
+    } else {
+        nat_len(second)
+    }
+    var out List[u32] = []
+    var carry u64 = 0
+    for i in 0..count {
+        var sum = carry
+        if i < nat_len(first)
+            sum += cast[u64](first[i])
+        if i < nat_len(second)
+            sum += cast[u64](second[i])
+        out += [trunc[u32](sum)]
+        carry = sum >> 32
+    }
+    if carry != 0
+        out += [trunc[u32](carry)]
+    return out
+}
+
+/// Subtract `second` from `first`, which must not be smaller.
+fn nat_sub(first List[u32], second List[u32]) List[u32]
+    : pre nat_cmp(first, second) >= 0
+{
+    var out List[u32] = []
+    var borrow i64 = 0
+    for i in 0..nat_len(first) {
+        var difference = cast[i64](first[i]) - borrow
+        if i < nat_len(second)
+            difference -= cast[i64](second[i])
+        if difference < 0 {
+            difference += 4294967296
+            borrow = 1
+        } else {
+            borrow = 0
+        }
+        out += [trunc[u32](difference)]
+    }
+    return nat_trim(out)
+}
+
+/// Multiply two natural numbers.
+fn nat_mul(first List[u32], second List[u32]) List[u32] {
+    if (nat_len(first) == 0) || (nat_len(second) == 0)
+        return []
+    var out = nat_zeros(nat_len(first) + nat_len(second))
+    for i in 0..nat_len(first) {
+        var carry u64 = 0
+        for j in 0..nat_len(second) {
+            const at = i + j
+            const product = cast[u64](out[at]) +
+            cast[u64](first[i]) * cast[u64](second[j]) + carry
+            out[at] = trunc[u32](product)
+            carry = product >> 32
+        }
+        var at = i + nat_len(second)
+        for carry != 0 {
+            const sum = cast[u64](out[at]) + carry
+            out[at] = trunc[u32](sum)
+            carry = sum >> 32
+            at += 1
+        }
+    }
+    return nat_trim(out)
+}
+
+/// Shift a natural number left by `bits`.
+fn nat_shl(value List[u32], bits u64) List[u32] {
+    if nat_len(value) == 0
+        return []
+    const limbs = bits / 32
+    const offset = trunc[u32](bits % 32)
+    var out = nat_zeros(limbs)
+    var carry u32 = 0
+    for i in 0..nat_len(value) {
+        const shifted = (cast[u64](value[i]) << offset) | cast[u64](carry)
+        out += [trunc[u32](shifted)]
+        carry = trunc[u32](shifted >> 32)
+    }
+    if carry != 0
+        out += [carry]
+    return nat_trim(out)
+}
+
+/// Shift a natural number right by `bits`.
+fn nat_shr(value List[u32], bits u64) List[u32] {
+    const size = nat_len(value)
+    if (size == 0) || (bits >= size * 32)
+        return []
+    const limbs = bits / 32
+    const offset = trunc[u32](bits % 32)
+    var out List[u32] = []
+    var index = limbs
+    for index < size {
+        var shifted = cast[u64](value[index]) >> offset
+        if (offset != 0) && (index + 1 < size)
+            shifted = shifted |
+            (cast[u64](value[index + 1]) << (cast[u32](32) - offset))
+        out += [trunc[u32](shifted)]
+        index += 1
+    }
+    return nat_trim(out)
+}
+
+/// A quotient and remainder.
+type NatDivMod {
+    quotient  List[u32]
+    remainder List[u32]
+}
+
+/// Divide two natural numbers by binary long division.
+fn nat_divmod(first List[u32], second List[u32]) NatDivMod
+    : pre nat_len(second) > 0
+{
+    if nat_cmp(first, second) < 0
+        return NatDivMod { quotient = [], remainder = first }
+    const shift = nat_bitlen(first) - nat_bitlen(second)
+    var divisor = nat_shl(second, shift)
+    var remainder = first
+    var quotient = nat_zeros(shift / 32 + 2)
+    var bit = cast[i64](shift)
+    for bit >= 0 {
+        if nat_cmp(remainder, divisor) >= 0 {
+            remainder = nat_sub(remainder, divisor)
+            const index = cast[u64](bit)
+            quotient[index / 32] = quotient[index / 32] |
+            (cast[u32](1) << trunc[u32](index % 32))
+        }
+        if bit > 0
+            divisor = nat_shr(divisor, 1)
+        bit -= 1
+    }
+    return NatDivMod {
+        quotient = nat_trim(quotient),
+        remainder = nat_trim(remainder)
+    }
+}
+
+/// Return `first` modulo `second`.
+fn nat_mod(first List[u32], second List[u32]) List[u32]
+    : pre nat_len(second) > 0
+{
+    const division = nat_divmod(first, second)
+    return division.remainder
+}
+
+/// Multiply two natural numbers modulo `modulus`.
+fn nat_mul_mod(first List[u32], second List[u32], modulus List[u32]) List[u32] =>
+    nat_mod(nat_mul(first, second), modulus)
+
+/// Raise `base` to `exponent` modulo `modulus`.
+fn nat_modpow(base List[u32], exponent List[u32], modulus List[u32]) List[u32]
+    : pre nat_len(modulus) > 0
+{
+    const value = nat_mod(base, modulus)
+    var result List[u32] = [cast[u32](1)]
+    var bit = nat_bitlen(exponent)
+    for bit > 0 {
+        bit -= 1
+        result = nat_mul_mod(result, result, modulus)
+        if nat_test_bit(exponent, bit)
+            result = nat_mul_mod(result, value, modulus)
+    }
+    return result
+}
+
+/// A signed arbitrary-precision integer.
+type SBig {
+    negative bool
+    value    List[u32]
+}
+
+/// Build a normalized signed value.
+fn sbig_make(negative bool, value List[u32]) SBig {
+    const magnitude = nat_trim(value)
+    return SBig { negative = (negative) && (nat_len(magnitude) > 0), value = magnitude }
+}
+
+/// Negate a signed value.
+fn sbig_neg(value SBig) SBig => sbig_make(!value.negative, value.value)
+
+/// Add two signed values.
+fn sbig_add(first SBig, second SBig) SBig {
+    if first.negative == second.negative
+        return sbig_make(first.negative, nat_add(first.value, second.value))
+    const order = nat_cmp(first.value, second.value)
+    if order == 0
+        return sbig_make(false, [])
+    if order > 0
+        return sbig_make(first.negative, nat_sub(first.value, second.value))
+    return sbig_make(second.negative, nat_sub(second.value, first.value))
+}
+
+/// Subtract `second` from `first`.
+fn sbig_sub(first SBig, second SBig) SBig => sbig_add(first, sbig_neg(second))
+
+/// Multiply a signed value by a natural number.
+fn sbig_mul_nat(first SBig, second List[u32]) SBig =>
+    sbig_make(first.negative, nat_mul(first.value, second))
+
+/// Return the modular inverse of `value` modulo `modulus`.
+fn nat_mod_inverse(value List[u32], modulus List[u32])
+Result[List[u32], RsaError]
+    : pre nat_len(modulus) > 0
+{
+    var old_remainder = value
+    var remainder = modulus
+    var old_coefficient = sbig_make(false, [cast[u32](1)])
+    var coefficient = sbig_make(false, [])
+    for nat_len(remainder) > 0 {
+        const division = nat_divmod(old_remainder, remainder)
+        const next_remainder = division.remainder
+        const next_coefficient = sbig_sub(old_coefficient,
+            sbig_mul_nat(coefficient, division.quotient))
+        old_remainder = remainder
+        remainder = next_remainder
+        old_coefficient = coefficient
+        coefficient = next_coefficient
+    }
+    if (nat_len(old_remainder) != 1) || (old_remainder[0] != cast[u32](1))
+        return Error(RsaError.RsaInvalidKey)
+    var result = old_coefficient.value
+    if old_coefficient.negative {
+        const reduced = nat_mod(result, modulus)
+        if nat_len(reduced) == 0
+            return Success(nat_zeros(0))
+        result = nat_sub(modulus, reduced)
+    } else {
+        result = nat_mod(result, modulus)
+    }
+    return Success(result)
+}
+
+/// Return the small prime trial-division bases.
+fn small_primes() List[u64] => [
+    cast[u64](2), cast[u64](3), cast[u64](5), cast[u64](7),
+    cast[u64](11), cast[u64](13), cast[u64](17), cast[u64](19),
+    cast[u64](23), cast[u64](29), cast[u64](31), cast[u64](37)
+]
+
+/// Return `true` when `value` is one.
+fn nat_is_one(value List[u32]) bool =>
+    (nat_len(value) == 1) && (value[0] == cast[u32](1))
+
+/// Test a natural number for primality with Miller-Rabin.
+fn nat_is_prime(value List[u32]) bool {
+    if nat_len(value) == 0
+        return false
+    const primes = small_primes()
+    for prime in primes {
+        const small = nat_from_u64(prime)
+        const order = nat_cmp(value, small)
+        if order == 0
+            return true
+        if order < 0
+            return false
+        const remainder = nat_mod(value, small)
+        if nat_len(remainder) == 0
+            return false
+    }
+    const one = nat_from_u64(1)
+    const minus_one = nat_sub(value, one)
+    var odd = minus_one
+    var twos u32 = 0
+    for nat_test_bit(odd, 0) == false {
+        odd = nat_shr(odd, 1)
+        twos += 1
+    }
+    for prime in primes {
+        const base = nat_from_u64(prime)
+        if nat_cmp(base, value) >= 0
+            continue
+        var power = nat_modpow(base, odd, value)
+        if (nat_is_one(power)) || (nat_cmp(power, minus_one) == 0)
+            continue
+        var passed = false
+        var round u32 = 1
+        for round < twos {
+            power = nat_mul_mod(power, power, value)
+            if nat_cmp(power, minus_one) == 0 {
+                passed = true
+                break
+            }
+            round += 1
+        }
+        if !passed
+            return false
+    }
+    return true
+}
+
+/// Fill `count` bytes from the platform entropy source.
+fn random_bytes(count u64) Result[bytes, RsaError] {
+    const data = bytes::new(count)
+    return match fill(data) {
+        Success(value) => Success(value)
+        Error(_)       => Error(RsaError.RsaRandomUnavailable)
+    }
+}
+
+/// Generate a random odd natural number with exactly `bits` bits.
+fn nat_random_odd(bits u64) Result[List[u32], RsaError]
+    : pre bits > 1
+{
+    const count = (bits + 7) / 8
+    const data = random_bytes(count)?
+    var value = nat_from_bytes(data)
+    const excess = count * 8 - bits
+    if excess > 0
+        value = nat_shr(value, excess)
+    value = nat_set_bit(value, bits - 1)
+    value = nat_set_bit(value, 0)
+    return Success(value)
+}
+
+/// Generate a probable prime with exactly `bits` bits.
+fn nat_generate_prime(bits u64) Result[List[u32], RsaError]
+    : pre bits > 1
+{
+    for {
+        const candidate = nat_random_odd(bits)?
+        if nat_is_prime(candidate)
+            return Success(candidate)
+    }
+    return Error(RsaError.RsaRandomUnavailable)
+}
+
+/// Return a minimal big-endian encoding of a natural number.
+fn nat_min_bytes(value List[u32]) bytes =>
+    nat_to_bytes(value,(nat_bitlen(value) + 7) / 8)
+
+/// Normalize a key component to its minimal big-endian encoding.
+fn normalize_component(data bytes) bytes => nat_min_bytes(nat_from_bytes(data))
+
+/// Build a validated public key from big-endian components.
+pub fn public_key(modulus bytes, exponent bytes) Result[RsaPublicKey, RsaError] {
+    if (modulus.len == 0) || (exponent.len == 0)
+        return Error(RsaError.RsaInvalidKey)
+    const modulus_value = nat_from_bytes(modulus)
+    const exponent_value = nat_from_bytes(exponent)
+    if (modulus_value.len == 0) || (exponent_value.len == 0)
+        return Error(RsaError.RsaInvalidKey)
+    return Success(RsaPublicKey {
+            modulus = nat_min_bytes(modulus_value),
+            exponent = nat_min_bytes(exponent_value)
+        })
+}
+
+/// Build a validated private key from big-endian components.
+pub fn private_key(modulus bytes, public_exponent bytes,
+    private_exponent bytes) Result[RsaPrivateKey, RsaError] {
+    if (modulus.len == 0) || (public_exponent.len == 0) || (private_exponent.len == 0)
+        return Error(RsaError.RsaInvalidKey)
+    const modulus_value = nat_from_bytes(modulus)
+    const public_value = nat_from_bytes(public_exponent)
+    const private_value = nat_from_bytes(private_exponent)
+    if (modulus_value.len == 0) || (public_value.len == 0) || (private_value.len == 0)
+        return Error(RsaError.RsaInvalidKey)
+    return Success(RsaPrivateKey {
+            modulus = nat_min_bytes(modulus_value),
+            public_exponent = nat_min_bytes(public_value),
+            private_exponent = nat_min_bytes(private_value)
+        })
+}
+
+/// Generate an RSA key pair with `bits`-bit modulus and the default exponent.
+pub fn generate(bits u64) Result[RsaKeyPair, RsaError]
+    : pre bits >= 64
+{
+    const first_bits = bits / 2
+    const second_bits = bits - first_bits
+    for {
+        const first = nat_generate_prime(first_bits)?
+        const second = nat_generate_prime(second_bits)?
+        if nat_cmp(first, second) == 0
+            continue
+        const modulus = nat_mul(first, second)
+        const one = nat_from_u64(1)
+        const phi = nat_mul(nat_sub(first, one), nat_sub(second, one))
+        const exponent = nat_from_u64(DEFAULT_EXPONENT)
+        var private_exponent List[u32] = []
+        var valid = false
+        match nat_mod_inverse(exponent, phi) {
+            Success(value) => {
+                private_exponent = value
+                valid = true
+            }
+            Error(_)       => {
+                valid = false
+            }
+        }
+        if !valid
+            continue
+        const modulus_bytes = nat_min_bytes(modulus)
+        const exponent_bytes = nat_min_bytes(exponent)
+        const private_bytes = nat_min_bytes(private_exponent)
+        return Success(RsaKeyPair {
+                public_key = RsaPublicKey {
+                    modulus = modulus_bytes,
+                    exponent = exponent_bytes
+                },
+                private_key = RsaPrivateKey {
+                    modulus = modulus_bytes,
+                    public_exponent = exponent_bytes,
+                    private_exponent = private_bytes
+                }
+            })
+    }
+    return Error(RsaError.RsaInvalidKey)
+}
+
+/// Apply the raw public-key operation to a big-endian integer.
+pub fn public_operation(key RsaPublicKey, input bytes)
+Result[bytes, RsaError] {
+    const modulus = nat_from_bytes(key.modulus)
+    if modulus.len == 0
+        return Error(RsaError.RsaInvalidKey)
+    const value = nat_from_bytes(input)
+    if nat_cmp(value, modulus) >= 0
+        return Error(RsaError.RsaMessageTooLong)
+    const exponent = nat_from_bytes(key.exponent)
+    const result = nat_modpow(value, exponent, modulus)
+    return Success(nat_to_bytes(result, key.modulus.len))
+}
+
+/// Apply the raw private-key operation to a big-endian integer.
+pub fn private_operation(key RsaPrivateKey, input bytes)
+Result[bytes, RsaError] {
+    const modulus = nat_from_bytes(key.modulus)
+    if modulus.len == 0
+        return Error(RsaError.RsaInvalidKey)
+    const value = nat_from_bytes(input)
+    if nat_cmp(value, modulus) >= 0
+        return Error(RsaError.RsaInvalidCiphertext)
+    const exponent = nat_from_bytes(key.private_exponent)
+    const result = nat_modpow(value, exponent, modulus)
+    return Success(nat_to_bytes(result, key.modulus.len))
+}
+
+/// Encrypt `message` with RSAES-PKCS1-v1_5.
+pub fn encrypt(key RsaPublicKey, message bytes) Result[bytes, RsaError] {
+    const size = key.modulus.len
+    if (size < 11) || (message.len + 11 > size)
+        return Error(RsaError.RsaMessageTooLong)
+    const padding = size - message.len - 3
+    const noise = random_bytes(padding)?
+    var encoded = bytes::new(size)
+    encoded[0] = trunc[u8](0)
+    encoded[1] = trunc[u8](2)
+    for i in 0..padding {
+        var byte = noise[i]
+        if byte == 0
+            byte = trunc[u8](1)
+        encoded[2 + i] = byte
+    }
+    encoded[2 + padding] = trunc[u8](0)
+    for i in 0..message.len
+        encoded[3 + padding + i] = message[i]
+    return public_operation(key, encoded)
+}
+
+/// Decrypt an RSAES-PKCS1-v1_5 ciphertext.
+pub fn decrypt(key RsaPrivateKey, ciphertext bytes)
+Result[bytes, RsaError] {
+    if ciphertext.len != key.modulus.len
+        return Error(RsaError.RsaInvalidCiphertext)
+    const encoded = private_operation(key, ciphertext)?
+    if (encoded[0] != trunc[u8](0)) || (encoded[1] != trunc[u8](2))
+        return Error(RsaError.RsaInvalidPadding)
+    var separator u64 = 2
+    var found = false
+    for separator < encoded.len {
+        if encoded[separator] == trunc[u8](0) {
+            found = true
+            break
+        }
+        separator += 1
+    }
+    if (!found) || (separator < 10)
+        return Error(RsaError.RsaInvalidPadding)
+    return Success(bytes::slice(encoded, separator + 1, encoded.len))
+}
+
+/// Return the DigestInfo encoding for a SHA-256 digest.
+fn sha256_digest_info(message bytes) bytes {
+    const prefix = bytes::from_str(SHA256_DIGEST_INFO)
+    const digest = sha256(message)
+    var out = bytes::new(prefix.len + digest.len)
+    for i in 0..prefix.len
+        out[i] = prefix[i]
+    for i in 0..digest.len
+        out[prefix.len + i] = digest[i]
+    return out
+}
+
+/// Sign `message` with RSASSA-PKCS1-v1_5 and SHA-256.
+pub fn sign(key RsaPrivateKey, message bytes) Result[bytes, RsaError] {
+    const size = key.modulus.len
+    const info = sha256_digest_info(message)
+    if size < info.len + 11
+        return Error(RsaError.RsaInvalidKey)
+    const padding = size - info.len - 3
+    var encoded = bytes::new(size)
+    encoded[0] = trunc[u8](0)
+    encoded[1] = trunc[u8](1)
+    for i in 0..padding
+        encoded[2 + i] = trunc[u8](255)
+    encoded[2 + padding] = trunc[u8](0)
+    for i in 0..info.len
+        encoded[3 + padding + i] = info[i]
+    return private_operation(key, encoded)
+}
+
+/// Verify an RSASSA-PKCS1-v1_5 SHA-256 signature.
+pub fn verify(key RsaPublicKey, message bytes, signature bytes)
+Result[bool, RsaError] {
+    if signature.len != key.modulus.len
+        return Success(false)
+    const encoded = public_operation(key, signature)?
+    const info = sha256_digest_info(message)
+    if key.modulus.len < info.len + 11
+        return Success(false)
+    const padding = key.modulus.len - info.len - 3
+    if (encoded[0] != trunc[u8](0)) || (encoded[1] != trunc[u8](1))
+        return Success(false)
+    for i in 0..padding {
+        if encoded[2 + i] != trunc[u8](255)
+            return Success(false)
+    }
+    if encoded[2 + padding] != trunc[u8](0)
+        return Success(false)
+    for i in 0..info.len {
+        if encoded[3 + padding + i] != info[i]
+            return Success(false)
+    }
+    return Success(true)
+}
+
+/// Decode a hexadecimal test fixture, returning empty bytes on failure.
+fn test_hex(text str) bytes => match hex_decode(text) {
+    Success(value) => value
+    Error(_)       => bytes::new(0)
+}
+
+/// Load the fixed 512-bit key used by the deterministic RSA tests.
+fn known_key_pair() Result[RsaKeyPair, RsaError] {
+    const modulus = test_hex(
+        "ccbb1fa4ac7ce283ae6eae6f7dd9be8ff6ec4c0eabf75fa6c4ee7f191c208280" +
+        "e0bea5865f6899afdb9d64802dae59ab97dad5f575a0d75ef2f041ac136097ff")
+    const exponent = test_hex("010001")
+    const private = test_hex(
+        "4a507e4afb2595df70b8d26ebc03070e20f663214c40ce22ae07587157e96115" +
+        "1ac88ea4f073c53a55985222512e8b1a604282875490b5bc0a8b2efc0039dca1")
+    return Success(RsaKeyPair {
+            public_key = public_key(modulus, exponent)?,
+            private_key = private_key(modulus, exponent, private)?
+        })
+}
+
+/// Exercise PKCS#1 v1.5 encryption with the fixed key.
+fn encryption_works() bool => match known_key_pair() {
+    Success(pair) => match encrypt(pair.public_key, bytes::from_str("hello")) {
+        Success(ciphertext) => {
+            match decrypt(pair.private_key, ciphertext) {
+                Success(plaintext) => bytes::to_str(plaintext) == "hello"
+                Error(_)           => false
+            }
+        }
+        Error(_)            => false
+    }
+    Error(_)      => false
+}
+
+/// Exercise PKCS#1 v1.5 signatures with the fixed key.
+fn signatures_work() bool => match known_key_pair() {
+    Success(pair) => {
+        const message = bytes::from_str("message")
+        match sign(pair.private_key, message) {
+            Success(signature) => {
+                match verify(pair.public_key, message, signature) {
+                    Success(valid) => (valid) &&
+                    (match verify(pair.public_key, bytes::from_str("other"),
+                            signature) {
+                            Success(other) => !other
+                            Error(_) => false
+                        })
+                    Error(_)       => false
+                }
+            }
+            Error(_)           => false
+        }
+    }
+    Error(_)      => false
+}
+
+/// Exercise key generation with a small test-sized modulus.
+fn generation_works() bool => match generate(128) {
+    Success(pair) => {
+        match encrypt(pair.public_key, bytes::from_str("hi")) {
+            Success(ciphertext) => {
+                match decrypt(pair.private_key, ciphertext) {
+                    Success(plaintext) => bytes::to_str(plaintext) == "hi"
+                    Error(_)           => false
+                }
+            }
+            Error(_)            => false
+        }
+    }
+    Error(_)      => false
+}
+
+test "RSA PKCS#1 v1.5 encryption" {
+    assert encryption_works()
+    assert encryption_works()
+}
+
+test "RSA PKCS#1 v1.5 signatures" {
+    assert signatures_work()
+}
+
+test "RSA key generation round trip" {
+    assert generation_works()
+}
+
+test "RSA rejects invalid input" {
+    assert public_key(bytes::new(0), bytes::new(0)) is Error(_)
+    assert private_key(bytes::new(0), bytes::new(0), bytes::new(0)) is Error(_)
+    match known_key_pair() {
+        Success(pair) => {
+            assert decrypt(pair.private_key, bytes::new(1)) is Error(_)
+            assert encrypt(pair.public_key, bytes::new(500)) is Error(_)
+        }
+        Error(_)      => assert false
+    }
+}

@@ -1,0 +1,650 @@
+//! Raw DEFLATE compression and decompression as specified by RFC 1951.
+//!
+//! Compression emits a single fixed-Huffman block and uses a bounded hash chain
+//! to find LZ77 matches. Decompression accepts stored, fixed, and dynamic
+//! Huffman blocks, mirroring the reader used by ZIP archives.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Describe why a DEFLATE stream could not be produced or read.
+pub type DeflateError enum {
+    DeflateInvalidFormat
+    DeflateTruncated
+    DeflateTooLarge
+}
+
+/// The LZ77 window size in bytes.
+pub const WINDOW_SIZE u64 = 32768
+
+/// The longest LZ77 match in bytes.
+pub const MAX_MATCH u64 = 258
+
+/// The number of hash buckets used by the compressor.
+const HASH_SIZE u64 = 32768
+
+/// The maximum number of chain candidates examined for one position.
+const MAX_CHAIN u32 = 128
+
+/// Return the low 32 bits of an integer literal.
+pure fn u32c(value i64) u32 => trunc[u32](value)
+
+/// Return the smaller of two unsigned values.
+fn min_u64(a u64, b u64) u64 => if a < b { a } else { b }
+
+/// A bit writer that packs values least-significant bit first.
+type BitWriter {
+    data    bytes
+    current u8
+    count   u32
+}
+
+/// Create an empty bit writer.
+fn bit_writer() BitWriter => BitWriter {
+    data = bytes::new(0),
+    current = 0,
+    count = 0
+}
+
+/// Append one bit to the stream.
+fn write_bit(writer BitWriter, bit u32) {
+    if bit != 0 {
+        writer.current = trunc[u8](
+            cast[u32](writer.current) | (cast[u32](1) << writer.count))
+    }
+    writer.count += 1
+    if writer.count == 8 {
+        writer.data = bytes::append(writer.data, writer.current)
+        writer.current = 0
+        writer.count = 0
+    }
+}
+
+/// Append `count` bits of `value` least-significant bit first.
+fn write_bits(writer BitWriter, value u32, count u32) {
+    var index u32 = 0
+    for index < count {
+        write_bit(writer, (value >> index) & cast[u32](1))
+        index += 1
+    }
+}
+
+/// Append a Huffman code most-significant bit first.
+fn write_huffman(writer BitWriter, code u32, count u32) {
+    var index u32 = count
+    for index > 0 {
+        index -= 1
+        write_bit(writer, (code >> index) & cast[u32](1))
+    }
+}
+
+/// Flush the final partial byte and return the encoded stream.
+fn finish(writer BitWriter) bytes {
+    if writer.count != 0 {
+        writer.data = bytes::append(writer.data, writer.current)
+        writer.current = 0
+        writer.count = 0
+    }
+    return writer.data
+}
+
+/// The length base values indexed by symbols 257 through 285.
+const LENGTH_BASE List[i32] = [
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+]
+
+/// The extra length bits indexed by symbols 257 through 285.
+const LENGTH_EXTRA List[i32] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+]
+
+/// The distance base values indexed by distance symbols 0 through 29.
+const DISTANCE_BASE List[i32] = [
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193,
+    12289, 16385, 24577
+]
+
+/// The extra distance bits indexed by distance symbols 0 through 29.
+const DISTANCE_EXTRA List[i32] = [
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+]
+
+/// Write a literal or length symbol using the fixed Huffman tree.
+fn write_symbol(writer BitWriter, symbol u32) {
+    if symbol < 144
+        write_huffman(writer, cast[u32](48) + symbol, cast[u32](8))
+    else if symbol < 256
+        write_huffman(writer, cast[u32](400) + symbol - cast[u32](144), cast[u32](9))
+    else if symbol < 280
+        write_huffman(writer, symbol - cast[u32](256), cast[u32](7))
+    else
+        write_huffman(writer, cast[u32](192) + symbol - cast[u32](280), cast[u32](8))
+}
+
+/// Return the index into `LENGTH_BASE` for a match length.
+fn length_index(length u32) u32 {
+    var index i32 = 28
+    for index >= 0 {
+        if length >= cast[u32](LENGTH_BASE[cast[u64](index)])
+            return cast[u32](index)
+        index -= 1
+    }
+    return cast[u32](0)
+}
+
+/// Return the index into `DISTANCE_BASE` for a match distance.
+fn distance_index(distance u32) u32 {
+    var index i32 = 29
+    for index >= 0 {
+        if distance >= cast[u32](DISTANCE_BASE[cast[u64](index)])
+            return cast[u32](index)
+        index -= 1
+    }
+    return cast[u32](0)
+}
+
+/// Write one LZ77 match using fixed Huffman codes.
+fn write_match(writer BitWriter, length u32, distance u32) {
+    const index = length_index(length)
+    const base = cast[u32](LENGTH_BASE[cast[u64](index)])
+    const extra = cast[u32](LENGTH_EXTRA[cast[u64](index)])
+    write_symbol(writer, cast[u32](257) + index)
+    if extra > 0
+        write_bits(writer, length - base, extra)
+
+    const dist = distance_index(distance)
+    write_huffman(writer, dist, cast[u32](5))
+    const dist_extra = cast[u32](DISTANCE_EXTRA[cast[u64](dist)])
+    if dist_extra > 0
+        write_bits(writer, distance - cast[u32](DISTANCE_BASE[cast[u64](dist)]),
+            dist_extra)
+}
+
+/// Return a list of `count` copies of `value`.
+fn filled(count u64, value i32) List[i32] {
+    var out List[i32] = []
+    for i in 0..count
+        out += [value]
+    return out
+}
+
+/// Hash the three bytes at `position` into a table slot.
+fn hash3(data bytes, position u64) u64 {
+    var value u32 = 0
+    for i in 0..3
+        value = value * cast[u32](251) + cast[u32](data[position + cast[u64](i)])
+    return cast[u64](value & cast[u32](32767))
+}
+
+/// Record the three-byte sequence at `position` in the hash chain.
+fn insert_position(data bytes, heads List[i32], previous List[i32],
+    position u64) {
+    if position + 2 >= data.len {
+        return
+    }
+    const slot = hash3(data, position)
+    previous[position] = heads[slot]
+    heads[slot] = trunc[i32](position)
+}
+
+/// Count matching bytes between two positions, up to `maximum`.
+fn match_length(data bytes, left u64, right u64, maximum u64) u64 {
+    var length u64 = 0
+    for length < maximum && data[left + length] == data[right + length]
+        : invariant length <= maximum
+    {
+        length += 1
+    }
+    return length
+}
+
+/// Emit LZ77 literals and matches for `data`.
+fn compress_block(writer BitWriter, data bytes) {
+    var heads = filled(HASH_SIZE, -1)
+    var previous = filled(data.len, -1)
+    var position u64 = 0
+    for position < data.len {
+        var best_length u64 = 0
+        var best_distance u64 = 0
+        if position + 2 < data.len {
+            const slot = hash3(data, position)
+            var candidate = heads[slot]
+            var chain u32 = 0
+            for {
+                if (candidate < 0) || (chain >= MAX_CHAIN) {
+                    break
+                }
+                const candidate_pos = cast[u64](candidate)
+                if (candidate_pos >= position) ||
+                (position - candidate_pos > WINDOW_SIZE) {
+                    break
+                }
+                const maximum = min_u64(MAX_MATCH, data.len - position)
+                const length = match_length(data, candidate_pos, position, maximum)
+                if (length >= 3) && (length > best_length) {
+                    best_length = length
+                    best_distance = position - candidate_pos
+                }
+                if best_length == maximum {
+                    break
+                }
+                candidate = previous[candidate_pos]
+                chain += 1
+            }
+        }
+        if best_length >= 3 {
+            write_match(writer, trunc[u32](best_length), trunc[u32](best_distance))
+            var added u64 = 0
+            for added < best_length {
+                insert_position(data, heads, previous, position + added)
+                added += 1
+            }
+            position += best_length
+        } else {
+            write_symbol(writer, cast[u32](data[position]))
+            insert_position(data, heads, previous, position)
+            position += 1
+        }
+    }
+}
+
+/// Compress `data` as a raw DEFLATE stream using one fixed-Huffman block.
+pub fn deflate(data bytes) bytes
+    : post r => r.len > 0
+{
+    const writer = bit_writer()
+    write_bits(writer, 1, 1)
+    write_bits(writer, 1, 2)
+    if data.len < 3 {
+        for i in 0..data.len
+            write_symbol(writer, cast[u32](data[i]))
+    } else {
+        compress_block(writer, data)
+    }
+    write_symbol(writer, 256)
+    return finish(writer)
+}
+
+/// A half-open range of bits used by the DEFLATE decoder.
+type BitReader {
+    data bytes
+    byte u64
+    bit  u32
+}
+
+/// Create a bit reader over `data`.
+fn bit_reader(data bytes) BitReader => BitReader {
+    data = data,
+    byte = 0,
+    bit = 0
+}
+
+/// Return the number of unread bits.
+fn bits_remaining(value BitReader) u64 {
+    if value.byte >= value.data.len
+        return 0
+    return (value.data.len - value.byte) * 8 - cast[u64](value.bit)
+}
+
+/// Read one bit in stream order (least-significant bit of each byte first).
+fn read_bit(value BitReader) Result[u32, DeflateError] {
+    if value.byte >= value.data.len
+        return Error(DeflateError.DeflateTruncated)
+    const bit = (cast[u32](value.data[value.byte]) >> value.bit) & cast[u32](1)
+    value.bit += 1
+    if value.bit == 8 {
+        value.bit = 0
+        value.byte += 1
+    }
+    return Success(bit)
+}
+
+/// Read `count` bits in stream order and return them as a little-endian value.
+fn read_bits(value BitReader, count u32) Result[u32, DeflateError] {
+    var result u32 = 0
+    var index u32 = 0
+    for index < count {
+        const bit = read_bit(value)?
+        result = result | (bit << index)
+        index += 1
+    }
+    return Success(result)
+}
+
+/// Discard the remaining bits in the current byte.
+fn align_byte(value BitReader) {
+    if value.bit != 0 {
+        value.bit = 0
+        value.byte += 1
+    }
+}
+
+/// Canonical Huffman decoding table.
+type Huffman {
+    counts      List[u32]
+    first_code  List[u32]
+    first_index List[u32]
+    symbols     List[u32]
+    maximum     u32
+}
+
+/// Build a canonical Huffman table from `lengths`, where zero means absent.
+fn build_huffman(lengths List[u32]) Result[Huffman, DeflateError] {
+    var counts List[u32] = []
+    for i in 0..16
+        counts += [cast[u32](0)]
+    for symbol in 0..lengths.len {
+        const length = lengths[symbol]
+        if length > 15
+            return Error(DeflateError.DeflateInvalidFormat)
+        if length > 0
+            counts[cast[u64](length)] = counts[cast[u64](length)] + cast[u32](1)
+    }
+    var first_code List[u32] = []
+    var first_index List[u32] = []
+    for i in 0..16 {
+        first_code += [cast[u32](0)]
+        first_index += [cast[u32](0)]
+    }
+    var code u32 = 0
+    var index u32 = 0
+    for length in 1..16 {
+        code = (code + counts[cast[u64](length - 1)]) << cast[u32](1)
+        first_code[cast[u64](length)] = code
+        first_index[cast[u64](length)] = index
+        index = index + counts[cast[u64](length)]
+    }
+    var symbols List[u32] = []
+    for length in 1..16 {
+        for symbol in 0..lengths.len {
+            if lengths[symbol] == cast[u32](length)
+                symbols += [cast[u32](symbol)]
+        }
+    }
+    var maximum u32 = 0
+    var found = false
+    for length in 1..16 {
+        if counts[cast[u64](length)] > 0 {
+            maximum = cast[u32](length)
+            found = true
+        }
+    }
+    if !found
+        return Error(DeflateError.DeflateInvalidFormat)
+    return Success(Huffman {
+            counts = counts,
+            first_code = first_code,
+            first_index = first_index,
+            symbols = symbols,
+            maximum = maximum
+        })
+}
+
+/// Decode one symbol from `value` using `tree`.
+fn decode_symbol(value BitReader, tree Huffman) Result[u32, DeflateError] {
+    var code u32 = 0
+    var length u32 = 1
+    for length <= tree.maximum {
+        const bit = read_bit(value)?
+        code = (code << cast[u32](1)) | bit
+        const slot = cast[u64](length)
+        if code >= tree.first_code[slot] &&
+            code < tree.first_code[slot] + tree.counts[slot] {
+            const offset = code - tree.first_code[slot]
+            const at = tree.first_index[slot] + offset
+            if cast[u64](at) >= tree.symbols.len
+                return Error(DeflateError.DeflateInvalidFormat)
+            return Success(tree.symbols[cast[u64](at)])
+        }
+        length += 1
+    }
+    return Error(DeflateError.DeflateInvalidFormat)
+}
+
+/// Build the fixed literal/length Huffman tree from RFC 1951.
+fn fixed_literal_tree() Result[Huffman, DeflateError] {
+    var lengths List[u32] = []
+    for symbol in 0..288 {
+        if symbol < 144
+            lengths += [cast[u32](8)]
+        else if symbol < 256
+            lengths += [cast[u32](9)]
+        else if symbol < 280
+            lengths += [cast[u32](7)]
+        else
+            lengths += [cast[u32](8)]
+    }
+    return build_huffman(lengths)
+}
+
+/// Build the fixed distance Huffman tree from RFC 1951.
+fn fixed_distance_tree() Result[Huffman, DeflateError] {
+    var lengths List[u32] = []
+    for symbol in 0..32
+        lengths += [cast[u32](5)]
+    return build_huffman(lengths)
+}
+
+/// Read the code-length alphabet order used by dynamic Huffman blocks.
+const CODE_LENGTH_ORDER List[i32] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+]
+
+/// Decode a dynamic Huffman block header and return its two trees.
+fn dynamic_trees(value BitReader) Result[List[Huffman], DeflateError] {
+    const literal_count = cast[u32](read_bits(value, 5)?) + cast[u32](257)
+    const distance_count = cast[u32](read_bits(value, 5)?) + cast[u32](1)
+    const code_count = cast[u32](read_bits(value, 4)?) + cast[u32](4)
+    var code_lengths List[u32] = []
+    for i in 0..19
+        code_lengths += [cast[u32](0)]
+    for i in 0..code_count {
+        const order = CODE_LENGTH_ORDER[cast[u64](i)]
+        code_lengths[cast[u64](order)] = read_bits(value, 3)?
+    }
+    const code_tree = build_huffman(code_lengths)?
+    const total = literal_count + distance_count
+    var lengths List[u32] = []
+    for i in 0..total
+        lengths += [cast[u32](0)]
+    var index u32 = 0
+    var previous u32 = 0
+    for index < total {
+        const symbol = decode_symbol(value, code_tree)?
+        if symbol < 16 {
+            lengths[cast[u64](index)] = symbol
+            previous = symbol
+            index += 1
+        } else if symbol == 16 {
+            if index == 0
+                return Error(DeflateError.DeflateInvalidFormat)
+            const repeat = read_bits(value, 2)? + cast[u32](3)
+            var count u32 = 0
+            for count < repeat {
+                if index >= total
+                    return Error(DeflateError.DeflateInvalidFormat)
+                lengths[cast[u64](index)] = previous
+                index += 1
+                count += 1
+            }
+        } else if symbol == 17 {
+            const repeat = read_bits(value, 3)? + cast[u32](3)
+            var count u32 = 0
+            for count < repeat {
+                if index >= total
+                    return Error(DeflateError.DeflateInvalidFormat)
+                lengths[cast[u64](index)] = cast[u32](0)
+                previous = cast[u32](0)
+                index += 1
+                count += 1
+            }
+        } else if symbol == 18 {
+            const repeat = read_bits(value, 7)? + cast[u32](11)
+            var count u32 = 0
+            for count < repeat {
+                if index >= total
+                    return Error(DeflateError.DeflateInvalidFormat)
+                lengths[cast[u64](index)] = cast[u32](0)
+                previous = cast[u32](0)
+                index += 1
+                count += 1
+            }
+        } else {
+            return Error(DeflateError.DeflateInvalidFormat)
+        }
+    }
+    var literal_lengths List[u32] = []
+    var distance_lengths List[u32] = []
+    for i in 0..literal_count
+        literal_lengths += [lengths[cast[u64](i)]]
+    for i in 0..distance_count
+        distance_lengths += [lengths[cast[u64](literal_count + i)]]
+    const literal_tree = build_huffman(literal_lengths)?
+    const distance_tree = build_huffman(distance_lengths)?
+    return Success([literal_tree, distance_tree])
+}
+
+/// Inflate a raw DEFLATE stream, rejecting output larger than `limit` bytes.
+pub fn inflate(data bytes, limit u64) Result[bytes, DeflateError] {
+    var reader = bit_reader(data)
+    var output = bytes::new(0)
+    for {
+        const final = read_bits(reader, 1)?
+        const kind = read_bits(reader, 2)?
+        if kind == 0 {
+            align_byte(reader)
+            const length = read_bits(reader, 16)?
+            const complement = read_bits(reader, 16)?
+            if (length ^ complement) != 65535
+                return Error(DeflateError.DeflateInvalidFormat)
+            var count u32 = 0
+            for count < length {
+                if reader.byte >= reader.data.len
+                    return Error(DeflateError.DeflateTruncated)
+                output = bytes::append(output, reader.data[reader.byte])
+                reader.byte += 1
+                count += 1
+                if output.len > limit
+                    return Error(DeflateError.DeflateTooLarge)
+            }
+        } else if kind == 1 || kind == 2 {
+            var literal_tree = fixed_literal_tree()?
+            var distance_tree = fixed_distance_tree()?
+            if kind == 2 {
+                const trees = dynamic_trees(reader)?
+                literal_tree = trees[0]
+                distance_tree = trees[1]
+            }
+            for {
+                const symbol = decode_symbol(reader, literal_tree)?
+                if symbol < 256 {
+                    output = bytes::append(output, trunc[u8](symbol))
+                    if output.len > limit
+                        return Error(DeflateError.DeflateTooLarge)
+                } else if symbol == 256 {
+                    break
+                } else if symbol <= 285 {
+                    const slot = symbol - cast[u32](257)
+                    var length = cast[u32](LENGTH_BASE[cast[u64](slot)])
+                    const extra = cast[u32](LENGTH_EXTRA[cast[u64](slot)])
+                    if extra > 0
+                        length = length + read_bits(reader, extra)?
+                    const distance_symbol = decode_symbol(reader, distance_tree)?
+                    if distance_symbol > 29
+                        return Error(DeflateError.DeflateInvalidFormat)
+                    var distance = cast[u32](DISTANCE_BASE[cast[u64](distance_symbol)])
+                    const distance_extra =
+                    cast[u32](DISTANCE_EXTRA[cast[u64](distance_symbol)])
+                    if distance_extra > 0
+                        distance = distance + read_bits(reader, distance_extra)?
+                    if cast[u64](distance) > output.len
+                        return Error(DeflateError.DeflateInvalidFormat)
+                    var copied u32 = 0
+                    for copied < length {
+                        const at = output.len - cast[u64](distance)
+                        output = bytes::append(output, output[at])
+                        if output.len > limit
+                            return Error(DeflateError.DeflateTooLarge)
+                        copied += 1
+                    }
+                } else {
+                    return Error(DeflateError.DeflateInvalidFormat)
+                }
+            }
+        } else {
+            return Error(DeflateError.DeflateInvalidFormat)
+        }
+        if final == 1
+            break
+    }
+    return Success(output)
+}
+
+test "deflate round trip" {
+    const inputs = [
+        "",
+        "a",
+        "hello",
+        "hello hello hello hello",
+        "The quick brown fox jumps over the lazy dog",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabc"
+    ]
+    for input in inputs {
+        const data = bytes::from_str(input)
+        const compressed = deflate(data)
+        assert match inflate(compressed, 1048576) {
+            Success(value) => bytes::to_str(value) == input
+            Error(_)       => false
+        }
+    }
+}
+
+test "deflate inflates stored and fixed vectors" {
+    const hello_stored = bytes::from_str(
+        "\x01\x05\x00\xfa\xffhello")
+    assert match inflate(hello_stored, 100) {
+        Success(value) => bytes::to_str(value) == "hello"
+        Error(_)       => false
+    }
+    const hello_fixed = bytes::from_str("\xcb\x48\xcd\xc9\xc9\x07\x00")
+    assert match inflate(hello_fixed, 100) {
+        Success(value) => bytes::to_str(value) == "hello"
+        Error(_)       => false
+    }
+    const empty_fixed = bytes::from_str("\x03\x00")
+    assert match inflate(empty_fixed, 100) {
+        Success(value) => value.len == 0
+        Error(_)       => false
+    }
+}
+
+test "deflate inflates a dynamic Huffman vector" {
+    const compressed = bytes::from_str(
+        "\x05\xc1\xdd\x0a\xc2\x20\x18\x00\xd0\x17\x1a\x92\x8a\xca\x2e\xb5" +
+        "\x05\x91\xb3\x1f\x21\xf6\xd9\xdd\xb6\xda\x9f\x0c\x57\xb1\x25\x3e" +
+        "\x7d\xe7\x68\x09\x23\x84\x0d\xb8\x33\xd2\x8d\x29\x12\x7d\xea\xf9" +
+        "\xd5\x2e\x4a\x29\xda\xf9\xf9\xcc\xca\x29\xdc\xb8\x57\x75\x30\x18" +
+        "\x3d\xb4\x40\x09\x9a\xc8\x8a\x57\xa0\xf6\xe3\x5d\xbe\x23\xf6\x59" +
+        "\x67\x95\x74\x6b\xc1\xbb\x81\xc5\x7b\x93\x63\xb1\xa1\x6f\x75\x78" +
+        "\xef\x93\x01\x22\x16\xf1\xc3\x2d\xf6\x53\x49\xd7\xe3\x90\x5d\xfe")
+    const expected =
+    "KAXiXovX6YMAYizx2KJg6PRpBBB3fkmN5LjoQ6kBaoM1.ZK7.zXbx5Deo3RrkY902" +
+    "Rda,WAYuD6fh5xUb917v.sWEqCzMX27p7w1c1kjL3uHh,O"
+    assert match inflate(compressed, 1000) {
+        Success(value) => bytes::to_str(value) == expected
+        Error(_)       => false
+    }
+}
+
+test "deflate rejects malformed and oversized streams" {
+    assert inflate(bytes::from_str("\x07"), 100) is Error(_)
+    assert match inflate(deflate(bytes::from_str("hello")), 2) {
+        Success(_) => false
+        Error(_)   => true
+    }
+}

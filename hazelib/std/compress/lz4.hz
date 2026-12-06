@@ -1,0 +1,275 @@
+//! LZ4 block-format compression and decompression. A block is a sequence of
+//! token bytes, literal runs, and 16-bit back-references. Frame formats (such
+//! as the LZ4 frame described by the LZ4 specification) are not part of this
+//! module.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding {read_u16_le}
+
+/// Describe why an LZ4 block could not be read.
+pub type Lz4Error enum {
+    Lz4Truncated
+    Lz4InvalidFormat
+    Lz4TooLarge
+}
+
+/// The largest back-reference offset representable in a block.
+const MAX_OFFSET u64 = 65535
+
+/// The number of buckets in the compressor hash table.
+const HASH_SIZE u64 = 65536
+
+/// The maximum chain length examined for one position.
+const MAX_CHAIN u32 = 64
+
+/// Return a list of `count` copies of `value`.
+fn filled(count u64, value i32) List[i32] {
+    var out List[i32] = []
+    for i in 0..count
+        out += [value]
+    return out
+}
+
+/// Hash the four bytes at `position` into a table slot.
+fn hash4(data bytes, position u64) u64 {
+    var value u32 = 0
+    for i in 0..4
+        value = value * cast[u32](251) + cast[u32](data[position + cast[u64](i)])
+    return cast[u64](value & cast[u32](65535))
+}
+
+/// Record the four-byte sequence at `position` in the hash chain.
+fn insert_position(data bytes, heads List[i32], previous List[i32],
+    position u64) {
+    if position + 3 >= data.len {
+        return
+    }
+    const slot = hash4(data, position)
+    previous[position] = heads[slot]
+    heads[slot] = trunc[i32](position)
+}
+
+/// Count matching bytes between two positions, up to `maximum`.
+fn match_length(data bytes, left u64, right u64, maximum u64) u64 {
+    var length u64 = 0
+    for length < maximum && data[left + length] == data[right + length]
+        : invariant length <= maximum
+    {
+        length += 1
+    }
+    return length
+}
+
+/// Append an LZ4 length extension after its token nibble has been written.
+fn write_extension(out bytes, value u64) bytes {
+    var remaining = value
+    var result = out
+    for remaining >= 255 {
+        result = bytes::append(result, trunc[u8](255))
+        remaining -= 255
+    }
+    return bytes::append(result, trunc[u8](remaining))
+}
+
+/// Append `count` bytes of `data` starting at `start`.
+fn write_bytes(out bytes, data bytes, start u64, count u64) bytes {
+    var result = out
+    for i in 0..count
+        result = bytes::append(result, data[start + i])
+    return result
+}
+
+/// Emit one LZ4 sequence with its literals and back-reference.
+fn write_sequence(out bytes, data bytes, anchor u64, position u64,
+    length u64, offset u64) bytes {
+    const literal_length = position - anchor
+    const match_code = length - 4
+    const literal_nibble = if literal_length < 15 { literal_length } else { cast[u64](15) }
+    const match_nibble = if match_code < 15 { match_code } else { cast[u64](15) }
+    var result = bytes::append(out,
+        trunc[u8]((trunc[u32](literal_nibble) << cast[u32](4)) |
+            trunc[u32](match_nibble)))
+    if literal_length >= 15
+        result = write_extension(result, literal_length - 15)
+    result = write_bytes(result, data, anchor, literal_length)
+    result = bytes::append(result, trunc[u8](offset))
+    result = bytes::append(result, trunc[u8](offset >> 8))
+    if match_code >= 15
+        result = write_extension(result, match_code - 15)
+    return result
+}
+
+/// Emit the final literal run.
+fn write_last_literals(out bytes, data bytes, anchor u64) bytes {
+    const literal_length = data.len - anchor
+    const nibble = if literal_length < 15 { literal_length } else { cast[u64](15) }
+    var result = bytes::append(out, trunc[u8](trunc[u32](nibble) << cast[u32](4)))
+    if literal_length >= 15
+        result = write_extension(result, literal_length - 15)
+    return write_bytes(result, data, anchor, literal_length)
+}
+
+/// Compress `data` into an LZ4 block.
+pub fn compress(data bytes) bytes
+    : post r => (data.len > 0) || (r.len == 0)
+{
+    if data.len == 0
+        return bytes::new(0)
+    var heads = filled(HASH_SIZE, -1)
+    var previous = filled(data.len, -1)
+    var out = bytes::new(0)
+    var anchor u64 = 0
+    var position u64 = 0
+    for position + 12 <= data.len {
+        var best_length u64 = 0
+        var best_distance u64 = 0
+        const slot = hash4(data, position)
+        var candidate = heads[slot]
+        var chain u32 = 0
+        for {
+            if (candidate < 0) || (chain >= MAX_CHAIN) {
+                break
+            }
+            const candidate_pos = cast[u64](candidate)
+            if (candidate_pos >= position) ||
+                (position - candidate_pos > MAX_OFFSET) {
+                break
+            }
+            const maximum = data.len - position - 5
+            const length = match_length(data, candidate_pos, position, maximum)
+            if (length >= 4) && (length > best_length) {
+                best_length = length
+                best_distance = position - candidate_pos
+            }
+            if best_length == maximum {
+                break
+            }
+            candidate = previous[candidate_pos]
+            chain += 1
+        }
+        if best_length >= 4 {
+            out = write_sequence(out, data, anchor, position, best_length,
+                best_distance)
+            var added u64 = 0
+            for added < best_length {
+                insert_position(data, heads, previous, position + added)
+                added += 1
+            }
+            position += best_length
+            anchor = position
+        } else {
+            insert_position(data, heads, previous, position)
+            position += 1
+        }
+    }
+    return write_last_literals(out, data, anchor)
+}
+
+/// Read a length extension from `data` at `offset`.
+fn read_extension(data bytes, offset u64) Result[List[u64], Lz4Error] {
+    var index = offset
+    var total u64 = 0
+    for {
+        if index >= data.len
+            return Error(Lz4Error.Lz4Truncated)
+        const byte = cast[u64](data[index])
+        index += 1
+        total += byte
+        if byte != 255
+            return Success([total, index])
+    }
+    return Error(Lz4Error.Lz4Truncated)
+}
+
+/// Decompress an LZ4 block, rejecting output larger than `limit` bytes.
+pub fn decompress(data bytes, limit u64) Result[bytes, Lz4Error]
+    : pre limit > 0
+    : post r => match r {
+        Success(value) => value.len <= limit
+        Error(_)       => true
+    }
+{
+    var out = bytes::new(0)
+    var index u64 = 0
+    for index < data.len {
+        const token = data[index]
+        index += 1
+        var literal_length = cast[u64](token >> 4)
+        if literal_length == 15 {
+            const extension = read_extension(data, index)?
+            literal_length += extension[0]
+            index = extension[1]
+        }
+        if literal_length > data.len - index
+            return Error(Lz4Error.Lz4Truncated)
+        if out.len + literal_length > limit
+            return Error(Lz4Error.Lz4TooLarge)
+        out = write_bytes(out, data, index, literal_length)
+        index += literal_length
+        if index >= data.len
+            break
+        if data.len - index < 2
+            return Error(Lz4Error.Lz4Truncated)
+        const offset = cast[u64](read_u16_le(data, index))
+        index += 2
+        if offset == 0 || offset > out.len
+            return Error(Lz4Error.Lz4InvalidFormat)
+        var match_size = cast[u64](token & trunc[u8](15))
+        if match_size == 15 {
+            const extension = read_extension(data, index)?
+            match_size += extension[0]
+            index = extension[1]
+        }
+        match_size += 4
+        if out.len + match_size > limit
+            return Error(Lz4Error.Lz4TooLarge)
+        var copied u64 = 0
+        for copied < match_size {
+            const at = out.len - offset
+            out = bytes::append(out, out[at])
+            copied += 1
+        }
+    }
+    return Success(out)
+}
+
+test "LZ4 round trip" {
+    const inputs = [
+        "",
+        "a",
+        "hello",
+        "hello hello hello hello",
+        "The quick brown fox jumps over the lazy dog",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabc"
+    ]
+    for input in inputs {
+        const data = bytes::from_str(input)
+        assert match decompress(compress(data), 1048576) {
+            Success(value) => bytes::to_str(value) == input
+            Error(_)       => false
+        }
+    }
+}
+
+test "LZ4 reads literal and back-reference sequences" {
+    assert match decompress(bytes::from_str("\x50hello"), 100) {
+        Success(value) => bytes::to_str(value) == "hello"
+        Error(_)       => false
+    }
+    assert match decompress(bytes::from_str("\x40abcd\x04\x00"), 100) {
+        Success(value) => bytes::to_str(value) == "abcdabcd"
+        Error(_)       => false
+    }
+}
+
+test "LZ4 rejects malformed blocks and oversized output" {
+    assert decompress(bytes::from_str("\x10"), 100) is Error(_)
+    assert decompress(bytes::from_str("\x00\x00\x00"), 100) is Error(_)
+    assert match decompress(compress(bytes::from_str("hello hello")), 5) {
+        Success(_) => false
+        Error(_)   => true
+    }
+}

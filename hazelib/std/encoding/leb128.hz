@@ -1,0 +1,199 @@
+//! LEB128 variable-length integer encoding and decoding as used by DWARF and
+//! WebAssembly. Unsigned values are encoded with base-128 digits terminated by
+//! a clear continuation bit; signed values additionally use sign extension.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Describe why a LEB128 value could not be decoded.
+pub type Leb128Error enum {
+    Leb128Truncated
+    Leb128Overflow
+    Leb128Invalid
+}
+
+/// A decoded unsigned value and the number of bytes it occupied.
+pub type Leb128U64 {
+    value u64
+    size  u64
+}
+
+/// A decoded signed value and the number of bytes it occupied.
+pub type Leb128I64 {
+    value i64
+    size  u64
+}
+
+/// Encode an unsigned 64-bit value as LEB128.
+pub fn encode_u64(value u64) bytes
+    : post r => r.len > 0
+{
+    var remaining = value
+    var out = bytes::new(0)
+    for {
+        const byte = trunc[u8](remaining & cast[u64](127))
+        remaining = remaining >> 7
+        if remaining == 0 {
+            out = bytes::append(out, byte)
+            return out
+        }
+        out = bytes::append(out, trunc[u8](cast[u32](byte) | cast[u32](128)))
+    }
+    return out
+}
+
+/// Encode a signed 64-bit value as LEB128 with sign extension.
+pub fn encode_i64(value i64) bytes
+    : post r => r.len > 0
+{
+    var remaining = value
+    var out = bytes::new(0)
+    for {
+        const byte = trunc[u8](remaining & cast[i64](127))
+        remaining = remaining >> 7
+        const sign_set = (byte & trunc[u8](64)) != 0
+        if (remaining == 0 && !sign_set) || (remaining == -1 && sign_set) {
+            out = bytes::append(out, byte)
+            return out
+        }
+        out = bytes::append(out, trunc[u8](cast[u32](byte) | cast[u32](128)))
+    }
+    return out
+}
+
+/// Encode an unsigned 32-bit value as LEB128.
+pub fn encode_u32(value u32) bytes => encode_u64(cast[u64](value))
+
+/// Encode a signed 32-bit value as LEB128.
+pub fn encode_i32(value i32) bytes => encode_i64(cast[i64](value))
+
+/// Decode an unsigned LEB128 value starting at `offset`.
+pub fn decode_u64(data bytes, offset u64) Result[Leb128U64, Leb128Error]
+    : pre offset <= data.len
+{
+    var result u64 = 0
+    var shift u64 = 0
+    var index = offset
+    var consumed u64 = 0
+    for {
+        if index >= data.len
+            return Error(Leb128Error.Leb128Truncated)
+        const byte = cast[u64](data[index])
+        const payload = byte & cast[u64](127)
+        if shift > 63
+            return Error(Leb128Error.Leb128Overflow)
+        if shift == 63 && payload > 1
+            return Error(Leb128Error.Leb128Overflow)
+        result = result | (payload << shift)
+        index += 1
+        consumed += 1
+        if (byte & cast[u64](128)) == 0
+            return Success(Leb128U64 { value = result, size = consumed })
+        shift += 7
+        if consumed >= 10
+            return Error(Leb128Error.Leb128Overflow)
+    }
+    return Error(Leb128Error.Leb128Truncated)
+}
+
+/// Decode a signed LEB128 value starting at `offset`.
+pub fn decode_i64(data bytes, offset u64) Result[Leb128I64, Leb128Error]
+    : pre offset <= data.len
+{
+    var result u64 = 0
+    var shift u64 = 0
+    var index = offset
+    var consumed u64 = 0
+    for {
+        if index >= data.len
+            return Error(Leb128Error.Leb128Truncated)
+        const byte = cast[u64](data[index])
+        const payload = byte & cast[u64](127)
+        if shift > 63
+            return Error(Leb128Error.Leb128Overflow)
+        if shift == 63 && payload != 0 && payload != 127
+            return Error(Leb128Error.Leb128Overflow)
+        result = result | (payload << shift)
+        index += 1
+        consumed += 1
+        const sign_set = (payload & cast[u64](64)) != 0
+        if (byte & cast[u64](128)) == 0 {
+            const next = shift + 7
+            if sign_set && next < 64
+                result = result | (18446744073709551615 << next)
+            return Success(Leb128I64 {
+                    value = cast[i64](result),
+                    size = consumed
+                })
+        }
+        shift += 7
+        if consumed >= 10
+            return Error(Leb128Error.Leb128Overflow)
+    }
+    return Error(Leb128Error.Leb128Truncated)
+}
+
+test "unsigned LEB128 vectors" {
+    assert match decode_u64(encode_u64(0), 0) {
+        Success(decoded) => decoded.value == 0 && decoded.size == 1
+        Error(_)         => false
+    }
+    assert match decode_u64(encode_u64(129), 0) {
+        Success(decoded) => decoded.value == 129 && decoded.size == 2
+        Error(_)         => false
+    }
+    assert match decode_u64(encode_u64(624485), 0) {
+        Success(decoded) => decoded.value == 624485 && decoded.size == 3
+        Error(_)         => false
+    }
+    assert match decode_u64(encode_u64(18446744073709551615), 0) {
+        Success(decoded) => decoded.value == 18446744073709551615 &&
+        decoded.size == 10
+        Error(_)         => false
+    }
+}
+
+test "signed LEB128 vectors" {
+    assert match decode_i64(encode_i64(0), 0) {
+        Success(decoded) => decoded.value == 0 && decoded.size == 1
+        Error(_)         => false
+    }
+    assert match decode_i64(encode_i64(-1), 0) {
+        Success(decoded) => decoded.value == -1 && decoded.size == 1
+        Error(_)         => false
+    }
+    assert match decode_i64(encode_i64(-624485), 0) {
+        Success(decoded) => decoded.value == -624485 && decoded.size == 3
+        Error(_)         => false
+    }
+    assert match decode_i64(encode_i64(9223372036854775807), 0) {
+        Success(decoded) => decoded.value == 9223372036854775807
+        Error(_)         => false
+    }
+    assert match decode_i64(encode_i64(cast[i64](9223372036854775808)), 0) {
+        Success(decoded) => decoded.value == cast[i64](9223372036854775808)
+        Error(_)         => false
+    }
+}
+
+test "LEB128 known bytes" {
+    assert bytes::to_str(encode_u64(624485)) ==
+    "\xe5\x8e\x26"
+    assert bytes::to_str(encode_i64(-123456)) ==
+    "\xc0\xbb\x78"
+    assert match decode_u64(bytes::from_str("\x80\x01"), 0) {
+        Success(decoded) => decoded.value == 128 && decoded.size == 2
+        Error(_)         => false
+    }
+}
+
+test "LEB128 rejects truncated and overflowing values" {
+    assert decode_u64(bytes::from_str(""), 0) is Error(_)
+    assert decode_u64(bytes::from_str("\x80"), 0) is Error(_)
+    assert decode_u64(bytes::from_str("\xff\xff\xff\xff\xff\xff\xff\xff\xff\x7f"), 0)
+    is Error(_)
+    assert decode_u64(bytes::from_str("\x80\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01"), 0)
+    is Error(_)
+    assert decode_i64(bytes::from_str("\x80\x80\x80\x80\x80\x80\x80\x80\x80\x01"), 0)
+    is Error(_)
+}

@@ -1,0 +1,158 @@
+//! Zlib stream compression and decompression as specified by RFC 1950.
+//! A zlib stream is a two-byte header, a raw DEFLATE payload, and a big-endian
+//! Adler-32 checksum. Compression emits a 32 KiB-window deflate stream with the
+//! default compression level marker.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/compress/deflate {deflate, inflate, DeflateError}
+use std/encoding {read_u32_be}
+
+/// Describe why a zlib stream could not be produced or read.
+pub type ZlibError enum {
+    ZlibInvalidHeader
+    ZlibUnsupportedPreset
+    ZlibTruncated
+    ZlibChecksumMismatch
+    ZlibTooLarge
+}
+
+/// The zlib compression method and flags byte for a 32 KiB DEFLATE window.
+const ZLIB_CMF u8 = 120
+
+/// The zlib flags byte with the default compression level and a valid check.
+const ZLIB_FLG u8 = 156
+
+/// The largest prime smaller than 2^16, used by Adler-32.
+const ADLER_MODULUS u32 = 65521
+
+/// Compute the Adler-32 checksum of `data`.
+pub fn adler32(data bytes) u32 {
+    var low u32 = 1
+    var high u32 = 0
+    for i in 0..data.len {
+        low = (low + cast[u32](data[i])) % ADLER_MODULUS
+        high = (high + low) % ADLER_MODULUS
+    }
+    return (high << cast[u32](16)) | low
+}
+
+/// Compress `data` into a zlib stream.
+pub fn compress(data bytes) bytes
+    : post r => r.len >= 6
+{
+    const payload = deflate(data)
+    var out = bytes::new(payload.len + 6)
+    out[0] = ZLIB_CMF
+    out[1] = ZLIB_FLG
+    for i in 0..payload.len
+        out[i + 2] = payload[i]
+    const checksum = adler32(data)
+    const at = payload.len + 2
+    out[at] = trunc[u8](checksum >> 24)
+    out[at + 1] = trunc[u8](checksum >> 16)
+    out[at + 2] = trunc[u8](checksum >> 8)
+    out[at + 3] = trunc[u8](checksum)
+    return out
+}
+
+/// Decompress a zlib stream, rejecting output larger than `limit` bytes.
+pub fn decompress(data bytes, limit u64) Result[bytes, ZlibError]
+    : pre limit > 0
+    : post r => match r {
+        Success(value) => value.len <= limit
+        Error(_)       => true
+    }
+{
+    if data.len < 6
+        return Error(ZlibError.ZlibTruncated)
+    const cmf = cast[u32](data[0])
+    const flg = cast[u32](data[1])
+    if (cmf & cast[u32](15)) != 8 || (cmf >> cast[u32](4)) > 7
+        return Error(ZlibError.ZlibInvalidHeader)
+    if ((cmf * cast[u32](256) + flg) % cast[u32](31)) != 0
+        return Error(ZlibError.ZlibInvalidHeader)
+    if (flg & cast[u32](32)) != 0
+        return Error(ZlibError.ZlibUnsupportedPreset)
+
+    const payload = bytes::slice(data, 2, data.len - 4)
+    const expected = read_u32_be(data, data.len - 4)
+    var output bytes = bytes::new(0)
+    match inflate(payload, limit) {
+        Success(value) => {
+            output = value
+        }
+        Error(reason) => {
+            return Error(map_deflate(reason))
+        }
+    }
+    if adler32(output) != expected
+        return Error(ZlibError.ZlibChecksumMismatch)
+    return Success(output)
+}
+
+/// Translate a DEFLATE failure into the matching zlib failure.
+fn map_deflate(reason DeflateError) ZlibError => match reason {
+    DeflateError.DeflateTruncated     => ZlibError.ZlibTruncated
+    DeflateError.DeflateTooLarge      => ZlibError.ZlibTooLarge
+    DeflateError.DeflateInvalidFormat => ZlibError.ZlibInvalidHeader
+}
+
+/// Return the low 32 bits of an integer literal.
+pure fn u32gen(value i64) u32 => trunc[u32](value)
+
+test "Adler-32 vectors" {
+    assert adler32(bytes::new(0)) == 1
+    assert adler32(bytes::from_str("hello")) == u32gen(103547413)
+    assert adler32(bytes::from_str("123456789")) == u32gen(152961502)
+}
+
+test "zlib round trip" {
+    const inputs = [
+        "",
+        "a",
+        "hello",
+        "hello hello hello hello",
+        "The quick brown fox jumps over the lazy dog"
+    ]
+    for input in inputs {
+        const data = bytes::from_str(input)
+        assert match decompress(compress(data), 1048576) {
+            Success(value) => bytes::to_str(value) == input
+            Error(_)       => false
+        }
+    }
+}
+
+test "zlib reads reference streams" {
+    const empty = bytes::from_str(
+        "\x78\x9c\x03\x00\x00\x00\x00\x01")
+    assert match decompress(empty, 100) {
+        Success(value) => value.len == 0
+        Error(_)       => false
+    }
+    const hello = bytes::from_str(
+        "\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\x00\x06\x2c\x02\x15")
+    assert match decompress(hello, 100) {
+        Success(value) => bytes::to_str(value) == "hello"
+        Error(_)       => false
+    }
+}
+
+test "zlib rejects bad headers, checksums, and limits" {
+    assert decompress(bytes::new(0), 100) is Error(_)
+    assert decompress(bytes::from_str("\x00\x00\x00\x00\x00\x00"), 100) is Error(_)
+    const hello = bytes::from_str(
+        "\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\x00\x06\x2c\x02\x15")
+    assert match decompress(hello, 2) {
+        Success(_) => false
+        Error(_)   => true
+    }
+    var damaged = hello
+    damaged[damaged.len - 1] = trunc[u8](0)
+    assert match decompress(damaged, 100) {
+        Success(_) => false
+        Error(_)   => true
+    }
+}
