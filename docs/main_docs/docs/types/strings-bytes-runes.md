@@ -81,7 +81,7 @@ buffer = bytes::append(buffer, 69)
 print(bytes::to_str(buffer))
 ```
 
-`bytes::from_str`, `bytes::to_str`, `bytes::slice`, and `bytes::ptr` convert and expose the buffer. Conversion to `str` does not validate UTF-8.
+`bytes::from_str`, `bytes::from_ptr`, `bytes::to_str`, `bytes::slice`, and `bytes::ptr` convert and expose the buffer. `bytes::from_ptr` copies `length` bytes from a raw pointer. Conversion to `str` does not validate UTF-8.
 
 ```haze
 var copy = bytes::from_str("hello")

@@ -23,6 +23,25 @@ extern (C) sqrt(value f64) f64 = "sqrt"
 
 A wrapper should validate the domain, call the extern, convert the result, and expose a Haze signature.
 
+## C Callbacks
+
+A function declared with `extern (C)` and a Haze body uses the C calling convention and can be passed to a foreign function pointer.
+
+```haze
+extern (C) compare(a ptr, b ptr) i32 =>
+    strcmp(cstr::from_ptr(a), cstr::from_ptr(b))
+
+extern (C) qsort(base ptr, count u64, size u64, compare ptr) = "qsort"
+
+fn sort(data bytes) {
+    qsort(bytes::ptr(data), data.len / 2, 2, compare)
+}
+```
+
+A callback parameter or return type must be a C-compatible scalar, `ptr`, or `cstr`. Callbacks are top-level functions: they cannot capture values or be generic. The callback is emitted with the C ABI, and its name has a C function pointer type that may be passed anywhere a `ptr` is expected or stored as a raw function pointer.
+
+A callback runs without a Haze call frame on the C side. Keep the callback free of managed state unless that state is reachable from the caller's roots, and do not retain foreign pointers after the call returns.
+
 ## Extern Records
 
 ```haze
@@ -113,7 +132,7 @@ The unused declaration is removed at parse time and is not type-checked. See [Co
 | -------------------------------------------------- | -------------------------------------------------------- |
 | Extern functions have no contracts                 | The wrapper must validate the domain                     |
 | Extern functions cannot be pure                    | The compiler cannot fold calls or use them in invariants |
-| Extern functions cannot be first-class values      | Store a Haze wrapper instead                             |
+| Symbol-only extern functions cannot be first-class values | Store a Haze wrapper, or define a C callback |
 | Extern records cannot be generic                   | Use a concrete C layout                                  |
 | Extern records cannot have invariants              | Validate at the wrapper boundary                         |
 | Extern fields must be scalar, `ptr`, or `cstr`     | Managed values cannot cross                              |

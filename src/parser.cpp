@@ -1486,12 +1486,24 @@ private:
         fn->is_extern = true;
         fn->name = expect_decl_ident("extern function name");
         fn->params = parse_params();
-        fn->ret = at(Tok::Assign) ? t_void() : parse_type();
-        expect(Tok::Assign, "'=' before extern symbol");
-        if (!at(Tok::Str))
-            throw Error(cur().pos, "expected extern symbol string");
-        fn->extern_symbol = cur().text;
-        advance();
+        fn->ret = (at(Tok::Assign) || at(Tok::Arrow) || at(Tok::LBrace)) ? t_void()
+                                                                        : parse_type();
+        if (match(Tok::Assign)) {
+            if (!at(Tok::Str))
+                throw Error(cur().pos, "expected extern symbol string");
+            fn->extern_symbol = cur().text;
+            advance();
+            return fn;
+        }
+        fn->is_extern = false;
+        fn->c_abi = true;
+        if (match(Tok::Arrow)) {
+            fn->arrow = parse_expr();
+        } else if (at(Tok::LBrace)) {
+            fn->body = parse_block();
+        } else {
+            throw Error(cur().pos, "expected '=' before extern symbol or a C function body");
+        }
         return fn;
     }
 

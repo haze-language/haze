@@ -41,7 +41,7 @@ pub pure fn double(n i32) i32 => n * 2
 
 A type invariant may call only pure functions. Only pure functions are folded at compile time. A pure function may not call an impure function or an impure builtin such as `print`. Purity of indirect calls through function values is not tracked.
 
-`extern` functions have no Haze body and no contracts. They cannot be pure and cannot be used as values. See [Extern and C FFI](../reference/extern-and-ffi.md).
+A symbol-only `extern` function has no Haze body and no contracts. It cannot be pure and cannot be used as values. Declaring the same `extern (C)` form with a body defines a C callback instead. See [Extern and C FFI](../reference/extern-and-ffi.md).
 
 ## Generic Functions
 
@@ -113,7 +113,7 @@ fn main() {
 }
 ```
 
-The function type syntax is `fn(T, U) R`. A function value may be stored in a `const`, passed to another function, or returned. Generic and extern functions cannot be used as values.
+The function type syntax is `fn(T, U) R`. A function value may be stored in a `const`, passed to another function, or returned. Generic and symbol-only extern functions cannot be used as values.
 
 ## Closures
 

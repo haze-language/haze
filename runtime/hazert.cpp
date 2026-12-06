@@ -3444,6 +3444,73 @@ void* haze_bytes_from_str(const char* value) {
     return object;
 }
 
+void* haze_bytes_from_ptr(const void* value, uint64_t len) {
+    uint8_t* object = static_cast<uint8_t*>(haze_bytes_new(len));
+    if (len && value)
+        std::memcpy(haze_bytes_data(object), value, static_cast<size_t>(len));
+    return object;
+}
+
+struct HazeBuf {
+    uint8_t* data;
+    uint64_t len;
+    uint64_t cap;
+};
+
+void* haze_buf_new(void) {
+    HazeBuf* buffer = static_cast<HazeBuf*>(std::malloc(sizeof(HazeBuf)));
+    if (!buffer)
+        return nullptr;
+    buffer->data = nullptr;
+    buffer->len = 0;
+    buffer->cap = 0;
+    return buffer;
+}
+
+int32_t haze_buf_append(void* handle, const void* data, uint64_t len) {
+    if (!handle || (len && !data))
+        return -1;
+    HazeBuf* buffer = static_cast<HazeBuf*>(handle);
+    if (len > 0x7fffffffull - buffer->len)
+        return -1;
+    uint64_t needed = buffer->len + len;
+    if (needed > buffer->cap) {
+        uint64_t cap = buffer->cap ? buffer->cap : 256;
+        while (cap < needed) {
+            if (cap > 0x7fffffffull / 2)
+                return -1;
+            cap *= 2;
+        }
+        void* grown = std::realloc(buffer->data, static_cast<size_t>(cap));
+        if (!grown)
+            return -1;
+        buffer->data = static_cast<uint8_t*>(grown);
+        buffer->cap = cap;
+    }
+    if (len)
+        std::memcpy(buffer->data + buffer->len, data, static_cast<size_t>(len));
+    buffer->len = needed;
+    return 0;
+}
+
+uint64_t haze_buf_len(const void* handle) {
+    const HazeBuf* buffer = static_cast<const HazeBuf*>(handle);
+    return buffer ? buffer->len : 0;
+}
+
+const void* haze_buf_data(const void* handle) {
+    const HazeBuf* buffer = static_cast<const HazeBuf*>(handle);
+    return buffer ? buffer->data : nullptr;
+}
+
+void haze_buf_free(void* handle) {
+    if (!handle)
+        return;
+    HazeBuf* buffer = static_cast<HazeBuf*>(handle);
+    std::free(buffer->data);
+    std::free(buffer);
+}
+
 const char* haze_bytes_to_str(void* object) {
     uint64_t len = *reinterpret_cast<uint64_t*>(static_cast<uint8_t*>(object) + 8);
     const char* out = alloc_str(len);

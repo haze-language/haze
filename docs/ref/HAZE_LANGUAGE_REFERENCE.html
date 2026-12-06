@@ -998,6 +998,7 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <li><a href="#hlr-reference-extern-and-ffi">Extern and C FFI</a>
 <ul class="sectlevel3">
 <li><a href="#_extern_functions_2">Extern Functions</a></li>
+<li><a href="#_c_callbacks">C Callbacks</a></li>
 <li><a href="#_extern_records_2">Extern Records</a></li>
 <li><a href="#_c_abi_mapping">C ABI Mapping</a></li>
 <li><a href="#_c_strings_2">C Strings</a></li>
@@ -11637,6 +11638,10 @@ fn withdraw(account Account, amount i64) Account
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>extern &#169; name(param Type, &#8230;&#8203;) Ret = "symbol"</code></p></td>
 </tr>
 <tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">C callback</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>extern &#169; name(param Type, &#8230;&#8203;) Ret { &#8230;&#8203; }</code></p></td>
+</tr>
+<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Module constant</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>[pub] const Name Type = expr</code></p></td>
 </tr>
@@ -12857,6 +12862,30 @@ extern (C) getpid() i32 = "getpid"</code></pre>
 </div>
 </div>
 <div class="sect3">
+<h4 id="_c_callbacks"><a class="anchor" href="#_c_callbacks"></a>C Callbacks</h4>
+<div class="paragraph">
+<p>A function declared with <code>extern &#169;</code> and a Haze body uses the C calling convention and can be passed to a foreign function pointer.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">extern (C) compare(a ptr, b ptr) i32 =&gt;
+    strcmp(cstr::from_ptr(a), cstr::from_ptr(b))
+
+extern (C) qsort(base ptr, count u64, size u64, compare ptr) = "qsort"
+
+fn sort(data bytes) {
+    qsort(bytes::ptr(data), data.len / 2, 2, compare)
+}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>A callback parameter or return type must be a C-compatible scalar, <code>ptr</code>, or <code>cstr</code>. Callbacks are top-level functions: they cannot capture values or be generic. The callback is emitted with the C ABI, and its name has a C function pointer type that may be passed anywhere a <code>ptr</code> is expected or stored as a raw function pointer.</p>
+</div>
+<div class="paragraph">
+<p>A callback runs without a Haze call frame on the C side. Keep the callback free of managed state unless that state is reachable from the caller&#8217;s roots, and do not retain foreign pointers after the call returns.</p>
+</div>
+</div>
+<div class="sect3">
 <h4 id="_extern_records_2"><a class="anchor" href="#_extern_records_2"></a>Extern Records</h4>
 <div class="listingblock">
 <div class="content">
@@ -13081,8 +13110,8 @@ fn user_id() u32 =&gt; 0</code></pre>
 <td class="tableblock halign-left valign-top"><p class="tableblock">The compiler cannot fold calls or use them in invariants</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Extern functions cannot be first-class values</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Store a Haze wrapper instead</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Symbol-only extern functions cannot be first-class values</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Store a Haze wrapper, or define a C callback</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Extern records cannot be generic</p></td>
@@ -13719,7 +13748,7 @@ test "checked construction boundary" {
 </div>
 <div id="footer">
 <div id="footer-text">
-Last updated 2026-12-06 15:43:00 UTC
+Last updated 2026-12-06 16:00:59 UTC
 </div>
 </div>
 </body>

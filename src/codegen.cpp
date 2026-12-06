@@ -162,6 +162,7 @@ public:
             FuncSig sig;
             sig.ret = fn->ret;
             sig.is_extern = fn->is_extern;
+            sig.c_abi = fn->c_abi || fn->is_extern;
             sig.extern_symbol = fn->extern_symbol;
             for (auto& p : fn->params)
                 sig.params.push_back(p.type);
@@ -2324,7 +2325,7 @@ private:
         else {
             f << "function";
             if (fn.ret && fn.ret->kind != Type::Kind::Void)
-                f << " " << signature_type(fn.ret);
+                f << " " << (fn.c_abi ? c_abi_type(fn.ret) : signature_type(fn.ret));
             f << " $" << func_sym(fn.name) << "(";
             if (fn.is_lambda) {
                 f << "l %env";
@@ -2339,7 +2340,8 @@ private:
             if (!first_param)
                 f << ", ";
             first_param = false;
-            f << signature_type(fn.params[i].type) << " %p" << i;
+            f << (fn.c_abi ? c_abi_type(fn.params[i].type) : signature_type(fn.params[i].type))
+              << " %p" << i;
         }
         f << ") {\n";
 
@@ -2585,8 +2587,11 @@ private:
                 return global_value(*g->second);
             }
             auto f = sigs_.find(e.text);
-            if (f != sigs_.end())
+            if (f != sigs_.end()) {
+                if (f->second.c_abi)
+                    return Value{e.ty, "$" + func_sym(e.text), true};
                 return Value{e.ty, "$" + closure_for_function(e.text), true};
+            }
             throw Error(e.pos, "undefined variable '" + e.text + "'");
         }
         case Expr::Kind::Lambda: {
@@ -4364,8 +4369,28 @@ private:
         for (auto& a : e.args)
             args.push_back(gen_expr(*a));
 
-        Value fnptr = load_at(callee, kObjectHeader, t_ptr());
         std::ostringstream s;
+        if (ft->c_abi) {
+            if (ft->ret && ft->ret->kind != Type::Kind::Void)
+                s << new_temp() << " =" << c_abi_type(ft->ret) << " ";
+            s << "call " << callee.s << "(";
+            for (size_t i = 0; i < args.size(); i++) {
+                if (i)
+                    s << ", ";
+                Value v = coerce(args[i], ft->params[i]);
+                s << c_abi_type(ft->params[i]) << " " << v.s;
+            }
+            s << ")";
+            emit(s.str());
+            if (ft->ret && ft->ret->kind != Type::Kind::Void) {
+                std::string full = s.str();
+                auto pos = full.find(" =");
+                return Value{ft->ret, full.substr(0, pos), true};
+            }
+            return Value{};
+        }
+
+        Value fnptr = load_at(callee, kObjectHeader, t_ptr());
         if (ft->ret && ft->ret->kind != Type::Kind::Void)
             s << new_temp() << " =" << signature_type(ft->ret) << " ";
         s << "call " << fnptr.s << "(l " << callee.s;
@@ -4972,6 +4997,8 @@ private:
 
         if (name == "bytes::new")
             return call("haze_bytes_new", {t_u64()}, t_bytes());
+        if (name == "bytes::from_ptr")
+            return call("haze_bytes_from_ptr", {t_ptr(), t_u64()}, t_bytes());
         if (name == "bytes::from_str")
             return call("haze_bytes_from_str", {t_str()}, t_bytes());
         if (name == "bytes::to_str")
@@ -5060,14 +5087,16 @@ private:
         std::ostringstream s;
         if (sig.ret->kind != Type::Kind::Void)
             s << new_temp() << " ="
-              << (sig.is_extern ? c_abi_type(sig.ret) : signature_type(sig.ret)) << " ";
+              << ((sig.is_extern || sig.c_abi) ? c_abi_type(sig.ret) : signature_type(sig.ret))
+              << " ";
         s << "call $" << (sig.is_extern ? sig.extern_symbol : func_sym(name)) << "(";
         for (size_t i = 0; i < args.size(); i++) {
             if (i)
                 s << ", ";
             Value v = coerce(args[i], sig.params[i]);
-            s << (sig.is_extern ? c_abi_type(sig.params[i]) : signature_type(sig.params[i])) << " "
-              << v.s;
+            s << ((sig.is_extern || sig.c_abi) ? c_abi_type(sig.params[i])
+                                               : signature_type(sig.params[i]))
+              << " " << v.s;
         }
         s << ")";
         emit(s.str());
