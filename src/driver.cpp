@@ -77,9 +77,9 @@ void usage(FILE* f) {
                     "                    run tests in a file or directory\n"
                     "  lsp               run the language server on stdio\n"
                     "  ref               write HAZE_LANGUAGE_REFERENCE.adoc here\n"
-                    "  init [name]       create a new haze project\n"
-                    "  add <url>         add a git, veins, or svn dependency to ./lib\n"
-                    "  remove <name>     remove a dependency\n"
+                    "  init    [name]    create a new haze project\n"
+                    "  add     <url>     add a git, veins, or svn dependency to ./lib\n"
+                    "  remove  <name>    remove a dependency\n"
                     "  restore [name]    restore dependencies from haze.lock\n"
                     "  upgrade [name]    upgrade dependencies and refresh haze.lock\n"
                     "  doc     [-md|-adoc]\n"
@@ -729,9 +729,7 @@ std::pair<int, int> infer_label_span(const std::string& line, int start, int end
     size_t index = static_cast<size_t>(start - 1);
     if (index >= line.size())
         return {start, start + 1};
-    auto is_ident = [](char c) {
-        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
-    };
+    auto is_ident = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
     if (is_ident(line[index])) {
         size_t begin = index;
         while (begin > 0 && is_ident(line[begin - 1]))
@@ -756,9 +754,7 @@ std::pair<int, int> infer_label_span(const std::string& line, int start, int end
         }
         return {start, static_cast<int>(finish) + 1};
     }
-    auto is_op = [](char c) {
-        return std::strchr("+-*/%=<>!&|^~?", c) != nullptr;
-    };
+    auto is_op = [](char c) { return std::strchr("+-*/%=<>!&|^~?", c) != nullptr; };
     if (is_op(line[index])) {
         size_t finish = index + 1;
         while (finish < line.size() && is_op(line[finish]))
@@ -807,8 +803,8 @@ std::string format_error(const std::string& file, const std::string& source, con
             label.start = pos.col;
             label.end = end.col;
         } else {
-            auto span = infer_label_span(lines[static_cast<size_t>(pos.line - 1)], pos.col,
-                                         pos.col);
+            auto span =
+                infer_label_span(lines[static_cast<size_t>(pos.line - 1)], pos.col, pos.col);
             label.start = span.first;
             label.end = span.second;
         }
