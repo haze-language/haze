@@ -118,12 +118,8 @@ test "mutex serializes increments" {
                 }
             }
             for thread in threads {
-                match join(thread) {
-                    Success(_) => {
-                    }
-                    Error(_)   => {
-                        assert false
-                    }
+                if join(thread) is Error(_) {
+                    assert false
                 }
             }
             assert counter.n == 1000
