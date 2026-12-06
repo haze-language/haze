@@ -1056,7 +1056,7 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
 // take precedence over values produced by the script.
 void run_build_script(Options& opt, const haze::Manifest& manifest, const fs::path& root,
                       const std::string& target, const fs::path& exe_dir) {
-    fs::path script(manifest.build.script);
+    fs::path script(manifest.build.automation);
     if (script.is_relative())
         script = root / script;
     std::error_code ec;
@@ -1920,7 +1920,7 @@ int main(int argc, char** argv) {
         haze::set_stdlib_root((exe_dir / "hazelib").string());
         apply_project_root(input);
 
-        if (have_manifest && !manifest.build.script.empty() && !opt.syntax_check)
+        if (have_manifest && !manifest.build.automation.empty() && !opt.syntax_check)
             run_build_script(opt, manifest, project_root, target, exe_dir);
 
         source = read_file(input);

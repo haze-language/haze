@@ -74,7 +74,7 @@ release = true
 dynamic = false
 cc = "clang"
 runtime = "vendor/libhazert.a"
-script = "build.hz"
+automation = "build.hz"
 libs = ["m"]
 lib-dirs = ["vendor/lib"]
 cc-flags = ["-Wl,--as-needed"]
@@ -94,7 +94,7 @@ example = { vcs = "git", url = "https://example.com/example.git", rev = "v1.2.0"
 | `dynamic`   | `-d`                    |
 | `cc`        | `-cc:path`              |
 | `runtime`   | `-runtime:path`         |
-| `script`    | Runs a Haze build script before compiling (relative to the project root) |
+| `automation` | Runs a Haze build script before compiling (relative to the project root) |
 | `libs`      | `-l:lib` (array)        |
 | `lib-dirs`  | `-L:dir` (array)        |
 | `cc-flags`  | Extra flags for the C compiler and linker |
@@ -124,7 +124,7 @@ Define values from the command line with a repeatable `-D:NAME=value` flag:
 haze build -D:GIT_HASH="$(git rev-parse HEAD)"
 ```
 
-For values that should be computed on every build, point `[build]` at a Haze build script with `script = "build.hz"`. The script runs from the project root before the program is compiled and defines values with `std/build::define`:
+For values that should be computed on every build, point `[build]` at a Haze build script with `automation = "build.hz"`. The script runs from the project root before the program is compiled and defines values with `std/build::define`:
 
 ```haze
 use std/build {define}
