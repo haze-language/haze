@@ -65,53 +65,181 @@ void usage(FILE* f) {
     std::fprintf(f, "haze is a tool for managing haze source code.\n"
                     "\n"
                     "usage: haze [options] file.hz\n"
+                    "       haze <command> [args]\n"
                     "\n"
                     "commands:\n"
-                    "  build [file.hz]   compile an executable; with no file, build the\n"
+                    "  build   [f.hz]    compile an executable; with no file, build the\n"
                     "                    entry point and settings from haze.toml\n"
-                    "  run   [file.hz]   compile and run an executable\n"
-                    "  check [file.hz]   parse and type-check without generating output\n"
-                    "  fmt   [-stdin]\n"
-                    "        <file.hz>\n"
-                    "                    format a source file and print to stdout\n"
-                    "  ast   <file.hz>   print the parsed syntax tree as a colored tree\n"
-                    "  test  [-parallel]\n"
-                    "        <path>\n"
-                    "                    run tests in a file or directory\n"
+                    "  run     [f.hz]    compile and run an executable\n"
+                    "  check   [f.hz]    parse and type-check without generating output\n"
+                    "  fmt     [f.hz]    format a source file and print to stdout\n"
+                    "  ast     [f.hz]    print the parsed syntax tree as a colored tree\n"
+
+                    "  test    [path]    run tests in a file or directory\n"
                     "  lsp               run the language server on stdio\n"
                     "  ref               write HAZE_LANGUAGE_REFERENCE.adoc here\n"
                     "  init    [name]    create a new haze project\n"
-                    "  add     <url>     add a git, veins, or svn dependency to ./lib\n"
-                    "  remove  <name>    remove a dependency\n"
+                    "  add     [url]     add a git, veins, or svn dependency to ./lib\n"
+                    "  remove  [name]    remove a dependency\n"
                     "  restore [name]    restore dependencies from haze.lock\n"
                     "  upgrade [name]    upgrade dependencies and refresh haze.lock\n"
-                    "  doc     [-md|-adoc]\n"
-                    "          <path>    generate module documentation\n"
+                    "  doc     [path]    generate module documentation\n"
                     "  version           print version\n"
                     "  about             print more information about haze\n"
                     "  uqbe              emit UQBE IL\n"
+                    "  help    [cmd]     show help for a command\n"
                     "\n"
-                    "flags:\n"
+                    "options:\n"
                     "  -o file           output path (also -o:file)\n"
                     "  -target:name      UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
                     "                    arm64, arm64_apple, arm64_win, rv64)\n"
                     "  -S                stop after assembly\n"
                     "  -c                stop after object file\n"
-                    "  -parallel         run test files concurrently (test only)\n"
                     "  -d                link dynamically (default is static)\n"
                     "  -release          omit runtime contract and invariant checks\n"
-                    "  -w                write formatted output back to the file\n"
-                    "  -fcheck           fail if the file is not formatted\n"
-                    "  -stdin            read source from standard input (fmt)\n"
-                    "  -md               emit markdown documentation (doc only)\n"
-                    "  -adoc             emit asciidoc documentation (doc only)\n"
                     "  -vcs:name         override dependency vcs (git, vn, svn)\n"
                     "  -keep             keep temporary files\n"
                     "  -cc:path          compiler used for assembly/linking\n"
                     "  -runtime:path     path to libhazert.a\n"
                     "  -L:dir            add a linker library search directory\n"
                     "  -l:lib            link an external C library\n"
-                    "  -h                print this help\n");
+                    "  -h                print this help\n"
+                    "\n"
+                    "run 'haze help <command>' for command-specific options.\n");
+}
+
+void compiler_options_help(FILE* f) {
+    std::fprintf(f, "options:\n"
+                    "  -o file           output path (also -o:file)\n"
+                    "  -target:name      UQBE target (amd64_sysv, amd64_apple, amd64_win,\n"
+                    "                    arm64, arm64_apple, arm64_win, rv64)\n"
+                    "  -S                stop after assembly\n"
+                    "  -c                stop after object file\n"
+                    "  -d                link dynamically (default is static)\n"
+                    "  -release          omit runtime contract and invariant checks\n"
+                    "  -keep             keep temporary files\n"
+                    "  -cc:path          compiler used for assembly/linking\n"
+                    "  -runtime:path     path to libhazert.a\n"
+                    "  -L:dir            add a linker library search directory\n"
+                    "  -l:lib            link an external C library\n");
+}
+
+int command_help(const std::string& name) {
+    FILE* f = stdout;
+    if (name.empty()) {
+        usage(f);
+        return 0;
+    }
+    if (name == "build" || name == "run" || name == "check" || name == "compile" || name == "asm" ||
+        name == "uqbe") {
+        std::fprintf(f, "usage: haze %s [options] [file.hz]\n\n", name.c_str());
+        if (name == "build")
+            std::fprintf(f, "Compile a haze program. With no file, the entry point and\n"
+                            "settings are read from haze.toml.\n\n");
+        else if (name == "run")
+            std::fprintf(f, "Compile and run a haze program.\n\n");
+        else if (name == "check")
+            std::fprintf(f, "Parse and type-check a program without generating output.\n\n");
+        else if (name == "asm")
+            std::fprintf(f, "Emit assembly for a haze program.\n\n");
+        else if (name == "uqbe")
+            std::fprintf(f, "Emit UQBE IL for a haze program.\n\n");
+        else
+            std::fprintf(f, "Compile a haze program.\n\n");
+        compiler_options_help(f);
+        return 0;
+    }
+    if (name == "fmt") {
+        std::fprintf(f, "usage: haze fmt [-w] [-fcheck] [-stdin] <file.hz>\n"
+                        "\n"
+                        "Format a haze source file. By default the formatted source is\n"
+                        "written to stdout.\n"
+                        "\n"
+                        "options:\n"
+                        "  -w       write the formatted output back to the file\n"
+                        "  -fcheck  fail if the file is not already formatted\n"
+                        "  -stdin   read source from standard input (takes no file)\n");
+        return 0;
+    }
+    if (name == "ast") {
+        std::fprintf(f, "usage: haze ast <file.hz>\n"
+                        "\n"
+                        "Print the parsed syntax tree as a colored tree.\n");
+        return 0;
+    }
+    if (name == "test") {
+        std::fprintf(f, "usage: haze test [-parallel] <path>\n"
+                        "\n"
+                        "Run tests in a source file or directory.\n"
+                        "\n"
+                        "options:\n"
+                        "  -parallel  run test files concurrently\n");
+        return 0;
+    }
+    if (name == "doc") {
+        std::fprintf(f, "usage: haze doc [-md|-adoc] [-o file] <path>\n"
+                        "\n"
+                        "Generate module documentation. HTML is emitted by default.\n"
+                        "\n"
+                        "options:\n"
+                        "  -md      emit markdown documentation\n"
+                        "  -adoc    emit asciidoc documentation\n"
+                        "  -o file  output path (also -o:file)\n");
+        return 0;
+    }
+    if (name == "lsp") {
+        std::fprintf(f, "usage: haze lsp\n\nRun the language server on stdio.\n");
+        return 0;
+    }
+    if (name == "ref") {
+        std::fprintf(f, "usage: haze ref\n\n"
+                        "Write HAZE_LANGUAGE_REFERENCE.adoc in the current directory.\n");
+        return 0;
+    }
+    if (name == "init") {
+        std::fprintf(f, "usage: haze init [name]\n\n"
+                        "Create a new haze project in the current directory, or in a\n"
+                        "new directory called <name>.\n");
+        return 0;
+    }
+    if (name == "add") {
+        std::fprintf(f, "usage: haze add <url> [name]\n"
+                        "\n"
+                        "Add a git, veins, or svn dependency to ./lib.\n"
+                        "\n"
+                        "options:\n"
+                        "  -vcs:name  override dependency vcs (git, vn, svn)\n");
+        return 0;
+    }
+    if (name == "remove") {
+        std::fprintf(f, "usage: haze remove <name>\n\nRemove a dependency.\n");
+        return 0;
+    }
+    if (name == "restore") {
+        std::fprintf(f, "usage: haze restore [name]\n\n"
+                        "Restore dependencies from haze.lock.\n");
+        return 0;
+    }
+    if (name == "upgrade") {
+        std::fprintf(f, "usage: haze upgrade [name]\n\n"
+                        "Upgrade dependencies and refresh haze.lock.\n");
+        return 0;
+    }
+    if (name == "version") {
+        std::fprintf(f, "usage: haze version\n\nPrint the compiler version.\n");
+        return 0;
+    }
+    if (name == "about") {
+        std::fprintf(f, "usage: haze about\n\nPrint more information about haze.\n");
+        return 0;
+    }
+    if (name == "help") {
+        std::fprintf(f, "usage: haze help [command]\n\n"
+                        "Show help for a command.\n");
+        return 0;
+    }
+    std::fprintf(stderr, "haze: unknown command '%s' (try -h)\n", name.c_str());
+    return 2;
 }
 
 std::string lower(std::string s) {
@@ -1345,6 +1473,13 @@ int main(int argc, char** argv) {
 
     if (!positional.empty()) {
         const std::string& first = positional.front();
+        if (first == "help") {
+            if (positional.size() > 2) {
+                std::fprintf(stderr, "haze: help expects at most one command name\n");
+                return 2;
+            }
+            return command_help(positional.size() == 2 ? positional[1] : "");
+        }
         if (opt.parallel && first != "test") {
             std::fprintf(stderr, "haze: -parallel is only valid with the test command\n");
             return 2;
