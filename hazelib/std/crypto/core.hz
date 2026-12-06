@@ -1,187 +1,908 @@
-//! Cryptographic hashing helpers: SHA-256 and the non-cryptographic FNV-1a
-//! hash, computed over raw bytes or UTF-8 strings.
+//! Fundamental cryptographic primitives: secure random data, nonces, IVs,
+//! AES-256 block, CBC, CTR, and GCM modes, HMAC-SHA256, HKDF-SHA256,
+//! constant-time comparison, and small byte helpers used to build larger
+//! protocols.
 //!
 //! SPDX-License-Identifier: GPL-3.0-only
 //! (C) Navid Momtahen - 2026
 
 use std/encoding {
-    read_u32_be, write_u32_be, write_u64_be, hex_encode
+    read_u32_be, write_u32_be, read_u32_le, read_u64_le, write_u64_be,
+    hex_encode, hex_decode
+}
+use std/crypto/random {fill}
+use std/crypto/hashing {sha256}
+
+/// The AES block size in bytes.
+pub const AES_BLOCK_SIZE u64 = 16
+
+/// The size of an AES-256 key in bytes.
+pub const AES256_KEY_SIZE u64 = 32
+
+/// The recommended nonce size for AES-GCM in bytes.
+pub const NONCE_SIZE u64 = 12
+
+/// The size of a conventional CBC IV in bytes.
+pub const IV_SIZE u64 = 16
+
+/// The size of an AES-GCM authentication tag in bytes.
+pub const AES_GCM_TAG_SIZE u64 = 16
+
+/// Describe why a cryptographic operation could not be completed.
+pub type CryptoError enum {
+    RandomUnavailable
+    InvalidCiphertext
+    InvalidPadding
+    AuthenticationFailed
 }
 
 /// Truncate a 64-bit integer to `u32`, keeping the low 32 bits.
-fn u32c(value i64) u32 => trunc[u32](value)
+pure fn u32c(value i64) u32 => trunc[u32](value)
 
-/// Rotate a 32-bit value right by `n` bits.
-fn rotr(x u32, n u32) u32 => (x >> n) | (x << (32 - n))
+/// Look up a byte in the forward AES S-box.
+fn sbox_at(value u32) u32 => SBOX[cast[i32](value & cast[u32](255))]
 
-/// SHA-256 choose function: select bits from `y` where `x` is set, else `z`.
-fn ch(x u32, y u32, z u32) u32 => (x & y) ^ (~x & z)
+/// Look up a byte in the inverse AES S-box.
+fn inv_sbox_at(value u32) u32 => INV_SBOX[cast[i32](value & cast[u32](255))]
 
-/// SHA-256 majority function: the bitwise majority of `x`, `y`, and `z`.
-fn maj(x u32, y u32, z u32) u32 => (x & y) ^ (x & z) ^ (y & z)
-
-/// SHA-256 upper-case sigma-0 mixing function.
-fn big0(x u32) u32 => rotr(x, 2) ^ rotr(x, 13) ^ rotr(x, 22)
-
-/// SHA-256 upper-case sigma-1 mixing function.
-fn big1(x u32) u32 => rotr(x, 6) ^ rotr(x, 11) ^ rotr(x, 25)
-
-/// SHA-256 lower-case sigma-0 mixing function.
-fn small0(x u32) u32 => rotr(x, 7) ^ rotr(x, 18) ^ (x >> 3)
-
-/// SHA-256 lower-case sigma-1 mixing function.
-fn small1(x u32) u32 => rotr(x, 17) ^ rotr(x, 19) ^ (x >> 10)
-
-/// Return the 64 SHA-256 round constants.
-fn constants() List[u32] => [
-    u32c(0x428a2f98), u32c(0x71374491), u32c(0xb5c0fbcf),
-    u32c(0xe9b5dba5), u32c(0x3956c25b), u32c(0x59f111f1),
-    u32c(0x923f82a4), u32c(0xab1c5ed5), u32c(0xd807aa98),
-    u32c(0x12835b01), u32c(0x243185be), u32c(0x550c7dc3),
-    u32c(0x72be5d74), u32c(0x80deb1fe), u32c(0x9bdc06a7),
-    u32c(0xc19bf174), u32c(0xe49b69c1), u32c(0xefbe4786),
-    u32c(0x0fc19dc6), u32c(0x240ca1cc), u32c(0x2de92c6f),
-    u32c(0x4a7484aa), u32c(0x5cb0a9dc), u32c(0x76f988da),
-    u32c(0x983e5152), u32c(0xa831c66d), u32c(0xb00327c8),
-    u32c(0xbf597fc7), u32c(0xc6e00bf3), u32c(0xd5a79147),
-    u32c(0x06ca6351), u32c(0x14292967), u32c(0x27b70a85),
-    u32c(0x2e1b2138), u32c(0x4d2c6dfc), u32c(0x53380d13),
-    u32c(0x650a7354), u32c(0x766a0abb), u32c(0x81c2c92e),
-    u32c(0x92722c85), u32c(0xa2bfe8a1), u32c(0xa81a664b),
-    u32c(0xc24b8b70), u32c(0xc76c51a3), u32c(0xd192e819),
-    u32c(0xd6990624), u32c(0xf40e3585), u32c(0x106aa070),
-    u32c(0x19a4c116), u32c(0x1e376c08), u32c(0x2748774c),
-    u32c(0x34b0bcb5), u32c(0x391c0cb3), u32c(0x4ed8aa4a),
-    u32c(0x5b9cca4f), u32c(0x682e6ff3), u32c(0x748f82ee),
-    u32c(0x78a5636f), u32c(0x84c87814), u32c(0x8cc70208),
-    u32c(0x90befffa), u32c(0xa4506ceb), u32c(0xbef9a3f7),
-    u32c(0xc67178f2)
+/// The AES forward substitution box.
+const SBOX List[u32] = [
+    u32c(0x63), u32c(0x7c), u32c(0x77), u32c(0x7b), u32c(0xf2), u32c(0x6b), u32c(0x6f), u32c(0xc5),
+    u32c(0x30), u32c(0x01), u32c(0x67), u32c(0x2b), u32c(0xfe), u32c(0xd7), u32c(0xab), u32c(0x76),
+    u32c(0xca), u32c(0x82), u32c(0xc9), u32c(0x7d), u32c(0xfa), u32c(0x59), u32c(0x47), u32c(0xf0),
+    u32c(0xad), u32c(0xd4), u32c(0xa2), u32c(0xaf), u32c(0x9c), u32c(0xa4), u32c(0x72), u32c(0xc0),
+    u32c(0xb7), u32c(0xfd), u32c(0x93), u32c(0x26), u32c(0x36), u32c(0x3f), u32c(0xf7), u32c(0xcc),
+    u32c(0x34), u32c(0xa5), u32c(0xe5), u32c(0xf1), u32c(0x71), u32c(0xd8), u32c(0x31), u32c(0x15),
+    u32c(0x04), u32c(0xc7), u32c(0x23), u32c(0xc3), u32c(0x18), u32c(0x96), u32c(0x05), u32c(0x9a),
+    u32c(0x07), u32c(0x12), u32c(0x80), u32c(0xe2), u32c(0xeb), u32c(0x27), u32c(0xb2), u32c(0x75),
+    u32c(0x09), u32c(0x83), u32c(0x2c), u32c(0x1a), u32c(0x1b), u32c(0x6e), u32c(0x5a), u32c(0xa0),
+    u32c(0x52), u32c(0x3b), u32c(0xd6), u32c(0xb3), u32c(0x29), u32c(0xe3), u32c(0x2f), u32c(0x84),
+    u32c(0x53), u32c(0xd1), u32c(0x00), u32c(0xed), u32c(0x20), u32c(0xfc), u32c(0xb1), u32c(0x5b),
+    u32c(0x6a), u32c(0xcb), u32c(0xbe), u32c(0x39), u32c(0x4a), u32c(0x4c), u32c(0x58), u32c(0xcf),
+    u32c(0xd0), u32c(0xef), u32c(0xaa), u32c(0xfb), u32c(0x43), u32c(0x4d), u32c(0x33), u32c(0x85),
+    u32c(0x45), u32c(0xf9), u32c(0x02), u32c(0x7f), u32c(0x50), u32c(0x3c), u32c(0x9f), u32c(0xa8),
+    u32c(0x51), u32c(0xa3), u32c(0x40), u32c(0x8f), u32c(0x92), u32c(0x9d), u32c(0x38), u32c(0xf5),
+    u32c(0xbc), u32c(0xb6), u32c(0xda), u32c(0x21), u32c(0x10), u32c(0xff), u32c(0xf3), u32c(0xd2),
+    u32c(0xcd), u32c(0x0c), u32c(0x13), u32c(0xec), u32c(0x5f), u32c(0x97), u32c(0x44), u32c(0x17),
+    u32c(0xc4), u32c(0xa7), u32c(0x7e), u32c(0x3d), u32c(0x64), u32c(0x5d), u32c(0x19), u32c(0x73),
+    u32c(0x60), u32c(0x81), u32c(0x4f), u32c(0xdc), u32c(0x22), u32c(0x2a), u32c(0x90), u32c(0x88),
+    u32c(0x46), u32c(0xee), u32c(0xb8), u32c(0x14), u32c(0xde), u32c(0x5e), u32c(0x0b), u32c(0xdb),
+    u32c(0xe0), u32c(0x32), u32c(0x3a), u32c(0x0a), u32c(0x49), u32c(0x06), u32c(0x24), u32c(0x5c),
+    u32c(0xc2), u32c(0xd3), u32c(0xac), u32c(0x62), u32c(0x91), u32c(0x95), u32c(0xe4), u32c(0x79),
+    u32c(0xe7), u32c(0xc8), u32c(0x37), u32c(0x6d), u32c(0x8d), u32c(0xd5), u32c(0x4e), u32c(0xa9),
+    u32c(0x6c), u32c(0x56), u32c(0xf4), u32c(0xea), u32c(0x65), u32c(0x7a), u32c(0xae), u32c(0x08),
+    u32c(0xba), u32c(0x78), u32c(0x25), u32c(0x2e), u32c(0x1c), u32c(0xa6), u32c(0xb4), u32c(0xc6),
+    u32c(0xe8), u32c(0xdd), u32c(0x74), u32c(0x1f), u32c(0x4b), u32c(0xbd), u32c(0x8b), u32c(0x8a),
+    u32c(0x70), u32c(0x3e), u32c(0xb5), u32c(0x66), u32c(0x48), u32c(0x03), u32c(0xf6), u32c(0x0e),
+    u32c(0x61), u32c(0x35), u32c(0x57), u32c(0xb9), u32c(0x86), u32c(0xc1), u32c(0x1d), u32c(0x9e),
+    u32c(0xe1), u32c(0xf8), u32c(0x98), u32c(0x11), u32c(0x69), u32c(0xd9), u32c(0x8e), u32c(0x94),
+    u32c(0x9b), u32c(0x1e), u32c(0x87), u32c(0xe9), u32c(0xce), u32c(0x55), u32c(0x28), u32c(0xdf),
+    u32c(0x8c), u32c(0xa1), u32c(0x89), u32c(0x0d), u32c(0xbf), u32c(0xe6), u32c(0x42), u32c(0x68),
+    u32c(0x41), u32c(0x99), u32c(0x2d), u32c(0x0f), u32c(0xb0), u32c(0x54), u32c(0xbb), u32c(0x16)
 ]
 
-/// Compute the SHA-256 digest of `data`, returning 32 raw bytes.
-pub fn sha256(data bytes) bytes {
-    const original_len = data.len
-    const total = ((original_len + 9 + 63) / 64) * 64
-    var message = bytes::new(total)
-    for i in 0..original_len
-        message[i] = data[i]
-    message[original_len] = 128
-    message = write_u64_be(message, total - 8, original_len * 8)
+/// The AES inverse substitution box.
+const INV_SBOX List[u32] = [
+    u32c(0x52), u32c(0x09), u32c(0x6a), u32c(0xd5), u32c(0x30), u32c(0x36), u32c(0xa5), u32c(0x38),
+    u32c(0xbf), u32c(0x40), u32c(0xa3), u32c(0x9e), u32c(0x81), u32c(0xf3), u32c(0xd7), u32c(0xfb),
+    u32c(0x7c), u32c(0xe3), u32c(0x39), u32c(0x82), u32c(0x9b), u32c(0x2f), u32c(0xff), u32c(0x87),
+    u32c(0x34), u32c(0x8e), u32c(0x43), u32c(0x44), u32c(0xc4), u32c(0xde), u32c(0xe9), u32c(0xcb),
+    u32c(0x54), u32c(0x7b), u32c(0x94), u32c(0x32), u32c(0xa6), u32c(0xc2), u32c(0x23), u32c(0x3d),
+    u32c(0xee), u32c(0x4c), u32c(0x95), u32c(0x0b), u32c(0x42), u32c(0xfa), u32c(0xc3), u32c(0x4e),
+    u32c(0x08), u32c(0x2e), u32c(0xa1), u32c(0x66), u32c(0x28), u32c(0xd9), u32c(0x24), u32c(0xb2),
+    u32c(0x76), u32c(0x5b), u32c(0xa2), u32c(0x49), u32c(0x6d), u32c(0x8b), u32c(0xd1), u32c(0x25),
+    u32c(0x72), u32c(0xf8), u32c(0xf6), u32c(0x64), u32c(0x86), u32c(0x68), u32c(0x98), u32c(0x16),
+    u32c(0xd4), u32c(0xa4), u32c(0x5c), u32c(0xcc), u32c(0x5d), u32c(0x65), u32c(0xb6), u32c(0x92),
+    u32c(0x6c), u32c(0x70), u32c(0x48), u32c(0x50), u32c(0xfd), u32c(0xed), u32c(0xb9), u32c(0xda),
+    u32c(0x5e), u32c(0x15), u32c(0x46), u32c(0x57), u32c(0xa7), u32c(0x8d), u32c(0x9d), u32c(0x84),
+    u32c(0x90), u32c(0xd8), u32c(0xab), u32c(0x00), u32c(0x8c), u32c(0xbc), u32c(0xd3), u32c(0x0a),
+    u32c(0xf7), u32c(0xe4), u32c(0x58), u32c(0x05), u32c(0xb8), u32c(0xb3), u32c(0x45), u32c(0x06),
+    u32c(0xd0), u32c(0x2c), u32c(0x1e), u32c(0x8f), u32c(0xca), u32c(0x3f), u32c(0x0f), u32c(0x02),
+    u32c(0xc1), u32c(0xaf), u32c(0xbd), u32c(0x03), u32c(0x01), u32c(0x13), u32c(0x8a), u32c(0x6b),
+    u32c(0x3a), u32c(0x91), u32c(0x11), u32c(0x41), u32c(0x4f), u32c(0x67), u32c(0xdc), u32c(0xea),
+    u32c(0x97), u32c(0xf2), u32c(0xcf), u32c(0xce), u32c(0xf0), u32c(0xb4), u32c(0xe6), u32c(0x73),
+    u32c(0x96), u32c(0xac), u32c(0x74), u32c(0x22), u32c(0xe7), u32c(0xad), u32c(0x35), u32c(0x85),
+    u32c(0xe2), u32c(0xf9), u32c(0x37), u32c(0xe8), u32c(0x1c), u32c(0x75), u32c(0xdf), u32c(0x6e),
+    u32c(0x47), u32c(0xf1), u32c(0x1a), u32c(0x71), u32c(0x1d), u32c(0x29), u32c(0xc5), u32c(0x89),
+    u32c(0x6f), u32c(0xb7), u32c(0x62), u32c(0x0e), u32c(0xaa), u32c(0x18), u32c(0xbe), u32c(0x1b),
+    u32c(0xfc), u32c(0x56), u32c(0x3e), u32c(0x4b), u32c(0xc6), u32c(0xd2), u32c(0x79), u32c(0x20),
+    u32c(0x9a), u32c(0xdb), u32c(0xc0), u32c(0xfe), u32c(0x78), u32c(0xcd), u32c(0x5a), u32c(0xf4),
+    u32c(0x1f), u32c(0xdd), u32c(0xa8), u32c(0x33), u32c(0x88), u32c(0x07), u32c(0xc7), u32c(0x31),
+    u32c(0xb1), u32c(0x12), u32c(0x10), u32c(0x59), u32c(0x27), u32c(0x80), u32c(0xec), u32c(0x5f),
+    u32c(0x60), u32c(0x51), u32c(0x7f), u32c(0xa9), u32c(0x19), u32c(0xb5), u32c(0x4a), u32c(0x0d),
+    u32c(0x2d), u32c(0xe5), u32c(0x7a), u32c(0x9f), u32c(0x93), u32c(0xc9), u32c(0x9c), u32c(0xef),
+    u32c(0xa0), u32c(0xe0), u32c(0x3b), u32c(0x4d), u32c(0xae), u32c(0x2a), u32c(0xf5), u32c(0xb0),
+    u32c(0xc8), u32c(0xeb), u32c(0xbb), u32c(0x3c), u32c(0x83), u32c(0x53), u32c(0x99), u32c(0x61),
+    u32c(0x17), u32c(0x2b), u32c(0x04), u32c(0x7e), u32c(0xba), u32c(0x77), u32c(0xd6), u32c(0x26),
+    u32c(0xe1), u32c(0x69), u32c(0x14), u32c(0x63), u32c(0x55), u32c(0x21), u32c(0x0c), u32c(0x7d)
+]
 
-    const k = constants()
-    var h0 u32 = u32c(0x6a09e667)
-    var h1 u32 = u32c(0xbb67ae85)
-    var h2 u32 = u32c(0x3c6ef372)
-    var h3 u32 = u32c(0xa54ff53a)
-    var h4 u32 = u32c(0x510e527f)
-    var h5 u32 = u32c(0x9b05688c)
-    var h6 u32 = u32c(0x1f83d9ab)
-    var h7 u32 = u32c(0x5be0cd19)
+/// Copy a byte buffer.
+fn copy_bytes(data bytes) bytes {
+    var out = bytes::new(data.len)
+    for i in 0..data.len
+        out[i] = data[i]
+    return out
+}
 
-    const blocks = total / 64
-    for block in 0..blocks {
-        const base = block * 64
-        var w List[u32] = []
-        for i in 0..16
-            w += [read_u32_be(message, base + i * 4)]
-        for i in 16..64 {
-            const s0 = small0(w[i - 15])
-            const s1 = small1(w[i - 2])
-            w += [w[i - 16] + s0 + w[i - 7] + s1]
+/// Concatenate two byte buffers.
+fn concat_bytes(first bytes, second bytes) bytes {
+    var out = bytes::new(first.len + second.len)
+    for i in 0..first.len
+        out[i] = first[i]
+    for i in 0..second.len
+        out[first.len + i] = second[i]
+    return out
+}
+
+/// Fill `data` from the platform entropy source.
+pub fn random_fill(data bytes) Result[bytes, CryptoError] =>
+    match fill(data) {
+        Success(value) => Success(value)
+        Error(_)       => Error(CryptoError.RandomUnavailable)
+    }
+
+/// Allocate `length` bytes filled from the platform entropy source.
+pub fn random_bytes(length u64) Result[bytes, CryptoError] =>
+    random_fill(bytes::new(length))
+
+/// Return a cryptographically secure random 32-bit value.
+pub fn random_u32() Result[u32, CryptoError] {
+    const data = random_bytes(4)?
+    return Success(read_u32_le(data, 0))
+}
+
+/// Return a cryptographically secure random 64-bit value.
+pub fn random_u64() Result[u64, CryptoError] {
+    const data = random_bytes(8)?
+    return Success(read_u64_le(data, 0))
+}
+
+/// Return an unbiased random value in `0..limit`.
+pub fn random_below(limit u32) Result[u32, CryptoError]
+    : pre limit > 0
+{
+    const span u64 = 4294967296
+    const bound = span - (span % cast[u64](limit))
+    for {
+        const value = random_u32()?
+        if cast[u64](value) < bound
+            return Success(value % limit)
+    }
+    return Error(CryptoError.RandomUnavailable)
+}
+
+/// Generate a fresh 96-bit nonce for AES-GCM.
+pub fn nonce() Result[bytes, CryptoError] => random_bytes(NONCE_SIZE)
+
+/// Generate a nonce of `length` bytes.
+pub fn nonce_of(length u64) Result[bytes, CryptoError]
+    : pre length > 0
+    => random_bytes(length)
+
+/// Generate a fresh 128-bit IV for CBC or CTR mode.
+pub fn iv() Result[bytes, CryptoError] => random_bytes(IV_SIZE)
+
+/// Generate a fresh AES-256 key.
+pub fn aes256_key() Result[bytes, CryptoError] => random_bytes(AES256_KEY_SIZE)
+
+/// Compare two byte buffers without early exit on the first difference.
+pub fn ct_eq(first bytes, second bytes) bool {
+    if first.len != second.len
+        return false
+    var difference u32 = 0
+    for i in 0..first.len
+        difference = difference |
+        (cast[u32](first[i]) ^ cast[u32](second[i]))
+    return difference == 0
+}
+
+/// XOR two equal-length byte buffers.
+pub fn xor_bytes(first bytes, second bytes) bytes
+    : pre first.len == second.len
+{
+    var out = bytes::new(first.len)
+    for i in 0..first.len
+        out[i] = trunc[u8](cast[u32](first[i]) ^ cast[u32](second[i]))
+    return out
+}
+
+/// Overwrite `data` with zero bytes and return it.
+pub fn wipe(data bytes) bytes {
+    for i in 0..data.len
+        data[i] = 0
+    return data
+}
+
+/// Alias for `wipe`.
+pub fn zeroize(data bytes) bytes => wipe(data)
+
+/// Apply PKCS#7 padding for a 16-byte block cipher.
+pub fn pkcs7_pad(data bytes) bytes {
+    const pad = AES_BLOCK_SIZE - (data.len % AES_BLOCK_SIZE)
+    var out = bytes::new(data.len + pad)
+    for i in 0..data.len
+        out[i] = data[i]
+    for i in 0..pad
+        out[data.len + i] = trunc[u8](pad)
+    return out
+}
+
+/// Remove and validate PKCS#7 padding from `data`.
+pub fn pkcs7_unpad(data bytes) Result[bytes, CryptoError] {
+    if data.len == 0 || data.len % AES_BLOCK_SIZE != 0
+        return Error(CryptoError.InvalidPadding)
+    const pad = cast[u64](data[data.len - 1])
+    if pad == 0 || pad > AES_BLOCK_SIZE || pad > data.len
+        return Error(CryptoError.InvalidPadding)
+    var i u64 = 0
+    for i < pad {
+        if cast[u32](data[data.len - 1 - i]) != trunc[u32](pad)
+            return Error(CryptoError.InvalidPadding)
+        i += 1
+    }
+    return Success(copy_bytes(bytes::slice(data, 0, data.len - pad)))
+}
+
+/// Multiply two elements of the AES field GF(2^8).
+fn gmul(a u32, b u32) u32 {
+    var result u32 = 0
+    var x u32 = a & cast[u32](255)
+    var y u32 = b
+    for i in 0..8 {
+        if (y & cast[u32](1)) != 0
+            result = result ^ x
+        const high = x & cast[u32](128)
+        x = (x << 1) & cast[u32](255)
+        if high != 0
+            x = x ^ cast[u32](27)
+        y = y >> 1
+    }
+    return result
+}
+
+/// Apply the AES round transformation `SubBytes`.
+fn sub_bytes(state List[u32]) List[u32] {
+    var out List[u32] = []
+    for value in state
+        out += [sbox_at(value)]
+    return out
+}
+
+/// Apply the inverse AES round transformation `InvSubBytes`.
+fn inv_sub_bytes(state List[u32]) List[u32] {
+    var out List[u32] = []
+    for value in state
+        out += [inv_sbox_at(value)]
+    return out
+}
+
+/// Apply the AES round transformation `ShiftRows`.
+fn shift_rows(state List[u32]) List[u32] {
+    var out List[u32] = []
+    for column in 0..4 {
+        for row in 0..4
+            out += [state[row + 4 * ((column + row) % 4)]]
+    }
+    return out
+}
+
+/// Apply the inverse AES round transformation `InvShiftRows`.
+fn inv_shift_rows(state List[u32]) List[u32] {
+    var out List[u32] = []
+    for column in 0..4 {
+        for row in 0..4
+            out += [state[row + 4 * ((column - row + 4) % 4)]]
+    }
+    return out
+}
+
+/// Apply the AES round transformation `MixColumns`.
+fn mix_columns(state List[u32]) List[u32] {
+    var out List[u32] = []
+    out += [gmul(state[0], 2) ^ gmul(state[1], 3) ^ state[2] ^ state[3]]
+    out += [state[0] ^ gmul(state[1], 2) ^ gmul(state[2], 3) ^ state[3]]
+    out += [state[0] ^ state[1] ^ gmul(state[2], 2) ^ gmul(state[3], 3)]
+    out += [gmul(state[0], 3) ^ state[1] ^ state[2] ^ gmul(state[3], 2)]
+    out += [gmul(state[4], 2) ^ gmul(state[5], 3) ^ state[6] ^ state[7]]
+    out += [state[4] ^ gmul(state[5], 2) ^ gmul(state[6], 3) ^ state[7]]
+    out += [state[4] ^ state[5] ^ gmul(state[6], 2) ^ gmul(state[7], 3)]
+    out += [gmul(state[4], 3) ^ state[5] ^ state[6] ^ gmul(state[7], 2)]
+    out += [gmul(state[8], 2) ^ gmul(state[9], 3) ^ state[10] ^ state[11]]
+    out += [state[8] ^ gmul(state[9], 2) ^ gmul(state[10], 3) ^ state[11]]
+    out += [state[8] ^ state[9] ^ gmul(state[10], 2) ^ gmul(state[11], 3)]
+    out += [gmul(state[8], 3) ^ state[9] ^ state[10] ^ gmul(state[11], 2)]
+    out += [gmul(state[12], 2) ^ gmul(state[13], 3) ^ state[14] ^ state[15]]
+    out += [state[12] ^ gmul(state[13], 2) ^ gmul(state[14], 3) ^ state[15]]
+    out += [state[12] ^ state[13] ^ gmul(state[14], 2) ^ gmul(state[15], 3)]
+    out += [gmul(state[12], 3) ^ state[13] ^ state[14] ^ gmul(state[15], 2)]
+    return out
+}
+
+/// Apply the inverse AES round transformation `InvMixColumns`.
+fn inv_mix_columns(state List[u32]) List[u32] {
+    var out List[u32] = []
+    out += [gmul(state[0], 14) ^ gmul(state[1], 11) ^ gmul(state[2], 13) ^ gmul(state[3], 9)]
+    out += [gmul(state[0], 9) ^ gmul(state[1], 14) ^ gmul(state[2], 11) ^ gmul(state[3], 13)]
+    out += [gmul(state[0], 13) ^ gmul(state[1], 9) ^ gmul(state[2], 14) ^ gmul(state[3], 11)]
+    out += [gmul(state[0], 11) ^ gmul(state[1], 13) ^ gmul(state[2], 9) ^ gmul(state[3], 14)]
+    out += [gmul(state[4], 14) ^ gmul(state[5], 11) ^ gmul(state[6], 13) ^ gmul(state[7], 9)]
+    out += [gmul(state[4], 9) ^ gmul(state[5], 14) ^ gmul(state[6], 11) ^ gmul(state[7], 13)]
+    out += [gmul(state[4], 13) ^ gmul(state[5], 9) ^ gmul(state[6], 14) ^ gmul(state[7], 11)]
+    out += [gmul(state[4], 11) ^ gmul(state[5], 13) ^ gmul(state[6], 9) ^ gmul(state[7], 14)]
+    out += [gmul(state[8], 14) ^ gmul(state[9], 11) ^ gmul(state[10], 13) ^ gmul(state[11], 9)]
+    out += [gmul(state[8], 9) ^ gmul(state[9], 14) ^ gmul(state[10], 11) ^ gmul(state[11], 13)]
+    out += [gmul(state[8], 13) ^ gmul(state[9], 9) ^ gmul(state[10], 14) ^ gmul(state[11], 11)]
+    out += [gmul(state[8], 11) ^ gmul(state[9], 13) ^ gmul(state[10], 9) ^ gmul(state[11], 14)]
+    out += [gmul(state[12], 14) ^ gmul(state[13], 11) ^ gmul(state[14], 13) ^ gmul(state[15], 9)]
+    out += [gmul(state[12], 9) ^ gmul(state[13], 14) ^ gmul(state[14], 11) ^ gmul(state[15], 13)]
+    out += [gmul(state[12], 13) ^ gmul(state[13], 9) ^ gmul(state[14], 14) ^ gmul(state[15], 11)]
+    out += [gmul(state[12], 11) ^ gmul(state[13], 13) ^ gmul(state[14], 9) ^ gmul(state[15], 14)]
+    return out
+}
+
+/// Return the byte at `index` of a big-endian 32-bit word.
+fn word_byte(word u32, index i32) u32 =>
+    (word >> cast[u32](24 - index * 8)) & cast[u32](255)
+
+/// Rotate an AES key-schedule word left by one byte.
+fn rot_word(word u32) u32 => (word << 8) | (word >> 24)
+
+/// Apply the AES S-box to every byte of a key-schedule word.
+fn sub_word(word u32) u32 =>
+    (sbox_at(word >> 24) << 24) |
+    (sbox_at(word >> 16) << 16) |
+    (sbox_at(word >> 8) << 8) |
+    sbox_at(word)
+
+/// Return the AES key-schedule round constant for `index`, in the high byte.
+fn rcon(index u32) u32 => cast[u32](1) << (index + 23)
+
+/// Expand a 256-bit AES key into 60 round-key words.
+fn aes256_expand_key(key bytes) List[u32]
+    : pre key.len == 32
+{
+    var words List[u32] = []
+    for i in 0..8
+        words += [read_u32_be(key, cast[u64](i) * 4)]
+    for i in 8..60 {
+        var temp = words[i - 1]
+        if i % 8 == 0 {
+            temp = sub_word(rot_word(temp)) ^ rcon(cast[u32](i / 8))
+        } else if i % 8 == 4 {
+            temp = sub_word(temp)
         }
+        words += [words[i - 8] ^ temp]
+    }
+    return words
+}
 
-        var a = h0
-        var b = h1
-        var c = h2
-        var d = h3
-        var e = h4
-        var f = h5
-        var g = h6
-        var h = h7
+/// Add one AES round key to a state.
+fn add_round_key(state List[u32], words List[u32], round i32) {
+    for column in 0..4 {
+        const word = words[round * 4 + column]
+        for row in 0..4
+            state[column * 4 + row] =
+            state[column * 4 + row] ^ word_byte(word, row)
+    }
+}
 
-        for i in 0..64 {
-            const s1 = big1(e)
-            const chv = ch(e, f, g)
-            const t1 = h + s1 + chv + k[i] + w[i]
-            const s0 = big0(a)
-            const majv = maj(a, b, c)
-            const t2 = s0 + majv
-            h = g
-            g = f
-            f = e
-            e = d + t1
-            d = c
-            c = b
-            b = a
-            a = t1 + t2
+/// Convert up to 16 input bytes into an AES state.
+fn bytes_to_state(data bytes) List[u32] {
+    var state List[u32] = []
+    for i in 0..AES_BLOCK_SIZE
+        state += [cast[u32](data[i])]
+    return state
+}
+
+/// Convert an AES state back into 16 output bytes.
+fn state_to_bytes(state List[u32]) bytes {
+    var out = bytes::new(AES_BLOCK_SIZE)
+    for i in 0..AES_BLOCK_SIZE
+        out[i] = trunc[u8](state[trunc[i32](i)])
+    return out
+}
+
+/// Encrypt one block with an already expanded AES-256 key schedule.
+fn aes256_encrypt_schedule(words List[u32], block bytes) bytes {
+    var state = bytes_to_state(block)
+    add_round_key(state, words, 0)
+    for round in 1..14 {
+        state = sub_bytes(state)
+        state = shift_rows(state)
+        state = mix_columns(state)
+        add_round_key(state, words, round)
+    }
+    state = sub_bytes(state)
+    state = shift_rows(state)
+    add_round_key(state, words, 14)
+    return state_to_bytes(state)
+}
+
+/// Decrypt one block with an already expanded AES-256 key schedule.
+fn aes256_decrypt_schedule(words List[u32], block bytes) bytes {
+    var state = bytes_to_state(block)
+    add_round_key(state, words, 14)
+    var round i32 = 13
+    for round > 0 {
+        state = inv_shift_rows(state)
+        state = inv_sub_bytes(state)
+        add_round_key(state, words, round)
+        state = inv_mix_columns(state)
+        round -= 1
+    }
+    state = inv_shift_rows(state)
+    state = inv_sub_bytes(state)
+    add_round_key(state, words, 0)
+    return state_to_bytes(state)
+}
+
+/// Encrypt one 16-byte block with a 32-byte AES-256 key.
+pub fn aes256_encrypt_block(key bytes, block bytes) bytes
+    : pre key.len == 32
+    : pre block.len == 16
+    => aes256_encrypt_schedule(aes256_expand_key(key), block)
+
+/// Decrypt one 16-byte block with a 32-byte AES-256 key.
+pub fn aes256_decrypt_block(key bytes, block bytes) bytes
+    : pre key.len == 32
+    : pre block.len == 16
+    => aes256_decrypt_schedule(aes256_expand_key(key), block)
+
+/// Encrypt `plaintext` with AES-256 in CBC mode using PKCS#7 padding.
+pub fn aes256_cbc_encrypt(key bytes, vector bytes, plaintext bytes) bytes
+    : pre key.len == 32
+    : pre vector.len == 16
+{
+    const words = aes256_expand_key(key)
+    const padded = pkcs7_pad(plaintext)
+    var out = bytes::new(padded.len)
+    var previous = vector
+    var offset u64 = 0
+    for offset < padded.len {
+        var block = bytes::new(AES_BLOCK_SIZE)
+        for i in 0..AES_BLOCK_SIZE
+            block[i] = trunc[u8](
+                cast[u32](padded[offset + i]) ^ cast[u32](previous[i]))
+        const encrypted = aes256_encrypt_schedule(words, block)
+        for i in 0..AES_BLOCK_SIZE
+            out[offset + i] = encrypted[i]
+        previous = encrypted
+        offset += AES_BLOCK_SIZE
+    }
+    return out
+}
+
+/// Decrypt AES-256-CBC data and remove its PKCS#7 padding.
+pub fn aes256_cbc_decrypt(key bytes, vector bytes, ciphertext bytes)
+Result[bytes, CryptoError]
+    : pre key.len == 32
+    : pre vector.len == 16
+{
+    if ciphertext.len == 0 || ciphertext.len % AES_BLOCK_SIZE != 0
+        return Error(CryptoError.InvalidCiphertext)
+    const words = aes256_expand_key(key)
+    var out = bytes::new(ciphertext.len)
+    var previous = vector
+    var offset u64 = 0
+    for offset < ciphertext.len {
+        var block = bytes::new(AES_BLOCK_SIZE)
+        for i in 0..AES_BLOCK_SIZE
+            block[i] = ciphertext[offset + i]
+        const decrypted = aes256_decrypt_schedule(words, block)
+        for i in 0..AES_BLOCK_SIZE
+            out[offset + i] = trunc[u8](
+                cast[u32](decrypted[i]) ^ cast[u32](previous[i]))
+        previous = block
+        offset += AES_BLOCK_SIZE
+    }
+    return pkcs7_unpad(out)
+}
+
+/// Increment the 128-bit big-endian counter in `data`.
+fn increment_counter(data bytes) bytes {
+    var out = copy_bytes(data)
+    var i u64 = out.len
+    for i > 0 {
+        i -= 1
+        const value = cast[u32](out[i]) + cast[u32](1)
+        out[i] = trunc[u8](value)
+        if value < 256
+            return out
+    }
+    return out
+}
+
+/// Increment the low 32 bits of a GCM counter block.
+fn increment_gcm_counter(data bytes) bytes {
+    var out = copy_bytes(data)
+    const value = read_u32_be(out, 12) + cast[u32](1)
+    out = write_u32_be(out, 12, value)
+    return out
+}
+
+/// Encrypt or decrypt `data` with AES-256 in counter mode.
+pub fn aes256_ctr(key bytes, vector bytes, data bytes) bytes
+    : pre key.len == 32
+    : pre vector.len == 16
+{
+    const words = aes256_expand_key(key)
+    var out = bytes::new(data.len)
+    var counter = vector
+    var offset u64 = 0
+    for offset < data.len {
+        const stream = aes256_encrypt_schedule(words, counter)
+        var i u64 = 0
+        for i < AES_BLOCK_SIZE && offset + i < data.len {
+            out[offset + i] = trunc[u8](
+                cast[u32](data[offset + i]) ^ cast[u32](stream[i]))
+            i += 1
         }
+        counter = increment_counter(counter)
+        offset += AES_BLOCK_SIZE
+    }
+    return out
+}
 
-        h0 = h0 + a
-        h1 = h1 + b
-        h2 = h2 + c
-        h3 = h3 + d
-        h4 = h4 + e
-        h5 = h5 + f
-        h6 = h6 + g
-        h7 = h7 + h
+/// Multiply two values in the GCM field GF(2^128).
+fn ghash_mul(first List[u32], second List[u32]) List[u32] {
+    var result List[u32] = [cast[u32](0), cast[u32](0), cast[u32](0), cast[u32](0)]
+    var value List[u32] = [second[0], second[1], second[2], second[3]]
+    for i in 0..128 {
+        const word = i / 32
+        const bit = 31 - (i % 32)
+        if ((first[word] >> cast[u32](bit)) & cast[u32](1)) != 0 {
+            result[0] = result[0] ^ value[0]
+            result[1] = result[1] ^ value[1]
+            result[2] = result[2] ^ value[2]
+            result[3] = result[3] ^ value[3]
+        }
+        const low = value[3] & cast[u32](1)
+        value[3] = (value[3] >> 1) | ((value[2] & cast[u32](1)) << cast[u32](31))
+        value[2] = (value[2] >> 1) | ((value[1] & cast[u32](1)) << cast[u32](31))
+        value[1] = (value[1] >> 1) | ((value[0] & cast[u32](1)) << cast[u32](31))
+        value[0] = value[0] >> 1
+        if low != 0
+            value[0] = value[0] ^ u32c(0xe1000000)
+    }
+    return result
+}
+
+/// Load one 16-byte block as four big-endian words.
+fn ghash_load(block bytes) List[u32] => [
+    read_u32_be(block, 0), read_u32_be(block, 4),
+    read_u32_be(block, 8), read_u32_be(block, 12)
+]
+
+/// Absorb one block into a GHASH state.
+fn ghash_update(state List[u32], hash_key List[u32], block bytes) List[u32] {
+    const loaded = ghash_load(block)
+    const mixed List[u32] = [
+        state[0] ^ loaded[0], state[1] ^ loaded[1],
+        state[2] ^ loaded[2], state[3] ^ loaded[3]
+    ]
+    return ghash_mul(mixed, hash_key)
+}
+
+/// Compute the GHASH value of the AAD and ciphertext.
+fn ghash(hash_key List[u32], aad bytes, ciphertext bytes) List[u32] {
+    var state List[u32] = [cast[u32](0), cast[u32](0), cast[u32](0), cast[u32](0)]
+    var offset u64 = 0
+    for offset < aad.len {
+        var block = bytes::new(AES_BLOCK_SIZE)
+        var i u64 = 0
+        for i < AES_BLOCK_SIZE && offset + i < aad.len {
+            block[i] = aad[offset + i]
+            i += 1
+        }
+        state = ghash_update(state, hash_key, block)
+        offset += AES_BLOCK_SIZE
+    }
+    offset = 0
+    for offset < ciphertext.len {
+        var block = bytes::new(AES_BLOCK_SIZE)
+        var i u64 = 0
+        for i < AES_BLOCK_SIZE && offset + i < ciphertext.len {
+            block[i] = ciphertext[offset + i]
+            i += 1
+        }
+        state = ghash_update(state, hash_key, block)
+        offset += AES_BLOCK_SIZE
+    }
+    var lengths = bytes::new(AES_BLOCK_SIZE)
+    lengths = write_u64_be(lengths, 0, aad.len * 8)
+    lengths = write_u64_be(lengths, 8, ciphertext.len * 8)
+    return ghash_update(state, hash_key, lengths)
+}
+
+/// Compute the GCM authentication tag.
+fn gcm_tag(words List[u32], hash_key List[u32], counter bytes,
+    ciphertext bytes, aad bytes) bytes {
+    const mask = aes256_encrypt_schedule(words, counter)
+    const digest = ghash(hash_key, aad, ciphertext)
+    var tag = bytes::new(AES_GCM_TAG_SIZE)
+    for i in 0..16 {
+        const word = digest[i / 4]
+        const index = i % 4
+        tag[i] = trunc[u8](cast[u32](mask[i]) ^ word_byte(word, index))
+    }
+    return tag
+}
+
+/// Encrypt with AES-256-GCM, returning ciphertext followed by a 16-byte tag.
+pub fn aes256_gcm_encrypt(key bytes, nonce_bytes bytes, plaintext bytes,
+    aad bytes) bytes
+    : pre key.len == 32
+    : pre nonce_bytes.len == 12
+{
+    const words = aes256_expand_key(key)
+    const hash_key = ghash_load(aes256_encrypt_schedule(words, bytes::new(AES_BLOCK_SIZE)))
+    var counter = bytes::new(AES_BLOCK_SIZE)
+    for i in 0..NONCE_SIZE
+        counter[i] = nonce_bytes[i]
+    counter[AES_BLOCK_SIZE - 1] = 1
+
+    var ciphertext = bytes::new(plaintext.len)
+    var offset u64 = 0
+    var block_counter = increment_gcm_counter(counter)
+    for offset < plaintext.len {
+        const stream = aes256_encrypt_schedule(words, block_counter)
+        var i u64 = 0
+        for i < AES_BLOCK_SIZE && offset + i < plaintext.len {
+            ciphertext[offset + i] = trunc[u8](
+                cast[u32](plaintext[offset + i]) ^ cast[u32](stream[i]))
+            i += 1
+        }
+        block_counter = increment_gcm_counter(block_counter)
+        offset += AES_BLOCK_SIZE
+    }
+    const tag = gcm_tag(words, hash_key, counter, ciphertext, aad)
+    return concat_bytes(ciphertext, tag)
+}
+
+/// Authenticate and decrypt AES-256-GCM data with a trailing 16-byte tag.
+pub fn aes256_gcm_decrypt(key bytes, nonce_bytes bytes, sealed bytes,
+    aad bytes) Result[bytes, CryptoError]
+    : pre key.len == 32
+    : pre nonce_bytes.len == 12
+{
+    if sealed.len < AES_GCM_TAG_SIZE
+        return Error(CryptoError.InvalidCiphertext)
+    const ciphertext_len = sealed.len - AES_GCM_TAG_SIZE
+    const ciphertext = copy_bytes(bytes::slice(sealed, 0, ciphertext_len))
+    const tag = copy_bytes(bytes::slice(sealed, ciphertext_len, sealed.len))
+    const words = aes256_expand_key(key)
+    const hash_key = ghash_load(aes256_encrypt_schedule(words, bytes::new(AES_BLOCK_SIZE)))
+    var counter = bytes::new(AES_BLOCK_SIZE)
+    for i in 0..NONCE_SIZE
+        counter[i] = nonce_bytes[i]
+    counter[AES_BLOCK_SIZE - 1] = 1
+
+    const expected = gcm_tag(words, hash_key, counter, ciphertext, aad)
+    if !ct_eq(tag, expected)
+        return Error(CryptoError.AuthenticationFailed)
+
+    var plaintext = bytes::new(ciphertext_len)
+    var offset u64 = 0
+    var block_counter = increment_gcm_counter(counter)
+    for offset < ciphertext_len {
+        const stream = aes256_encrypt_schedule(words, block_counter)
+        var i u64 = 0
+        for i < AES_BLOCK_SIZE && offset + i < ciphertext_len {
+            plaintext[offset + i] = trunc[u8](
+                cast[u32](ciphertext[offset + i]) ^ cast[u32](stream[i]))
+            i += 1
+        }
+        block_counter = increment_gcm_counter(block_counter)
+        offset += AES_BLOCK_SIZE
+    }
+    return Success(plaintext)
+}
+
+/// Compute an HMAC-SHA256 authentication code.
+pub fn hmac_sha256(key bytes, message bytes) bytes {
+    var block = bytes::new(64)
+    if key.len > 64
+        block = sha256(key)
+    else {
+        for i in 0..key.len
+            block[i] = key[i]
+    }
+    var inner = bytes::new(64)
+    var outer = bytes::new(64)
+    for i in 0..64 {
+        inner[i] = trunc[u8](cast[u32](block[i]) ^ cast[u32](0x36))
+        outer[i] = trunc[u8](cast[u32](block[i]) ^ cast[u32](0x5c))
+    }
+    const inner_hash = sha256(concat_bytes(inner, message))
+    return sha256(concat_bytes(outer, inner_hash))
+}
+
+/// Return an HMAC-SHA256 code as lowercase hexadecimal.
+pub fn hmac_sha256_hex(key bytes, message bytes) str =>
+    hex_encode(hmac_sha256(key, message))
+
+/// Derive key material with HKDF-SHA256.
+pub fn hkdf_sha256(ikm bytes, salt bytes, info bytes, length u64) bytes
+    : pre length <= 8160
+{
+    var actual_salt = salt
+    if actual_salt.len == 0
+        actual_salt = bytes::new(32)
+    const prk = hmac_sha256(actual_salt, ikm)
+    var out = bytes::new(0)
+    var previous = bytes::new(0)
+    var counter u32 = 1
+    for out.len < length {
+        var counter_byte = bytes::new(1)
+        counter_byte[0] = trunc[u8](counter)
+        const input = concat_bytes(concat_bytes(previous, info), counter_byte)
+        previous = hmac_sha256(prk, input)
+        out = concat_bytes(out, previous)
+        counter += 1
+    }
+    return bytes::slice(out, 0, length)
+}
+
+test "sha256 based HMAC" {
+    const key = bytes::from_str("Jefe")
+    const message = bytes::from_str("what do ya want for nothing?")
+    assert hmac_sha256_hex(key, message) ==
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+}
+
+test "hkdf SHA256 vector" {
+    var ikm = bytes::new(22)
+    for i in 0..22
+        ikm[i] = 11
+    const salt = hex_value("000102030405060708090a0b0c")
+    const info = hex_value("f0f1f2f3f4f5f6f7f8f9")
+    assert hex_encode(hkdf_sha256(ikm, salt, info, 42)) ==
+    "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf" +
+    "34007208d5b887185865"
+}
+
+test "constant-time comparison and byte helpers" {
+    const first = bytes::from_str("abcdef")
+    const second = bytes::from_str("abcdef")
+    const third = bytes::from_str("abcdeF")
+    assert ct_eq(first, second)
+    assert !ct_eq(first, third)
+    assert !ct_eq(first, bytes::from_str("abc"))
+    const mixed = xor_bytes(first, bytes::from_str("\x00\x01\x02\x03\x04\x05"))
+    assert mixed[0] == 97
+    assert mixed[1] == 99
+    const padded = pkcs7_pad(bytes::from_str("hello"))
+    assert padded.len == 16
+    assert padded[15] == 11
+    assert match pkcs7_unpad(padded) {
+        Success(value) => bytes::to_str(value) == "hello"
+        Error(_)       => false
+    }
+}
+
+test "AES-256 block vector" {
+    const key = hex_value("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
+    const plaintext = hex_value("00112233445566778899aabbccddeeff")
+    const expected = "8ea2b7ca516745bfeafc49904b496089"
+    const encrypted = aes256_encrypt_block(key, plaintext)
+    assert hex_encode(encrypted) == expected
+    assert hex_encode(aes256_decrypt_block(key, encrypted)) ==
+    "00112233445566778899aabbccddeeff"
+}
+
+test "AES-256 CTR vector" {
+    const key = hex_value("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
+    const vector = hex_value("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")
+    const plaintext = hex_value(
+        "6bc1bee22e409f96e93d7e117393172a" +
+        "ae2d8a571e03ac9c9eb76fac45af8e51" +
+        "30c81c46a35ce411e5fbc1191a0a52ef" +
+        "f69f2445df4f9b17ad2b417be66c3710")
+    const expected =
+    "601ec313775789a5b7a7f504bbf3d228" +
+    "f443e3ca4d62b59aca84e990cacaf5c5" +
+    "2b0930daa23de94ce87017ba2d84988d" +
+    "dfc9c58db67aada613c2dd08457941a6"
+    assert hex_encode(aes256_ctr(key, vector, plaintext)) == expected
+}
+
+test "AES-256 GCM vectors" {
+    const key = bytes::new(32)
+    const nonce_bytes = bytes::new(12)
+    const empty = bytes::new(0)
+    const sealed = aes256_gcm_encrypt(key, nonce_bytes, empty, empty)
+    assert hex_encode(sealed) == "530f8afbc74536b9a963b4f1c4cb738b"
+
+    const plaintext = bytes::new(16)
+    const with_data = aes256_gcm_encrypt(key, nonce_bytes, plaintext, empty)
+    assert hex_encode(with_data) ==
+    "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919"
+    assert match aes256_gcm_decrypt(key, nonce_bytes, with_data, empty) {
+        Success(value) => hex_encode(value) == hex_encode(plaintext)
+        Error(_)       => false
+    }
+    var damaged = with_data
+    damaged[0] = trunc[u8](cast[u32](damaged[0]) ^ 1)
+    assert match aes256_gcm_decrypt(key, nonce_bytes, damaged, empty) {
+        Success(_) => false
+        Error(_)   => true
     }
 
-    var digest = bytes::new(32)
-    digest = write_u32_be(digest, 0, h0)
-    digest = write_u32_be(digest, 4, h1)
-    digest = write_u32_be(digest, 8, h2)
-    digest = write_u32_be(digest, 12, h3)
-    digest = write_u32_be(digest, 16, h4)
-    digest = write_u32_be(digest, 20, h5)
-    digest = write_u32_be(digest, 24, h6)
-    digest = write_u32_be(digest, 28, h7)
-    return digest
+    const aad_key = hex_value(
+        "feffe9928665731c6d6a8f9467308308" +
+        "feffe9928665731c6d6a8f9467308308")
+    const aad_nonce = hex_value("cafebabefacedbaddecaf888")
+    const aad_plaintext = hex_value(
+        "d9313225f88406e5a55909c5aff5269a" +
+        "86a7a9531534f7da2e4c303d8a318a72" +
+        "1c3c0c95956809532fcf0e2449a6b525" +
+        "b16aedf5aa0de657ba637b39")
+    const aad = hex_value("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    const authenticated = aes256_gcm_encrypt(
+        aad_key, aad_nonce, aad_plaintext, aad)
+    assert hex_encode(authenticated) ==
+    "522dc1f099567d07f47f37a32a84427d" +
+    "643a8cdcbfe5c0c97598a2bd2555d1aa" +
+    "8cb08e48590dbb3da7b08b1056828838" +
+    "c5f61e6393ba7a0abcc9f66276fc6ece" +
+    "0f4e1768cddf8853bb2d551b"
 }
 
-/// Compute the SHA-256 digest of a UTF-8 string.
-pub fn sha256_str(text str) bytes => sha256(bytes::from_str(text))
-
-/// Return the SHA-256 digest of `data` as lowercase hexadecimal.
-pub fn sha256_hex(data bytes) str => hex_encode(sha256(data))
-
-/// Return the SHA-256 digest of a UTF-8 string as lowercase hexadecimal.
-pub fn sha256_str_hex(text str) str => sha256_hex(bytes::from_str(text))
-
-/// Compute the 32-bit FNV-1a non-cryptographic hash of `data`.
-pub fn fnv1a32(data bytes) u32 {
-    var hash u32 = 2166136261
-    for i in 0..data.len {
-        hash = hash ^ cast[u32](data[i])
-        hash = hash * cast[u32](16777619)
+test "AES-256 CBC round trip" {
+    const key = hex_value("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4")
+    const vector = hex_value("000102030405060708090a0b0c0d0e0f")
+    const plaintext = bytes::from_str("the quick brown fox jumps over the lazy dog")
+    const ciphertext = aes256_cbc_encrypt(key, vector, plaintext)
+    assert ciphertext.len % 16 == 0
+    assert match aes256_cbc_decrypt(key, vector, ciphertext) {
+        Success(value) => bytes::to_str(value) ==
+        "the quick brown fox jumps over the lazy dog"
+        Error(_)       => false
     }
-    return hash
+    const nist_key = hex_value(
+        "603deb1015ca71be2b73aef0857d7781" +
+        "1f352c073b6108d72d9810a30914dff4")
+    const nist_vector = hex_value("000102030405060708090a0b0c0d0e0f")
+    const nist_plaintext = hex_value(
+        "6bc1bee22e409f96e93d7e117393172a" +
+        "ae2d8a571e03ac9c9eb76fac45af8e51" +
+        "30c81c46a35ce411e5fbc1191a0a52ef" +
+        "f69f2445df4f9b17ad2b417be66c3710")
+    const nist_ciphertext = hex_value(
+        "f58c4c04d6e5f1ba779eabfb5f7bfbd6" +
+        "9cfc4e967edb808d679f777bc6702c7d" +
+        "39f23369a9d9bacfa530e26304231461" +
+        "b2eb05e2c39be9fcda6c19078c6a9d1b")
+    const encrypted = aes256_cbc_encrypt(
+        nist_key, nist_vector, nist_plaintext)
+    assert hex_encode(bytes::slice(encrypted, 0, 64)) == hex_encode(nist_ciphertext)
 }
 
-/// Compute the 64-bit FNV-1a non-cryptographic hash of `data`.
-pub fn fnv1a64(data bytes) u64 {
-    var hash u64 = 14695981039346656037
-    for i in 0..data.len {
-        hash = hash ^ cast[u64](data[i])
-        hash = hash * cast[u64](1099511628211)
+test "random, nonces, and IVs have the expected size" {
+    assert match random_bytes(32) {
+        Success(value) => value.len == 32
+        Error(_)       => false
     }
-    return hash
+    assert match nonce() {
+        Success(value) => value.len == NONCE_SIZE
+        Error(_)       => false
+    }
+    assert match iv() {
+        Success(value) => value.len == IV_SIZE
+        Error(_)       => false
+    }
+    assert match aes256_key() {
+        Success(value) => value.len == AES256_KEY_SIZE
+        Error(_)       => false
+    }
+    assert match random_below(10) {
+        Success(value) => value < 10
+        Error(_)       => false
+    }
 }
 
-/// Compute the 32-bit FNV-1a hash of a UTF-8 string.
-pub fn fnv1a32_str(text str) u32 => fnv1a32(bytes::from_str(text))
-
-/// Compute the 64-bit FNV-1a hash of a UTF-8 string.
-pub fn fnv1a64_str(text str) u64 => fnv1a64(bytes::from_str(text))
-
-test "sha256 vectors" {
-    assert sha256_str_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-    assert sha256_str_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    assert sha256_str("abc").len == 32
-}
-
-test "fnv vectors" {
-    assert fnv1a32_str("hello") == 0x4f9f2cab
-    assert fnv1a64_str("hello") == 0xa430d84680aabd0b
-    assert fnv1a32_str("") == 0x811c9dc5
-    assert fnv1a64_str("") == 0xcbf29ce484222325
+fn hex_value(text str) bytes => match hex_decode(text) {
+    Success(value) => value
+    Error(_)       => bytes::new(0)
 }
