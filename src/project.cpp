@@ -1823,4 +1823,12 @@ int project_upgrade(const std::string& name) {
     return 0;
 }
 
+std::string infer_vcs_name(const std::string& url) {
+    return infer_vcs(url);
+}
+
+std::string repository_name(const std::string& url) {
+    return dependency_name(url);
+}
+
 } // namespace haze

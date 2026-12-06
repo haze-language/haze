@@ -598,6 +598,11 @@ int project_add(const std::string& url, const std::string& vcs, const std::strin
 int project_remove(const std::string& name);
 int project_restore(const std::string& name);
 int project_upgrade(const std::string& name);
+int project_install(const std::string& source, const std::string& vcs,
+                    const std::string& haze_path, const std::vector<std::string>& build_args,
+                    bool verbose);
+std::string infer_vcs_name(const std::string& url);
+std::string repository_name(const std::string& url);
 
 enum class DocFormat { Html, Markdown, AsciiDoc };
 int generate_docs(const std::string& input, const std::string& output, DocFormat format);
