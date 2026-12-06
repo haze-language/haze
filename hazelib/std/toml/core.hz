@@ -96,10 +96,10 @@ fn skip_ws_comments(reader TomlReader) {
         var progress = false
         for reader.index < reader.text.len &&
             (reader.text[reader.index] == 32 || reader.text[reader.index] == 9 ||
-                reader.text[reader.index] == 10 || reader.text[reader.index] == 13) {
+            reader.text[reader.index] == 10 || reader.text[reader.index] == 13) {
                 reader.index += 1
-                progress = true
-            }
+            progress = true
+        }
         if reader.index < reader.text.len && reader.text[reader.index] == 35 {
             skip_comment(reader)
             progress = true
@@ -251,15 +251,15 @@ fn parse_basic_string(reader TomlReader, multiline bool) Result[str, TomlError] 
         } else if escaped == 10 && multiline {
             for reader.index < reader.text.len &&
                 (reader.text[reader.index] == 32 || reader.text[reader.index] == 9 ||
-                    reader.text[reader.index] == 10 || reader.text[reader.index] == 13)
-            reader.index += 1
+                reader.text[reader.index] == 10 || reader.text[reader.index] == 13)
+                reader.index += 1
         } else if escaped == 13 && multiline {
             if peek(reader) == 10
                 reader.index += 1
             for reader.index < reader.text.len &&
                 (reader.text[reader.index] == 32 || reader.text[reader.index] == 9 ||
-                    reader.text[reader.index] == 10 || reader.text[reader.index] == 13)
-            reader.index += 1
+                reader.text[reader.index] == 10 || reader.text[reader.index] == 13)
+                reader.index += 1
         } else {
             return Error(error_at(reader, TomlInvalidEscape))
         }
@@ -436,18 +436,18 @@ fn parse_number(reader TomlReader) Result[TomlValue, TomlError] {
     if reader.index + 1 < reader.text.len && reader.text[reader.index] == 48 &&
         (reader.text[reader.index + 1] == 120 || reader.text[reader.index + 1] == 88) {
             reader.index += 2
-            return parse_prefixed_integer(reader, negative, 16)
-        }
+        return parse_prefixed_integer(reader, negative, 16)
+    }
     if reader.index + 1 < reader.text.len && reader.text[reader.index] == 48 &&
         (reader.text[reader.index + 1] == 111 || reader.text[reader.index + 1] == 79) {
             reader.index += 2
-            return parse_prefixed_integer(reader, negative, 8)
-        }
+        return parse_prefixed_integer(reader, negative, 8)
+    }
     if reader.index + 1 < reader.text.len && reader.text[reader.index] == 48 &&
         (reader.text[reader.index + 1] == 98 || reader.text[reader.index + 1] == 66) {
             reader.index += 2
-            return parse_prefixed_integer(reader, negative, 2)
-        }
+        return parse_prefixed_integer(reader, negative, 2)
+    }
     var is_float = false
     for reader.index < reader.text.len && is_number_char(reader.text[reader.index]) {
         const ch = reader.text[reader.index]
@@ -591,13 +591,13 @@ fn parse_value(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     if ch == 116 && peek_at(reader, 1) == 114 && peek_at(reader, 2) == 117 &&
         peek_at(reader, 3) == 101 {
             reader.index += 4
-            return Success(TomlBoolean(true))
-        }
+        return Success(TomlBoolean(true))
+    }
     if ch == 102 && peek_at(reader, 1) == 97 && peek_at(reader, 2) == 108 &&
         peek_at(reader, 3) == 115 && peek_at(reader, 4) == 101 {
             reader.index += 5
-            return Success(TomlBoolean(false))
-        }
+        return Success(TomlBoolean(false))
+    }
     return parse_number(reader)
 }
 

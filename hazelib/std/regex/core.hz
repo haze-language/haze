@@ -156,7 +156,7 @@ fn escaped_literal(ch u8) Option[u8] {
     if ch == 92 || ch == 46 || ch == 42 || ch == 43 || ch == 63 || ch == 40 ||
         ch == 41 || ch == 91 || ch == 93 || ch == 123 || ch == 125 || ch == 124 ||
         ch == 94 || ch == 36 || ch == 45
-    return Some(ch)
+        return Some(ch)
     return None
 }
 
@@ -234,13 +234,13 @@ fn parse_class(parser RegexParser) Result[RegexNode, RegexError] {
         if parser.index + 1 < parser.text.len && parser.text[parser.index] == 45 &&
             parser.text[parser.index + 1] != 93 {
                 parser.index += 1
-                const hi = parse_class_literal(parser)?
-                if hi < lo
-                    return Error(RegexInvalidClass(error_at(parser.text, parser.index)))
-                ranges += [range(lo, hi)]
-            } else {
-                ranges += [range(lo, lo)]
-            }
+            const hi = parse_class_literal(parser)?
+            if hi < lo
+                return Error(RegexInvalidClass(error_at(parser.text, parser.index)))
+            ranges += [range(lo, hi)]
+        } else {
+            ranges += [range(lo, lo)]
+        }
     }
     if parser.index >= parser.text.len || parser.text[parser.index] != 93
         return Error(RegexInvalidClass(error_at(parser.text, parser.index)))
@@ -293,17 +293,17 @@ fn parse_quantifier(parser RegexParser, atom RegexNode) Result[RegexNode, RegexE
     const mark = parser.index
     parser.index += 1
     if parser.index >= parser.text.len || !(parser.text[parser.index] >= 48 &&
-            parser.text[parser.index] <= 57) {
+        parser.text[parser.index] <= 57) {
             parser.index = mark
-            return Success(atom)
-        }
+        return Success(atom)
+    }
     var min i32 = 0
     for parser.index < parser.text.len &&
         parser.text[parser.index] >= 48 && parser.text[parser.index] <= 57 {
             if min < 100000
                 min = min * 10 + cast[i32](parser.text[parser.index] - 48)
-            parser.index += 1
-        }
+        parser.index += 1
+    }
     var max = min
     if parser.index < parser.text.len && parser.text[parser.index] == 44 {
         parser.index += 1
@@ -312,14 +312,14 @@ fn parse_quantifier(parser RegexParser, atom RegexNode) Result[RegexNode, RegexE
         } else {
             max = 0
             if parser.index >= parser.text.len || !(parser.text[parser.index] >= 48 &&
-                    parser.text[parser.index] <= 57)
-            return Error(RegexInvalidRepeat(error_at(parser.text, parser.index)))
+                parser.text[parser.index] <= 57)
+                return Error(RegexInvalidRepeat(error_at(parser.text, parser.index)))
             for parser.index < parser.text.len &&
                 parser.text[parser.index] >= 48 && parser.text[parser.index] <= 57 {
                     if max < 100000
                         max = max * 10 + cast[i32](parser.text[parser.index] - 48)
-                    parser.index += 1
-                }
+                parser.index += 1
+            }
             if max < min
                 return Error(RegexInvalidRepeat(error_at(parser.text, parser.index)))
         }
@@ -345,8 +345,8 @@ fn parse_sequence(parser RegexParser) Result[RegexNode, RegexError] {
             if parser.index + 1 < parser.text.len && parser.text[parser.index] == 63 &&
                 parser.text[parser.index + 1] == 58 {
                     capture = false
-                    parser.index += 2
-                }
+                parser.index += 2
+            }
             const group_index = parser.groups
             if capture
                 parser.groups += 1
@@ -528,7 +528,7 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
                 return cont(pos)
             if state.options.multiline && pos > 0 &&
                 state.text[cast[u64](pos - 1)] == 10
-            return cont(pos)
+                return cont(pos)
             return false
         }
         REnd                     => {
@@ -788,7 +788,7 @@ pub fn escape(text str) str {
             ch == 41 || ch == 91 || ch == 93 || ch == 123 || ch == 125 ||
             ch == 124 || ch == 94 || ch == 36 || ch == 92 || ch == 45 {
                 out += "\\"
-            }
+        }
         out += str::slice(text, i, i + 1)
     }
     return out

@@ -427,11 +427,11 @@ pub fn split(text str, separator str) List[str] {
         if i + separator.len <= text.len &&
             str::slice(text, i, i + separator.len) == separator {
                 out += [str::slice(text, start, i)]
-                i += separator.len
-                start = i
-            } else {
-                i += 1
-            }
+            i += separator.len
+            start = i
+        } else {
+            i += 1
+        }
     }
     out += [str::slice(text, start, text.len)]
     return out
@@ -453,11 +453,11 @@ pub fn splitn(text str, separator str, limit i32) List[str] {
         if i + separator.len <= text.len &&
             str::slice(text, i, i + separator.len) == separator {
                 out += [str::slice(text, start, i)]
-                i += separator.len
-                start = i
-            } else {
-                i += 1
-            }
+            i += separator.len
+            start = i
+        } else {
+            i += 1
+        }
     }
     out += [str::slice(text, start, text.len)]
     return out
@@ -910,7 +910,7 @@ pub fn escape_html(text str) str {
 pub fn escape_csv(text str) str {
     if contains_byte(text, 44) || contains_byte(text, 34) ||
         contains_byte(text, 10) || contains_byte(text, 13)
-    return "\"" + replace(text, "\"", "\"\"") + "\""
+        return "\"" + replace(text, "\"", "\"\"") + "\""
     return text
 }
 

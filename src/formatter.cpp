@@ -343,6 +343,34 @@ bool is_braceless_header(const FmtLine& line) {
     return !has_code_token(line, "{");
 }
 
+int bracket_delta(const FmtLine& line) {
+    int delta = 0;
+    for (auto& t : line.tokens) {
+        if (t.kind == FmtToken::Kind::Comment)
+            break;
+        if (t.text == "(" || t.text == "[")
+            delta++;
+        else if (t.text == ")" || t.text == "]")
+            delta--;
+    }
+    return delta;
+}
+
+bool is_continuation_token(const std::string& text) {
+    return is_operator(text) || text == "," || text == "." || text == "(" ||
+           text == "[" || text == "?";
+}
+
+bool line_ends_header_continuation(const FmtLine& line) {
+    std::string last = last_code_text(line);
+    return is_continuation_token(last);
+}
+
+bool line_starts_header_continuation(const FmtLine& line) {
+    std::string first = first_code_text(line);
+    return first == "&&" || first == "||" || first == ".";
+}
+
 void join_open_braces(std::vector<FmtLine>& lines) {
     for (size_t i = 1; i < lines.size(); i++) {
         if (lines[i].raw || lines[i].removed)
@@ -1959,6 +1987,8 @@ std::string format_source(const std::string& source) {
         bool body_braced = false;
         bool child_is_body = false;
         bool awaiting_else = false;
+        bool header_open = false;
+        int header_bracket = 0;
     };
 
     std::vector<Braceless> braceless;
@@ -2042,6 +2072,14 @@ std::string format_source(const std::string& source) {
         }
 
         bool code_line = has_code(line);
+        bool header_continuation = false;
+        if (code_line && !braceless.empty() && !braceless.back().body_started &&
+            !braceless.back().awaiting_else) {
+            auto& ctx = braceless.back();
+            if (!ctx.arrow && !line_starts_with(line, ":") &&
+                (ctx.header_open || line_starts_header_continuation(line)))
+                header_continuation = true;
+        }
         bool started_body = false;
         bool else_line = false;
         bool discard_pending = false;
@@ -2061,6 +2099,8 @@ std::string format_source(const std::string& source) {
                     // Contract or invariant chain belonging to this header.
                 } else if (is_brace_only(line)) {
                     discard_pending = true;
+                } else if (header_continuation) {
+                    // Still part of a multi-line if/for header.
                 } else if (ctx.arrow || line.orig_col > ctx.header_orig) {
                     ctx.body_started = true;
                     ctx.base_depth = depth;
@@ -2107,7 +2147,10 @@ std::string format_source(const std::string& source) {
         int line_depth = depth - leading_closers + continuation + active_body_depth();
         if (line_depth < 0)
             line_depth = 0;
-        if (line_starts_with(line, ":") && !braceless.empty() && !braceless.back().body_started) {
+        if (header_continuation && !braceless.empty()) {
+            line_depth = braceless.back().header_depth + 1;
+        } else if (line_starts_with(line, ":") && !braceless.empty() &&
+                   !braceless.back().body_started) {
             line_depth = braceless.back().header_depth + 1;
         } else if (line_starts_with(line, ":")) {
             line_depth = depth + 1;
@@ -2137,6 +2180,12 @@ std::string format_source(const std::string& source) {
         if (bracket_depth < 0)
             bracket_depth = 0;
 
+        if (header_continuation && !braceless.empty()) {
+            auto& ctx = braceless.back();
+            ctx.header_open =
+                bracket_depth > ctx.header_bracket || line_ends_header_continuation(line);
+        }
+
         if (!code_line)
             continue;
 
@@ -2160,6 +2209,10 @@ std::string format_source(const std::string& source) {
                 ctx.body_started = false;
                 ctx.body_braced = false;
                 ctx.awaiting_else = false;
+                ctx.header_open =
+                    !ctx.arrow &&
+                    (bracket_delta(line) > 0 || line_ends_header_continuation(line));
+                ctx.header_bracket = bracket_depth - bracket_delta(line);
             }
         } else if (is_braceless_header(line) && first_code_text(line) != "else") {
             Braceless ctx;
@@ -2169,6 +2222,9 @@ std::string format_source(const std::string& source) {
             ctx.header_depth = line_depth;
             ctx.base_depth = depth;
             ctx.child_is_body = started_body;
+            ctx.header_open =
+                !ctx.arrow && (bracket_delta(line) > 0 || line_ends_header_continuation(line));
+            ctx.header_bracket = bracket_depth - bracket_delta(line);
             braceless.push_back(ctx);
         }
 
