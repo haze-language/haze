@@ -21,6 +21,10 @@ typedef struct HazeRootFrame {
 
 /* Collector entry points.  All of these use the C ABI. */
 void haze_runtime_init(void);
+void haze_prof_start(const char* path);
+void haze_prof_register(uint32_t id, const char* name);
+void haze_prof_enter(uint32_t id);
+void haze_prof_leave(uint32_t id);
 void* haze_alloc_slow(uint32_t payload_size, uint32_t type_id);
 void* haze_alloc_large(uint32_t payload_size, uint32_t type_id);
 void* haze_alloc_typed(uint32_t payload_size, uint32_t pointer_count,

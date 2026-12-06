@@ -310,6 +310,7 @@ static const char* empty_str() {
     return reinterpret_cast<const char*>(&g_empty_str);
 }
 
+
 enum MutatorFlags : uint32_t {
     IN_NATIVE = 1u << 0,
 };
