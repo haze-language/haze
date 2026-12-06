@@ -561,7 +561,7 @@ struct BuildConfig {
     std::string target;
     std::string cc;
     std::string runtime;
-    std::string script;
+    std::string automation;
     bool release = false;
     bool dynamic = false;
     std::vector<std::string> libs;
