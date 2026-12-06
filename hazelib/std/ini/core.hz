@@ -1,0 +1,469 @@
+//! INI configuration parsing and writing with sections, comments, quoted
+//! values, continuation lines, configurable separators, and optional
+//! case-insensitive keys.
+
+use std/string {lines, trim, trim_start, trim_end, starts_with, ends_with,
+    index_of_byte, remove_suffix, to_lower, slice }
+
+pub type IniErrorKind =
+    | IniInvalidSection
+    | IniInvalidEntry
+    | IniInvalidOptions
+    | IniEmptyName
+
+pub type IniError {
+    kind    IniErrorKind
+    line    i32
+    column  i32
+    section str
+}
+
+pub type IniOptions {
+    comment_chars         str
+    separator_chars       str
+    trim_values           bool
+    allow_inline_comments bool
+    allow_multiline       bool
+    case_sensitive        bool
+    crlf                  bool
+}
+
+pub type IniSection {
+    name    str
+    entries Map[str, str]
+}
+
+pub type IniDocument {
+    sections       List[IniSection]
+    case_sensitive bool
+}
+
+pub fn default_options() IniOptions =>
+    IniOptions {
+        comment_chars = "#;",
+        separator_chars = "=:",
+        trim_values = true,
+        allow_inline_comments = true,
+        allow_multiline = true,
+        case_sensitive = true,
+        crlf = false
+    }
+
+fn valid_options(options IniOptions) bool {
+    if options.separator_chars.len == 0
+        return false
+    for i in 0..options.separator_chars.len {
+        const ch = options.separator_chars[i]
+        if ch == 10 || ch == 13 || ch == 0
+            return false
+    }
+    return true
+}
+
+fn error_at(line i32, column i32, section str,
+    kind IniErrorKind) IniError =>
+    IniError { kind = kind, line = line, column = column, section = section }
+
+fn is_comment_start(ch u8, chars str) bool {
+    for i in 0..chars.len
+        if chars[i] == ch
+            return true
+    return false
+}
+
+fn is_space(ch u8) bool =>
+    ch == 32 || ch == 9 || ch == 11 || ch == 12
+
+fn separator_at(text str, chars str) Option[i32] {
+    for i in 0..text.len
+        if is_comment_start(text[i], chars)
+            return Some(trunc[i32](i))
+    return None
+}
+
+fn strip_comment(text str, options IniOptions) str {
+    if !options.allow_inline_comments || options.comment_chars.len == 0
+        return text
+    var quote u8 = 0
+    var escaped = false
+    for i in 0..text.len {
+        const ch = text[i]
+        if escaped {
+            escaped = false
+        } else if ch == 92 {
+            escaped = true
+        } else if quote != 0 {
+            if ch == quote
+                quote = 0
+        } else if ch == 34 || ch == 39 {
+            quote = ch
+        } else if is_comment_start(ch, options.comment_chars) {
+            return trim_end(str::slice(text, 0, i))
+        }
+    }
+    return text
+}
+
+fn unescape_value(text str) str {
+    var out = ""
+    var i u64 = 0
+    for i < text.len {
+        const ch = text[i]
+        if ch != 92 {
+            out += str::slice(text, i, i + 1)
+            i += 1
+            continue
+        }
+        if i + 1 >= text.len {
+            out += "\\"
+            i += 1
+            continue
+        }
+        const next = text[i + 1]
+        if next == 110
+            out += "\n"
+        else if next == 114
+            out += "\r"
+        else if next == 116
+            out += "\t"
+        else if next == 92
+            out += "\\"
+        else if next == 34
+            out += "\""
+        else if next == 39
+            out += "'"
+        else {
+            out += "\\"
+            out += str::slice(text, i + 1, i + 2)
+        }
+        i += 2
+    }
+    return out
+}
+
+fn decode_value(text str, options IniOptions) str {
+    var value = if options.trim_values {
+        trim(text)
+    } else {
+        text
+    }
+    if value.len >= 2 {
+        const first = value[0]
+        const last = value[value.len - 1]
+        if (first == 34 && last == 34) || (first == 39 && last == 39)
+            return unescape_value(str::slice(value, 1, value.len - 1))
+    }
+    return value
+}
+
+fn find_section(document IniDocument, name str) Option[IniSection] {
+    for section in document.sections
+        if section.name == name
+            return Some(section)
+    return None
+}
+
+fn normalize(name str, options IniOptions) str {
+    if options.case_sensitive
+        return name
+    return to_lower(name)
+}
+
+fn ensure_section(document IniDocument, name str) IniSection => match find_section(document, name) {
+    Some(section) => section
+    None          => {
+        var entries Map[str, str] = [:]
+        const section = IniSection { name = name, entries = entries }
+        document.sections = document.sections + [section]
+        section
+    }
+}
+
+pub fn parse_with(text str, options IniOptions) Result[IniDocument, IniError] {
+    if !valid_options(options)
+        return Error(error_at(1, 1, "", IniInvalidOptions))
+    var document = IniDocument {
+        sections = [],
+        case_sensitive = options.case_sensitive
+    }
+    const raw_lines = lines(text)
+    var current = ""
+    var line_number i32 = 0
+    var i u64 = 0
+    for i < cast[u64](raw_lines.len) {
+        line_number = trunc[i32](i) + 1
+        var raw = trim_start(raw_lines[i])
+        if raw.len == 0 || is_comment_start(raw[0], options.comment_chars) {
+            i += 1
+            continue
+        }
+        if raw[0] == 91 {
+            const close = index_of_byte(raw, 93)
+            if close is None
+                return Error(error_at(line_number, 1, current, IniInvalidSection))
+            const end = cast[u64](match close {
+                    Some(value) => value
+                    None        => 0
+                })
+            var name = trim(str::slice(raw, 1, end))
+            if name.len == 0
+                return Error(error_at(line_number, 1, current, IniEmptyName))
+            name = normalize(name, options)
+            ensure_section(document, name)
+            current = name
+            i += 1
+            continue
+        }
+        const separator = separator_at(raw, options.separator_chars)
+        if separator is None
+            return Error(error_at(line_number, 1, current, IniInvalidEntry))
+        const split_at = cast[u64](match separator {
+                Some(value) => value
+                None        => 0
+            })
+        var key = trim(str::slice(raw, 0, split_at))
+        if key.len == 0
+            return Error(error_at(line_number, 1, current, IniEmptyName))
+        var value = str::slice(raw, split_at + 1, raw.len)
+        value = strip_comment(value, options)
+        if options.allow_multiline {
+            for ends_with(value, "\\") && i + 1 < cast[u64](raw_lines.len) {
+                value = remove_suffix(value, "\\")
+                i += 1
+                value += "\n" + trim(raw_lines[i])
+            }
+        }
+        value = decode_value(value, options)
+        const section = ensure_section(document, current)
+        var entries = section.entries
+        entries[normalize(key, options)] = value
+        i += 1
+    }
+    return Success(document)
+}
+
+pub fn parse(text str) Result[IniDocument, IniError] =>
+    parse_with(text, default_options())
+
+fn entry_lookup(entries Map[str, str], key str) Option[str] {
+    for name in entries
+        if name == key
+            return Some(entries[name])
+    return None
+}
+
+fn lookup_name(document IniDocument, name str) str {
+    if document.case_sensitive
+        return name
+    return to_lower(name)
+}
+
+pub fn get(document IniDocument, section_name str, key str) Option[str] {
+    const name = lookup_name(document, section_name)
+    const wanted = lookup_name(document, key)
+    return match find_section(document, name) {
+        Some(section) => entry_lookup(section.entries, wanted)
+        None          => None
+    }
+}
+
+pub fn get_or(document IniDocument, section_name str, key str, fallback str) str =>
+    match get(document, section_name, key) {
+        Some(value) => value
+        None        => fallback
+    }
+
+pub fn has(document IniDocument, section_name str, key str) bool =>
+    match get(document, section_name, key) {
+        Some(_) => true
+        None    => false
+    }
+
+pub fn section(document IniDocument, name str) Option[IniSection] =>
+    find_section(document, lookup_name(document, name))
+
+pub fn section_names(document IniDocument) List[str] {
+    var out List[str] = []
+    for section in document.sections
+        out += [section.name]
+    return out
+}
+
+pub fn keys(document IniDocument, section_name str) List[str] {
+    var out List[str] = []
+    const name = lookup_name(document, section_name)
+    return match find_section(document, name) {
+        Some(section) => {
+            for key in section.entries
+                out += [key]
+            out
+        }
+        None          => out
+    }
+}
+
+pub fn values(document IniDocument, section_name str) List[str] {
+    var out List[str] = []
+    const name = lookup_name(document, section_name)
+    return match find_section(document, name) {
+        Some(section) => {
+            for key in section.entries
+                out += [section.entries[key]]
+            out
+        }
+        None          => out
+    }
+}
+
+fn quote_value(text str, options IniOptions) str {
+    var needs_quote = text.len == 0
+    if text.len > 0 && (is_space(text[0]) || is_space(text[text.len - 1]))
+        needs_quote = true
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == 10 || ch == 13 || ch == 34 || ch == 39 || ch == 92 ||
+            is_comment_start(ch, options.comment_chars) ||
+            is_comment_start(ch, options.separator_chars)
+        needs_quote = true
+    }
+    if !needs_quote
+        return text
+    var out = "\""
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == 92
+            out += "\\\\"
+        else if ch == 34
+            out += "\\\""
+        else if ch == 10
+            out += "\\n"
+        else if ch == 13
+            out += "\\r"
+        else if ch == 9
+            out += "\\t"
+        else
+            out += str::slice(text, i, i + 1)
+    }
+    return out + "\""
+}
+
+pub fn write_with(document IniDocument, options IniOptions) str {
+    const ending = if options.crlf {
+        "\r\n"
+    } else {
+        "\n"
+    }
+    var out = ""
+    for section in document.sections {
+        if section.name != "" {
+            out += "[" + section.name + "]" + ending
+        }
+        for key in section.entries {
+            out += key + " = " + quote_value(section.entries[key], options) + ending
+        }
+        if section.name != ""
+            out += ending
+    }
+    return out
+}
+
+pub fn write(document IniDocument) str =>
+    write_with(document, default_options())
+
+pub fn message(reason IniError) str => "INI error at line " + $"{reason.line}" + ", column " +
+$"{reason.column}" + ": " + match reason.kind {
+    IniInvalidSection => "invalid section header"
+    IniInvalidEntry   => "invalid key/value entry"
+    IniInvalidOptions => "invalid parser options"
+    IniEmptyName      => "empty key or section name"
+}
+
+fn must_parse(text str) IniDocument => match parse(text) {
+    Success(value) => value
+    Error(_)       => IniDocument { sections = [], case_sensitive = true }
+}
+
+test "parses globals and sections" {
+    const document = must_parse(
+        "# comment\nname = haze\n[server]\nhost: localhost\nport = 8080\n")
+    assert match get(document, "", "name") {
+        Some(value) => value == "haze"
+        None        => false
+    }
+    assert match get(document, "server", "host") {
+        Some(value) => value == "localhost"
+        None        => false
+    }
+    assert match get(document, "server", "port") {
+        Some(value) => value == "8080"
+        None        => false
+    }
+    assert has(document, "server", "host")
+    assert !has(document, "server", "missing")
+    assert get_or(document, "server", "missing", "fallback") == "fallback"
+}
+
+test "quotes comments and multiline" {
+    const document = must_parse(
+        "[app]\npath = \"C:\\\\tmp\\\\x\" ; trailing\nnote = first \\\nsecond\n" +
+        "single = 'a=b#c'\n")
+    assert match get(document, "app", "path") {
+        Some(value) => value == "C:\\tmp\\x"
+        None        => false
+    }
+    assert match get(document, "app", "note") {
+        Some(value) => value == "first \nsecond"
+        None        => false
+    }
+    assert match get(document, "app", "single") {
+        Some(value) => value == "a=b#c"
+        None        => false
+    }
+}
+
+test "case insensitive and duplicate sections" {
+    const options = IniOptions {
+        comment_chars = "#",
+        separator_chars = "=",
+        trim_values = true,
+        allow_inline_comments = true,
+        allow_multiline = false,
+        case_sensitive = false,
+        crlf = false
+    }
+    const document = match parse_with("[Server]\nHost = Example\n[server]\nPort = 80\n", options) {
+        Success(value) => value
+        Error(_)       => IniDocument { sections = [], case_sensitive = true }
+    }
+    assert match get(document, "server", "host") {
+        Some(value) => value == "Example"
+        None        => false
+    }
+    assert match get(document, "SERVER", "port") {
+        Some(value) => value == "80"
+        None        => false
+    }
+    assert section_names(document).len == 1
+}
+
+test "rejects malformed entries" {
+    assert parse("[section\nkey=value") is Error(_)
+    assert parse("[]\nkey=value") is Error(_)
+    assert parse("just-a-line") is Error(_)
+    assert parse("=value") is Error(_)
+}
+
+test "writes round trips" {
+    const document = must_parse("[app]\nname = hello world\npath = \"a b\"\n")
+    const text = write(document)
+    assert text.len > 0
+    const again = must_parse(text)
+    assert match get(again, "app", "name") {
+        Some(value) => value == "hello world"
+        None        => false
+    }
+    assert match get(again, "app", "path") {
+        Some(value) => value == "a b"
+        None        => false
+    }
+}

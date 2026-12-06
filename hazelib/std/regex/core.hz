@@ -1,0 +1,907 @@
+//! A compact regular-expression engine covering a practical subset:
+//! literals, '.', anchors, character classes, escapes, groups, alternation,
+//! and greedy repetition. Matching is byte-oriented and step-bounded so a
+//! hostile pattern cannot run forever.
+
+pub type RegexError =
+    | RegexUnexpectedEnd(position i32)
+    | RegexUnexpectedByte(position i32, byte u8)
+    | RegexInvalidClass(position i32)
+    | RegexInvalidRepeat(position i32)
+    | RegexUnclosedGroup(position i32)
+
+pub type RegexOptions {
+    case_insensitive    bool
+    multiline           bool
+    dot_matches_newline bool
+}
+
+pub type ClassRange {
+    lo u8
+    hi u8
+}
+
+pub type RegexNode =
+    | RLiteral(value u8)
+    | RAny
+    | RClass(negated bool, ranges List[ClassRange])
+    | RStart
+    | REnd
+    | RWordBoundary(negated bool)
+    | RSequence(parts List[RegexNode])
+    | RAlternation(options List[RegexNode])
+    | RRepeat(node RegexNode, min i32, max i32)
+    | RGroup(node RegexNode, index i32)
+
+pub type Regex {
+    source  str
+    root    RegexNode
+    groups  i32
+    options RegexOptions
+}
+
+pub type RegexCapture {
+    start i32
+    end   i32
+}
+
+pub type RegexMatch {
+    start    i32
+    end      i32
+    captures List[Option[RegexCapture]]
+}
+
+type RegexParser {
+    text    str
+    index   u64
+    groups  i32
+    options RegexOptions
+}
+
+type MatchState {
+    text     str
+    captures List[RegexCapture]
+    steps    i32
+    limit    i32
+    options  RegexOptions
+}
+
+type MatchEnd {
+    value i32
+}
+
+pub fn default_options() RegexOptions =>
+    RegexOptions {
+        case_insensitive = false,
+        multiline = false,
+        dot_matches_newline = false
+    }
+
+fn error_at(text str, index u64) i32 {
+    if index > text.len
+        return trunc[i32](text.len)
+    return trunc[i32](index)
+}
+
+fn peek(parser RegexParser) u8 {
+    if parser.index >= parser.text.len
+        return 0
+    return parser.text[parser.index]
+}
+
+fn copy_captures(values List[RegexCapture]) List[RegexCapture] {
+    var out List[RegexCapture] = []
+    for value in values
+        out += [RegexCapture { start = value.start, end = value.end }]
+    return out
+}
+
+fn empty_captures(count i32) List[RegexCapture] {
+    var out List[RegexCapture] = []
+    for i in 0..count
+        out += [RegexCapture { start = -1, end = -1 }]
+    return out
+}
+
+fn range(lo u8, hi u8) ClassRange => ClassRange { lo = lo, hi = hi }
+
+fn complement_ranges(excluded List[ClassRange]) List[ClassRange] {
+    var out List[ClassRange] = []
+    var start u64 = 0
+    for current in excluded {
+        const lo = cast[u64](current.lo)
+        const hi = cast[u64](current.hi)
+        if lo > start
+            out += [range(trunc[u8](start), trunc[u8](lo - 1))]
+        if hi + 1 > start
+            start = hi + 1
+    }
+    if start <= 255
+        out += [range(trunc[u8](start), trunc[u8](255))]
+    return out
+}
+
+fn escaped_ranges(ch u8) Option[List[ClassRange]] {
+    var digit List[ClassRange] = [range(48, 57)]
+    var word List[ClassRange] = [range(48, 57), range(65, 90), range(95, 95), range(97, 122)]
+    var space List[ClassRange] = [range(9, 13), range(32, 32)]
+    if ch == 100
+        return Some(digit)
+    if ch == 68
+        return Some(complement_ranges(digit))
+    if ch == 119
+        return Some(word)
+    if ch == 87
+        return Some(complement_ranges(word))
+    if ch == 115
+        return Some(space)
+    if ch == 83
+        return Some(complement_ranges(space))
+    return None
+}
+
+fn escaped_literal(ch u8) Option[u8] {
+    if ch == 110
+        return Some(trunc[u8](10))
+    if ch == 114
+        return Some(trunc[u8](13))
+    if ch == 116
+        return Some(trunc[u8](9))
+    if ch == 102
+        return Some(trunc[u8](12))
+    if ch == 118
+        return Some(trunc[u8](11))
+    if ch == 48
+        return Some(trunc[u8](0))
+    if ch == 92 || ch == 46 || ch == 42 || ch == 43 || ch == 63 || ch == 40 ||
+        ch == 41 || ch == 91 || ch == 93 || ch == 123 || ch == 125 || ch == 124 ||
+        ch == 94 || ch == 36 || ch == 45
+    return Some(ch)
+    return None
+}
+
+fn hex_value(ch u8) i32 {
+    if ch >= 48 && ch <= 57
+        return cast[i32](ch - 48)
+    if ch >= 97 && ch <= 102
+        return cast[i32](ch - 87)
+    if ch >= 65 && ch <= 70
+        return cast[i32](ch - 55)
+    return -1
+}
+
+fn parse_hex_escape(parser RegexParser) Result[u8, RegexError] {
+    if parser.index + 2 >= parser.text.len
+        return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+    const hi = hex_value(parser.text[parser.index])
+    const lo = hex_value(parser.text[parser.index + 1])
+    if hi < 0 || lo < 0
+        return Error(RegexInvalidClass(error_at(parser.text, parser.index)))
+    parser.index += 2
+    return Success(trunc[u8](hi * 16 + lo))
+}
+
+fn parse_class_literal(parser RegexParser) Result[u8, RegexError] {
+    if parser.index >= parser.text.len
+        return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+    const ch = parser.text[parser.index]
+    parser.index += 1
+    if ch != 92
+        return Success(ch)
+    if parser.index >= parser.text.len
+        return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+    const escaped = parser.text[parser.index]
+    parser.index += 1
+    if escaped == 120
+        return parse_hex_escape(parser)
+    return match escaped_literal(escaped) {
+        Some(value) => Success(value)
+        None        => Error(RegexInvalidClass(error_at(parser.text, parser.index - 1)))
+    }
+}
+
+fn parse_class(parser RegexParser) Result[RegexNode, RegexError] {
+    parser.index += 1
+    var negated = false
+    if parser.index < parser.text.len && parser.text[parser.index] == 94 {
+        negated = true
+        parser.index += 1
+    }
+    var ranges List[ClassRange] = []
+    var first = true
+    for parser.index < parser.text.len {
+        if parser.text[parser.index] == 93 && !first
+            break
+        first = false
+        if parser.text[parser.index] == 92 {
+            const mark = parser.index
+            parser.index += 1
+            if parser.index >= parser.text.len
+                return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+            const escaped = parser.text[parser.index]
+            match escaped_ranges(escaped) {
+                Some(extra) => {
+                    parser.index += 1
+                    ranges = ranges + extra
+                    continue
+                }
+                None        => {
+                    parser.index = mark
+                }
+            }
+        }
+        const lo = parse_class_literal(parser)?
+        if parser.index + 1 < parser.text.len && parser.text[parser.index] == 45 &&
+            parser.text[parser.index + 1] != 93 {
+                parser.index += 1
+                const hi = parse_class_literal(parser)?
+                if hi < lo
+                    return Error(RegexInvalidClass(error_at(parser.text, parser.index)))
+                ranges += [range(lo, hi)]
+            } else {
+                ranges += [range(lo, lo)]
+            }
+    }
+    if parser.index >= parser.text.len || parser.text[parser.index] != 93
+        return Error(RegexInvalidClass(error_at(parser.text, parser.index)))
+    parser.index += 1
+    return Success(RClass(negated, ranges))
+}
+
+fn parse_escape_atom(parser RegexParser) Result[RegexNode, RegexError] {
+    parser.index += 1
+    if parser.index >= parser.text.len
+        return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+    const escaped = parser.text[parser.index]
+    parser.index += 1
+    if escaped_ranges(escaped) is Some(ranges) {
+        return Success(RClass(false, ranges))
+    }
+    if escaped == 98
+        return Success(RWordBoundary(false))
+    if escaped == 66
+        return Success(RWordBoundary(true))
+    if escaped == 120
+        return match parse_hex_escape(parser) {
+            Success(value) => Success(RLiteral(value))
+            Error(reason)  => Error(reason)
+        }
+    return match escaped_literal(escaped) {
+        Some(value) => Success(RLiteral(value))
+        None        => Error(RegexUnexpectedByte(error_at(parser.text, parser.index - 1), escaped))
+    }
+}
+
+fn parse_quantifier(parser RegexParser, atom RegexNode) Result[RegexNode, RegexError] {
+    if parser.index >= parser.text.len
+        return Success(atom)
+    const ch = parser.text[parser.index]
+    if ch == 42 {
+        parser.index += 1
+        return Success(RRepeat(atom, 0, -1))
+    }
+    if ch == 43 {
+        parser.index += 1
+        return Success(RRepeat(atom, 1, -1))
+    }
+    if ch == 63 {
+        parser.index += 1
+        return Success(RRepeat(atom, 0, 1))
+    }
+    if ch != 123
+        return Success(atom)
+    const mark = parser.index
+    parser.index += 1
+    if parser.index >= parser.text.len || !(parser.text[parser.index] >= 48 &&
+            parser.text[parser.index] <= 57) {
+            parser.index = mark
+            return Success(atom)
+        }
+    var min i32 = 0
+    for parser.index < parser.text.len &&
+        parser.text[parser.index] >= 48 && parser.text[parser.index] <= 57 {
+            if min < 100000
+                min = min * 10 + cast[i32](parser.text[parser.index] - 48)
+            parser.index += 1
+        }
+    var max = min
+    if parser.index < parser.text.len && parser.text[parser.index] == 44 {
+        parser.index += 1
+        if parser.index < parser.text.len && parser.text[parser.index] == 125 {
+            max = -1
+        } else {
+            max = 0
+            if parser.index >= parser.text.len || !(parser.text[parser.index] >= 48 &&
+                    parser.text[parser.index] <= 57)
+            return Error(RegexInvalidRepeat(error_at(parser.text, parser.index)))
+            for parser.index < parser.text.len &&
+                parser.text[parser.index] >= 48 && parser.text[parser.index] <= 57 {
+                    if max < 100000
+                        max = max * 10 + cast[i32](parser.text[parser.index] - 48)
+                    parser.index += 1
+                }
+            if max < min
+                return Error(RegexInvalidRepeat(error_at(parser.text, parser.index)))
+        }
+    }
+    if parser.index >= parser.text.len || parser.text[parser.index] != 125
+        return Error(RegexInvalidRepeat(error_at(parser.text, parser.index)))
+    parser.index += 1
+    return Success(RRepeat(atom, min, max))
+}
+
+fn parse_sequence(parser RegexParser) Result[RegexNode, RegexError] {
+    var parts List[RegexNode] = []
+    for parser.index < parser.text.len {
+        const ch = parser.text[parser.index]
+        if ch == 124 || ch == 41
+            break
+        if ch == 42 || ch == 43 || ch == 63
+            return Error(RegexUnexpectedByte(error_at(parser.text, parser.index), ch))
+        var atom RegexNode = RAny
+        if ch == 40 {
+            parser.index += 1
+            var capture = true
+            if parser.index + 1 < parser.text.len && parser.text[parser.index] == 63 &&
+                parser.text[parser.index + 1] == 58 {
+                    capture = false
+                    parser.index += 2
+                }
+            const group_index = parser.groups
+            if capture
+                parser.groups += 1
+            const inner = parse_alternation(parser)?
+            if parser.index >= parser.text.len || parser.text[parser.index] != 41
+                return Error(RegexUnclosedGroup(error_at(parser.text, parser.index)))
+            parser.index += 1
+            atom = if capture { RGroup(inner, group_index) } else { inner }
+        } else if ch == 91 {
+            atom = parse_class(parser)?
+        } else if ch == 92 {
+            atom = parse_escape_atom(parser)?
+        } else if ch == 46 {
+            parser.index += 1
+            atom = RAny
+        } else if ch == 94 {
+            parser.index += 1
+            atom = RStart
+        } else if ch == 36 {
+            parser.index += 1
+            atom = REnd
+        } else {
+            parser.index += 1
+            atom = RLiteral(ch)
+        }
+        parts += [parse_quantifier(parser, atom)?]
+    }
+    if parts.len == 1
+        return Success(parts[0])
+    return Success(RSequence(parts))
+}
+
+fn parse_alternation(parser RegexParser) Result[RegexNode, RegexError] {
+    var options List[RegexNode] = []
+    options += [parse_sequence(parser)?]
+    for parser.index < parser.text.len && parser.text[parser.index] == 124 {
+        parser.index += 1
+        options += [parse_sequence(parser)?]
+    }
+    if options.len == 1
+        return Success(options[0])
+    return Success(RAlternation(options))
+}
+
+pub fn compile_with(pattern str, options RegexOptions) Result[Regex, RegexError] {
+    var parser = RegexParser {
+        text = pattern,
+        index = 0,
+        groups = 0,
+        options = options
+    }
+    const root = parse_alternation(parser)?
+    if parser.index != pattern.len
+        return Error(RegexUnexpectedByte(error_at(pattern, parser.index),
+                pattern[parser.index]))
+    return Success(Regex {
+            source = pattern,
+            root = root,
+            groups = parser.groups,
+            options = options
+        })
+}
+
+pub fn compile(pattern str) Result[Regex, RegexError] =>
+    compile_with(pattern, default_options())
+
+fn byte_equal(a u8, b u8, options RegexOptions) bool {
+    if a == b
+        return true
+    if !options.case_insensitive
+        return false
+    return ascii_equal(a, b)
+}
+
+fn ascii_equal(a u8, b u8) bool {
+    var left = a
+    var right = b
+    if left >= 65 && left <= 90
+        left = trunc[u8](cast[u32](left) + 32)
+    if right >= 65 && right <= 90
+        right = trunc[u8](cast[u32](right) + 32)
+    return left == right
+}
+
+fn is_word_byte(ch u8) bool =>
+    (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) ||
+    (ch >= 97 && ch <= 122) || ch == 95
+
+fn class_contains(ranges List[ClassRange], ch u8) bool {
+    for current in ranges
+        if ch >= current.lo && ch <= current.hi
+            return true
+    return false
+}
+
+fn class_matches(negated bool, ranges List[ClassRange], ch u8,
+    options RegexOptions) bool {
+    var found = class_contains(ranges, ch)
+    if !found && options.case_insensitive {
+        if ch >= 65 && ch <= 90
+            found = class_contains(ranges, trunc[u8](cast[u32](ch) + 32))
+        else if ch >= 97 && ch <= 122
+            found = class_contains(ranges, trunc[u8](cast[u32](ch) - 32))
+    }
+    if negated
+        return !found
+    return found
+}
+
+fn step(state MatchState) bool {
+    state.steps += 1
+    return state.steps <= state.limit
+}
+
+fn set_capture(state MatchState, index i32, start i32, end i32) {
+    if index >= 0 && index < state.captures.len {
+        var captures = state.captures
+        captures[index] = RegexCapture { start = start, end = end }
+    }
+}
+
+fn match_parts_then(parts List[RegexNode], index i32, pos i32, state MatchState,
+    cont fn(i32) bool) bool {
+    if index >= parts.len
+        return cont(pos)
+    return match_node(parts[index], pos, state, fn(next i32) bool =>
+            match_parts_then(parts, index + 1, next, state, cont))
+}
+
+fn match_parts(parts List[RegexNode], index i32, pos i32, state MatchState) bool =>
+    match_parts_then(parts, index, pos, state, fn(next i32) bool => true)
+
+fn match_repeat(node RegexNode, count i32, pos i32, min i32, max i32,
+    state MatchState, cont fn(i32) bool) bool {
+    const snapshot = copy_captures(state.captures)
+    if max < 0 || count < max {
+        const advanced = match_node(node, pos, state, fn(next i32) bool {
+                if next == pos
+                    return false
+                    return match_repeat(node, count + 1, next, min, max, state, cont)
+                })
+        if advanced
+            return true
+        state.captures = copy_captures(snapshot)
+    }
+    if count >= min
+        return cont(pos)
+    return false
+}
+
+fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool {
+    if !step(state)
+        return false
+    match node {
+        RLiteral(value)          => {
+            if pos >= state.text.len
+                return false
+            if !byte_equal(value, state.text[cast[u64](pos)], state.options)
+                return false
+            return cont(pos + 1)
+        }
+        RAny                     => {
+            if pos >= state.text.len
+                return false
+            const ch = state.text[cast[u64](pos)]
+            if ch == 10 && !state.options.dot_matches_newline
+                return false
+            return cont(pos + 1)
+        }
+        RClass(negated, ranges)  => {
+            if pos >= state.text.len
+                return false
+            if !class_matches(negated, ranges, state.text[cast[u64](pos)], state.options)
+                return false
+            return cont(pos + 1)
+        }
+        RStart                   => {
+            if pos == 0
+                return cont(pos)
+            if state.options.multiline && pos > 0 &&
+                state.text[cast[u64](pos - 1)] == 10
+            return cont(pos)
+            return false
+        }
+        REnd                     => {
+            if pos >= state.text.len
+                return cont(pos)
+            if state.options.multiline && state.text[cast[u64](pos)] == 10
+                return cont(pos)
+            return false
+        }
+        RWordBoundary(negated)   => {
+            var before = false
+            var after = false
+            if pos > 0
+                before = is_word_byte(state.text[cast[u64](pos - 1)])
+            if pos < state.text.len
+                after = is_word_byte(state.text[cast[u64](pos)])
+            const boundary = before != after
+            if boundary != negated
+                return cont(pos)
+            return false
+        }
+        RSequence(parts)         => {
+            return match_parts_then(parts, 0, pos, state, cont)
+        }
+        RAlternation(options)    => {
+            for option in options {
+                const snapshot = copy_captures(state.captures)
+                if match_node(option, pos, state, cont)
+                    return true
+                state.captures = copy_captures(snapshot)
+            }
+            return false
+        }
+        RRepeat(inner, min, max) => {
+            return match_repeat(inner, 0, pos, min, max, state, cont)
+        }
+        RGroup(inner, index)     => {
+            const snapshot = copy_captures(state.captures)
+            var previous = RegexCapture { start = -1, end = -1 }
+            if index >= 0 && index < state.captures.len
+                previous = state.captures[index]
+            const matched = match_node(inner, pos, state, fn(end i32) bool {
+                    set_capture(state, index, pos, end)
+                    if cont(end)
+                        return true
+                        set_capture(state, index, previous.start, previous.end)
+                        return false
+                    })
+            if matched
+                return true
+            state.captures = copy_captures(snapshot)
+            return false
+        }
+    }
+}
+
+fn make_match(re Regex, text str, start i32, end i32,
+    captures List[RegexCapture]) RegexMatch {
+    var exposed List[Option[RegexCapture]] = [
+        Some(RegexCapture { start = start, end = end })
+    ]
+    for capture in captures {
+        var entry Option[RegexCapture] = None
+        if capture.start >= 0 && capture.end >= 0
+            entry = Some(RegexCapture { start = capture.start, end = capture.end })
+        exposed += [entry]
+    }
+    return RegexMatch { start = start, end = end, captures = exposed }
+}
+
+fn run_at(re Regex, text str, start i32) Option[RegexMatch] {
+    var state = MatchState {
+        text = text,
+        captures = empty_captures(re.groups),
+        steps = 0,
+        limit = 200000,
+        options = re.options
+    }
+    var finish = MatchEnd { value = -1 }
+    const matched = match_node(re.root, start, state, fn(end i32) bool {
+            finish.value = end
+            return true
+        })
+    if !matched
+        return None
+    return Some(make_match(re, text, start, finish.value, state.captures))
+}
+
+pub fn find_at(re Regex, text str, start u64) Option[RegexMatch] {
+    if start > text.len
+        return None
+    var at u64 = start
+    for at <= text.len {
+        if run_at(re, text, trunc[i32](at)) is Some(found) {
+            return Some(found)
+        }
+        at += 1
+    }
+    return None
+}
+
+pub fn find(re Regex, text str) Option[RegexMatch] => find_at(re, text, 0)
+
+pub fn is_match(re Regex, text str) bool => match find(re, text) {
+    Some(_) => true
+    None    => false
+}
+
+pub fn find_all(re Regex, text str) List[RegexMatch] {
+    var out List[RegexMatch] = []
+    var start u64 = 0
+    for start <= text.len {
+        match find_at(re, text, start) {
+            Some(found) => {
+                out += [found]
+                const end = cast[u64](found.end)
+                if end > start
+                    start = end
+                else
+                    start = end + 1
+            }
+            None        => {
+                break
+            }
+        }
+    }
+    return out
+}
+
+pub fn extract(found RegexMatch, text str, group i32) Option[str] {
+    if group < 0 || group >= found.captures.len
+        return None
+    return match found.captures[group] {
+        Some(capture) => {
+            if capture.start < 0 || capture.end < capture.start
+                None
+            else
+                Some(str::slice(text, cast[u64](capture.start), cast[u64](capture.end)))
+        }
+        None          => None
+    }
+}
+
+pub fn matched_text(found RegexMatch, text str) str =>
+    str::slice(text, cast[u64](found.start), cast[u64](found.end))
+
+fn replacement_text(template str, found RegexMatch, text str) str {
+    var out = ""
+    var i u64 = 0
+    for i < template.len {
+        const ch = template[i]
+        if ch == 36 && i + 1 < template.len {
+            const digit = template[i + 1]
+            if digit >= 48 && digit <= 57 {
+                const group = cast[i32](digit - 48)
+                if extract(found, text, group) is Some(value) {
+                    out += value
+                    i += 2
+                    continue
+                }
+            }
+        }
+        out += str::slice(template, i, i + 1)
+        i += 1
+    }
+    return out
+}
+
+pub fn replace(re Regex, text str, template str) str {
+    var out = ""
+    var start u64 = 0
+    for start <= text.len {
+        match find_at(re, text, start) {
+            Some(found) => {
+                out += str::slice(text, start, cast[u64](found.start))
+                out += replacement_text(template, found, text)
+                const end = cast[u64](found.end)
+                if end > start {
+                    start = end
+                } else {
+                    if end < text.len
+                        out += str::slice(text, end, end + 1)
+                    start = end + 1
+                }
+            }
+            None        => {
+                out += str::slice(text, start, text.len)
+                return out
+            }
+        }
+    }
+    return out
+}
+
+pub fn replace_first(re Regex, text str, template str) str => match find(re, text) {
+    Some(found) => {
+        str::slice(text, 0, cast[u64](found.start)) +
+        replacement_text(template, found, text) +
+        str::slice(text, cast[u64](found.end), text.len)
+    }
+    None        => text
+}
+
+pub fn replace_with(re Regex, text str, render fn(RegexMatch) str) str {
+    var out = ""
+    var start u64 = 0
+    for start <= text.len {
+        match find_at(re, text, start) {
+            Some(found) => {
+                out += str::slice(text, start, cast[u64](found.start))
+                out += render(found)
+                const end = cast[u64](found.end)
+                if end > start {
+                    start = end
+                } else {
+                    if end < text.len
+                        out += str::slice(text, end, end + 1)
+                    start = end + 1
+                }
+            }
+            None        => {
+                out += str::slice(text, start, text.len)
+                return out
+            }
+        }
+    }
+    return out
+}
+
+pub fn split(re Regex, text str) List[str] {
+    var out List[str] = []
+    var start u64 = 0
+    for start <= text.len {
+        match find_at(re, text, start) {
+            Some(found) => {
+                out += [str::slice(text, start, cast[u64](found.start))]
+                const end = cast[u64](found.end)
+                if end > start
+                    start = end
+                else
+                    start = end + 1
+            }
+            None        => {
+                out += [str::slice(text, start, text.len)]
+                return out
+            }
+        }
+    }
+    return out
+}
+
+pub fn escape(text str) str {
+    var out = ""
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == 46 || ch == 42 || ch == 43 || ch == 63 || ch == 40 ||
+            ch == 41 || ch == 91 || ch == 93 || ch == 123 || ch == 125 ||
+            ch == 124 || ch == 94 || ch == 36 || ch == 92 || ch == 45 {
+                out += "\\"
+            }
+        out += str::slice(text, i, i + 1)
+    }
+    return out
+}
+
+fn must_compile(pattern str) Regex =>
+    match compile(pattern) {
+        Success(value) => value
+        Error(_)       => Regex {
+            source = pattern,
+            root = RLiteral(0),
+            groups = 0,
+            options = default_options()
+        }
+    }
+
+fn must_compile_with(pattern str, options RegexOptions) Regex =>
+    match compile_with(pattern, options) {
+        Success(value) => value
+        Error(_)       => Regex {
+            source = pattern,
+            root = RLiteral(0),
+            groups = 0,
+            options = options
+        }
+    }
+
+test "literals and classes" {
+    const literal = must_compile("abc")
+    assert is_match(literal, "xxabcxx")
+    assert !is_match(literal, "abx")
+    const dot = must_compile("a.c")
+    assert is_match(dot, "abc")
+    assert !is_match(dot, "a\nc")
+    const cls = must_compile("[a-c]+")
+    assert is_match(cls, "xxabcxx")
+    assert !is_match(cls, "xxz")
+    const negated = must_compile("[^0-9]+")
+    assert is_match(negated, "abc")
+    assert !is_match(negated, "123")
+}
+
+test "anchors and escapes" {
+    const start = must_compile("^abc$")
+    assert is_match(start, "abc")
+    assert !is_match(start, "xabc")
+    const digits = must_compile("\\d+")
+    assert is_match(digits, "x123y")
+    const word = must_compile("\\w+")
+    assert is_match(word, "hello_1")
+    const space = must_compile("\\s+")
+    assert is_match(space, "a \tb")
+    const boundary = must_compile("\\bcat\\b")
+    assert is_match(boundary, "a cat here")
+    assert !is_match(boundary, "scatter")
+}
+
+test "groups alternation and repetition" {
+    const grouped = must_compile("(ab)+")
+    assert is_match(grouped, "ababab")
+    const alternate = must_compile("cat|dog")
+    assert is_match(alternate, "a dog")
+    assert !is_match(alternate, "cow")
+    const optional = must_compile("colou?r")
+    assert is_match(optional, "color")
+    assert is_match(optional, "colour")
+    const counted = must_compile("a{2,4}")
+    assert is_match(counted, "aaa")
+    assert !is_match(counted, "a")
+    const noncapture = must_compile("(?:ab)+")
+    assert is_match(noncapture, "abab")
+}
+
+test "captures and replacement" {
+    const re = must_compile("(\\w+)-(\\d+)")
+    const found = match find(re, "id-42") {
+        Some(value) => value
+        None        => RegexMatch { start = -1, end = -1, captures = [] }
+    }
+    assert found.start == 0
+    assert found.end == 5
+    assert match extract(found, "id-42", 1) {
+        Some(value) => value == "id"
+        None        => false
+    }
+    assert match extract(found, "id-42", 2) {
+        Some(value) => value == "42"
+        None        => false
+    }
+    assert replace(re, "id-42 id-7", "$1:$2") == "id:42 id:7"
+    assert replace_first(re, "id-42 id-7", "$2") == "42 id-7"
+    assert matched_text(found, "id-42") == "id-42"
+}
+
+test "find all split and escape" {
+    const vowels = must_compile("[aeiou]")
+    const all = find_all(vowels, "banana")
+    assert all.len == 3
+    assert all[0].start == 1
+    assert split(must_compile(","), "a,b,,c").len == 4
+    assert escape("a.b*c") == "a\\.b\\*c"
+    assert is_match(must_compile(escape("a.b")), "a.b")
+    assert !is_match(must_compile(escape("a.b")), "acb")
+}
+
+test "case insensitive and multiline" {
+    const options = RegexOptions {
+        case_insensitive = true,
+        multiline = true,
+        dot_matches_newline = true
+    }
+    const re = must_compile_with("^hello$", options)
+    assert is_match(re, "x\nhello\ny")
+    assert is_match(must_compile_with("abc", options), "ABC")
+    assert is_match(must_compile_with("a.c", options), "a\nc")
+}

@@ -1,0 +1,205 @@
+// Fast, non-cryptographic random numbers. The generator is explicit state,
+// so callers can keep one per thread or use separate generators freely.
+
+pub type FastRng {
+    state u64
+}
+
+@cfg(family == unix)
+extern (C) getpid() i32 = "getpid"
+
+@cfg(family == windows)
+extern (C) _getpid() i32 = "_getpid"
+
+extern (C) time(timer ptr) i64 = "time"
+extern (C) clock() i64 = "clock"
+
+fn mix_seed(seed u64) u64 {
+    var z = seed + 11400714819323198485
+    z = (z ^ (z >> 30)) * 13787848793156543929
+    z = (z ^ (z >> 27)) * 10723151780598845931
+    z = z ^ (z >> 31)
+    if z == 0
+        return 88172645463325252
+    return z
+}
+
+fn entropy_seed() u64 {
+    const seconds = cast[u64](time(ptr::null()))
+    const ticks = cast[u64](clock())
+    const pid = cast[u64](@cfg {
+        family == unix => getpid()
+        family == windows => _getpid()
+    })
+    return mix_seed(seconds ^ (ticks * 6364136223846793005) ^
+                    (pid * 1442695040888963407))
+}
+
+pub fn new(seed u64) FastRng => FastRng { state = mix_seed(seed) }
+
+pub fn from_entropy() FastRng => new(entropy_seed())
+
+pub fn next_u64(rng FastRng) u64 {
+    var x = rng.state
+    x = x ^ (x >> 12)
+    x = x ^ (x << 25)
+    x = x ^ (x >> 27)
+    rng.state = x
+    return x * 2685821657736338717
+}
+
+pub fn next_u32(rng FastRng) u32 => trunc[u32](next_u64(rng) >> 32)
+
+pub fn next_i32(rng FastRng) i32 => cast[i32](next_u32(rng))
+
+pub fn below_u64(rng FastRng, limit u64) u64 {
+    if limit == 0
+        return 0
+    const bound = 18446744073709551615
+    const remainder = (bound % limit) + 1
+    const zero u64 = 0
+    const threshold = if remainder == limit { zero } else { remainder }
+    for {
+        const value = next_u64(rng)
+        if threshold == 0 || value >= threshold
+            return value % limit
+    }
+    return 0
+}
+
+pub fn below(rng FastRng, limit u32) u32 {
+    if limit == 0
+        return 0
+    return trunc[u32](below_u64(rng, cast[u64](limit)))
+}
+
+pub fn below_i32(rng FastRng, limit i32) i32 {
+    if limit <= 0
+        return 0
+    return trunc[i32](below_u64(rng, cast[u64](limit)))
+}
+
+pub fn range(rng FastRng, lo i32, hi i32) i32 {
+    if hi <= lo
+        return lo
+    const span = cast[u64](hi - lo)
+    return lo + trunc[i32](below_u64(rng, span))
+}
+
+pub fn bool(rng FastRng) bool => (next_u64(rng) & 1) == 1
+
+pub fn coin_flip(rng FastRng) bool => bool(rng)
+
+pub fn f64(rng FastRng) f64 =>
+    cast[f64](next_u64(rng) >> 11) * 0.00000000000000011102230246251565
+
+pub fn fill(rng FastRng, data bytes) bytes {
+    var out = data
+    var i u64 = 0
+    for i < out.len {
+        const value = next_u64(rng)
+        for byte in 0..8 {
+            if i >= out.len
+                break
+            out[i] = trunc[u8](value >> cast[u64](byte * 8))
+            i += 1
+        }
+    }
+    return out
+}
+
+pub fn bytes(rng FastRng, length u64) bytes {
+    const data = bytes::new(length)
+    return fill(rng, data)
+}
+
+pub fn shuffle[T](rng FastRng, items List[T]) List[T] {
+    var out = items
+    if out.len <= 1
+        return out
+    var i i32 = out.len - 1
+    for i > 0 {
+        const j = below_i32(rng, i + 1)
+        const saved = out[i]
+        out[i] = out[j]
+        out[j] = saved
+        i -= 1
+    }
+    return out
+}
+
+pub fn choose[T](rng FastRng, items List[T]) Option[T] {
+    if items.len == 0
+        return None
+    const index = below_i32(rng, items.len)
+    return Some(items[index])
+}
+
+pub fn take[T](rng FastRng, items List[T], count i32) List[T] {
+    if count <= 0 || items.len == 0
+        return []
+    const pool = shuffle(rng, items)
+    const limit = if count < pool.len { count } else { pool.len }
+    var out List[T] = []
+    for i in 0..limit
+        out += [pool[i]]
+    return out
+}
+
+test "seeded generators are deterministic" {
+    const first = new(12345)
+    const second = new(12345)
+    for i in 0..10
+        assert next_u64(first) == next_u64(second)
+    const other = new(54321)
+    assert next_u64(other) != next_u64(new(12345))
+}
+
+test "values respect bounds" {
+    const rng = from_entropy()
+    for i in 0..100 {
+        assert below(rng, 10) < 10
+        assert below_i32(rng, 5) < 5
+        const value = range(rng, -3, 4)
+        assert value >= -3 && value < 4
+        const real = f64(rng)
+        assert real >= 0.0 && real < 1.0
+    }
+    assert below(rng, 0) == 0
+    assert range(rng, 5, 5) == 5
+}
+
+test "fill bytes and choose" {
+    const rng = new(7)
+    const data = bytes(rng, 32)
+    assert data.len == 32
+    var changed = false
+    for i in 0..32
+        if data[i] != 0
+            changed = true
+    assert changed
+    assert match choose(rng, [1, 2, 3]) {
+        Some(value) => value >= 1 && value <= 3
+        None        => false
+    }
+    const empty List[i32] = []
+    assert match choose(rng, empty) {
+        Some(_) => false
+        None    => true
+    }
+}
+
+test "shuffle and take" {
+    const rng = new(99)
+    const values = [1, 2, 3, 4, 5]
+    const shuffled = shuffle(rng, values)
+    assert shuffled.len == 5
+    var total = 0
+    for value in shuffled
+        total += value
+    assert total == 15
+    const picked = take(rng, values, 2)
+    assert picked.len == 2
+    assert take(rng, values, 0).len == 0
+    assert take(rng, values, 50).len == 5
+}
