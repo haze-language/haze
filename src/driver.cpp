@@ -83,7 +83,7 @@ void usage(FILE* f) {
                     "  restore [name]    restore dependencies from haze.lock\n"
                     "  upgrade [name]    upgrade dependencies and refresh haze.lock\n"
                     "  doc     [-md|-adoc]\n"
-                    "          <path>    generate module documentation (HTML by default)\n"
+                    "          <path>    generate module documentation\n"
                     "  version           print version\n"
                     "  about             print more information about haze\n"
                     "  uqbe              emit UQBE IL\n"
