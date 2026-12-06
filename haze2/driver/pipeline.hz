@@ -192,7 +192,7 @@ fn skip_space(source str, start i32) i32 {
     for index < source.len &&
         (source[index] == 32 || source[index] == 9 || source[index] == 10 || source[index] == 13) {
             index += 1
-        }
+    }
     return index
 }
 
@@ -203,7 +203,7 @@ fn trim_text(value str) str {
     for last > first &&
         (value[last - 1] == 32 || value[last - 1] == 9 || value[last - 1] == 10 || value[last - 1] == 13) {
             last -= 1
-        }
+    }
     return str::slice(value, first, last)
 }
 

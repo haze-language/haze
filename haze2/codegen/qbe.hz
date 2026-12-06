@@ -2065,43 +2065,43 @@ fn emit_binary(
     if op == BinaryOp.Add || op == BinaryOp.Sub || op == BinaryOp.Mul ||
         op == BinaryOp.Div || op == BinaryOp.Rem {
             left_value = cast_qval(state, left_value, ty, whole.span)?
-            right_value = cast_qval(state, right_value, ty, whole.span)?
-            if ty is TF64 {
-                const ins = if op == BinaryOp.Add {
-                    "add"
-                } else if op == BinaryOp.Sub {
-                    "sub"
-                } else if op == BinaryOp.Mul {
-                    "mul"
-                } else {
-                    "div"
-                }
-                emit(state, temp + " =d " + ins + " " + left_value.text + ", " + right_value.text)
-                return Success(qval(temp, ty))
-            }
-            const unsigned_div = is_unsigned(ty)
+        right_value = cast_qval(state, right_value, ty, whole.span)?
+        if ty is TF64 {
             const ins = if op == BinaryOp.Add {
                 "add"
             } else if op == BinaryOp.Sub {
                 "sub"
             } else if op == BinaryOp.Mul {
                 "mul"
-            } else if op == BinaryOp.Div {
-                if unsigned_div {
-                    "udiv"
-                } else {
-                    "div"
-                }
             } else {
-                if unsigned_div {
-                    "urem"
-                } else {
-                    "rem"
-                }
+                "div"
             }
-            emit(state, temp + " =" + qbe_type(ty) + " " + ins + " " + left_value.text + ", " + right_value.text)
-            return Success(normalize_int(state, qval(temp, ty), ty))
+            emit(state, temp + " =d " + ins + " " + left_value.text + ", " + right_value.text)
+            return Success(qval(temp, ty))
         }
+        const unsigned_div = is_unsigned(ty)
+        const ins = if op == BinaryOp.Add {
+            "add"
+        } else if op == BinaryOp.Sub {
+            "sub"
+        } else if op == BinaryOp.Mul {
+            "mul"
+        } else if op == BinaryOp.Div {
+            if unsigned_div {
+                "udiv"
+            } else {
+                "div"
+            }
+        } else {
+            if unsigned_div {
+                "urem"
+            } else {
+                "rem"
+            }
+        }
+        emit(state, temp + " =" + qbe_type(ty) + " " + ins + " " + left_value.text + ", " + right_value.text)
+        return Success(normalize_int(state, qval(temp, ty), ty))
+    }
     if op == BinaryOp.BitAnd || op == BinaryOp.BitOr || op == BinaryOp.BitXor {
         left_value = cast_qval(state, left_value, ty, whole.span)?
         right_value = cast_qval(state, right_value, ty, whole.span)?

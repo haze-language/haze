@@ -349,10 +349,10 @@ fn parse_type_expr(state ParserState) Result[TypeExpr, Diagnostic] {
         expect(state, TokenKind.RParen, "expected ')' after function type parameters")?
         var result = type_name(previous(state).span, "void")
         if !check(state, TokenKind.Arrow) && !check(state, TokenKind.LBrace) &&
-                !check(state, TokenKind.Comma) && !check(state, TokenKind.RParen) &&
-                !check(state, TokenKind.RBracket) && !at_end(state) {
+            !check(state, TokenKind.Comma) && !check(state, TokenKind.RParen) &&
+            !check(state, TokenKind.RBracket) && !at_end(state) {
                 result = parse_type_expr(state)?
-            }
+        }
         return Success(type_function(join(start, result.span), params, result))
     }
     const name_token = expect(state, TokenKind.Ident, "expected a type")?
@@ -1320,7 +1320,7 @@ fn format_separator(source str) i32 {
             if (index == 0 || source[index - 1] != 58) &&
                 (index + 1 == source.len || source[index + 1] != 58) {
                     return index
-                }
+            }
         }
         index += 1
     }
@@ -1598,11 +1598,11 @@ fn parse_trait_method(
     const params = parse_method_params(state)?
     var return_type Option[TypeExpr] = None
     if !check(state, TokenKind.Arrow) && !check(state, TokenKind.LBrace) &&
-            !check(state, TokenKind.Colon) && !check(state, TokenKind.RBrace) &&
-            !check(state, TokenKind.KwPub) && !check(state, TokenKind.KwPure) &&
-            !check(state, TokenKind.KwFn) && !at_end(state) {
+        !check(state, TokenKind.Colon) && !check(state, TokenKind.RBrace) &&
+        !check(state, TokenKind.KwPub) && !check(state, TokenKind.KwPure) &&
+        !check(state, TokenKind.KwFn) && !at_end(state) {
             return_type = Some(parse_type_expr(state)?)
-        }
+    }
     var clauses List[ContractClause] = []
     for check(state, TokenKind.Colon) {
         advance(state)

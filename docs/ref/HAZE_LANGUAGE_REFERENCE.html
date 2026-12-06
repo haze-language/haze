@@ -980,7 +980,7 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <li><a href="#_language_server">Language Server</a></li>
 </ul>
 </li>
-<li><a href="#hlr-reference-memory-and-gc">Memory and Garbage Collection</a>
+<li><a href="#hlr-reference-memory-and-gc">Memory Management</a>
 <ul class="sectlevel3">
 <li><a href="#_managed_and_unmanaged_values_2">Managed and Unmanaged Values</a></li>
 <li><a href="#_reference_semantics">Reference Semantics</a></li>
@@ -1773,7 +1773,7 @@ fn main() {
 <div class="sect3">
 <h4 id="_memory_2"><a class="anchor" href="#_memory_2"></a>Memory</h4>
 <div class="paragraph">
-<p>Managed values are reclaimed automatically. The compiler tracks roots, so closures and local references remain valid across allocation points. <code>str</code> is an immutable string value; <code>cstr</code> is a raw C string used at the FFI boundary. See <a href="#hlr-reference-memory-and-gc">Memory and Garbage Collection</a> and <a href="#hlr-reference-extern-and-ffi">Extern and C FFI</a>.</p>
+<p>Managed values are reclaimed automatically. The compiler tracks roots, so closures and local references remain valid across allocation points. <code>str</code> is an immutable string value; <code>cstr</code> is a raw C string used at the FFI boundary. See <a href="#hlr-reference-memory-and-gc">Memory Management</a> and <a href="#hlr-reference-extern-and-ffi">Extern and C FFI</a>.</p>
 </div>
 </div>
 </div>
@@ -12513,7 +12513,7 @@ fn withdraw(account Account, amount i64) Account
 <div class="sect3">
 <h4 id="_formatting"><a class="anchor" href="#_formatting"></a>Formatting</h4>
 <div class="paragraph">
-<p><code>haze fmt</code> uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into <code>&#8658;</code> bodies. It also rewrites an exhaustive two-arm <code>match</code> with an empty <code>Success</code>/<code>Error</code> or <code>Some</code>/<code>None</code> arm into an equivalent <code>if ... is ...</code> expression. <code>-w</code> writes the result back; <code>-fcheck</code> exits non-zero when the file is not formatted.</p>
+<p><code>haze fmt</code> uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into <code>&#8658;</code> bodies. It also rewrites an exhaustive two-arm <code>match</code> with an empty <code>Success</code>/<code>Error</code> or <code>Some</code>/<code>None</code> arm into an equivalent <code>if &#8230;&#8203; is &#8230;&#8203;</code> expression. <code>-w</code> writes the result back; <code>-fcheck</code> exits non-zero when the file is not formatted.</p>
 </div>
 <div class="paragraph">
 <p>The formatter does not type-check and does not evaluate <code>@cfg</code>. A malformed token stream fails to format.</p>
@@ -12591,7 +12591,7 @@ fn withdraw(account Account, amount i64) Account
 </div>
 </div>
 <div class="sect2">
-<h3 id="hlr-reference-memory-and-gc"><a class="anchor" href="#hlr-reference-memory-and-gc"></a>Memory and Garbage Collection</h3>
+<h3 id="hlr-reference-memory-and-gc"><a class="anchor" href="#hlr-reference-memory-and-gc"></a>Memory Management</h3>
 <div class="paragraph">
 <p>The compiler identifies values that need tracing, emits root maps at collection points, and lets the runtime reclaim unreachable objects. There is no manual <code>free</code>, reference counting, or lifetime parameters.</p>
 </div>
@@ -12739,7 +12739,7 @@ print(values[0])     // 9</code></pre>
 <div class="sect3">
 <h4 id="_concurrency"><a class="anchor" href="#_concurrency"></a>Concurrency</h4>
 <div class="paragraph">
-<p>The runtime supports multiple mutators and parallel collection for embedding and runtime tests. The language has no thread, async, or synchronization syntax. A Haze program can use operating-system processes through the standard library but cannot spawn a Haze thread. Do not assume a managed value is safe to share across threads unless the embedding layer provides a synchronization protocol.</p>
+<p>The runtime supports multiple mutators and parallel collection. Haze programs can spawn and join threads, sleep, yield, and synchronize with mutexes through <code>std/thread</code>; the language itself has no thread, async, or synchronization syntax. Do not assume a managed value is safe to share across threads unless access is serialized by a <code>std/thread</code> mutex or an embedding-level synchronization protocol.</p>
 </div>
 </div>
 <div class="sect3">
@@ -13680,7 +13680,7 @@ test "checked construction boundary" {
 </div>
 <div id="footer">
 <div id="footer-text">
-Last updated 2026-12-05 13:16:51 UTC
+Last updated 2026-12-06 00:03:46 UTC
 </div>
 </div>
 </body>
