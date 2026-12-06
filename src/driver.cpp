@@ -58,6 +58,7 @@ struct Options {
     std::string dependency_vcs;
     std::vector<std::string> link_dirs;
     std::vector<std::string> link_libs;
+    std::vector<std::string> cc_flags;
 };
 
 void usage(FILE* f) {
@@ -66,8 +67,10 @@ void usage(FILE* f) {
                     "usage: haze [options] file.hz\n"
                     "\n"
                     "commands:\n"
-                    "  run   <file.hz>   compile and run an executable\n"
-                    "  check <file.hz>   parse and type-check without generating output\n"
+                    "  build [file.hz]   compile an executable; with no file, build the\n"
+                    "                    entry point and settings from haze.toml\n"
+                    "  run   [file.hz]   compile and run an executable\n"
+                    "  check [file.hz]   parse and type-check without generating output\n"
                     "  fmt   [-stdin]\n"
                     "        <file.hz>\n"
                     "                    format a source file and print to stdout\n"
@@ -115,30 +118,6 @@ std::string lower(std::string s) {
     for (char& c : s)
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     return s;
-}
-
-std::string canonical_target(std::string name) {
-    name = lower(std::move(name));
-    if (name == "amd64_sysv" || name == "amd64_apple" || name == "amd64_win" || name == "arm64" ||
-        name == "arm64_apple" || name == "arm64_win" || name == "rv64")
-        return name;
-    if (name == "linux/amd64" || name == "freebsd/amd64" || name == "openbsd/amd64" ||
-        name == "netbsd/amd64" || name == "dragonfly/amd64")
-        return "amd64_sysv";
-    if (name == "linux/arm64" || name == "freebsd/arm64" || name == "openbsd/arm64" ||
-        name == "netbsd/arm64")
-        return "arm64";
-    if (name == "linux/riscv64")
-        return "rv64";
-    if (name == "darwin/amd64" || name == "macos/amd64" || name == "macosx/amd64")
-        return "amd64_apple";
-    if (name == "darwin/arm64" || name == "macos/arm64" || name == "macosx/arm64")
-        return "arm64_apple";
-    if (name == "windows/amd64" || name == "win/amd64")
-        return "amd64_win";
-    if (name == "windows/arm64" || name == "win/arm64")
-        return "arm64_win";
-    return name;
 }
 
 std::string read_file(const fs::path& p) {
@@ -553,26 +532,61 @@ fs::path executable_dir(const char* argv0) {
 }
 
 fs::path find_project_root(const fs::path& start) {
-    std::error_code ec;
-    fs::path p = fs::weakly_canonical(fs::absolute(start, ec), ec);
-    if (ec)
-        p = fs::absolute(start);
-    if (!fs::is_directory(p, ec))
-        p = p.parent_path();
-    for (;;) {
-        if (fs::is_regular_file(p / "haze.toml", ec))
-            return p;
-        if (p == p.parent_path())
-            break;
-        p = p.parent_path();
-    }
-    return {};
+    std::string root = haze::find_manifest_root(start.string());
+    return root.empty() ? fs::path() : fs::path(root);
 }
 
 void apply_project_root(const fs::path& input) {
     fs::path root = find_project_root(input);
     if (!root.empty())
         haze::set_project_root(root.string());
+}
+
+std::string resolve_from_root(const fs::path& root, const std::string& path) {
+    fs::path candidate(path);
+    if (candidate.is_absolute())
+        return path;
+    return (root / candidate).lexically_normal().string();
+}
+
+void apply_build_config(Options& opt, const haze::Manifest& manifest, const fs::path& root) {
+    const haze::BuildConfig& build = manifest.build;
+    if (opt.target.empty())
+        opt.target = build.target;
+    if (opt.cc.empty() && !build.cc.empty()) {
+        bool has_separator =
+            build.cc.find('/') != std::string::npos || build.cc.find('\\') != std::string::npos;
+        opt.cc = has_separator ? resolve_from_root(root, build.cc) : build.cc;
+    }
+    if (opt.runtime.empty() && !build.runtime.empty())
+        opt.runtime = resolve_from_root(root, build.runtime);
+    if (build.release)
+        opt.release = true;
+    if (build.dynamic)
+        opt.dynamic = true;
+
+    std::vector<std::string> link_dirs;
+    for (auto& dir : build.lib_dirs)
+        link_dirs.push_back(resolve_from_root(root, dir));
+    link_dirs.insert(link_dirs.end(), opt.link_dirs.begin(), opt.link_dirs.end());
+    opt.link_dirs = std::move(link_dirs);
+
+    std::vector<std::string> link_libs = build.libs;
+    link_libs.insert(link_libs.end(), opt.link_libs.begin(), opt.link_libs.end());
+    opt.link_libs = std::move(link_libs);
+
+    opt.cc_flags.insert(opt.cc_flags.begin(), build.cc_flags.begin(), build.cc_flags.end());
+}
+
+bool load_project_config(Options& opt, const fs::path& probe, fs::path& root) {
+    root = find_project_root(probe);
+    if (root.empty())
+        return true;
+    haze::Manifest manifest;
+    if (!haze::load_manifest(root.string(), manifest))
+        return false;
+    apply_build_config(opt, manifest, root);
+    return true;
 }
 
 std::string find_runtime(const Options& o, const fs::path& exe_dir, const fs::path& tmp) {
@@ -675,217 +689,8 @@ std::string paint(const std::string& text, const char* code, bool color) {
     return std::string(code) + text + "\x1b[0m";
 }
 
-std::vector<std::string> split_lines(const std::string& source) {
-    std::vector<std::string> lines;
-    std::string current;
-    for (char c : source) {
-        if (c == '\n') {
-            if (!current.empty() && current.back() == '\r')
-                current.pop_back();
-            lines.push_back(current);
-            current.clear();
-        } else {
-            current.push_back(c);
-        }
-    }
-    if (!current.empty()) {
-        if (current.back() == '\r')
-            current.pop_back();
-        lines.push_back(current);
-    }
-    return lines;
-}
-
-std::string expand_tabs(const std::string& line) {
-    std::string out;
-    for (char c : line) {
-        if (c == '\t')
-            out += "    ";
-        else
-            out.push_back(c);
-    }
-    return out;
-}
-
-int display_col(const std::string& line, int col) {
-    if (col < 1)
-        col = 1;
-    int display = 0;
-    int index = 0;
-    for (char c : line) {
-        if (index >= col - 1)
-            break;
-        display += c == '\t' ? 4 : 1;
-        index++;
-    }
-    return display;
-}
-
-std::pair<int, int> infer_label_span(const std::string& line, int start, int end) {
-    if (end > start)
-        return {start, end};
-    if (start < 1)
-        start = 1;
-    size_t index = static_cast<size_t>(start - 1);
-    if (index >= line.size())
-        return {start, start + 1};
-    auto is_ident = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
-    if (is_ident(line[index])) {
-        size_t begin = index;
-        while (begin > 0 && is_ident(line[begin - 1]))
-            begin--;
-        size_t finish = index + 1;
-        while (finish < line.size() && is_ident(line[finish]))
-            finish++;
-        return {static_cast<int>(begin) + 1, static_cast<int>(finish) + 1};
-    }
-    if (line[index] == '"') {
-        size_t finish = index + 1;
-        while (finish < line.size()) {
-            if (line[finish] == '\\') {
-                finish += 2;
-                continue;
-            }
-            if (line[finish] == '"') {
-                finish++;
-                break;
-            }
-            finish++;
-        }
-        return {start, static_cast<int>(finish) + 1};
-    }
-    auto is_op = [](char c) { return std::strchr("+-*/%=<>!&|^~?", c) != nullptr; };
-    if (is_op(line[index])) {
-        size_t finish = index + 1;
-        while (finish < line.size() && is_op(line[finish]))
-            finish++;
-        return {start, static_cast<int>(finish) + 1};
-    }
-    return {start, start + 1};
-}
-
 std::string format_error(const std::string& file, const std::string& source, const haze::Error& e) {
-    bool color = haze::color_enabled(stderr);
-    const char* kRed = "\x1b[1;31m";
-    const char* kRedDim = "\x1b[31m";
-    const char* kCyanLight = "\x1b[96m";
-    const char* kCyanDark = "\x1b[36m";
-    const char* kDim = "\x1b[2m";
-
-    std::ostringstream out;
-    out << paint("error:", kRed, color) << ' ' << e.what() << '\n';
-
-    std::vector<std::string> lines = split_lines(source);
-    if (lines.empty() || e.pos.line < 1 || e.pos.line > static_cast<int>(lines.size())) {
-        out << "  --> " << file << ':' << e.pos.line << ':' << e.pos.col << '\n';
-        for (auto& note : e.notes)
-            out << "  " << paint("* note: ", kCyanLight, color) << note << '\n';
-        for (auto& hint : e.hints)
-            out << "  " << paint("* hint: ", kCyanDark, color) << hint << '\n';
-        return out.str();
-    }
-
-    struct RenderLabel {
-        int line = 1;
-        int start = 1;
-        int end = 2;
-        std::string message;
-        bool primary = false;
-    };
-    std::vector<RenderLabel> labels;
-
-    auto add_label = [&](haze::Pos pos, haze::Pos end, const std::string& message, bool primary) {
-        if (pos.line < 1 || pos.line > static_cast<int>(lines.size()))
-            return;
-        RenderLabel label;
-        label.line = pos.line;
-        if (end.line == pos.line && end.col > pos.col) {
-            label.start = pos.col;
-            label.end = end.col;
-        } else {
-            auto span =
-                infer_label_span(lines[static_cast<size_t>(pos.line - 1)], pos.col, pos.col);
-            label.start = span.first;
-            label.end = span.second;
-        }
-        label.message = message;
-        label.primary = primary;
-        labels.push_back(std::move(label));
-    };
-
-    add_label(e.pos, e.end, e.primary_message, true);
-    for (auto& label : e.labels)
-        add_label(label.pos, label.end, label.message, false);
-
-    std::stable_sort(labels.begin(), labels.end(), [](const RenderLabel& a, const RenderLabel& b) {
-        if (a.line != b.line)
-            return a.line < b.line;
-        if (a.primary != b.primary)
-            return a.primary;
-        return a.start < b.start;
-    });
-
-    std::vector<int> line_numbers;
-    for (auto& label : labels) {
-        bool seen = false;
-        for (int n : line_numbers)
-            if (n == label.line)
-                seen = true;
-        if (!seen)
-            line_numbers.push_back(label.line);
-    }
-    std::sort(line_numbers.begin(), line_numbers.end());
-
-    int max_line = line_numbers.empty() ? e.pos.line : line_numbers.back();
-    int width = static_cast<int>(std::to_string(max_line).size());
-    std::string gutter(static_cast<size_t>(width), ' ');
-
-    out << gutter << "--> " << file << ':' << e.pos.line << ':' << e.pos.col << '\n';
-    out << gutter << paint(" |", kDim, color) << '\n';
-
-    int previous_line = -1;
-    for (size_t group = 0; group < line_numbers.size(); group++) {
-        int line_no = line_numbers[group];
-        if (group > 0 && line_no > previous_line + 1)
-            out << paint("...", kDim, color) << '\n';
-        const std::string& raw = lines[static_cast<size_t>(line_no - 1)];
-        std::string expanded = expand_tabs(raw);
-        std::string number = std::to_string(line_no);
-        out << paint(std::string(static_cast<size_t>(width - number.size()), ' ') + number, kDim,
-                     color)
-            << paint(" | ", kDim, color) << expanded << '\n';
-
-        for (auto& label : labels) {
-            if (label.line != line_no)
-                continue;
-            int start = display_col(raw, label.start);
-            int end = display_col(raw, label.end);
-            if (end <= start)
-                end = start + 1;
-            int last = static_cast<int>(expanded.size());
-            if (start > last)
-                start = last;
-            if (end > last + 1)
-                end = last + 1;
-            std::string marker(static_cast<size_t>(end - start), label.primary ? '^' : '-');
-            out << gutter << paint(" | ", kDim, color)
-                << std::string(static_cast<size_t>(start), ' ')
-                << paint(marker, label.primary ? kRed : kRedDim, color);
-            if (!label.message.empty()) {
-                out << ' ' << paint(label.message, label.primary ? kRed : kRedDim, color);
-            }
-            out << '\n';
-        }
-        previous_line = line_no;
-    }
-
-    if (!e.notes.empty() || !e.hints.empty())
-        out << gutter << paint(" |", kDim, color) << '\n';
-    for (auto& note : e.notes)
-        out << gutter << ' ' << paint("* note: ", kCyanLight, color) << note << '\n';
-    for (auto& hint : e.hints)
-        out << gutter << ' ' << paint("* hint: ", kCyanDark, color) << hint << '\n';
-    return out.str();
+    return haze::format_source_error(file, source, e, haze::color_enabled(stderr));
 }
 
 std::string format_warning(const std::string& file, const haze::Warning& w) {
@@ -1044,7 +849,11 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
 
     if (opt.emit_obj) {
         std::string out = opt.output.empty() ? default_output(opt.input, ".o") : opt.output;
-        std::vector<std::string> cmd = {cc, "-c", asmpath.string(), "-o", out};
+        std::vector<std::string> cmd = {cc, "-c"};
+        cmd.insert(cmd.end(), opt.cc_flags.begin(), opt.cc_flags.end());
+        cmd.push_back(asmpath.string());
+        cmd.push_back("-o");
+        cmd.push_back(out);
         int rc = run_tool(cmd, opt.verbose);
         if (rc != 0)
             throw std::runtime_error("assembler failed");
@@ -1072,6 +881,7 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
         cmd.push_back("-static");
     cmd.push_back("-pthread");
 #endif
+    cmd.insert(cmd.end(), opt.cc_flags.begin(), opt.cc_flags.end());
     cmd.push_back(asmpath.string());
     cmd.push_back(runtime);
     for (auto& dir : opt.link_dirs)
@@ -1291,7 +1101,8 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
     }
     std::sort(files.begin(), files.end());
 
-    std::string target = opt.target.empty() ? qbe_default_target() : canonical_target(opt.target);
+    std::string target =
+        opt.target.empty() ? qbe_default_target() : haze::canonical_target(opt.target);
     if (!qbe_target_supported(target.c_str()))
         throw std::runtime_error("unknown target '" + target +
                                  "'; supported: " + qbe_target_list());
@@ -1629,6 +1440,9 @@ int main(int argc, char** argv) {
                 return 2;
             }
             try {
+                fs::path root;
+                if (!load_project_config(opt, fs::path(positional[1]), root))
+                    return 1;
                 return run_test_path(positional[1], opt, argv[0]);
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "haze: %s\n", e.what());
@@ -1766,6 +1580,60 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    fs::path project_root;
+    haze::Manifest manifest;
+    bool have_manifest = false;
+    if (positional.size() <= 1) {
+        fs::path probe = positional.empty() ? fs::current_path() : fs::path(positional.front());
+        project_root = find_project_root(probe);
+        if (!project_root.empty()) {
+            if (!haze::load_manifest(project_root.string(), manifest))
+                return 1;
+            have_manifest = true;
+            haze::set_project_root(project_root.string());
+            apply_build_config(opt, manifest, project_root);
+        }
+    }
+
+    if (positional.empty()) {
+        if (!have_manifest) {
+            usage(stderr);
+            return 2;
+        }
+        std::string entry = manifest.entry;
+        if (entry.empty()) {
+            for (const char* candidate : {"src/main.hz", "main.hz"}) {
+                std::error_code ec;
+                if (fs::is_regular_file(project_root / candidate, ec)) {
+                    entry = candidate;
+                    break;
+                }
+            }
+        }
+        if (entry.empty()) {
+            std::fprintf(stderr, "haze: no input file given and no entry point configured\n");
+            std::fprintf(stderr, "  * hint: add entry = \"src/main.hz\" under [package] in %s\n",
+                         (project_root / "haze.toml").string().c_str());
+            return 2;
+        }
+        fs::path entry_path(entry);
+        if (entry_path.is_relative())
+            entry_path = project_root / entry_path;
+        std::error_code ec;
+        if (!fs::is_regular_file(entry_path, ec)) {
+            haze::Error err(manifest.entry_pos, "entry point not found");
+            err.at(manifest.entry_end);
+            err.primary("'" + entry + "' does not exist");
+            err.hint("create the file or update entry in haze.toml");
+            std::fputs(haze::format_source_error(manifest.path, manifest.source, err,
+                                                 haze::color_enabled(stderr))
+                           .c_str(),
+                       stderr);
+            return 1;
+        }
+        positional.push_back(entry_path.string());
+    }
+
     if (positional.size() != 1) {
         usage(stderr);
         return 2;
@@ -1781,7 +1649,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("haze expects a .hz source file");
 
         std::string target =
-            opt.target.empty() ? qbe_default_target() : canonical_target(opt.target);
+            opt.target.empty() ? qbe_default_target() : haze::canonical_target(opt.target);
         if (!qbe_target_supported(target.c_str()))
             throw std::runtime_error("unknown target '" + target +
                                      "'; supported: " + qbe_target_list());

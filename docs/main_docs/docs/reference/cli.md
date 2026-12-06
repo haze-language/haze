@@ -10,9 +10,10 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 | Command                    | Behaviour                                                  |
 | -------------------------- | ---------------------------------------------------------- |
 | `haze file.hz`             | Compile and link an executable                             |
-| `haze run file.hz`         | Compile and run the executable                             |
-| `haze build file.hz`       | Alias for ordinary compilation                             |
-| `haze check file.hz`       | Parse and type-check without generating output             |
+| `haze build [file.hz]`     | Compile an executable; with no file, build the `haze.toml` entry point |
+| `haze` (no file)           | Build the entry point configured in `haze.toml`            |
+| `haze run [file.hz]`       | Compile and run the executable                             |
+| `haze check [file.hz]`     | Parse and type-check without generating output             |
 | `haze compile file.hz`     | Alias for ordinary compilation                             |
 | `haze asm file.hz`         | Stop after assembly                                        |
 | `haze qbe file.hz`         | Stop after UQBE IL                                         |
@@ -51,6 +52,53 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 | `-h`            | Print help                                 |
 
 GNU-style long flags such as `--help` are rejected. Use single-dash forms.
+
+## Project Manifest
+
+A directory containing `haze.toml` is a project root. When no source file is given, `haze`, `haze run`, `haze build`, `haze check`, and the emit commands use the entry point from the manifest. If an explicit file is given, the manifest's build settings for that project still apply.
+
+The manifest is validated on every build. Syntax errors, unknown keys, duplicate keys, and wrong value types are reported with the same caret diagnostics as source errors.
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+haze = "0.0.3"
+license = "GPL-3.0-only"
+entry = "src/main.hz"
+
+[build]
+target = "amd64_sysv"
+release = true
+dynamic = false
+cc = "clang"
+runtime = "vendor/libhazert.a"
+libs = ["m"]
+lib-dirs = ["vendor/lib"]
+cc-flags = ["-Wl,--as-needed"]
+
+[dependencies]
+example = { vcs = "git", url = "https://example.com/example.git", rev = "v1.2.0" }
+```
+
+`[package]` accepts `name` (required when the table is present), `version`, `haze`, `license`, and `entry`. `entry` must be a `.hz` file relative to the project root. If it is omitted, `src/main.hz` and then `main.hz` are tried. A build with no file and no matching entry point fails with a hint.
+
+`[build]` keys mirror the compiler flags:
+
+| Key         | Equivalent flag         |
+| ----------- | ----------------------- |
+| `target`    | `-target:name`          |
+| `release`   | `-release`              |
+| `dynamic`   | `-d`                    |
+| `cc`        | `-cc:path`              |
+| `runtime`   | `-runtime:path`         |
+| `libs`      | `-l:lib` (array)        |
+| `lib-dirs`  | `-L:dir` (array)        |
+| `cc-flags`  | Extra flags for the C compiler and linker |
+
+Command-line flags take precedence over manifest values. `libs`, `lib-dirs`, and `cc-flags` are combined with flags given on the command line. Relative `runtime` and `lib-dirs` paths are resolved against the project root.
+
+`[dependencies]` maps a package name to either a URL string or an inline table with `vcs` (`git`, `vn`, or `svn`), `url`, and `rev`.
 
 ## Targets
 

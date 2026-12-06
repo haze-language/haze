@@ -1,5 +1,6 @@
 #include "haze.h"
 
+#include <cctype>
 #include <string>
 
 namespace haze {
@@ -191,6 +192,31 @@ TargetInfo host_target() {
 
     target.ptr_width = static_cast<int>(sizeof(void*) * 8);
     return target;
+}
+
+std::string canonical_target(std::string name) {
+    for (char& c : name)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (name == "amd64_sysv" || name == "amd64_apple" || name == "amd64_win" || name == "arm64" ||
+        name == "arm64_apple" || name == "arm64_win" || name == "rv64")
+        return name;
+    if (name == "linux/amd64" || name == "freebsd/amd64" || name == "openbsd/amd64" ||
+        name == "netbsd/amd64" || name == "dragonfly/amd64")
+        return "amd64_sysv";
+    if (name == "linux/arm64" || name == "freebsd/arm64" || name == "openbsd/arm64" ||
+        name == "netbsd/arm64")
+        return "arm64";
+    if (name == "linux/riscv64")
+        return "rv64";
+    if (name == "darwin/amd64" || name == "macos/amd64" || name == "macosx/amd64")
+        return "amd64_apple";
+    if (name == "darwin/arm64" || name == "macos/arm64" || name == "macosx/arm64")
+        return "arm64_apple";
+    if (name == "windows/amd64" || name == "win/amd64")
+        return "amd64_win";
+    if (name == "windows/arm64" || name == "win/arm64")
+        return "arm64_win";
+    return name;
 }
 
 TargetInfo target_for_qbe(const std::string& name) {

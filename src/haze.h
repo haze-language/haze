@@ -186,6 +186,7 @@ struct TargetInfo {
 };
 
 TargetInfo host_target();
+std::string canonical_target(std::string name);
 TargetInfo target_for_qbe(const std::string& target);
 void set_compile_target(const TargetInfo& target);
 const TargetInfo& compile_target();
@@ -541,9 +542,46 @@ std::string generate_qbe(Program& program, const std::string& source_name);
 std::string format_ast(const Program& program);
 std::string expr_to_string(const Expr& expr);
 bool color_enabled(FILE* stream);
+std::string format_source_error(const std::string& file, const std::string& source,
+                                const Error& error, bool color);
 void run_lsp_server();
 
 void set_project_root(const std::string& path);
+
+struct ManifestDependency {
+    std::string name;
+    std::string vcs;
+    std::string url;
+    std::string rev;
+};
+
+struct BuildConfig {
+    std::string target;
+    std::string cc;
+    std::string runtime;
+    bool release = false;
+    bool dynamic = false;
+    std::vector<std::string> libs;
+    std::vector<std::string> lib_dirs;
+    std::vector<std::string> cc_flags;
+};
+
+struct Manifest {
+    std::string path;
+    std::string source;
+    std::string name;
+    std::string version;
+    std::string haze;
+    std::string license;
+    std::string entry;
+    Pos entry_pos{1, 1};
+    Pos entry_end{1, 1};
+    BuildConfig build;
+    std::vector<ManifestDependency> dependencies;
+};
+
+std::string find_manifest_root(const std::string& start);
+bool load_manifest(const std::string& root, Manifest& manifest);
 
 int project_init(const std::string& name);
 int project_add(const std::string& url, const std::string& vcs, const std::string& name);
