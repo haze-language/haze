@@ -533,6 +533,8 @@ struct Program {
     std::vector<std::pair<std::string, std::string>> defines;
     bool release = false;
     bool immix_real = true;
+    bool profile = false;
+    std::string profile_output;
 };
 
 Program parse_program(const std::string& src);

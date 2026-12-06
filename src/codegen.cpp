@@ -168,6 +168,10 @@ public:
                 sig.params.push_back(p.type);
             sigs_[fn->name] = std::move(sig);
             functions_by_name_[fn->name] = fn.get();
+            if (program_.profile && !fn->is_extern && fn->type_params.empty()) {
+                prof_ids_[fn->name] = static_cast<int>(prof_names_.size());
+                prof_names_.push_back(fn->name);
+            }
         }
         for (auto& g : program_.globals)
             globals_[g.name] = &g;
@@ -203,6 +207,9 @@ private:
     std::unordered_map<std::string, CtorInfo> ctors_;
     std::unordered_map<std::string, Global*> globals_;
     std::unordered_map<std::string, Function*> functions_by_name_;
+    std::vector<std::string> prof_names_;
+    std::unordered_map<std::string, int> prof_ids_;
+    int prof_id_ = -1;
     std::unordered_map<std::string, std::string> closure_syms_;
     std::unordered_map<std::string, std::string> enum_fmt_tables_;
     int fmt_table_counter_ = 0;
@@ -1229,6 +1236,8 @@ private:
             emit_memo_store(v);
         if (has_root_frame_)
             emit("call $haze_root_leave(l " + root_frame_ + ")");
+        if (program_.profile && inline_frames_.empty() && prof_id_ >= 0)
+            emit("call $haze_prof_leave(w " + std::to_string(prof_id_) + ")");
         if (has_value)
             emit("ret " + v.s);
         else
@@ -1865,6 +1874,8 @@ private:
     }
 
     bool can_inline_self(const Function& f) {
+        if (program_.profile)
+            return false;
         static const bool disabled = std::getenv("HAZE_NO_RECURSIVE_INLINE") != nullptr;
         if (disabled)
             return false;
@@ -1882,6 +1893,8 @@ private:
     }
 
     bool memoizable_function(const Function& f) {
+        if (program_.profile)
+            return false;
         static const bool disabled = std::getenv("HAZE_NO_MEMOIZE") != nullptr;
         if (disabled)
             return false;
@@ -1902,6 +1915,8 @@ private:
     }
 
     bool can_inline_function(const Function& f) {
+        if (program_.profile)
+            return false;
         static const bool disabled = std::getenv("HAZE_NO_FUNCTION_INLINE") != nullptr;
         if (disabled || &f == fn_)
             return false;
@@ -2154,6 +2169,12 @@ private:
         has_post_ = false;
         checking_post_ = false;
         post_slots_.clear();
+        prof_id_ = -1;
+        if (program_.profile) {
+            auto prof = prof_ids_.find(fn.name);
+            if (prof != prof_ids_.end())
+                prof_id_ = prof->second;
+        }
         var_ranges_.clear();
         index_cache_.clear();
         affine_cache_.clear();
@@ -2178,6 +2199,9 @@ private:
         push_scope();
         start_block("@start");
 
+        if (program_.profile && fn.name != "main" && prof_id_ >= 0)
+            emit("call $haze_prof_enter(w " + std::to_string(prof_id_) + ")");
+
         if (fn.name == "main") {
             emit("call $haze_gc_configure(w " + std::string(program_.immix_real ? "1" : "0") +
                  ")");
@@ -2188,6 +2212,17 @@ private:
                 std::string name = intern_string(define.first);
                 std::string value = intern_string(define.second);
                 emit("call $haze_define(l $" + name + ", l $" + value + ")");
+            }
+            if (program_.profile) {
+                std::string path = intern_string(program_.profile_output);
+                emit("call $haze_prof_start(l $" + path + ")");
+                for (size_t i = 0; i < prof_names_.size(); i++) {
+                    std::string name = intern_string(prof_names_[i]);
+                    emit("call $haze_prof_register(w " + std::to_string(i) + ", l $" + name +
+                         ")");
+                }
+                if (prof_id_ >= 0)
+                    emit("call $haze_prof_enter(w " + std::to_string(prof_id_) + ")");
             }
         }
 

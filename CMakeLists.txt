@@ -72,7 +72,7 @@ foreach(source IN LISTS UQBE_SOURCE_NAMES)
     list(APPEND UQBE_SOURCES "${UQBE_DIR}/${source}")
 endforeach()
 
-add_library(hazert STATIC runtime/hazert.cpp)
+add_library(hazert STATIC runtime/hazert.cpp runtime/hazert_prof.cpp)
 target_include_directories(hazert PUBLIC runtime)
 if(MSVC)
     target_compile_options(hazert PRIVATE /EHs-c- /GR-)

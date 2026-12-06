@@ -6,12 +6,14 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -93,6 +95,7 @@ void usage(FILE* f) {
                     "  build   [f.hz]    compile an executable; with no file, build the\n"
                     "                    entry point and settings from haze.toml\n"
                     "  run     [f.hz]    compile and run an executable\n"
+                    "  prof    [f.hz]    profile a program and print per-function timings\n"
                     "  check   [f.hz]    parse and type-check without generating output\n"
                     "  fmt     [f.hz]    format a source file and print to stdout\n"
                     "  ast     [f.hz]    print the parsed syntax tree as a colored tree\n"
@@ -175,6 +178,26 @@ int command_help(const std::string& name) {
         else
             std::fprintf(f, "Compile a haze program.\n\n");
         compiler_options_help(f);
+        return 0;
+    }
+    if (name == "prof") {
+        std::fprintf(f, "usage: haze prof [options] <file.hz> [args-to-main]\n"
+                        "\n"
+                        "Compile a program with function timing instrumentation, run it,\n"
+                        "and print a table of the time spent in each function. Arguments\n"
+                        "after the source file are passed to the program's main function.\n"
+                        "\n"
+                        "options:\n"
+                        "  -target:name      UQBE target\n"
+                        "  -release          omit runtime contract and invariant checks\n"
+                        "  -immix:real       use the real immix collector (default)\n"
+                        "  -immix:ms         use the mark-and-sweep subset\n"
+                        "  -D:NAME=value     define a compile-time value for env.get_def\n"
+                        "  -keep             keep temporary files\n"
+                        "  -cc:path          compiler used for assembly/linking\n"
+                        "  -runtime:path     path to libhazert.a\n"
+                        "  -L:dir            add a linker library search directory\n"
+                        "  -l:lib            link an external C library\n");
         return 0;
     }
     if (name == "fmt") {
@@ -1766,9 +1789,336 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
     return 0;
 }
 
+struct ProfileRow {
+    std::string name;
+    uint64_t calls = 0;
+    uint64_t nanos = 0;
+};
+
+bool read_profile(const fs::path& path, uint64_t& duration, std::vector<ProfileRow>& rows) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return false;
+    char magic[8] = {};
+    in.read(magic, sizeof(magic));
+    if (in.gcount() != static_cast<std::streamsize>(sizeof(magic)))
+        return false;
+    if (std::memcmp(magic, "HZPROF01", 8) != 0)
+        return false;
+    uint64_t count = 0;
+    in.read(reinterpret_cast<char*>(&duration), sizeof(duration));
+    in.read(reinterpret_cast<char*>(&count), sizeof(count));
+    if (!in || count > 1000000)
+        return false;
+    rows.clear();
+    rows.reserve(static_cast<size_t>(count));
+    for (uint64_t i = 0; i < count; i++) {
+        uint32_t id = 0;
+        uint32_t name_len = 0;
+        ProfileRow row;
+        in.read(reinterpret_cast<char*>(&id), sizeof(id));
+        in.read(reinterpret_cast<char*>(&name_len), sizeof(name_len));
+        in.read(reinterpret_cast<char*>(&row.calls), sizeof(row.calls));
+        in.read(reinterpret_cast<char*>(&row.nanos), sizeof(row.nanos));
+        if (!in || name_len > 1024 * 1024)
+            return false;
+        row.name.resize(name_len);
+        if (name_len)
+            in.read(&row.name[0], name_len);
+        if (!in)
+            return false;
+        if (row.calls)
+            rows.push_back(std::move(row));
+    }
+    return true;
+}
+
+std::string format_duration(uint64_t nanos) {
+    char buffer[64];
+    if (nanos >= 1000000000ull)
+        std::snprintf(buffer, sizeof(buffer), "%.3fs", static_cast<double>(nanos) / 1000000000.0);
+    else if (nanos >= 1000000ull)
+        std::snprintf(buffer, sizeof(buffer), "%.3fms", static_cast<double>(nanos) / 1000000.0);
+    else if (nanos >= 1000ull)
+        std::snprintf(buffer, sizeof(buffer), "%.2fus", static_cast<double>(nanos) / 1000.0);
+    else
+        std::snprintf(buffer, sizeof(buffer), "%lluns", static_cast<unsigned long long>(nanos));
+    return buffer;
+}
+
+std::string profile_name(const std::string& name) {
+    if (name.size() <= 48)
+        return name;
+    return name.substr(0, 45) + "...";
+}
+
+std::string profile_bar(double fraction, int width, bool color) {
+    static const char* full = "\xE2\x96\x88";
+    static const char* partial[] = {"",
+                                    "\xE2\x96\x8F",
+                                    "\xE2\x96\x8E",
+                                    "\xE2\x96\x8D",
+                                    "\xE2\x96\x8C",
+                                    "\xE2\x96\x8B",
+                                    "\xE2\x96\x8A",
+                                    "\xE2\x96\x89"};
+    if (fraction < 0.0)
+        fraction = 0.0;
+    if (fraction > 1.0)
+        fraction = 1.0;
+    int eighths = static_cast<int>(std::llround(fraction * width * 8.0));
+    if (eighths < 0)
+        eighths = 0;
+    if (eighths > width * 8)
+        eighths = width * 8;
+    int whole = eighths / 8;
+    int part = eighths % 8;
+    std::string bar;
+    for (int i = 0; i < whole; i++)
+        bar += full;
+    int cells = whole;
+    if (part && whole < width) {
+        bar += partial[part];
+        cells++;
+    }
+    for (int i = cells; i < width; i++)
+        bar += ' ';
+    return paint(bar, "\x1b[36m", color);
+}
+
+void print_profile(uint64_t duration, std::vector<ProfileRow>& rows) {
+    std::sort(rows.begin(), rows.end(), [](const ProfileRow& a, const ProfileRow& b) {
+        if (a.nanos != b.nanos)
+            return a.nanos > b.nanos;
+        if (a.calls != b.calls)
+            return a.calls > b.calls;
+        return a.name < b.name;
+    });
+
+    bool color = haze::color_enabled(stdout);
+#if defined(_WIN32)
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+    std::printf("haze: program completed in %s\n\n", format_duration(duration).c_str());
+    if (rows.empty()) {
+        std::puts("haze: no function calls were recorded.");
+        return;
+    }
+
+    size_t name_width = std::string("Function").size();
+    size_t calls_width = std::string("Calls").size();
+    size_t total_width = std::string("Total").size();
+    size_t average_width = std::string("Average").size();
+    std::vector<std::string> names;
+    std::vector<std::string> totals;
+    std::vector<std::string> averages;
+    names.reserve(rows.size());
+    totals.reserve(rows.size());
+    averages.reserve(rows.size());
+    uint64_t longest = 0;
+    for (auto& row : rows) {
+        names.push_back(profile_name(row.name));
+        totals.push_back(format_duration(row.nanos));
+        averages.push_back(format_duration(row.calls ? row.nanos / row.calls : 0));
+        name_width = std::max(name_width, names.back().size());
+        calls_width = std::max(calls_width, std::to_string(row.calls).size());
+        total_width = std::max(total_width, totals.back().size());
+        average_width = std::max(average_width, averages.back().size());
+        longest = std::max(longest, row.nanos);
+    }
+    name_width = std::min<size_t>(name_width, 48);
+    calls_width = std::max<size_t>(calls_width, 7);
+    total_width = std::max<size_t>(total_width, 9);
+    average_width = std::max<size_t>(average_width, 9);
+    const int bar_width = 30;
+
+    std::ostringstream header;
+    header << "  " << std::left << std::setw(static_cast<int>(name_width)) << "Function" << "  "
+           << std::right << std::setw(static_cast<int>(calls_width)) << "Calls" << "  "
+           << std::setw(static_cast<int>(total_width)) << "Total" << "  "
+           << std::setw(static_cast<int>(average_width)) << "Average" << "  " << "Time";
+    std::string header_line = header.str();
+    size_t rule_width = 2 + name_width + 2 + calls_width + 2 + total_width + 2 + average_width + 2 +
+                        static_cast<size_t>(bar_width) + 1 + 6;
+    std::string rule;
+    for (size_t i = 0; i < rule_width; i++)
+        rule += "\xE2\x94\x80";
+    std::printf("%s\n%s\n", header_line.c_str(), rule.c_str());
+    for (size_t i = 0; i < rows.size(); i++) {
+        double fraction = longest ? static_cast<double>(rows[i].nanos) / longest : 0.0;
+        double percent = fraction * 100.0;
+        std::ostringstream line;
+        line << "  " << std::left << std::setw(static_cast<int>(name_width)) << names[i] << "  "
+             << std::right << std::setw(static_cast<int>(calls_width)) << rows[i].calls << "  "
+             << std::setw(static_cast<int>(total_width)) << totals[i] << "  "
+             << std::setw(static_cast<int>(average_width)) << averages[i] << "  "
+             << profile_bar(fraction, bar_width, color) << " ";
+        char percent_text[16];
+        std::snprintf(percent_text, sizeof(percent_text), "%5.1f%%", percent);
+        line << percent_text;
+        std::printf("%s\n", line.str().c_str());
+    }
+    std::printf("%s\n", rule.c_str());
+}
+
+int run_profile(const char* argv0, std::vector<std::string> args) {
+    Options opt;
+    size_t i = 0;
+    while (i < args.size() && !args[i].empty() && args[i][0] == '-') {
+        const std::string& a = args[i];
+        if (a == "-h") {
+            command_help("prof");
+            return 0;
+        }
+        if (a == "-release") {
+            opt.release = true;
+        } else if (a == "-immix:real") {
+            opt.immix_real = true;
+        } else if (a == "-immix:ms") {
+            opt.immix_real = false;
+        } else if (a == "-d") {
+            opt.dynamic = true;
+        } else if (a == "-keep") {
+            opt.keep = true;
+        } else if (a == "-verbose") {
+            opt.verbose = true;
+        } else if (a.rfind("-target:", 0) == 0 && a.size() > 8) {
+            opt.target = a.substr(8);
+        } else if (a.rfind("-cc:", 0) == 0 && a.size() > 4) {
+            opt.cc = a.substr(4);
+        } else if (a.rfind("-runtime:", 0) == 0 && a.size() > 9) {
+            opt.runtime = a.substr(9);
+        } else if (a.rfind("-L:", 0) == 0 && a.size() > 3) {
+            opt.link_dirs.push_back(a.substr(3));
+        } else if (a.rfind("-l:", 0) == 0 && a.size() > 3) {
+            opt.link_libs.push_back(a.substr(3));
+        } else if (a.rfind("-D:", 0) == 0 && a.find('=') != std::string::npos) {
+            std::string value = a.substr(3);
+            size_t eq = value.find('=');
+            if (eq != std::string::npos && eq > 0)
+                opt.defines.emplace_back(value.substr(0, eq), value.substr(eq + 1));
+        } else {
+            std::fprintf(stderr, "haze: unknown prof flag '%s' (try 'haze help prof')\n",
+                         a.c_str());
+            return 2;
+        }
+        i++;
+    }
+    if (i >= args.size()) {
+        std::fprintf(stderr, "haze: prof expects a .hz source file\n");
+        return 2;
+    }
+
+    std::string input = args[i++];
+    std::vector<std::string> program_args(args.begin() + static_cast<std::ptrdiff_t>(i),
+                                          args.end());
+    fs::path input_path(input);
+    std::string source;
+    fs::path tmp;
+    try {
+        if (!fs::is_regular_file(input_path))
+            throw std::runtime_error("input file not found: " + input);
+        if (lower(input_path.extension().string()) != ".hz")
+            throw std::runtime_error("haze expects a .hz source file");
+
+        fs::path project_root = find_project_root(input_path);
+        haze::Manifest manifest;
+        bool have_manifest = false;
+        if (!project_root.empty()) {
+            if (!haze::load_manifest(project_root.string(), manifest))
+                return 1;
+            have_manifest = true;
+            haze::set_project_root(project_root.string());
+            apply_build_config(opt, manifest, project_root);
+        }
+
+        std::string target =
+            opt.target.empty() ? qbe_default_target() : haze::canonical_target(opt.target);
+        if (!qbe_target_supported(target.c_str()))
+            throw std::runtime_error("unknown target '" + target +
+                                     "'; supported: " + qbe_target_list());
+
+        haze::set_compile_target(haze::target_for_qbe(target));
+        fs::path exe_dir = executable_dir(argv0);
+        haze::set_stdlib_root((exe_dir / "hazelib").string());
+        apply_project_root(input_path);
+
+        if (have_manifest && !manifest.build.automation.empty())
+            run_build_script(opt, manifest, project_root, target, exe_dir);
+
+        source = read_file(input_path);
+        haze::Program program = haze::load_program(input_path.string());
+        program.release = opt.release;
+        program.immix_real = opt.immix_real;
+        program.defines = opt.defines;
+
+        tmp = make_temp_dir();
+        fs::path profile_path = tmp / "profile.bin";
+        fs::path output = tmp / "program";
+#if defined(_WIN32)
+        output += ".exe";
+#endif
+        opt.input = input;
+        opt.output = output.string();
+        program.profile = true;
+#if defined(_WIN32)
+        std::u8string profile_u8 = fs::absolute(profile_path).u8string();
+        program.profile_output.assign(reinterpret_cast<const char*>(profile_u8.data()),
+                                      profile_u8.size());
+#else
+        program.profile_output = fs::absolute(profile_path).string();
+#endif
+
+        haze::check_program(program);
+        print_warnings(input, program);
+
+        int rc = compile_program(program, opt, input_path, target, exe_dir);
+        if (rc != 0) {
+            if (!opt.keep)
+                fs::remove_all(tmp);
+            return rc;
+        }
+
+        std::vector<std::string> cmd = {output.string()};
+        cmd.insert(cmd.end(), program_args.begin(), program_args.end());
+        rc = run_tool(cmd, opt.verbose);
+
+        uint64_t duration = 0;
+        std::vector<ProfileRow> rows;
+        bool ok = read_profile(profile_path, duration, rows);
+        if (!opt.keep)
+            fs::remove_all(tmp);
+        else
+            std::fprintf(stderr, "haze: kept %s\n", tmp.string().c_str());
+        if (!ok) {
+            std::fprintf(stderr, "haze: profiler did not produce a report\n");
+            return rc != 0 ? rc : 1;
+        }
+        print_profile(duration, rows);
+        return rc;
+    } catch (const haze::Error& e) {
+        if (!tmp.empty() && !opt.keep)
+            fs::remove_all(tmp);
+        std::fprintf(stderr, "%s\n", format_error(input, source, e).c_str());
+        return 1;
+    } catch (const std::exception& e) {
+        if (!tmp.empty() && !opt.keep)
+            fs::remove_all(tmp);
+        std::fprintf(stderr, "haze: %s\n", e.what());
+        return 1;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc >= 2 && std::string(argv[1]) == "prof") {
+        std::vector<std::string> args;
+        for (int i = 2; i < argc; i++)
+            args.emplace_back(argv[i]);
+        return run_profile(argv[0], std::move(args));
+    }
+
     Options opt;
     std::vector<std::string> positional;
 
