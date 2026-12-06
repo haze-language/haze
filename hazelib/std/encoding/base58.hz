@@ -1,0 +1,130 @@
+//! Base58 encoding and decoding using the Bitcoin alphabet, as popularised by
+//! Bitcoin addresses and other cryptocurrency encodings. Leading zero bytes are
+//! preserved as leading `1` characters.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding {EncodingError}
+
+/// The Bitcoin Base58 alphabet.
+const BASE58_ALPHABET str = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+/// Return the value of a Base58 character, or `-1` when it is not in the alphabet.
+fn value_of(ch u8) i32 {
+    for i in 0..BASE58_ALPHABET.len
+        if BASE58_ALPHABET[i] == ch
+            return trunc[i32](i)
+    return -1
+}
+
+/// Encode bytes as Base58 text.
+pub fn base58_encode(data bytes) str {
+    if data.len == 0
+        return ""
+    var leading u64 = 0
+    for leading < data.len && data[leading] == 0
+        leading += 1
+    const size = (data.len - leading) * 138 / 100 + 1
+    var digits = bytes::new(size)
+    var i = leading
+    for i < data.len {
+        var carry = cast[u32](data[i])
+        var j = size
+        for j > 0 {
+            j -= 1
+            carry += cast[u32](digits[j]) << 8
+            digits[j] = trunc[u8](carry % cast[u32](58))
+            carry = carry / cast[u32](58)
+        }
+        i += 1
+    }
+    var start u64 = 0
+    for start < size && digits[start] == 0
+        start += 1
+    var out = bytes::new(leading + size - start)
+    var oi u64 = 0
+    for oi < leading {
+        out[oi] = trunc[u8](49)
+        oi += 1
+    }
+    var k = start
+    for k < size {
+        out[oi] = BASE58_ALPHABET[cast[u64](digits[k])]
+        oi += 1
+        k += 1
+    }
+    return bytes::to_str(out)
+}
+
+/// Decode Base58 text, returning `InvalidBase58` on a character outside the alphabet.
+pub fn base58_decode(text str) Result[bytes, EncodingError] {
+    if text.len == 0
+        return Success(bytes::new(0))
+    var leading u64 = 0
+    for leading < text.len && text[leading] == 49
+        leading += 1
+    const size = (text.len - leading) * 733 / 1000 + 1
+    var digits = bytes::new(size)
+    var i = leading
+    for i < text.len {
+        const value = value_of(text[i])
+        if value < 0
+            return Error(EncodingError.InvalidBase58)
+        var carry = cast[u32](value)
+        var j = size
+        for j > 0 {
+            j -= 1
+            carry += cast[u32](digits[j]) * cast[u32](58)
+            digits[j] = trunc[u8](carry & cast[u32](255))
+            carry = carry >> 8
+        }
+        i += 1
+    }
+    var start u64 = 0
+    for start < size && digits[start] == 0
+        start += 1
+    var out = bytes::new(leading + size - start)
+    var oi u64 = 0
+    for oi < leading {
+        out[oi] = 0
+        oi += 1
+    }
+    var k = start
+    for k < size {
+        out[oi] = digits[k]
+        oi += 1
+        k += 1
+    }
+    return Success(out)
+}
+
+test "Base58 vectors" {
+    assert base58_encode(bytes::from_str("")) == ""
+    assert base58_encode(bytes::from_str("hello")) == "Cn8eVZg"
+    assert base58_encode(bytes::from_str("Hello World")) == "JxF12TrwUP45BMd"
+    assert base58_encode(bytes::from_str("foo")) == "bQbp"
+    assert base58_encode(bytes::from_str("\x00\x00abc")) == "11ZiCa"
+}
+
+test "Base58 round trip" {
+    const inputs = ["", "a", "abc", "hello", "Hello World", "\x00\x00abc"]
+    for input in inputs {
+        const data = bytes::from_str(input)
+        assert match base58_decode(base58_encode(data)) {
+            Success(value) => bytes::to_str(value) == input
+            Error(_)       => false
+        }
+    }
+}
+
+test "Base58 rejects characters outside the alphabet" {
+    assert match base58_decode("0OIl") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match base58_decode("Cn8eVZg!") {
+        Success(_) => false
+        Error(_)   => true
+    }
+}

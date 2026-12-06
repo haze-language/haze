@@ -1,0 +1,203 @@
+//! Base64 encoding and decoding as specified by RFC 4648, with the standard
+//! and URL-safe alphabets. Encoding produces padded output by default; the
+//! `_no_pad` variants omit the trailing `=` characters, and decoding accepts
+//! either form.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/encoding {EncodingError}
+
+/// The standard Base64 alphabet from RFC 4648 section 4.
+const BASE64_ALPHABET str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// The URL-safe Base64 alphabet from RFC 4648 section 5.
+const BASE64URL_ALPHABET str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+/// Return the number of characters in a Base64 encoding of `length` bytes.
+fn encoded_length(length u64, padded bool) u64 {
+    const full = length / 3
+    const remainder = length % 3
+    if remainder == 0
+        return full * 4
+    if padded
+        return full * 4 + 4
+    return full * 4 + remainder + 1
+}
+
+/// Encode `data` with `alphabet`, appending padding when requested.
+fn encode_with(data bytes, alphabet str, padded bool) str {
+    var out = bytes::new(encoded_length(data.len, padded))
+    var oi u64 = 0
+    var i u64 = 0
+    for i < data.len {
+        const a = cast[u32](data[i])
+        const has_b = i + 1 < data.len
+        const has_c = i + 2 < data.len
+        const b = if has_b {
+            cast[u32](data[i + 1])
+        } else {
+            cast[u32](0)
+        }
+        const c = if has_c {
+            cast[u32](data[i + 2])
+        } else {
+            cast[u32](0)
+        }
+        const triple = (a << 16) | (b << 8) | c
+        out[oi] = alphabet[cast[u64]((triple >> 18) & cast[u32](63))]
+        oi += 1
+        out[oi] = alphabet[cast[u64]((triple >> 12) & cast[u32](63))]
+        oi += 1
+        if has_b || padded {
+            out[oi] = if has_b {
+                alphabet[cast[u64]((triple >> 6) & cast[u32](63))]
+            } else {
+                trunc[u8](61)
+            }
+            oi += 1
+        }
+        if has_c || padded {
+            out[oi] = if has_c {
+                alphabet[cast[u64](triple & cast[u32](63))]
+            } else {
+                trunc[u8](61)
+            }
+            oi += 1
+        }
+        i += 3
+    }
+    return bytes::to_str(out)
+}
+
+/// Return the value of a Base64 character in `alphabet`, or `-1`.
+fn value_of(ch u8, alphabet str) i32 {
+    for i in 0..alphabet.len
+        if alphabet[i] == ch
+            return trunc[i32](i)
+    return -1
+}
+
+/// Return the number of bytes represented by `length` Base64 characters.
+fn decoded_length(length u64) u64 => length * 6 / 8
+
+/// Decode Base64 text using `alphabet`, accepting optional trailing padding.
+fn decode_with(text str, alphabet str) Result[bytes, EncodingError] {
+    var end u64 = text.len
+    for end > 0 && text[end - 1] == 61
+        end -= 1
+    const padding = text.len - end
+    if padding > 2
+        return Error(EncodingError.InvalidBase64)
+    if padding > 0 && text.len % 4 != 0
+        return Error(EncodingError.InvalidBase64)
+    const remainder = end % 4
+    if remainder == 1
+        return Error(EncodingError.InvalidBase64)
+    if padding > 0 {
+        const expected = if remainder == 2 {
+            2
+        } else if remainder == 3 {
+            1
+        } else {
+            0
+        }
+        if padding != expected
+            return Error(EncodingError.InvalidBase64)
+    }
+
+    var out = bytes::new(decoded_length(end))
+    var buffer u64 = 0
+    var bits u64 = 0
+    var oi u64 = 0
+    for i in 0..end {
+        const value = value_of(text[i], alphabet)
+        if value < 0
+            return Error(EncodingError.InvalidBase64)
+        buffer = (buffer << 6) | cast[u64](value)
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            out[oi] = trunc[u8]((buffer >> bits) & 255)
+            oi += 1
+        }
+    }
+    return Success(out)
+}
+
+/// Encode bytes as standard padded Base64 text.
+pub fn base64_encode(data bytes) str => encode_with(data, BASE64_ALPHABET, true)
+
+/// Encode bytes as standard Base64 text without trailing padding.
+pub fn base64_encode_no_pad(data bytes) str => encode_with(data, BASE64_ALPHABET, false)
+
+/// Encode bytes as padded URL-safe Base64 text.
+pub fn base64url_encode(data bytes) str => encode_with(data, BASE64URL_ALPHABET, true)
+
+/// Encode bytes as URL-safe Base64 text without trailing padding.
+pub fn base64url_encode_no_pad(data bytes) str =>
+    encode_with(data, BASE64URL_ALPHABET, false)
+
+/// Decode standard Base64 text, returning `InvalidBase64` on bad input.
+pub fn base64_decode(text str) Result[bytes, EncodingError] =>
+    decode_with(text, BASE64_ALPHABET)
+
+/// Decode URL-safe Base64 text, returning `InvalidBase64` on bad input.
+pub fn base64url_decode(text str) Result[bytes, EncodingError] =>
+    decode_with(text, BASE64URL_ALPHABET)
+
+test "standard Base64 vectors" {
+    assert base64_encode(bytes::from_str("")) == ""
+    assert base64_encode(bytes::from_str("f")) == "Zg=="
+    assert base64_encode(bytes::from_str("fo")) == "Zm8="
+    assert base64_encode(bytes::from_str("foo")) == "Zm9v"
+    assert base64_encode(bytes::from_str("foob")) == "Zm9vYg=="
+    assert base64_encode(bytes::from_str("fooba")) == "Zm9vYmE="
+    assert base64_encode(bytes::from_str("foobar")) == "Zm9vYmFy"
+    assert base64_encode(bytes::from_str("hello")) == "aGVsbG8="
+}
+
+test "standard Base64 round trip" {
+    const inputs = ["", "f", "fo", "foo", "foob", "fooba", "foobar", "hello, world"]
+    for input in inputs {
+        const data = bytes::from_str(input)
+        assert match base64_decode(base64_encode(data)) {
+            Success(value) => bytes::to_str(value) == input
+            Error(_)       => false
+        }
+        assert match base64_decode(base64_encode_no_pad(data)) {
+            Success(value) => bytes::to_str(value) == input
+            Error(_)       => false
+        }
+    }
+}
+
+test "URL-safe Base64 vectors" {
+    const data = bytes::from_str("\xfb\xff")
+    assert base64_encode(data) == "+/8="
+    assert base64url_encode(data) == "-_8="
+    assert base64url_encode_no_pad(data) == "-_8"
+    assert match base64url_decode("-_8=") {
+        Success(value) => value[0] == 0xfb && value[1] == 0xff
+        Error(_)       => false
+    }
+}
+
+test "Base64 rejects malformed input" {
+    assert match base64_decode("a") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match base64_decode("abcde") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match base64_decode("====") {
+        Success(_) => false
+        Error(_)   => true
+    }
+    assert match base64_decode("aGVsbG8!") {
+        Success(_) => false
+        Error(_)   => true
+    }
+}

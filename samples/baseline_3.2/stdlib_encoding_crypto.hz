@@ -1,7 +1,15 @@
 use std/encoding {
-    hex_encode, hex_decode, base64_encode, base64_decode,
+    hex_encode, hex_decode,
     read_u16_le, read_u16_be, read_u32_le, read_u32_be,
     read_u64_le, read_u64_be, write_u16_le, write_u32_be, write_u64_le
+}
+use std/encoding/base64 {base64_encode, base64_decode}
+use std/encoding/base32 {base32_encode, base32_decode}
+use std/encoding/base58 {base58_encode, base58_decode}
+use std/crypto/legacy/md5 {md5_str_hex}
+use std/crypto/legacy/sha1 {sha1_str_hex}
+use std/uuid {
+    NAMESPACE_DNS, UuidVariant, parse, to_str, v3_str, v5_str, version, variant
 }
 use std/crypto/hashing {sha256_hex, sha256_str_hex, fnv1a32_str, fnv1a64_str}
 
@@ -11,11 +19,33 @@ fn main() {
     print(base64_encode(data))
     match hex_decode("616263") {
         Success(value) => print(bytes::to_str(value))
-        Error(err) => print("bad hex")
+        Error(err)     => print("bad hex")
     }
     match base64_decode("YWJj") {
         Success(value) => print(bytes::to_str(value))
-        Error(err) => print("bad base64")
+        Error(err)     => print("bad base64")
+    }
+    print(base32_encode(data))
+    match base32_decode(base32_encode(data)) {
+        Success(value) => print(bytes::to_str(value))
+        Error(err)     => print("bad base32")
+    }
+    print(base58_encode(data))
+    match base58_decode(base58_encode(data)) {
+        Success(value) => print(bytes::to_str(value))
+        Error(err)     => print("bad base58")
+    }
+    print(md5_str_hex("abc"))
+    print(sha1_str_hex("abc"))
+
+    const uuid = v3_str(NAMESPACE_DNS, "www.example.com")
+    print(to_str(uuid))
+    print(version(uuid))
+    print(variant(uuid) == UuidVariant.Rfc9562)
+    print(to_str(v5_str(NAMESPACE_DNS, "www.example.com")))
+    match parse(to_str(uuid)) {
+        Success(parsed) => print(to_str(parsed))
+        Error(err)      => print("bad uuid")
     }
 
     var endian = bytes::new(8)

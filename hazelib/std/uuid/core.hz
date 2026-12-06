@@ -1,0 +1,670 @@
+//! Universally Unique Identifiers as specified by RFC 9562: parsing and
+//! formatting, the Nil and Max special values, field accessors, variant and
+//! version introspection, and generation of versions 1, 3, 4, 5, 6, 7, and 8.
+//!
+//! A UUID is a 128-bit value stored as two big-endian 64-bit words. Textual
+//! forms accepted by `parse` include the canonical hyphenated format, the
+//! unhyphenated 32-character format, the brace-enclosed form, and the
+//! `urn:uuid:` URN form. Letters may be upper, lower, or mixed case.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/crypto/legacy/md5 {md5}
+use std/crypto/legacy/sha1 {sha1}
+use std/crypto/random {fill}
+use std/encoding {read_u16_be, read_u64_be}
+use std/time {unix_millis, unix_nanos}
+
+/// The number of bytes in a binary UUID.
+pub const UUID_BYTES u64 = 16
+
+/// The number of characters in the canonical textual UUID form.
+pub const UUID_TEXT_LEN u64 = 36
+
+/// The number of 100-nanosecond intervals between 1582-10-15 and 1970-01-01.
+pub const GREGORIAN_OFFSET u64 = 122192928000000000
+
+/// The Nil UUID, with all 128 bits clear.
+pub const NIL Uuid = Uuid { hi = 0, lo = 0 }
+
+/// The Max UUID, with all 128 bits set.
+pub const MAX Uuid = Uuid { hi = 18446744073709551615, lo = 18446744073709551615 }
+
+/// The RFC 9562 DNS namespace UUID.
+pub const NAMESPACE_DNS Uuid = Uuid {
+    hi = 0x6ba7b8109dad11d1,
+    lo = 0x80b400c04fd430c8
+}
+
+/// The RFC 9562 URL namespace UUID.
+pub const NAMESPACE_URL Uuid = Uuid {
+    hi = 0x6ba7b8119dad11d1,
+    lo = 0x80b400c04fd430c8
+}
+
+/// The RFC 9562 ISO object identifier namespace UUID.
+pub const NAMESPACE_OID Uuid = Uuid {
+    hi = 0x6ba7b8129dad11d1,
+    lo = 0x80b400c04fd430c8
+}
+
+/// The RFC 9562 X.500 distinguished-name namespace UUID.
+pub const NAMESPACE_X500 Uuid = Uuid {
+    hi = 0x6ba7b8149dad11d1,
+    lo = 0x80b400c04fd430c8
+}
+
+/// A 128-bit UUID in network byte order.
+pub type Uuid {
+    hi u64
+    lo u64
+}
+
+/// Describe why a UUID operation failed.
+pub type UuidError enum {
+    UuidInvalidLength
+    UuidInvalidFormat
+    UuidInvalidCharacter
+    UuidRandomUnavailable
+    UuidTimeUnavailable
+}
+
+/// The UUID variant selected by the two most significant bits of octet 8.
+pub type UuidVariant enum {
+    Ncs
+    Rfc9562
+    Microsoft
+    Future
+}
+
+/// Return the low nibble of a hexadecimal character, or `-1`.
+fn hex_nibble(ch u8) i32 {
+    if ch >= 48 && ch <= 57
+        return cast[i32](ch) - 48
+    if ch >= 97 && ch <= 102
+        return cast[i32](ch) - 87
+    if ch >= 65 && ch <= 70
+        return cast[i32](ch) - 55
+    return -1
+}
+
+/// Map a 4-bit value to its lowercase hexadecimal character.
+fn hex_char(value u8) u8 {
+    const nibble = cast[u32](value) & cast[u32](15)
+    if nibble < 10
+        return trunc[u8](48 + nibble)
+    return trunc[u8](87 + nibble)
+}
+
+/// Return the byte at `index` of a UUID's big-endian representation.
+fn byte_at(uuid Uuid, index u64) u8 {
+    if index < 8
+        return trunc[u8](uuid.hi >> ((7 - index) * 8))
+    return trunc[u8](uuid.lo >> ((15 - index) * 8))
+}
+
+/// Compare `text` with `prefix` without regard to ASCII case.
+fn starts_with_ignore_case(text str, prefix str) bool {
+    if text.len < prefix.len
+        return false
+    for i in 0..prefix.len {
+        var left = text[i]
+        var right = prefix[i]
+        if left >= 65 && left <= 90
+            left = trunc[u8](cast[u32](left) + cast[u32](32))
+        if right >= 65 && right <= 90
+            right = trunc[u8](cast[u32](right) + cast[u32](32))
+        if left != right
+            return false
+    }
+    return true
+}
+
+/// Concatenate two byte buffers.
+fn concat(first bytes, second bytes) bytes {
+    var out = bytes::new(first.len + second.len)
+    for i in 0..first.len
+        out[i] = first[i]
+    for i in 0..second.len
+        out[first.len + i] = second[i]
+    return out
+}
+
+/// Read `count` bytes from the platform entropy source.
+fn random_bytes(count u64) Result[bytes, UuidError] {
+    const data = bytes::new(count)
+    return match fill(data) {
+        Success(value) => Success(value)
+        Error(_)       => Error(UuidError.UuidRandomUnavailable)
+    }
+}
+
+/// Return a random 16-bit value.
+fn random_u16() Result[u16, UuidError] {
+    const data = random_bytes(2)?
+    return Success(read_u16_be(data, 0))
+}
+
+/// Return a random 48-bit node identifier with the multicast bit set, as RFC
+/// 9562 requires for nodes that are not IEEE 802 addresses.
+fn random_node() Result[u64, UuidError] {
+    const data = random_bytes(6)?
+    var node u64 = 0
+    for i in 0..6
+        node = (node << 8) | cast[u64](data[i])
+    return Success(node | (cast[u64](1) << 40))
+}
+
+/// Set the version nibble in a UUID.
+fn with_version(uuid Uuid, version u8) Uuid => Uuid {
+    hi = (uuid.hi & cast[u64](0xffffffffffff0fff)) | (cast[u64](version) << 12)
+    lo = uuid.lo
+}
+
+/// Set the RFC 9562 variant bits in a UUID.
+fn with_variant(uuid Uuid) Uuid => Uuid {
+    hi = uuid.hi
+    lo = (uuid.lo & cast[u64](0x3fffffffffffffff)) | cast[u64](0x8000000000000000)
+}
+
+/// Return the 14-bit clock sequence and 48-bit node as the low UUID word.
+fn time_low_word(clock_seq u16, node u64) u64 {
+    const sequence = cast[u64](clock_seq & trunc[u16](0x3fff))
+    const body = (sequence << 48) | (node & cast[u64](0x0000ffffffffffff))
+    return (body & cast[u64](0x3fffffffffffffff)) | cast[u64](0x8000000000000000)
+}
+
+/// Build a UUID from the fields common to the textual format.
+pub fn from_fields(time_low u32, time_mid u16, time_hi_and_version u16,
+    clock_seq_hi_and_reserved u8, clock_seq_low u8, node u64) Uuid =>
+    Uuid {
+        hi = (cast[u64](time_low) << 32) | (cast[u64](time_mid) << 16) |
+        cast[u64](time_hi_and_version),
+        lo = (cast[u64](clock_seq_hi_and_reserved) << 56) |
+        (cast[u64](clock_seq_low) << 48) |
+        (node & cast[u64](0x0000ffffffffffff))
+    }
+
+/// Build a UUID from its two big-endian 64-bit words.
+pub fn from_parts(hi u64, lo u64) Uuid => Uuid { hi = hi, lo = lo }
+
+/// Parse a UUID from its 16-byte network-order representation.
+pub fn from_bytes(data bytes) Result[Uuid, UuidError] {
+    if data.len != UUID_BYTES
+        return Error(UuidError.UuidInvalidLength)
+    var hi u64 = 0
+    var lo u64 = 0
+    for i in 0..8
+        hi = (hi << 8) | cast[u64](data[i])
+    for i in 8..16
+        lo = (lo << 8) | cast[u64](data[i])
+    return Success(Uuid { hi = hi, lo = lo })
+}
+
+/// Return the 16-byte network-order representation of a UUID.
+pub fn to_bytes(uuid Uuid) bytes {
+    var out = bytes::new(UUID_BYTES)
+    for i in 0..16
+        out[i] = byte_at(uuid, cast[u64](i))
+    return out
+}
+
+/// Parse a textual UUID in canonical, unhyphenated, braced, or URN form.
+pub fn parse(text str) Result[Uuid, UuidError] {
+    var start u64 = 0
+    var end = text.len
+    if text.len == 45 {
+        if !starts_with_ignore_case(text, "urn:uuid:")
+            return Error(UuidError.UuidInvalidFormat)
+        start = 9
+    } else if text.len == 38 {
+        if text[0] != 123 || text[37] != 125
+            return Error(UuidError.UuidInvalidFormat)
+        start = 1
+        end = 37
+    }
+
+    const body_len = end - start
+    if body_len != 32 && body_len != 36
+        return Error(UuidError.UuidInvalidLength)
+    if body_len == 36 {
+        if text[start + 8] != 45 || text[start + 13] != 45 ||
+            text[start + 18] != 45 || text[start + 23] != 45
+            return Error(UuidError.UuidInvalidFormat)
+    }
+
+    var hi u64 = 0
+    var lo u64 = 0
+    var digits u64 = 0
+    for i in start..end {
+        if text[i] == 45 {
+            if body_len != 36
+                return Error(UuidError.UuidInvalidFormat)
+            continue
+        }
+        const nibble = hex_nibble(text[i])
+        if nibble < 0
+            return Error(UuidError.UuidInvalidCharacter)
+        if digits < 16
+            hi = (hi << 4) | cast[u64](nibble)
+        else
+            lo = (lo << 4) | cast[u64](nibble)
+        digits += 1
+    }
+    if digits != 32
+        return Error(UuidError.UuidInvalidLength)
+    return Success(Uuid { hi = hi, lo = lo })
+}
+
+/// Format a UUID in canonical lowercase hyphenated form.
+pub fn to_str(uuid Uuid) str => format_with(uuid, false)
+
+/// Format a UUID in canonical uppercase hyphenated form.
+pub fn to_str_upper(uuid Uuid) str => format_with(uuid, true)
+
+/// Format a UUID in uppercase or lowercase canonical form.
+fn format_with(uuid Uuid, uppercase bool) str {
+    var out = bytes::new(UUID_TEXT_LEN)
+    var oi u64 = 0
+    for i in 0..16 {
+        const value = byte_at(uuid, cast[u64](i))
+        var high = trunc[u8](value >> 4)
+        var low = trunc[u8](value & trunc[u8](15))
+        high = hex_char(high)
+        low = hex_char(low)
+        if uppercase {
+            if high > 57
+                high = trunc[u8](cast[u32](high) - cast[u32](32))
+            if low > 57
+                low = trunc[u8](cast[u32](low) - cast[u32](32))
+        }
+        out[oi] = high
+        out[oi + 1] = low
+        oi += 2
+        if i == 3 || i == 5 || i == 7 || i == 9 {
+            out[oi] = trunc[u8](45)
+            oi += 1
+        }
+    }
+    return bytes::to_str(out)
+}
+
+/// Format a UUID as an RFC 8141 URN.
+pub fn to_urn(uuid Uuid) str => "urn:uuid:" + to_str(uuid)
+
+/// Return `true` when `uuid` is the Nil UUID.
+pub fn is_nil(uuid Uuid) bool => uuid.hi == 0 && uuid.lo == 0
+
+/// Return `true` when `uuid` is the Max UUID.
+pub fn is_max(uuid Uuid) bool =>
+    uuid.hi == 18446744073709551615 && uuid.lo == 18446744073709551615
+
+/// Return `true` when two UUIDs have the same 128 bits.
+pub fn equal(first Uuid, second Uuid) bool =>
+    first.hi == second.hi && first.lo == second.lo
+
+/// Compare two UUIDs by their network-order bytes, returning -1, 0, or 1.
+pub fn compare(first Uuid, second Uuid) i32 {
+    if first.hi < second.hi
+        return -1
+    if first.hi > second.hi
+        return 1
+    if first.lo < second.lo
+        return -1
+    if first.lo > second.lo
+        return 1
+    return 0
+}
+
+/// Return the version nibble from octet 6.
+pub fn version(uuid Uuid) u8 => trunc[u8]((uuid.hi >> 12) & cast[u64](15))
+
+/// Return the variant selected by the most significant bits of octet 8.
+pub fn variant(uuid Uuid) UuidVariant {
+    const octet = trunc[u32](uuid.lo >> 56)
+    if (octet & cast[u32](128)) == 0
+        return UuidVariant.Ncs
+    if (octet & cast[u32](192)) == cast[u32](128)
+        return UuidVariant.Rfc9562
+    if (octet & cast[u32](224)) == cast[u32](192)
+        return UuidVariant.Microsoft
+    return UuidVariant.Future
+}
+
+/// Return a human-readable label for a UUID variant.
+pub fn variant_name(value UuidVariant) str => match value {
+    UuidVariant.Ncs       => "NCS"
+    UuidVariant.Rfc9562   => "RFC 9562"
+    UuidVariant.Microsoft => "Microsoft"
+    UuidVariant.Future    => "future"
+}
+
+/// Return the version 1 time_high field from the low 12 bits of octets 6 and 7.
+pub fn time_high(uuid Uuid) u16 => trunc[u16](uuid.hi & cast[u64](0x0fff))
+
+/// Return the full time_hi_and_version field from octets 6 and 7.
+pub fn time_hi_and_version(uuid Uuid) u16 => trunc[u16](uuid.hi & cast[u64](0xffff))
+
+/// Return the version 1 time_low field from octets 0 through 3.
+pub fn time_low(uuid Uuid) u32 => trunc[u32](uuid.hi >> 32)
+
+/// Return the version 1 time_mid field from octets 4 and 5.
+pub fn time_mid(uuid Uuid) u16 => trunc[u16](uuid.hi >> 16)
+
+/// Return the 14-bit clock sequence from octets 8 and 9.
+pub fn clock_seq(uuid Uuid) u16 {
+    const high = trunc[u16](trunc[u8](uuid.lo >> 56) & trunc[u8](0x3f))
+    const low = trunc[u16](uuid.lo >> 48) & trunc[u16](0xff)
+    return trunc[u16]((cast[u32](high) << 8) | cast[u32](low))
+}
+
+/// Return the clock_seq_hi_and_reserved octet from octet 8.
+pub fn clock_seq_hi_and_reserved(uuid Uuid) u8 => trunc[u8](uuid.lo >> 56)
+
+/// Return the clock_seq_low octet from octet 9.
+pub fn clock_seq_low(uuid Uuid) u8 => trunc[u8](uuid.lo >> 48)
+
+/// Return the 48-bit node identifier from octets 10 through 15.
+pub fn node(uuid Uuid) u64 => uuid.lo & cast[u64](0x0000ffffffffffff)
+
+/// Return the 60-bit Gregorian timestamp embedded in a version 1 UUID.
+pub fn v1_timestamp(uuid Uuid) u64 =>
+    (cast[u64](time_high(uuid)) << 48) |
+    (cast[u64](time_mid(uuid)) << 32) |
+    cast[u64](time_low(uuid))
+
+/// Return the 60-bit Gregorian timestamp embedded in a version 6 UUID.
+pub fn v6_timestamp(uuid Uuid) u64 {
+    const high = trunc[u32](uuid.hi >> 32)
+    const mid = trunc[u16](uuid.hi >> 16)
+    const low = trunc[u16](uuid.hi & cast[u64](0x0fff))
+    return (cast[u64](high) << 28) |
+    (cast[u64](mid) << 12) |
+    cast[u64](low)
+}
+
+/// Return the 48-bit Unix millisecond timestamp embedded in a version 7 UUID.
+pub fn v7_millis(uuid Uuid) u64 => uuid.hi >> 16
+
+/// Generate a version 1 UUID from a Gregorian timestamp, clock sequence, and node.
+pub fn v1_from(timestamp u64, clock_seq_value u16, node_value u64) Uuid {
+    const low = trunc[u32](timestamp)
+    const mid = trunc[u16](timestamp >> 32)
+    const high = trunc[u16]((timestamp >> 48) & cast[u64](0x0fff))
+    return Uuid {
+        hi = (cast[u64](low) << 32) | (cast[u64](mid) << 16) |
+        cast[u64](0x1000) | cast[u64](high),
+        lo = time_low_word(clock_seq_value, node_value)
+    }
+}
+
+/// Generate a version 1 UUID for the current time with random clock sequence and node.
+pub fn v1() Result[Uuid, UuidError] {
+    const nanos = unix_nanos()
+    if nanos < 0
+        return Error(UuidError.UuidTimeUnavailable)
+    const timestamp = cast[u64](nanos) / 100 + GREGORIAN_OFFSET
+    return Success(v1_from(timestamp, random_u16()?, random_node()?))
+}
+
+/// Generate a version 3 (MD5 name-based) UUID.
+pub fn v3(namespace Uuid, name bytes) Uuid =>
+    from_hash(md5(concat(to_bytes(namespace), name)), 3)
+
+/// Generate a version 3 UUID from a UTF-8 name.
+pub fn v3_str(namespace Uuid, name str) Uuid => v3(namespace, bytes::from_str(name))
+
+/// Generate a version 4 UUID by stamping 16 bytes of random material.
+pub fn v4_from(material bytes) Result[Uuid, UuidError] {
+    if material.len != UUID_BYTES
+        return Error(UuidError.UuidInvalidLength)
+    const uuid = from_bytes(material)?
+    return Success(with_variant(with_version(uuid, 4)))
+}
+
+/// Generate a random version 4 UUID.
+pub fn v4() Result[Uuid, UuidError] => v4_from(random_bytes(16)?)
+
+/// Generate a version 5 (SHA-1 name-based) UUID.
+pub fn v5(namespace Uuid, name bytes) Uuid =>
+    from_hash(sha1(concat(to_bytes(namespace), name)), 5)
+
+/// Generate a version 5 UUID from a UTF-8 name.
+pub fn v5_str(namespace Uuid, name str) Uuid => v5(namespace, bytes::from_str(name))
+
+/// Generate a version 6 UUID from a Gregorian timestamp, clock sequence, and node.
+pub fn v6_from(timestamp u64, clock_seq_value u16, node_value u64) Uuid {
+    const value = timestamp & cast[u64](0x0fffffffffffffff)
+    const high = trunc[u32](value >> 28)
+    const mid = trunc[u16]((value >> 12) & cast[u64](0xffff))
+    const low = trunc[u16](value & cast[u64](0x0fff))
+    return Uuid {
+        hi = (cast[u64](high) << 32) | (cast[u64](mid) << 16) |
+        cast[u64](0x6000) | cast[u64](low),
+        lo = time_low_word(clock_seq_value, node_value)
+    }
+}
+
+/// Generate a version 6 UUID for the current time with random clock sequence and node.
+pub fn v6() Result[Uuid, UuidError] {
+    const nanos = unix_nanos()
+    if nanos < 0
+        return Error(UuidError.UuidTimeUnavailable)
+    const timestamp = cast[u64](nanos) / 100 + GREGORIAN_OFFSET
+    return Success(v6_from(timestamp, random_u16()?, random_node()?))
+}
+
+/// Generate a version 7 UUID from an explicit Unix millisecond timestamp and
+/// random bit fields.
+pub fn v7_from(timestamp u64, rand_a u16, rand_b u64) Uuid {
+    const millis = timestamp & cast[u64](0x0000ffffffffffff)
+    var hi = (millis << 16) | cast[u64](rand_a & trunc[u16](0x0fff))
+    hi = (hi & cast[u64](0xffffffffffff0fff)) | cast[u64](0x7000)
+    return Uuid {
+        hi = hi,
+        lo = (rand_b & cast[u64](0x3fffffffffffffff)) |
+        cast[u64](0x8000000000000000)
+    }
+}
+
+/// Generate a version 7 UUID for the current Unix millisecond timestamp.
+pub fn v7() Result[Uuid, UuidError] {
+    const millis = unix_millis()
+    if millis < 0
+        return Error(UuidError.UuidTimeUnavailable)
+    const data = random_bytes(10)?
+    return Success(v7_from(
+            cast[u64](millis), read_u16_be(data, 0), read_u64_be(data, 2)))
+}
+
+/// Generate a version 8 UUID from an explicit pair of 64-bit words.
+pub fn v8_from(hi u64, lo u64) Uuid =>
+    with_variant(with_version(Uuid { hi = hi, lo = lo }, 8))
+
+/// Generate a version 8 UUID by stamping 16 bytes of custom material.
+pub fn v8(material bytes) Result[Uuid, UuidError] {
+    if material.len != UUID_BYTES
+        return Error(UuidError.UuidInvalidLength)
+    const uuid = from_bytes(material)?
+    return Success(with_variant(with_version(uuid, 8)))
+}
+
+/// Return a human-readable label for a UUID version.
+pub fn version_name(value u8) str {
+    if value == 1
+        return "time-based (Gregorian)"
+    if value == 2
+        return "DCE security"
+    if value == 3
+        return "name-based (MD5)"
+    if value == 4
+        return "random"
+    if value == 5
+        return "name-based (SHA-1)"
+    if value == 6
+        return "reordered time-based (Gregorian)"
+    if value == 7
+        return "time-based (Unix epoch)"
+    if value == 8
+        return "custom"
+    return "reserved"
+}
+
+/// Build a UUID from the first 16 bytes of a hash and stamp its version and variant.
+fn from_hash(hash bytes, version_value u8) Uuid {
+    var hi u64 = 0
+    var lo u64 = 0
+    for i in 0..8
+        hi = (hi << 8) | cast[u64](hash[i])
+    for i in 8..16
+        lo = (lo << 8) | cast[u64](hash[i])
+    return with_variant(with_version(Uuid { hi = hi, lo = lo }, version_value))
+}
+
+/// Return a description of a UUID failure.
+pub fn message(reason UuidError) str => match reason {
+    UuidError.UuidInvalidLength     => "UUID must be 16 bytes or 32, 36, 38, or 45 characters"
+    UuidError.UuidInvalidFormat     => "UUID text has an invalid format"
+    UuidError.UuidInvalidCharacter  => "UUID text contains a non-hexadecimal character"
+    UuidError.UuidRandomUnavailable => "random data is unavailable"
+    UuidError.UuidTimeUnavailable   => "the system clock is unavailable"
+}
+
+test "UUID text forms" {
+    const uuid = NAMESPACE_DNS
+    assert to_str(uuid) == "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    assert to_str_upper(uuid) == "6BA7B810-9DAD-11D1-80B4-00C04FD430C8"
+    assert to_urn(uuid) == "urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+    assert is_nil(NIL)
+    assert is_max(MAX)
+    assert !is_nil(uuid)
+    assert version(uuid) == 1
+    assert variant(uuid) == UuidVariant.Rfc9562
+    assert variant_name(UuidVariant.Future) == "future"
+}
+
+test "UUID parsing accepts every textual form" {
+    const canonical = "f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
+    const plain = "f81d4fae7dec11d0a76500a0c91e6bf6"
+    const braced = "{f81d4fae-7dec-11d0-a765-00a0c91e6bf6}"
+    const urn = "urn:uuid:f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
+    const upper = "F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6"
+    const forms = [canonical, plain, braced, urn, upper]
+    for form in forms {
+        assert match parse(form) {
+            Success(uuid) => to_str(uuid) == canonical
+            Error(_)      => false
+        }
+    }
+    assert match from_bytes(to_bytes(NAMESPACE_DNS)) {
+        Success(uuid) => equal(uuid, NAMESPACE_DNS)
+        Error(_)      => false
+    }
+}
+
+test "UUID parsing rejects malformed text" {
+    const malformed = [
+        "",
+        "f81d4fae-7dec-11d0-a765-00a0c91e6bf",
+        "f81d4fae-7dec-11d0-a765-00a0c91e6bf6x",
+        "f81d4fae-7dec-11d0-a765-00a0c91e6bfg",
+        "f81d4fae7dec11d0a76500a0c91e6bf6x",
+        "f81d4fae-7dec-11d0a765-00a0c91e6bf6",
+        "{f81d4fae-7dec-11d0-a765-00a0c91e6bf6",
+        "urn:f81d4fae-7dec-11d0-a765-00a0c91e6bf6"
+    ]
+    for text in malformed
+        assert match parse(text) {
+            Success(_) => false
+            Error(_)   => true
+        }
+}
+
+test "UUID field accessors" {
+    const uuid = from_fields(
+        0xc232ab00, 0x9414, 0x11ec, 0xb3, 0xc8, 0x9f6bdeced846)
+    assert to_str(uuid) == "c232ab00-9414-11ec-b3c8-9f6bdeced846"
+    assert time_low(uuid) == 0xc232ab00
+    assert time_mid(uuid) == 0x9414
+    assert time_hi_and_version(uuid) == 0x11ec
+    assert time_high(uuid) == 0x1ec
+    assert clock_seq_hi_and_reserved(uuid) == 0xb3
+    assert clock_seq_low(uuid) == 0xc8
+    assert clock_seq(uuid) == 0x33c8
+    assert node(uuid) == 0x9f6bdeced846
+    assert version(uuid) == 1
+    assert variant(uuid) == UuidVariant.Rfc9562
+}
+
+test "UUID version 1 vector from RFC 9562" {
+    const uuid = v1_from(0x1ec9414c232ab00, 0x33c8, 0x9f6bdeced846)
+    assert to_str_upper(uuid) == "C232AB00-9414-11EC-B3C8-9F6BDECED846"
+    assert v1_timestamp(uuid) == 0x1ec9414c232ab00
+}
+
+test "UUID version 3 and version 5 vectors from RFC 9562" {
+    assert to_str(v3_str(NAMESPACE_DNS, "www.example.com")) ==
+    "5df41881-3aed-3515-88a7-2f4a814cf09e"
+    assert to_str(v5_str(NAMESPACE_DNS, "www.example.com")) ==
+    "2ed6657d-e927-568b-95e1-2665a8aea6a2"
+}
+
+test "UUID version 4 vector from RFC 9562" {
+    const material = bytes::from_str(
+        "\x91\x91\x08\xf7\x52\xd1\x33\x20" +
+        "\x5b\xac\xf8\x47\xdb\x41\x48\xa8")
+    assert match v4_from(material) {
+        Success(uuid) => to_str(uuid) == "919108f7-52d1-4320-9bac-f847db4148a8"
+        Error(_)      => false
+    }
+}
+
+test "UUID version 6 and version 7 vectors from RFC 9562" {
+    const v6 = v6_from(0x1ec9414c232ab00, 0x33c8, 0x9f6bdeced846)
+    assert to_str_upper(v6) == "1EC9414C-232A-6B00-B3C8-9F6BDECED846"
+    assert v6_timestamp(v6) == 0x1ec9414c232ab00
+    const v7 = v7_from(0x017f22e279b0, 0xcc3, 0x18c4dc0c0c07398f)
+    assert to_str_upper(v7) == "017F22E2-79B0-7CC3-98C4-DC0C0C07398F"
+    assert v7_millis(v7) == 0x017f22e279b0
+}
+
+test "UUID random generators set version and variant" {
+    assert match v1() {
+        Success(uuid) => version(uuid) == 1 &&
+        variant(uuid) == UuidVariant.Rfc9562
+        Error(_)      => false
+    }
+    assert match v4() {
+        Success(uuid) => version(uuid) == 4 &&
+        variant(uuid) == UuidVariant.Rfc9562
+        Error(_)      => false
+    }
+    assert match v6() {
+        Success(uuid) => version(uuid) == 6 &&
+        variant(uuid) == UuidVariant.Rfc9562
+        Error(_)      => false
+    }
+    assert match v7() {
+        Success(uuid) => version(uuid) == 7 &&
+        variant(uuid) == UuidVariant.Rfc9562
+        Error(_)      => false
+    }
+    assert match v8(bytes::new(16)) {
+        Success(uuid) => version(uuid) == 8 &&
+        variant(uuid) == UuidVariant.Rfc9562
+        Error(_)      => false
+    }
+}
+
+test "UUID comparison and error messages" {
+    assert compare(NIL, MAX) < 0
+    assert compare(MAX, NIL) > 0
+    assert compare(NAMESPACE_DNS, NAMESPACE_DNS) == 0
+    assert match parse("6ba7b811-9dad-11d1-80b4-00c04fd430c8") {
+        Success(uuid) => equal(NAMESPACE_URL, uuid)
+        Error(_)      => false
+    }
+    assert message(UuidError.UuidInvalidLength) != ""
+    assert version_name(4) == "random"
+}
