@@ -69,6 +69,8 @@ match str::runes("aé日") {
 
 A `bytes` value is a mutable buffer of unsigned bytes. Indexing reads or writes a `u8`; `len` is the current length as `u64`.
 
+`bytes::new(length)` allocates `length` bytes and initializes every byte to zero. The contents are never uninitialized.
+
 ```haze
 var buffer = bytes::new(4)
 buffer[0] = 65

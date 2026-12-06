@@ -4580,6 +4580,9 @@ print(prefix + rest)</code></pre>
 <div class="paragraph">
 <p>A <code>bytes</code> value is a mutable buffer of unsigned bytes. Indexing reads or writes a <code>u8</code>; <code>len</code> is the current length as <code>u64</code>.</p>
 </div>
+<div class="paragraph">
+<p><code>bytes::new(length)</code> allocates <code>length</code> bytes and initializes every byte to zero. The contents are never uninitialized.</p>
+</div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlight"><code class="language-haze" data-lang="haze">var buffer = bytes::new(4)
@@ -13748,7 +13751,7 @@ test "checked construction boundary" {
 </div>
 <div id="footer">
 <div id="footer-text">
-Last updated 2026-12-06 16:00:59 UTC
+Last updated 2026-12-06 20:24:03 UTC
 </div>
 </div>
 </body>
