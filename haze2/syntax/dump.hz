@@ -307,20 +307,11 @@ fn expr_node(value Expr) Node {
                     color = ANSI_YELLOW,
                     children = [relabel(block_node(then_block), "body ")],
                 })
-            match else_block {
-                Some(block) => {
-                    if block.statements.len == 1 {
-                        if block.statements[0].kind is SExpr(inner) {
-                            if inner.kind is EIf(_, _, _) {
-                                node = with_child(node, relabel(expr_node(inner), "else "))
-                            } else {
-                                node = with_child(node, Node {
-                                        label = "else Block",
-                                        detail = "",
-                                        color = ANSI_YELLOW,
-                                        children = [relabel(block_node(block), "body ")],
-                                    })
-                            }
+            if else_block is Some(block) {
+                if block.statements.len == 1 {
+                    if block.statements[0].kind is SExpr(inner) {
+                        if inner.kind is EIf(_, _, _) {
+                            node = with_child(node, relabel(expr_node(inner), "else "))
                         } else {
                             node = with_child(node, Node {
                                     label = "else Block",
@@ -337,8 +328,13 @@ fn expr_node(value Expr) Node {
                                 children = [relabel(block_node(block), "body ")],
                             })
                     }
-                }
-                None        => {
+                } else {
+                    node = with_child(node, Node {
+                            label = "else Block",
+                            detail = "",
+                            color = ANSI_YELLOW,
+                            children = [relabel(block_node(block), "body ")],
+                        })
                 }
             }
             node
@@ -367,12 +363,8 @@ fn stmt_node(value Stmt) Node {
     match value.kind {
         SLet(is_const, name, annotation, initial) => {
             var node = leaf("Stmt " + if is_const { "Let" } else { "Var" }, name, ANSI_BLUE)
-            match annotation {
-                Some(ty) => {
-                    node = with_child(node, leaf("type", type_text(ty), ANSI_GREEN))
-                }
-                None     => {
-                }
+            if annotation is Some(ty) {
+                node = with_child(node, leaf("type", type_text(ty), ANSI_GREEN))
             }
             node = with_child(node, relabel(expr_node(initial), "expr "))
             node
@@ -416,12 +408,8 @@ fn stmt_node(value Stmt) Node {
         }
         SReturn(value) => {
             var node = leaf("Stmt Return", "", ANSI_BLUE)
-            match value {
-                Some(inner) => {
-                    node = with_child(node, relabel(expr_node(inner), "expr "))
-                }
-                None        => {
-                }
+            if value is Some(inner) {
+                node = with_child(node, relabel(expr_node(inner), "expr "))
             }
             node
         }
@@ -625,12 +613,8 @@ fn contract_decl_node(value ContractDecl) Node {
 
 fn const_node(value ConstDecl) Node {
     var node = leaf("Global " + value.name, "", ANSI_CYAN)
-    match value.annotation {
-        Some(ty) => {
-            node = with_child(node, leaf("type", type_text(ty), ANSI_GREEN))
-        }
-        None     => {
-        }
+    if value.annotation is Some(ty) {
+        node = with_child(node, leaf("type", type_text(ty), ANSI_GREEN))
     }
     node = with_child(node, relabel(expr_node(value.value), "value "))
     return node

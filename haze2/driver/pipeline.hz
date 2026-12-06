@@ -818,12 +818,8 @@ fn compile_program(
     }
     if flags.optimize {
         const optimized = optimize(checked, default_options())
-        match check(optimized) {
-            Success(rechecked) => {
-                return generate(rechecked, file_name, codegen_options(flags))
-            }
-            Error(_)           => {
-            }
+        if check(optimized) is Success(rechecked) {
+            return generate(rechecked, file_name, codegen_options(flags))
         }
     }
     return generate(checked, file_name, codegen_options(flags))

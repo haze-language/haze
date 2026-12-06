@@ -606,12 +606,8 @@ fn emit_postconditions(
 fn emit_return(state CgState, value Option[QVal]) Result[bool, Diagnostic] {
     const function = find_function_decl(state, state.current_function)
     if function is Some(found) {
-        match value {
-            Some(inner) => {
-                const ignored = emit_postconditions(state, found, inner)?
-            }
-            None        => {
-            }
+        if value is Some(inner) {
+            const ignored = emit_postconditions(state, found, inner)?
         }
     }
     const ignored_defers = emit_defers_from(state, 0)?
@@ -2857,19 +2853,15 @@ fn emit_if(
         emit(state, "jmp " + end_label)
     }
     emit(state, else_label)
-    match else_block {
-        Some(other) => {
-            const else_value = emit_block(state, other)?
-            if !block_terminates(other) {
-                if wants_value {
-                    if else_value is Some(inner) {
-                        store_local(state, Local { slot = result_slot, ty = ty, root = -1, is_const = false }, inner)
-                    }
+    if else_block is Some(other) {
+        const else_value = emit_block(state, other)?
+        if !block_terminates(other) {
+            if wants_value {
+                if else_value is Some(inner) {
+                    store_local(state, Local { slot = result_slot, ty = ty, root = -1, is_const = false }, inner)
                 }
-                emit(state, "jmp " + end_label)
             }
-        }
-        None        => {
+            emit(state, "jmp " + end_label)
         }
     }
     emit(state, end_label)

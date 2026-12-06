@@ -820,13 +820,9 @@ fn inlineable_expr(value Expr) bool => match value.kind {
     ETry(inner) => inlineable_expr(inner)
     EIf(condition, then_block, else_block) => {
         var ok = inlineable_expr(condition) && inlineable_block(then_block)
-        match else_block {
-            Some(other) => {
-                if !inlineable_block(other) {
-                    ok = false
-                }
-            }
-            None        => {
+        if else_block is Some(other) {
+            if !inlineable_block(other) {
+                ok = false
             }
         }
         ok
@@ -897,12 +893,8 @@ fn expr_size(value Expr) i32 => match value.kind {
     ETry(inner) => 1 + expr_size(inner)
     EIf(condition, then_block, else_block) => {
         var total = 1 + expr_size(condition) + block_size(then_block)
-        match else_block {
-            Some(other) => {
-                total += block_size(other)
-            }
-            None        => {
-            }
+        if else_block is Some(other) {
+            total += block_size(other)
         }
         total
     }
@@ -994,13 +986,9 @@ fn calls_name(value Expr, name str) bool => match value.kind {
     ETry(inner) => calls_name(inner, name)
     EIf(condition, then_block, else_block) => {
         var found = calls_name(condition, name) || block_calls(then_block, name)
-        match else_block {
-            Some(other) => {
-                if block_calls(other, name) {
-                    found = true
-                }
-            }
-            None        => {
+        if else_block is Some(other) {
+            if block_calls(other, name) {
+                found = true
             }
         }
         found
@@ -1085,12 +1073,8 @@ fn count_name(value Expr, name str) i32 => match value.kind {
     ETry(inner) => count_name(inner, name)
     EIf(condition, then_block, else_block) => {
         var total = count_name(condition, name) + block_count(then_block, name)
-        match else_block {
-            Some(other) => {
-                total += block_count(other, name)
-            }
-            None        => {
-            }
+        if else_block is Some(other) {
+            total += block_count(other, name)
         }
         total
     }

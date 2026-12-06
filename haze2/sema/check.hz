@@ -659,15 +659,11 @@ fn return_type_of(state CheckState, function FunctionDecl) Result[Type, Diagnost
                 if block.statements.len > 0 {
                     const last = block.statements[block.statements.len - 1]
                     if last.kind is SReturn(value) {
-                        match value {
-                            Some(expr) => {
-                                if state.expr_types.entries.get(expr.id) is Some(actual) {
-                                    if actual is TFunction(_, _, _) {
-                                        return Success(actual)
-                                    }
+                        if value is Some(expr) {
+                            if state.expr_types.entries.get(expr.id) is Some(actual) {
+                                if actual is TFunction(_, _, _) {
+                                    return Success(actual)
                                 }
-                            }
-                            None       => {
                             }
                         }
                     }
@@ -1014,13 +1010,9 @@ fn check_list(
         return Error(type_error("cannot infer the element type of an empty list", at))
     }
     var element Option[Type] = None
-    match expected {
-        Some(ty) => {
-            if ty is TList(inner) {
-                element = Some(inner)
-            }
-        }
-        None     => {
+    if expected is Some(ty) {
+        if ty is TList(inner) {
+            element = Some(inner)
         }
     }
     for item in items {
