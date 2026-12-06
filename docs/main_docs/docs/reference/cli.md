@@ -38,6 +38,7 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 | `-qbe`          | Stop after UQBE IL emission                |
 | `-parallel`     | Run test files concurrently (test only)    |
 | `-release`      | Omit runtime contract and invariant checks |
+| `-D:NAME=value` | Define a compile-time value for `env.get_def` |
 | `-d`            | Link dynamically; the default is static    |
 | `-keep`         | Keep temporary files                       |
 | `-cc:path`      | C compiler used for assembly and linking   |
@@ -73,6 +74,7 @@ release = true
 dynamic = false
 cc = "clang"
 runtime = "vendor/libhazert.a"
+script = "build.hz"
 libs = ["m"]
 lib-dirs = ["vendor/lib"]
 cc-flags = ["-Wl,--as-needed"]
@@ -92,6 +94,7 @@ example = { vcs = "git", url = "https://example.com/example.git", rev = "v1.2.0"
 | `dynamic`   | `-d`                    |
 | `cc`        | `-cc:path`              |
 | `runtime`   | `-runtime:path`         |
+| `script`    | Runs a Haze build script before compiling (relative to the project root) |
 | `libs`      | `-l:lib` (array)        |
 | `lib-dirs`  | `-L:dir` (array)        |
 | `cc-flags`  | Extra flags for the C compiler and linker |
@@ -99,6 +102,49 @@ example = { vcs = "git", url = "https://example.com/example.git", rev = "v1.2.0"
 Command-line flags take precedence over manifest values. `libs`, `lib-dirs`, and `cc-flags` are combined with flags given on the command line. Relative `runtime` and `lib-dirs` paths are resolved against the project root.
 
 `[dependencies]` maps a package name to either a URL string or an inline table with `vcs` (`git`, `vn`, or `svn`), `url`, and `rev`.
+
+## Build Scripts and Defines
+
+Values can be embedded into the compiled program and read back with `env.get_def`, which returns `Option[str]`:
+
+```haze
+use std/env {get_def}
+
+fn main() {
+    match get_def("GIT_HASH") {
+        Some(hash) => print(hash)
+        None       => print("unknown")
+    }
+}
+```
+
+Define values from the command line with a repeatable `-D:NAME=value` flag:
+
+```sh
+haze build -D:GIT_HASH="$(git rev-parse HEAD)"
+```
+
+For values that should be computed on every build, point `[build]` at a Haze build script with `script = "build.hz"`. The script runs from the project root before the program is compiled and defines values with `std/build::define`:
+
+```haze
+use std/build {define}
+use std/process {output}
+
+fn main() {
+    const rev = match output("git rev-parse HEAD") {
+        Success(text) => text
+        Error(_)      => "unknown"
+    }
+    match define("GIT_HASH", rev) {
+        Success(ok) => {
+        }
+        Error(_) => {
+        }
+    }
+}
+```
+
+Command-line `-D` values take precedence over values defined by the script. The script runs for commands that produce a program (`build`, `run`, `compile`, `asm`, and `uqbe`); `check`, `fmt`, and `test` do not run it. Defines are generic name/value pairs, so a build script can compute anything (VCS revisions, timestamps, feature flags) with `std/process` and the rest of the standard library.
 
 ## Targets
 

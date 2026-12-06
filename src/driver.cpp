@@ -59,6 +59,7 @@ struct Options {
     std::vector<std::string> link_dirs;
     std::vector<std::string> link_libs;
     std::vector<std::string> cc_flags;
+    std::vector<std::pair<std::string, std::string>> defines;
 };
 
 void usage(FILE* f) {
@@ -97,6 +98,7 @@ void usage(FILE* f) {
                     "  -c                stop after object file\n"
                     "  -d                link dynamically (default is static)\n"
                     "  -release          omit runtime contract and invariant checks\n"
+                    "  -D:NAME=value     define a compile-time value for env.get_def\n"
                     "  -vcs:name         override dependency vcs (git, vn, svn)\n"
                     "  -keep             keep temporary files\n"
                     "  -cc:path          compiler used for assembly/linking\n"
@@ -117,6 +119,7 @@ void compiler_options_help(FILE* f) {
                     "  -c                stop after object file\n"
                     "  -d                link dynamically (default is static)\n"
                     "  -release          omit runtime contract and invariant checks\n"
+                    "  -D:NAME=value     define a compile-time value for env.get_def\n"
                     "  -keep             keep temporary files\n"
                     "  -cc:path          compiler used for assembly/linking\n"
                     "  -runtime:path     path to libhazert.a\n"
@@ -1048,6 +1051,109 @@ int compile_program(haze::Program& program, Options& opt, const fs::path& input,
     return 0;
 }
 
+// Runs the project's build script and merges the values it defines via
+// std/build::define into the compile-time define table. Command-line defines
+// take precedence over values produced by the script.
+void run_build_script(Options& opt, const haze::Manifest& manifest, const fs::path& root,
+                      const std::string& target, const fs::path& exe_dir) {
+    fs::path script(manifest.build.script);
+    if (script.is_relative())
+        script = root / script;
+    std::error_code ec;
+    if (!fs::is_regular_file(script, ec))
+        throw std::runtime_error("build script not found: " + script.string());
+
+    fs::path tmp = make_temp_dir();
+    fs::path defs_path = fs::absolute(tmp / "defines.bin", ec);
+    if (ec)
+        defs_path = tmp / "defines.bin";
+    {
+        std::ofstream create(defs_path, std::ios::binary);
+        if (!create)
+            throw std::runtime_error("cannot create '" + defs_path.string() + "'");
+    }
+
+    // Build scripts run from the project root so relative commands and paths
+    // behave the same no matter which directory haze was invoked from.
+    struct CwdGuard {
+        fs::path previous;
+        bool active = false;
+        ~CwdGuard() {
+            if (active) {
+                std::error_code restore_ec;
+                fs::current_path(previous, restore_ec);
+            }
+        }
+    } cwd;
+    cwd.previous = fs::current_path(ec);
+    if (!ec) {
+        fs::current_path(root, ec);
+        cwd.active = !ec;
+    }
+
+    haze::Program program;
+
+    Options script_opt = opt;
+    script_opt.run = true;
+    script_opt.emit_il = false;
+    script_opt.emit_asm = false;
+    script_opt.emit_obj = false;
+    script_opt.syntax_check = false;
+    script_opt.input = script.string();
+    script_opt.output = (tmp / "build-script").string();
+#if defined(_WIN32)
+    script_opt.output += ".exe";
+#endif
+
+    int rc = 0;
+    std::string script_source;
+    try {
+        script_source = read_file(script);
+        program = haze::load_program(script.string());
+        program.release = opt.release;
+        program.defines = opt.defines;
+        program.defines.emplace_back("HAZE_BUILD_DEFINES", defs_path.string());
+        haze::check_program(program);
+        print_warnings(script.string(), program);
+        rc = compile_program(program, script_opt, script, target, exe_dir);
+    } catch (const haze::Error& e) {
+        std::fputs(haze::format_source_error(script.string(), script_source, e,
+                                             haze::color_enabled(stderr))
+                       .c_str(),
+                   stderr);
+        fs::remove_all(tmp, ec);
+        throw std::runtime_error("build script failed");
+    }
+    if (rc != 0) {
+        fs::remove_all(tmp, ec);
+        throw std::runtime_error("build script failed with exit code " + std::to_string(rc) + ": " +
+                                 script.string());
+    }
+
+    std::string data = read_file(defs_path);
+    std::vector<std::pair<std::string, std::string>> script_defines;
+    size_t pos = 0;
+    while (pos < data.size()) {
+        size_t sep = data.find('\0', pos);
+        if (sep == std::string::npos)
+            break;
+        std::string name = data.substr(pos, sep - pos);
+        pos = sep + 1;
+        sep = data.find('\0', pos);
+        if (sep == std::string::npos)
+            break;
+        std::string value = data.substr(pos, sep - pos);
+        pos = sep + 1;
+        if (!name.empty() && name != "HAZE_BUILD_DEFINES")
+            script_defines.emplace_back(std::move(name), std::move(value));
+    }
+    fs::remove_all(tmp, ec);
+
+    std::vector<std::pair<std::string, std::string>> merged = std::move(script_defines);
+    merged.insert(merged.end(), opt.defines.begin(), opt.defines.end());
+    opt.defines = std::move(merged);
+}
+
 int run_tool_capture(const std::vector<std::string>& argv, const fs::path& out_path,
                      const fs::path& err_path, bool verbose, bool test_color) {
     std::ostringstream cmd;
@@ -1153,6 +1259,8 @@ int run_tests_parallel(const std::vector<fs::path>& files, const Options& opt,
                 args.push_back("-L:" + dir);
             for (auto& lib : opt.link_libs)
                 args.push_back("-l:" + lib);
+            for (auto& define : opt.defines)
+                args.push_back("-D:" + define.first + "=" + define.second);
             result.rc = run_tool_capture(args, result.out, result.err, opt.verbose, test_color);
         }
     };
@@ -1267,6 +1375,7 @@ int run_test_path(const std::string& path, Options opt, const char* argv0) {
             source = read_file(file);
             haze::Program program = haze::load_program(file.string());
             program.release = opt.release;
+            program.defines = opt.defines;
             if (program.tests.empty())
                 continue;
 
@@ -1454,6 +1563,22 @@ int main(int argc, char** argv) {
                 return 1;
             }
             opt.link_dirs.push_back(v);
+            continue;
+        }
+        if (a.rfind("-D:", 0) == 0) {
+            std::string v = a.substr(3);
+            size_t eq = v.find('=');
+            if (eq == std::string::npos) {
+                std::fprintf(stderr, "haze: malformed '%s'; expected -D:NAME=value\n", a.c_str());
+                return 1;
+            }
+            std::string name = v.substr(0, eq);
+            if (name.empty()) {
+                std::fprintf(stderr, "haze: missing name in '%s'; expected -D:NAME=value\n",
+                             a.c_str());
+                return 1;
+            }
+            opt.defines.emplace_back(name, v.substr(eq + 1));
             continue;
         }
         if (!a.empty() && a[0] == '-') {
@@ -1795,9 +1920,13 @@ int main(int argc, char** argv) {
         haze::set_stdlib_root((exe_dir / "hazelib").string());
         apply_project_root(input);
 
+        if (have_manifest && !manifest.build.script.empty() && !opt.syntax_check)
+            run_build_script(opt, manifest, project_root, target, exe_dir);
+
         source = read_file(input);
         haze::Program program = haze::load_program(input.string());
         program.release = opt.release;
+        program.defines = opt.defines;
         haze::check_program(program);
         print_warnings(opt.input, program);
         if (opt.syntax_check)

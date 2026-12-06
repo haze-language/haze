@@ -3303,6 +3303,92 @@ const char* haze_arg(int32_t index) {
     return g_argv[index];
 }
 
+namespace {
+
+struct DefineEntry {
+    char* name;
+    char* value;
+};
+
+DefineEntry* g_defines = nullptr;
+size_t g_define_count = 0;
+size_t g_define_cap = 0;
+
+char* copy_cstr(const char* text) {
+    size_t len = std::strlen(text);
+    char* out = static_cast<char*>(std::malloc(len + 1));
+    if (!out)
+        return nullptr;
+    std::memcpy(out, text, len + 1);
+    return out;
+}
+
+} // namespace
+
+void haze_define(const char* name, const char* value) {
+    if (!name || !value)
+        return;
+    for (size_t i = 0; i < g_define_count; i++) {
+        if (std::strcmp(g_defines[i].name, name) == 0) {
+            char* copy = copy_cstr(value);
+            if (!copy)
+                return;
+            std::free(g_defines[i].value);
+            g_defines[i].value = copy;
+            return;
+        }
+    }
+    if (g_define_count == g_define_cap) {
+        size_t cap = g_define_cap ? g_define_cap * 2 : 8;
+        DefineEntry* next =
+            static_cast<DefineEntry*>(std::realloc(g_defines, cap * sizeof(DefineEntry)));
+        if (!next)
+            return;
+        g_defines = next;
+        g_define_cap = cap;
+    }
+    char* name_copy = copy_cstr(name);
+    char* value_copy = copy_cstr(value);
+    if (!name_copy || !value_copy) {
+        std::free(name_copy);
+        std::free(value_copy);
+        return;
+    }
+    g_defines[g_define_count].name = name_copy;
+    g_defines[g_define_count].value = value_copy;
+    g_define_count++;
+}
+
+const char* haze_define_get(const char* name) {
+    if (!name)
+        return nullptr;
+    for (size_t i = 0; i < g_define_count; i++) {
+        if (std::strcmp(g_defines[i].name, name) == 0)
+            return g_defines[i].value;
+    }
+    return nullptr;
+}
+
+int32_t haze_define_emit(const char* name, const char* value) {
+    if (!name || !value)
+        return 1;
+    const char* path = haze_define_get("HAZE_BUILD_DEFINES");
+    if (!path || !*path)
+        return 1;
+    std::FILE* out = std::fopen(path, "ab");
+    if (!out)
+        return 1;
+    size_t name_len = std::strlen(name);
+    size_t value_len = std::strlen(value);
+    bool ok = std::fwrite(name, 1, name_len, out) == name_len &&
+              std::fwrite("\0", 1, 1, out) == 1 &&
+              std::fwrite(value, 1, value_len, out) == value_len &&
+              std::fwrite("\0", 1, 1, out) == 1;
+    if (std::fclose(out) != 0)
+        ok = false;
+    return ok ? 0 : 1;
+}
+
 struct FmtBuilder {
     char* data = nullptr;
     size_t len = 0;

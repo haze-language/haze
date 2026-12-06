@@ -8,6 +8,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace haze {
@@ -526,6 +527,7 @@ struct Program {
     std::vector<std::unique_ptr<Test>> tests;
     std::vector<Warning> warnings;
     std::string module;
+    std::vector<std::pair<std::string, std::string>> defines;
     bool release = false;
 };
 
@@ -559,6 +561,7 @@ struct BuildConfig {
     std::string target;
     std::string cc;
     std::string runtime;
+    std::string script;
     bool release = false;
     bool dynamic = false;
     std::vector<std::string> libs;
