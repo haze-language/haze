@@ -22,7 +22,7 @@ use std/env {ARCH, OS, args}
 use std/fs {basename, dirname, exists, is_file, join, read_file, write_file}
 use std/io {eprint, print, write_str}
 
-const HAZE_VERSION str = "0.0.2"
+const HAZE_VERSION str = "0.0.3"
 const TARGET_LIST str = "amd64_sysv, amd64_apple, amd64_win, arm64, arm64_apple, arm64_win, rv64"
 
 type Options {
@@ -353,17 +353,13 @@ fn generate_reference(argv0 str) i32 {
     ]
     for candidate in candidates {
         if exists(candidate) {
-            match read_file(candidate) {
-                Success(text) => {
-                    if write_file("HAZE_LANGUAGE_REFERENCE.adoc", text) is Success(_) {
-                        const ignored = print("generated HLR in current directory")
-                        return 0
-                    }
-                    const ignored = eprint("haze: could not write HAZE_LANGUAGE_REFERENCE.adoc")
-                    return 1
+            if read_file(candidate) is Success(text) {
+                if write_file("HAZE_LANGUAGE_REFERENCE.adoc", text) is Success(_) {
+                    const ignored = print("generated HLR in current directory")
+                    return 0
                 }
-                Error(_)      => {
-                }
+                const ignored = eprint("haze: could not write HAZE_LANGUAGE_REFERENCE.adoc")
+                return 1
             }
         }
     }
@@ -462,14 +458,10 @@ fn handle_build(il str, input str, opts Options, target str, argv0 str) i32 {
         } else {
             default_output(input, ".o")
         }
-        match make_object(artifact, opts.cc, out, opts.verbose) {
-            Success(_) => {
-            }
-            Error(err) => {
-                report_build(err)
-                finish_artifact(artifact, opts.keep)
-                return 1
-            }
+        if make_object(artifact, opts.cc, out, opts.verbose) is Error(err) {
+            report_build(err)
+            finish_artifact(artifact, opts.keep)
+            return 1
         }
         finish_artifact(artifact, opts.keep)
         return 0
@@ -485,14 +477,10 @@ fn handle_build(il str, input str, opts Options, target str, argv0 str) i32 {
         }
     }
     const config = build_config(opts, target, argv0)
-    match link_executable(artifact, config, out) {
-        Success(_) => {
-        }
-        Error(err) => {
-            report_build(err)
-            finish_artifact(artifact, opts.keep)
-            return 1
-        }
+    if link_executable(artifact, config, out) is Error(err) {
+        report_build(err)
+        finish_artifact(artifact, opts.keep)
+        return 1
     }
     finish_artifact(artifact, opts.keep)
 
