@@ -1,5 +1,7 @@
-//! Common mathematical constants, C math library externs, and small pure
-//! integer and float helpers.
+//! Common mathematical constants, C math library externs, and pure integer,
+//! bit, and floating-point helpers. The module covers elementary functions,
+//! rounding, floating-point classification, integer arithmetic, powers,
+//! roots, and bit manipulation without relying on platform-specific headers.
 //!
 //! SPDX-License-Identifier: GPL-3.0-only
 //! (C) Navid Momtahen - 2026
@@ -10,6 +12,62 @@ pub const PI f64 = 3.14159265358979323846
 pub const E f64 = 2.71828182845904523536
 /// The full circle constant, equal to twice `PI`.
 pub const TAU f64 = 6.28318530717958647692
+
+/// The natural logarithm of `2`.
+pub const LN_2 f64 = 0.69314718055994530942
+/// The natural logarithm of `10`.
+pub const LN_10 f64 = 2.30258509299404568402
+/// The base-2 logarithm of Euler's number.
+pub const LOG2_E f64 = 1.44269504088896340736
+/// The base-10 logarithm of Euler's number.
+pub const LOG10_E f64 = 0.43429448190325182765
+/// The square root of `2`.
+pub const SQRT_2 f64 = 1.41421356237309504880
+/// The reciprocal of the square root of `2`.
+pub const FRAC_1_SQRT_2 f64 = 0.70710678118654752440
+/// Half of `PI`.
+pub const FRAC_PI_2 f64 = 1.57079632679489661923
+/// One third of `PI`.
+pub const FRAC_PI_3 f64 = 1.04719755119659774615
+/// One quarter of `PI`.
+pub const FRAC_PI_4 f64 = 0.78539816339744830962
+/// One sixth of `PI`.
+pub const FRAC_PI_6 f64 = 0.52359877559829887308
+/// One eighth of `PI`.
+pub const FRAC_PI_8 f64 = 0.39269908169872415481
+/// The reciprocal of `PI`.
+pub const FRAC_1_PI f64 = 0.31830988618379067154
+/// Twice the reciprocal of `PI`.
+pub const FRAC_2_PI f64 = 0.63661977236758134308
+/// The number of radians in one degree.
+pub const RAD_PER_DEG f64 = 0.01745329251994329577
+/// The number of degrees in one radian.
+pub const DEG_PER_RAD f64 = 57.29577951308232087680
+/// The difference between `1.0` and the next larger `f64`.
+pub const F64_EPSILON f64 = 2.22044604925031308085e-16
+/// The largest finite `f64`.
+pub const F64_MAX f64 = 1.79769313486231570815e308
+/// The smallest finite `f64`.
+pub const F64_MIN f64 = -1.79769313486231570815e308
+/// The smallest positive normal `f64`.
+pub const F64_MIN_POSITIVE f64 = 2.22507385850720138309e-308
+
+/// Return a positive infinity.
+pub pure fn infinity() f64 {
+    var value f64 = 1.0
+    for i in 0..400
+        value = value * 10.0
+    return value
+}
+
+/// Return a negative infinity.
+pub pure fn neg_infinity() f64 => -infinity()
+
+/// Return a quiet NaN.
+pub pure fn nan() f64 {
+    const zero f64 = 0.0
+    return zero / zero
+}
 
 /// Return the square root of `x`.
 pub extern (C) sqrt(x f64) f64 = "sqrt"
@@ -47,6 +105,70 @@ pub extern (C) round(x f64) f64 = "round"
 pub extern (C) trunc(x f64) f64 = "trunc"
 /// Return the absolute value of `x`.
 pub extern (C) fabs(x f64) f64 = "fabs"
+/// Return the cube root of `x`.
+pub extern (C) cbrt(x f64) f64 = "cbrt"
+/// Return the hypotenuse of a right triangle with legs `x` and `y`.
+pub extern (C) hypot(x f64, y f64) f64 = "hypot"
+/// Return the hyperbolic sine of `x`.
+pub extern (C) sinh(x f64) f64 = "sinh"
+/// Return the hyperbolic cosine of `x`.
+pub extern (C) cosh(x f64) f64 = "cosh"
+/// Return the hyperbolic tangent of `x`.
+pub extern (C) tanh(x f64) f64 = "tanh"
+/// Return the inverse hyperbolic sine of `x`.
+pub extern (C) asinh(x f64) f64 = "asinh"
+/// Return the inverse hyperbolic cosine of `x`.
+pub extern (C) acosh(x f64) f64 = "acosh"
+/// Return the inverse hyperbolic tangent of `x`.
+pub extern (C) atanh(x f64) f64 = "atanh"
+/// Return `2` raised to the power `x`.
+pub extern (C) exp2(x f64) f64 = "exp2"
+/// Return `e` raised to the power `x`, minus one, accurately for small `x`.
+pub extern (C) expm1(x f64) f64 = "expm1"
+/// Return the natural logarithm of `1 + x`, accurately for small `x`.
+pub extern (C) log1p(x f64) f64 = "log1p"
+/// Return the floating-point remainder of `x / y`, truncated toward zero.
+pub extern (C) fmod(x f64, y f64) f64 = "fmod"
+/// Return the IEEE remainder of `x / y`, rounded to the nearest integer.
+pub extern (C) remainder(x f64, y f64) f64 = "remainder"
+/// Return `x` with the sign of `y`.
+pub extern (C) copysign(x f64, y f64) f64 = "copysign"
+/// Return the next representable value after `x` in the direction of `y`.
+pub extern (C) nextafter(x f64, y f64) f64 = "nextafter"
+/// Return the smaller of `x` and `y`, treating NaN carefully.
+pub extern (C) fmin(x f64, y f64) f64 = "fmin"
+/// Return the larger of `x` and `y`, treating NaN carefully.
+pub extern (C) fmax(x f64, y f64) f64 = "fmax"
+/// Return the positive difference `max(x - y, 0)`.
+pub extern (C) fdim(x f64, y f64) f64 = "fdim"
+/// Return `x * 2^exponent`.
+pub extern (C) ldexp(x f64, exponent i32) f64 = "ldexp"
+/// Split `x` into a normalized fraction and a power of two stored through
+/// `exponent`.
+pub extern (C) frexp(x f64, exponent ptr) f64 = "frexp"
+/// Split `x` into its integral and fractional parts, storing the integral part
+/// through `integral`.
+pub extern (C) modf(x f64, integral ptr) f64 = "modf"
+/// Return the error function of `x`.
+pub extern (C) erf(x f64) f64 = "erf"
+/// Return the complementary error function of `x`.
+pub extern (C) erfc(x f64) f64 = "erfc"
+/// Return the gamma function of `x`.
+pub extern (C) tgamma(x f64) f64 = "tgamma"
+/// Return the natural logarithm of the absolute gamma function of `x`.
+pub extern (C) lgamma(x f64) f64 = "lgamma"
+/// Round `x` to the nearest integer using the current rounding mode.
+pub extern (C) rint(x f64) f64 = "rint"
+/// Round `x` to the nearest integer without raising an inexact exception.
+pub extern (C) nearbyint(x f64) f64 = "nearbyint"
+/// Return the exponent of `x` as a signed integer.
+pub extern (C) ilogb(x f64) i32 = "ilogb"
+/// Return the unbiased exponent of `x` as a float.
+pub extern (C) logb(x f64) f64 = "logb"
+/// Multiply `x` by `2^exponent` using an integer exponent.
+pub extern (C) scalbn(x f64, exponent i32) f64 = "scalbn"
+/// Fused multiply-add: compute `x * y + z` with a single rounding.
+pub extern (C) fma(x f64, y f64, z f64) f64 = "fma"
 
 /// Return the absolute value of a 32-bit integer.
 pub pure fn abs_i32(x i32) i32 => if x < 0 { -x } else { x }
@@ -115,6 +237,461 @@ pub pure fn is_even(n i32) bool => n % 2 == 0
 /// Return whether an integer is odd.
 pub pure fn is_odd(n i32) bool => n % 2 != 0
 
+/// Return the absolute value of a 64-bit integer.
+pub pure fn abs_i64_value(x i64) i64 => if x < 0 { -x } else { x }
+
+/// Return the absolute value of `x` as a float. Signed zero and NaN are
+/// preserved.
+pub pure fn abs_f64(x f64) f64 => if x < 0.0 { -x } else { x }
+
+/// Return the smaller of two 64-bit integers.
+pub pure fn min_i64(a i64, b i64) i64 => if a < b { a } else { b }
+
+/// Return the larger of two 64-bit integers.
+pub pure fn max_i64(a i64, b i64) i64 => if a > b { a } else { b }
+
+/// Return the smaller of two unsigned 32-bit integers.
+pub pure fn min_u32(a u32, b u32) u32 => if a < b { a } else { b }
+
+/// Return the larger of two unsigned 32-bit integers.
+pub pure fn max_u32(a u32, b u32) u32 => if a > b { a } else { b }
+
+/// Return the smaller of two unsigned 64-bit integers.
+pub pure fn min_u64(a u64, b u64) u64 => if a < b { a } else { b }
+
+/// Return the larger of two unsigned 64-bit integers.
+pub pure fn max_u64(a u64, b u64) u64 => if a > b { a } else { b }
+
+/// Clamp a 64-bit integer to the inclusive range `lo..hi`; requires `lo <= hi`.
+pub pure fn clamp_i64(x i64, lo i64, hi i64) i64
+    : pre lo <= hi
+    => if x < lo { lo } else { if x > hi { hi } else { x } }
+
+/// Clamp an unsigned 32-bit integer to the inclusive range `lo..hi`;
+/// requires `lo <= hi`.
+pub pure fn clamp_u32(x u32, lo u32, hi u32) u32
+    : pre lo <= hi
+    => if x < lo { lo } else { if x > hi { hi } else { x } }
+
+/// Clamp an unsigned 64-bit integer to the inclusive range `lo..hi`;
+/// requires `lo <= hi`.
+pub pure fn clamp_u64(x u64, lo u64, hi u64) u64
+    : pre lo <= hi
+    => if x < lo { lo } else { if x > hi { hi } else { x } }
+
+/// Clamp a float to the inclusive range `lo..hi`; requires `lo <= hi`.
+pub pure fn clamp_f64(x f64, lo f64, hi f64) f64
+    : pre lo <= hi
+    => if x < lo { lo } else { if x > hi { hi } else { x } }
+
+/// Return `-1`, `0`, or `1` according to the sign of `x`.
+pub pure fn sign_i32(x i32) i32 => if x < 0 { -1 } else { if x > 0 { 1 } else { 0 } }
+
+/// Return `-1`, `0`, or `1` according to the sign of `x`.
+pub pure fn sign_i64(x i64) i64 => if x < 0 { -1 } else { if x > 0 { 1 } else { 0 } }
+
+/// Return `-1.0`, `0.0`, or `1.0` according to the sign of `x`. NaN and signed
+/// zero are returned unchanged so their bit pattern is preserved.
+pub pure fn sign_f64(x f64) f64 =>
+    if x > 0.0 { 1.0 } else { if x < 0.0 { -1.0 } else { x } }
+
+/// Return the greatest common divisor of two 64-bit integers, always
+/// non-negative.
+pub pure fn gcd_i64(a i64, b i64) i64 {
+    var x = a
+    var y = b
+    if x < 0
+        x = -x
+    if y < 0
+        y = -y
+    for x != 0 {
+        const t = x
+        x = y % x
+        y = t
+    }
+    return y
+}
+
+/// Return the greatest common divisor of two unsigned 64-bit integers.
+pub pure fn gcd_u64(a u64, b u64) u64 {
+    var x = a
+    var y = b
+    for x != 0 {
+        const t = x
+        x = y % x
+        y = t
+    }
+    return y
+}
+
+/// Return the least common multiple of two nonzero 64-bit integers.
+pub pure fn lcm_i64(a i64, b i64) i64
+    : pre a != 0
+    : pre b != 0
+    => abs_i64_value(a / gcd_i64(a, b) * b)
+
+/// Raise a 64-bit integer base to a non-negative exponent by repeated squaring.
+pub pure fn pow_i64(base i64, exponent i32) i64
+    : pre exponent >= 0
+{
+    var result i64 = 1
+    var b = base
+    var e = exponent
+    for e > 0 {
+        if e % 2 == 1
+            result = result * b
+        b = b * b
+        e = e / 2
+    }
+    return result
+}
+
+/// Raise a 64-bit integer base to an unsigned non-negative exponent by
+/// repeated squaring.
+pub pure fn pow_i64_u(base i64, exponent u32) i64 {
+    var result i64 = 1
+    var b = base
+    var e u32 = exponent
+    for e > cast[u32](0) {
+        if e % cast[u32](2) == cast[u32](1)
+            result = result * b
+        b = b * b
+        e = e / cast[u32](2)
+    }
+    return result
+}
+
+/// Raise a float to an integer exponent by repeated squaring.
+pub pure fn powi_f64(base f64, exponent i32) f64 {
+    var result f64 = 1.0
+    var b = base
+    var e i32 = if exponent < 0 { -exponent } else { exponent }
+    for e > 0 {
+        if e % 2 == 1
+            result = result * b
+        b = b * b
+        e = e / 2
+    }
+    if exponent < 0
+        return 1.0 / result
+    return result
+}
+
+/// Return the integer square root of `value`, rounding down.
+pub pure fn isqrt_u64(value u64) u64 {
+    if value < 2
+        return value
+    var lo u64 = 1
+    var hi u64 = value
+    var best u64 = 1
+    for lo <= hi {
+        const mid = lo + (hi - lo) / 2
+        if mid <= value / mid {
+            best = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return best
+}
+
+/// Return the integer square root of `value`, rounding down.
+pub pure fn isqrt_u32(value u32) u32 => trunc[u32](isqrt_u64(cast[u64](value)))
+
+/// Return the integer cube root of `value`, rounding down.
+pub pure fn icbrt_u64(value u64) u64 {
+    if value < 2
+        return value
+    var lo u64 = 1
+    var hi u64 = value
+    var best u64 = 1
+    for lo <= hi {
+        const mid = lo + (hi - lo) / 2
+        const square = mid * mid
+        if mid == 0 || square <= value / mid {
+            best = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    return best
+}
+
+/// Return the factorial of `n`; requires `0 <= n <= 20`.
+pub pure fn factorial_i64(n i32) i64
+    : pre n >= 0
+    : pre n <= 20
+{
+    var result i64 = 1
+    for i in 1..n + 1
+        result = result * cast[i64](i)
+    return result
+}
+
+/// Return the `n`th Fibonacci number with `F(0) = 0` and `F(1) = 1`;
+/// requires `0 <= n <= 92`.
+pub pure fn fibonacci_i64(n i32) i64
+    : pre n >= 0
+    : pre n <= 92
+{
+    if n == 0
+        return 0
+    var a i64 = 0
+    var b i64 = 1
+    for i in 1..n {
+        const next = a + b
+        a = b
+        b = next
+    }
+    return b
+}
+
+/// Return the smallest power of two greater than or equal to `value`, or zero
+/// when `value` is zero or the result would overflow `u64`.
+pub pure fn next_power_of_two_u64(value u64) u64 {
+    if value == 0
+        return 0
+    var power u64 = 1
+    for power < value {
+        if power > 9223372036854775808
+            return 0
+        power = power * 2
+    }
+    return power
+}
+
+/// Return the smallest power of two greater than or equal to `value`, or zero
+/// when `value` is zero or the result would overflow `u32`.
+pub pure fn next_power_of_two_u32(value u32) u32 {
+    if value == 0
+        return 0
+    var power u32 = 1
+    for power < value {
+        if power > cast[u32](1073741824)
+            return 0
+        power = power * cast[u32](2)
+    }
+    return power
+}
+
+/// Return whether `value` is a power of two.
+pub pure fn is_power_of_two_u64(value u64) bool =>
+    value != 0 && (value & (value - 1)) == 0
+
+/// Return `a / b` rounded toward positive infinity; `b` must be nonzero.
+pub pure fn div_ceil_u64(a u64, b u64) u64
+    : pre b != 0
+    => (a + b - 1) / b
+
+/// Return `a / b` rounded toward negative infinity; `b` must be nonzero.
+pub pure fn div_floor_i64(a i64, b i64) i64
+    : pre b != 0
+{
+    const quotient = a / b
+    const remainder = a % b
+    if remainder != 0 && ((remainder < 0) != (b < 0))
+        return quotient - 1
+    return quotient
+}
+
+/// Return `a / b` rounded toward positive infinity; `b` must be nonzero.
+pub pure fn div_ceil_i64(a i64, b i64) i64
+    : pre b != 0
+{
+    const quotient = a / b
+    const remainder = a % b
+    if remainder != 0 && ((remainder < 0) == (b < 0))
+        return quotient + 1
+    return quotient
+}
+
+/// Return the number of one bits in `value`.
+pub pure fn popcount_u32(value u32) i32 {
+    var x = value
+    var count = 0
+    for x != 0 {
+        x = x & (x - cast[u32](1))
+        count += 1
+    }
+    return count
+}
+
+/// Return the number of one bits in `value`.
+pub pure fn popcount_u64(value u64) i32 {
+    var x = value
+    var count = 0
+    for x != 0 {
+        x = x & (x - 1)
+        count += 1
+    }
+    return count
+}
+
+/// Return the number of leading zero bits in `value`.
+pub pure fn leading_zeros_u32(value u32) i32 {
+    if value == 0
+        return 32
+    var count = 0
+    var bit i32 = 31
+    for bit >= 0 {
+        if (value & (cast[u32](1) << cast[u32](bit))) != 0
+            return count
+        count += 1
+        bit -= 1
+    }
+    return count
+}
+
+/// Return the number of leading zero bits in `value`.
+pub pure fn leading_zeros_u64(value u64) i32 {
+    if value == 0
+        return 64
+    var count = 0
+    var bit i32 = 63
+    for bit >= 0 {
+        if (value & (cast[u64](1) << cast[u64](bit))) != 0
+            return count
+        count += 1
+        bit -= 1
+    }
+    return count
+}
+
+/// Return the number of trailing zero bits in `value`.
+pub pure fn trailing_zeros_u32(value u32) i32 {
+    if value == 0
+        return 32
+    var count = 0
+    var x = value
+    for (x & 1) == 0 {
+        x = x >> 1
+        count += 1
+    }
+    return count
+}
+
+/// Return the number of trailing zero bits in `value`.
+pub pure fn trailing_zeros_u64(value u64) i32 {
+    if value == 0
+        return 64
+    var count = 0
+    var x = value
+    for (x & 1) == 0 {
+        x = x >> 1
+        count += 1
+    }
+    return count
+}
+
+/// Rotate a 32-bit value left by `shift` bits; `shift` is taken modulo 32.
+pub pure fn rotate_left_u32(value u32, shift u32) u32 {
+    const n = shift % 32
+    if n == 0
+        return value
+    return (value << n) | (value >> (32 - n))
+}
+
+/// Rotate a 32-bit value right by `shift` bits; `shift` is taken modulo 32.
+pub pure fn rotate_right_u32(value u32, shift u32) u32 {
+    const n = shift % 32
+    if n == 0
+        return value
+    return (value >> n) | (value << (32 - n))
+}
+
+/// Rotate a 64-bit value left by `shift` bits; `shift` is taken modulo 64.
+pub pure fn rotate_left_u64(value u64, shift u64) u64 {
+    const n = shift % 64
+    if n == 0
+        return value
+    return (value << n) | (value >> (64 - n))
+}
+
+/// Rotate a 64-bit value right by `shift` bits; `shift` is taken modulo 64.
+pub pure fn rotate_right_u64(value u64, shift u64) u64 {
+    const n = shift % 64
+    if n == 0
+        return value
+    return (value >> n) | (value << (64 - n))
+}
+
+/// Return the largest `k` such that `2^k <= value`; zero yields zero.
+pub pure fn log2_u64(value u64) u32 {
+    if value == 0
+        return 0
+    return cast[u32](63 - leading_zeros_u64(value))
+}
+
+/// Return the number of decimal digits in `value`; zero has one digit.
+pub pure fn digits_u64(value u64) i32 {
+    var x = value
+    var count = 1
+    for x >= 10 {
+        x = x / 10
+        count += 1
+    }
+    return count
+}
+
+/// Return the number of digits in `value` when written in `radix`; `radix`
+/// must be between 2 and 36.
+pub pure fn digits_in_base_u64(value u64, radix u32) i32
+    : pre radix >= 2
+    : pre radix <= 36
+{
+    var x = value
+    var count = 1
+    for x >= cast[u64](radix) {
+        x = x / cast[u64](radix)
+        count += 1
+    }
+    return count
+}
+
+/// Convert degrees to radians.
+pub pure fn to_radians(degrees f64) f64 => degrees * RAD_PER_DEG
+
+/// Convert radians to degrees.
+pub pure fn to_degrees(radians f64) f64 => radians * DEG_PER_RAD
+
+/// Linearly interpolate from `a` to `b` by `t`.
+pub pure fn lerp(a f64, b f64, t f64) f64 => a + (b - a) * t
+
+/// Return whether `a` and `b` are within `epsilon` of each other; `epsilon`
+/// must be non-negative.
+pub pure fn approx_eq(a f64, b f64, epsilon f64) bool
+    : pre epsilon >= 0.0
+    => abs_f64(a - b) <= epsilon
+
+/// Return whether `a` and `b` are equal relative to their magnitude, using
+/// `epsilon` as the tolerance; `epsilon` must be non-negative.
+pub pure fn approx_eq_relative(a f64, b f64, epsilon f64) bool
+    : pre epsilon >= 0.0
+{
+    if a == b
+        return true
+    const scale = max_f64(abs_f64(a), abs_f64(b))
+    return abs_f64(a - b) <= epsilon * scale
+}
+
+/// Return whether `value` is finite.
+pub pure fn is_finite(value f64) bool => value - value == 0.0
+
+/// Return whether `value` is an infinity.
+pub pure fn is_infinite(value f64) bool =>
+    value == infinity() || value == neg_infinity()
+
+/// Return whether `value` is NaN.
+pub pure fn is_nan(value f64) bool => value != value
+
+/// Return whether `value` is negative.
+pub pure fn is_negative(value f64) bool => value < 0.0
+
+/// Return whether `value` is positive.
+pub pure fn is_positive(value f64) bool => value > 0.0
+
 test "integer math" {
     assert abs_i32(-5) == 5
     assert abs_i64(-5) == 5
@@ -136,4 +713,98 @@ test "floating point math" {
     assert floor(3.7) == 3.0
     assert ceil(3.2) == 4.0
     assert abs_i32(-3) == 3
+}
+
+test "extended integer helpers" {
+    assert abs_i64_value(-9) == 9
+    assert min_i64(-2, 3) == -2
+    assert max_i64(-2, 3) == 3
+    assert min_u32(4, 9) == 4
+    assert max_u32(4, 9) == 9
+    assert min_u64(4, 9) == 4
+    assert max_u64(4, 9) == 9
+    assert clamp_i64(12, 0, 5) == 5
+    assert clamp_u32(1, 2, 5) == 2
+    assert clamp_u64(9, 2, 5) == 5
+    assert clamp_f64(2.5, 0.0, 2.0) == 2.0
+    assert sign_i32(-4) == -1
+    assert sign_i32(0) == 0
+    assert sign_i64(9) == 1
+    assert sign_f64(-2.0) == -1.0
+    assert gcd_i64(48, 18) == 6
+    assert gcd_u64(48, 18) == 6
+    assert lcm_i64(4, 6) == 12
+    assert pow_i64(2, 10) == 1024
+    assert pow_i64_u(3, 4) == 81
+    assert powi_f64(2.0, 3) == 8.0
+    assert powi_f64(2.0, -2) == 0.25
+}
+
+test "roots and sequences" {
+    assert isqrt_u64(0) == 0
+    assert isqrt_u64(1) == 1
+    assert isqrt_u64(144) == 12
+    assert isqrt_u64(145) == 12
+    assert isqrt_u32(81) == 9
+    assert icbrt_u64(27) == 3
+    assert icbrt_u64(28) == 3
+    assert factorial_i64(0) == 1
+    assert factorial_i64(5) == 120
+    assert fibonacci_i64(0) == 0
+    assert fibonacci_i64(10) == 55
+    assert next_power_of_two_u64(0) == 0
+    assert next_power_of_two_u64(17) == 32
+    assert next_power_of_two_u32(8) == 8
+    assert is_power_of_two_u64(64)
+    assert !is_power_of_two_u64(0)
+    assert !is_power_of_two_u64(65)
+}
+
+test "division and bit helpers" {
+    assert div_ceil_u64(7, 3) == 3
+    assert div_floor_i64(7, 3) == 2
+    assert div_floor_i64(-7, 3) == -3
+    assert div_ceil_i64(-7, 3) == -2
+    assert div_ceil_i64(7, -3) == -2
+    assert popcount_u32(15) == 4
+    assert popcount_u64(0) == 0
+    assert leading_zeros_u32(1) == 31
+    assert leading_zeros_u64(1) == 63
+    assert trailing_zeros_u32(8) == 3
+    assert trailing_zeros_u64(0) == 64
+    assert rotate_left_u32(1, 1) == 2
+    assert rotate_right_u32(2, 1) == 1
+    assert rotate_left_u64(1, 1) == 2
+    assert rotate_right_u64(2, 1) == 1
+    assert log2_u64(0) == 0
+    assert log2_u64(8) == 3
+    assert digits_u64(0) == 1
+    assert digits_u64(1234) == 4
+    assert digits_in_base_u64(255, 16) == 2
+}
+
+test "extended floating point helpers" {
+    assert approx_eq(cbrt(27.0), 3.0, 0.0000001)
+    assert hypot(3.0, 4.0) == 5.0
+    assert fabs(-2.5) == 2.5
+    assert abs_f64(-2.5) == 2.5
+    assert copysign(3.0, -1.0) == -3.0
+    assert nextafter(1.0, 2.0) > 1.0
+    assert is_nan(nan())
+    assert is_infinite(infinity())
+    assert is_infinite(neg_infinity())
+    assert is_finite(2.0)
+    assert !is_finite(infinity())
+    assert is_negative(-2.0)
+    assert is_positive(2.0)
+    assert to_radians(180.0) > 3.14 && to_radians(180.0) < 3.15
+    assert to_degrees(PI) > 179.9 && to_degrees(PI) < 180.1
+    assert lerp(0.0, 10.0, 0.25) == 2.5
+    assert approx_eq(1.0, 1.000001, 0.001)
+    assert !approx_eq(1.0, 1.1, 0.001)
+    assert approx_eq_relative(1000.0, 1000.1, 0.001)
+    assert F64_EPSILON > 0.0
+    assert F64_MAX > F64_MIN
+    assert F64_MIN_POSITIVE > 0.0
+    assert LN_2 > 0.69 && LN_2 < 0.70
 }

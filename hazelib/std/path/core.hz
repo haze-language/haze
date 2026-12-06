@@ -1,0 +1,558 @@
+//! Portable lexical path manipulation. Paths are treated as text and never
+//! touch the file system; both `/` and `\` are accepted as separators so the
+//! same code can inspect Unix, Windows, and mixed paths. Drive letters and
+//! leading separators are preserved, while `clean` resolves `.` and `..`
+//! without consulting the disk.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/env {cwd}
+use std/string {eq_ignore_case, replace_byte}
+
+/// Describe why an absolute path could not be produced.
+pub type PathError =
+    | PathCwdFailed
+
+/// The native path separator for the compile target.
+pub const SEPARATOR str = @cfg {
+    family == windows => "\\"
+    family == unix => "/"
+}
+
+/// The native list separator for the compile target.
+pub const LIST_SEPARATOR str = @cfg {
+    family == windows => ";"
+    family == unix => ":"
+}
+
+/// The current-directory component.
+pub const CUR_DIR str = "."
+
+/// The parent-directory component.
+pub const PARENT_DIR str = ".."
+
+/// Return whether `ch` is `/` or `\`.
+pub pure fn is_separator(ch u8) bool => ch == 47 || ch == 92
+
+/// Return whether `ch` is an ASCII letter.
+pure fn is_letter(ch u8) bool => (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+
+/// Return the native path separator as text.
+pub pure fn separator() str => SEPARATOR
+
+/// Return the native list separator as text.
+pub pure fn list_separator() str => LIST_SEPARATOR
+
+/// Return whether `path` begins with a drive letter followed by `:`.
+pub pure fn has_drive_letter(path str) bool =>
+    path.len >= 2 && path[1] == 58 && is_letter(path[0])
+
+/// Return whether `path` is absolute. A leading separator, a UNC prefix, or a
+/// drive letter followed by a separator makes a path absolute.
+pub pure fn is_absolute(path str) bool {
+    if path.len == 0
+        return false
+    if is_separator(path[0])
+        return true
+    if has_drive_letter(path)
+        return path.len >= 3 && is_separator(path[2])
+    return false
+}
+
+/// Return whether `path` is relative.
+pub pure fn is_relative(path str) bool => !is_absolute(path)
+
+/// Return whether `path` ends with a separator.
+pub pure fn has_trailing_separator(path str) bool =>
+    path.len > 0 && is_separator(path[path.len - 1])
+
+/// Return `path` without trailing separators; a root such as `/` or `C:\` is
+/// preserved.
+pub pure fn strip_trailing_separator(path str) str {
+    if path.len == 0
+        return path
+    if is_root(path)
+        return path
+    var end u64 = path.len
+    for end > 0 && is_separator(path[end - 1])
+        end -= 1
+    if end == 0
+        return SEPARATOR
+    return str::slice(path, 0, end)
+}
+
+/// Return the root prefix of `path`: a drive letter, a leading separator, a
+/// UNC double separator, or the empty string when the path is relative.
+pub pure fn root_prefix(path str) str {
+    if path.len == 0
+        return ""
+    if has_drive_letter(path) {
+        if path.len >= 3 && is_separator(path[2])
+            return str::slice(path, 0, 3)
+        return str::slice(path, 0, 2)
+    }
+    if is_separator(path[0]) {
+        if path.len >= 2 && is_separator(path[1])
+            return str::slice(path, 0, 2)
+        return str::slice(path, 0, 1)
+    }
+    return ""
+}
+
+/// Return whether `path` is a root path such as `/`, `\`, or `C:\`.
+pub pure fn is_root(path str) bool {
+    if path.len == 0
+        return false
+    if path.len == 1 && is_separator(path[0])
+        return true
+    if path.len == 2 && has_drive_letter(path)
+        return false
+    if path.len == 3 && has_drive_letter(path) && is_separator(path[2])
+        return true
+    if path.len == 2 && is_separator(path[0]) && is_separator(path[1])
+        return true
+    return false
+}
+
+/// Return `path` with every `\` converted to `/`.
+pub fn to_slash(path str) str => replace_byte(path, 92, 47)
+
+/// Return `path` with every `/` converted to `\`.
+pub fn to_backslash(path str) str => replace_byte(path, 47, 92)
+
+/// Return `path` using the native separator.
+pub fn to_native(path str) str => @cfg {
+    family == windows => to_backslash(path)
+    family == unix => to_slash(path)
+}
+
+/// Split `path` into its non-empty components, excluding any root prefix and
+/// resolving neither `.` nor `..`.
+pub fn segments(path str) List[str] {
+    var out List[str] = []
+    var start = root_prefix(path).len
+    var i u64 = start
+    for i < path.len {
+        if is_separator(path[i]) {
+            i += 1
+            continue
+        }
+        const seg_start = i
+        for i < path.len && !is_separator(path[i])
+            i += 1
+        out += [str::slice(path, seg_start, i)]
+    }
+    return out
+}
+
+/// Return `parts` without its final element.
+fn drop_last(parts List[str]) List[str] {
+    var out List[str] = []
+    if parts.len <= 1
+        return out
+    for i in 0..parts.len - 1
+        out += [parts[i]]
+    return out
+}
+
+/// Return the final element of `parts`, or the empty string when it is empty.
+fn last_part(parts List[str]) str {
+    if parts.len == 0
+        return ""
+    return parts[parts.len - 1]
+}
+
+/// Join `root` and `parts` with the native separator.
+fn join_root(root str, parts List[str]) str {
+    var out = root
+    for part in parts {
+        if out.len > 0 && !is_separator(out[out.len - 1])
+            out += SEPARATOR
+        out += part
+    }
+    if out.len == 0
+        return CUR_DIR
+    return out
+}
+
+/// Lexically normalize `path`: collapse repeated separators, drop `.`, and
+/// resolve `..` where a preceding component exists. A `..` at a relative
+/// start is retained.
+pub fn clean(path str) str {
+    if path.len == 0
+        return CUR_DIR
+    const root = root_prefix(path)
+    const start = root.len
+    var parts List[str] = []
+    var i u64 = start
+    for i < path.len {
+        if is_separator(path[i]) {
+            i += 1
+            continue
+        }
+        const seg_start = i
+        for i < path.len && !is_separator(path[i])
+            i += 1
+        const seg = str::slice(path, seg_start, i)
+        if seg == CUR_DIR
+            continue
+        if (seg == PARENT_DIR) {
+            if (parts.len > 0 && last_part(parts) != PARENT_DIR) {
+                parts = drop_last(parts)
+            } else if root.len == 0 {
+                parts += [PARENT_DIR]
+            }
+            continue
+        }
+        parts += [seg]
+    }
+    if parts.len == 0 {
+        if root.len > 0
+            return root
+        return CUR_DIR
+    }
+    return join_root(root, parts)
+}
+
+/// Join two path segments. An absolute `right` replaces `left`; an empty side
+/// returns the other side; otherwise exactly one separator is inserted.
+pub pure fn join(left str, right str) str {
+    if right.len > 0 && is_absolute(right)
+        return right
+    if left.len == 0
+        return right
+    if right.len == 0
+        return left
+    if is_separator(left[left.len - 1])
+        return left + right
+    return left + SEPARATOR + right
+}
+
+/// Join three path segments from left to right.
+pub fn join3(a str, b str, c str) str => join(join(a, b), c)
+
+/// Join every element of `parts` from left to right.
+pub fn join_all(parts List[str]) str {
+    if parts.len == 0
+        return ""
+    var out = parts[0]
+    for i in 1..parts.len
+        out = join(out, parts[i])
+    return out
+}
+
+/// Return the final component of `path`, ignoring trailing separators.
+pub fn basename(path str) str {
+    if path.len == 0
+        return ""
+    var end u64 = path.len
+    for end > 0 && is_separator(path[end - 1])
+        end -= 1
+    if end == 0
+        return ""
+    var start u64 = 0
+    for i in 0..end {
+        if is_separator(path[i])
+            start = i + 1
+    }
+    return str::slice(path, start, end)
+}
+
+/// Return the directory portion of `path`, or `.` when there is no parent.
+pub fn dirname(path str) str {
+    if path.len == 0
+        return CUR_DIR
+    var end u64 = path.len
+    for end > 0 && is_separator(path[end - 1])
+        end -= 1
+    if end == 0
+        return root_prefix(path)
+    var cut i64 = -1
+    var i u64 = 0
+    for i < end {
+        if is_separator(path[i])
+            cut = cast[i64](i)
+        i += 1
+    }
+    if cut < 0 {
+        if has_drive_letter(path)
+            return str::slice(path, 0, 2)
+        return CUR_DIR
+    }
+    const at = cast[u64](cut)
+    if at == 0
+        return str::slice(path, 0, 1)
+    if at == 2 && has_drive_letter(path)
+        return str::slice(path, 0, 3)
+    return str::slice(path, 0, at)
+}
+
+/// Return the parent directory of `path`.
+pub fn parent(path str) str => dirname(path)
+
+/// Return the base name without its final extension.
+pub fn file_stem(path str) str {
+    const name = basename(path)
+    if name.len == 0
+        return ""
+    var dot i64 = -1
+    for i in 0..name.len {
+        if name[i] == 46
+            dot = cast[i64](i)
+    }
+    if dot <= 0
+        return name
+    return str::slice(name, 0, cast[u64](dot))
+}
+
+/// Return the extension of the final component without the leading dot, or
+/// the empty string when it has none.
+pub fn extension(path str) str {
+    const name = basename(path)
+    if name.len == 0
+        return ""
+    var dot i64 = -1
+    for i in 0..name.len {
+        if name[i] == 46
+            dot = cast[i64](i)
+    }
+    if dot <= 0
+        return ""
+    return str::slice(name, cast[u64](dot) + 1, name.len)
+}
+
+/// Return the extension of `path` including the leading dot, or the empty
+/// string when it has none.
+pub fn ext(path str) str {
+    const value = extension(path)
+    if value.len == 0
+        return ""
+    return "." + value
+}
+
+/// Return `path` with its final extension replaced by `value`. A `value`
+/// without a leading dot receives one; an empty `value` removes the
+/// extension. The directory portion is preserved.
+pub fn with_extension(path str, value str) str {
+    const base = strip_trailing_separator(path)
+    const name = basename(base)
+    if name.len == 0
+        return path
+    var dot i64 = -1
+    for i in 0..name.len {
+        if name[i] == 46
+            dot = cast[i64](i)
+    }
+    var stem_end u64 = name.len
+    if dot > 0
+        stem_end = cast[u64](dot)
+    const start = base.len - name.len
+    const stem = str::slice(base, 0, start + stem_end)
+    if value.len == 0
+        return stem
+    if value[0] == 46
+        return stem + value
+    return stem + "." + value
+}
+
+/// Return `path` without its final extension.
+pub fn remove_extension(path str) str => with_extension(path, "")
+
+/// Return whether `path` ends with the extension `value`, compared without
+/// regard to ASCII case. `value` may include the leading dot.
+pub fn has_extension(path str, value str) bool {
+    const actual = extension(path)
+    var wanted = value
+    if wanted.len > 0 && wanted[0] == 46
+        wanted = str::slice(wanted, 1, wanted.len)
+    return eq_ignore_case(actual, wanted)
+}
+
+/// Return whether `path` names an absolute location after cleaning.
+pub fn is_absolute_clean(path str) bool => is_absolute(clean(path))
+
+/// Return whether two paths name the same lexical location. Windows paths are
+/// compared without regard to ASCII case; Unix paths are compared exactly.
+pub fn equal(a str, b str) bool {
+    const left = clean(a)
+    const right = clean(b)
+    @cfg(family == windows) {
+        return eq_ignore_case(left, right)
+    }
+    return left == right
+}
+
+/// Return `target` relative to `base` when `target` lies beneath it, otherwise
+/// `None`. Both paths are cleaned first.
+pub fn relative_to(base str, target str) Option[str] {
+    const from = clean(base)
+    const to = clean(target)
+    if equal(from, to)
+        return Some(CUR_DIR)
+    if to.len <= from.len
+        return None
+    if is_separator(from[from.len - 1]) {
+        if str::slice(to, 0, from.len) == from
+            return Some(str::slice(to, from.len, to.len))
+        return None
+    }
+    if str::slice(to, 0, from.len) != from
+        return None
+    if from.len < to.len && is_separator(to[from.len])
+        return Some(str::slice(to, from.len + 1, to.len))
+    return None
+}
+
+/// Return the longest common leading path of `a` and `b`, preserving the root.
+pub fn common_prefix(a str, b str) str {
+    const left = clean(a)
+    const right = clean(b)
+    const left_parts = segments(left)
+    const right_parts = segments(right)
+    const limit = if left_parts.len < right_parts.len {
+        left_parts.len
+    } else {
+        right_parts.len
+    }
+    var count i32 = 0
+    for count < limit {
+        if left_parts[count] != right_parts[count]
+            break
+        count += 1
+    }
+    if count == 0 {
+        if is_absolute(left) && is_absolute(right)
+            return root_prefix(left)
+        return ""
+    }
+    const left_root = root_prefix(left)
+    var out = left_root
+    for i in 0..count {
+        if out.len > 0 && !is_separator(out[out.len - 1])
+            out += SEPARATOR
+        out += left_parts[i]
+    }
+    return out
+}
+
+/// Return an absolute form of `path`: absolute input is cleaned, relative
+/// input is joined with the current working directory and cleaned.
+pub fn absolute(path str) Result[str, PathError] {
+    if is_absolute(path)
+        return Success(clean(path))
+    return match cwd() {
+        Success(directory) => Success(clean(join(directory, path)))
+        Error(_)           => Error(PathCwdFailed)
+    }
+}
+
+/// Split `path` at its final extension. The result is `[stem, extension]`,
+/// where `extension` includes the dot or is empty.
+pub fn split_extension(path str) List[str] {
+    const value = ext(path)
+    if value.len == 0
+        return [path, ""]
+    return [str::slice(path, 0, path.len - value.len), value]
+}
+
+/// Return a human-readable description of a `PathError`.
+pub fn message(reason PathError) str => match reason {
+    PathCwdFailed => "could not read the current working directory"
+}
+
+test "absolute and relative" {
+    assert is_absolute("/usr/local")
+    assert is_absolute("\\server\\share")
+    assert is_absolute("C:\\Users")
+    assert is_absolute("C:/Users")
+    assert !is_absolute("C:Users")
+    assert !is_absolute("users")
+    assert is_relative("a/b")
+    assert is_root("/")
+    assert is_root("C:\\")
+    assert !is_root("C:")
+    assert has_trailing_separator("a/")
+    assert !has_trailing_separator("a")
+    assert strip_trailing_separator("a///") == "a"
+    assert strip_trailing_separator("/") == "/"
+}
+
+test "clean and join" {
+    assert clean("") == "."
+    assert clean(".") == "."
+    assert clean("a/./b/../c") == "a/c"
+    assert clean("a//b///c") == "a/b/c"
+    assert clean("../a") == "../a"
+    assert clean("/a/../../b") == "/b"
+    assert clean("C:\\a\\..\\b") == "C:\\b"
+    assert clean("/") == "/"
+    assert join("a", "b") == "a/b"
+    assert join("a/", "b") == "a/b"
+    assert join("a", "/b") == "/b"
+    assert join("", "b") == "b"
+    assert join3("a", "b", "c") == "a/b/c"
+    assert join_all(["a", "b", "c"]) == "a/b/c"
+    assert to_slash("a\\b") == "a/b"
+    assert to_backslash("a/b") == "a\\b"
+}
+
+test "components" {
+    const parts = segments("/a/b/c")
+    assert parts.len == 3
+    assert parts[0] == "a"
+    assert parts[2] == "c"
+    assert segments("C:\\a\\b").len == 2
+    assert segments("").len == 0
+    assert basename("/a/b/c") == "c"
+    assert basename("/a/b/") == "b"
+    assert basename("a") == "a"
+    assert dirname("/a/b/c") == "/a/b"
+    assert dirname("a") == "."
+    assert dirname("/a") == "/"
+    assert dirname("C:\\a") == "C:\\"
+}
+
+test "extensions" {
+    assert extension("a/b.txt") == "txt"
+    assert extension("a/b") == ""
+    assert extension(".hidden") == ""
+    assert ext("a/b.txt") == ".txt"
+    assert file_stem("a/b.txt") == "b"
+    assert file_stem("a/b") == "b"
+    assert file_stem(".hidden") == ".hidden"
+    assert with_extension("a/b.txt", "md") == "a/b.md"
+    assert with_extension("a/b.txt", ".md") == "a/b.md"
+    assert with_extension("a/b", "md") == "a/b.md"
+    assert with_extension("a/b.txt", "") == "a/b"
+    assert remove_extension("a/b.txt") == "a/b"
+    assert has_extension("a/B.TXT", ".txt")
+    assert !has_extension("a/b.txt", "md")
+    const split = split_extension("a/b.txt")
+    assert split.len == 2
+    assert split[0] == "a/b"
+    assert split[1] == ".txt"
+}
+
+test "relative and common paths" {
+    assert match relative_to("/a/b", "/a/b/c/d") {
+        Some(value) => value == "c/d"
+        None        => false
+    }
+    assert match relative_to("/a/b", "/a/b") {
+        Some(value) => value == "."
+        None        => false
+    }
+    assert match relative_to("/a/b", "/a/bb/c") {
+        Some(_) => false
+        None    => true
+    }
+    assert equal("a/./b", "a/b")
+    assert clean(common_prefix("/a/b/c", "/a/b/d")) == "/a/b"
+    assert common_prefix("a/b", "c/d") == ""
+    assert is_absolute_clean("a/../b") == false
+    assert match absolute("/a/b") {
+        Success(value) => value == "/a/b"
+        Error(_)       => false
+    }
+}

@@ -1483,6 +1483,8 @@ private:
             if (stmt.value)
                 flow.value = stmt.value;
             if (stmt.returned || stmt.broke || stmt.continued) {
+                if (stmt.returned && !stmt.value)
+                    flow.value.reset();
                 flow.returned = stmt.returned;
                 flow.broke = stmt.broke;
                 flow.continued = stmt.continued;

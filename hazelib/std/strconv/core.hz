@@ -1,0 +1,905 @@
+//! String-to-number and number-to-string conversion for every integer width,
+//! arbitrary radixes from 2 through 36, floats, and booleans. Parsing is
+//! total: malformed input, invalid digits, and range violations are returned as
+//! `Result` values with the offending byte position. Formatting never panics
+//! and handles the minimum signed value without overflow.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+/// Describe why a conversion failed.
+///
+/// - `StrconvEmpty`: the input contained no digits.
+/// - `StrconvInvalidChar`: the byte position of an invalid character.
+/// - `StrconvInvalidRadix`: the radix was outside 2 through 36.
+/// - `StrconvOverflow`: the magnitude exceeded the target type.
+/// - `StrconvUnderflow`: a negative value was supplied to an unsigned parser.
+/// - `StrconvInvalidSyntax`: the grammar was well formed but the text was not
+///   a recognised literal.
+pub type StrconvError =
+    | StrconvEmpty
+    | StrconvInvalidChar(position i32)
+    | StrconvInvalidRadix
+    | StrconvOverflow
+    | StrconvUnderflow
+    | StrconvInvalidSyntax
+
+/// Return whether `ch` is an ASCII decimal digit.
+fn is_digit(ch u8) bool => ch >= 48 && ch <= 57
+
+/// Return whether `ch` is an ASCII letter.
+fn is_alpha(ch u8) bool => (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+
+/// Return the numeric value of an ASCII letter or digit in base 36, or `-1`.
+fn digit_value(ch u8) i32 {
+    if ch >= 48 && ch <= 57
+        return cast[i32](ch - 48)
+    if ch >= 97 && ch <= 122
+        return cast[i32](ch - 87)
+    if ch >= 65 && ch <= 90
+        return cast[i32](ch - 55)
+    return -1
+}
+
+/// Return the ASCII lowercase form of `ch`.
+fn lower(ch u8) u8 {
+    if ch >= 65 && ch <= 90
+        return trunc[u8](cast[u32](ch) + 32)
+    return ch
+}
+
+/// Compare `text` with `word` without regard to ASCII case.
+fn eq_ignore_case(text str, word str) bool {
+    if text.len != word.len
+        return false
+    for i in 0..text.len
+        if lower(text[i]) != lower(word[i])
+            return false
+    return true
+}
+
+/// Validate a radix and return it as an error when it is out of range.
+fn check_radix(radix u32) Result[bool, StrconvError] {
+    if radix < cast[u32](2) || radix > cast[u32](36)
+        return Error(StrconvInvalidRadix)
+    return Success(true)
+}
+
+/// Parse `text` as an unsigned integer in `radix`, accepting a leading `+`.
+/// Digits above 9 may be written with either ASCII case.
+pub fn parse_u64_radix(text str, radix u32) Result[u64, StrconvError] {
+    check_radix(radix)?
+    if text.len == 0
+        return Error(StrconvEmpty)
+    var start u64 = 0
+    if text[0] == 43
+        start = 1
+    if start >= text.len
+        return Error(StrconvEmpty)
+    if text[start] == 45
+        return Error(StrconvUnderflow)
+    const base = cast[u64](radix)
+    const maximum = 18446744073709551615
+    var value u64 = 0
+    for i in start..text.len {
+        const digit = digit_value(text[i])
+        if digit < 0 || cast[u32](digit) >= radix
+            return Error(StrconvInvalidChar(trunc[i32](i)))
+        const d = cast[u64](digit)
+        if value > (maximum - d) / base
+            return Error(StrconvOverflow)
+        value = value * base + d
+    }
+    return Success(value)
+}
+
+/// Parse `text` as a signed integer in `radix` with an optional `-` or `+`.
+pub fn parse_i64_radix(text str, radix u32) Result[i64, StrconvError] {
+    check_radix(radix)?
+    if text.len == 0
+        return Error(StrconvEmpty)
+    var start u64 = 0
+    var negative = false
+    if text[0] == 45 {
+        negative = true
+        start = 1
+    } else if text[0] == 43 {
+        start = 1
+    }
+    if start >= text.len
+        return Error(StrconvEmpty)
+    const base = cast[u64](radix)
+    const positive_limit u64 = 9223372036854775807
+    const negative_limit u64 = 9223372036854775808
+    const limit = if negative { negative_limit } else { positive_limit }
+    var value u64 = 0
+    for i in start..text.len {
+        const digit = digit_value(text[i])
+        if digit < 0 || cast[u32](digit) >= radix
+            return Error(StrconvInvalidChar(trunc[i32](i)))
+        const d = cast[u64](digit)
+        if value > (limit - d) / base
+            return Error(StrconvOverflow)
+        value = value * base + d
+    }
+    if negative {
+        if value == negative_limit
+            return Success(-9223372036854775807 - 1)
+        return Success(-cast[i64](value))
+    }
+    return Success(cast[i64](value))
+}
+
+/// Parse `text` as a decimal `u64`, accepting a leading `+`.
+pub fn parse_u64(text str) Result[u64, StrconvError] =>
+    parse_u64_radix(text, 10)
+
+/// Parse `text` as a decimal `i64` with an optional sign.
+pub fn parse_i64(text str) Result[i64, StrconvError] =>
+    parse_i64_radix(text, 10)
+
+/// Parse `text` as a `u32`.
+pub fn parse_u32(text str) Result[u32, StrconvError] {
+    const value = parse_u64(text)?
+    if value > 4294967295
+        return Error(StrconvOverflow)
+    return Success(trunc[u32](value))
+}
+
+/// Parse `text` as a `u16`.
+pub fn parse_u16(text str) Result[u16, StrconvError] {
+    const value = parse_u64(text)?
+    if value > 65535
+        return Error(StrconvOverflow)
+    return Success(trunc[u16](value))
+}
+
+/// Parse `text` as a `u8`.
+pub fn parse_u8(text str) Result[u8, StrconvError] {
+    const value = parse_u64(text)?
+    if value > 255
+        return Error(StrconvOverflow)
+    return Success(trunc[u8](value))
+}
+
+/// Parse `text` as an `i32`.
+pub fn parse_i32(text str) Result[i32, StrconvError] {
+    const value = parse_i64(text)?
+    if value < -2147483648 || value > 2147483647
+        return Error(StrconvOverflow)
+    return Success(trunc[i32](value))
+}
+
+/// Parse `text` as an `i16`.
+pub fn parse_i16(text str) Result[i16, StrconvError] {
+    const value = parse_i64(text)?
+    if value < -32768 || value > 32767
+        return Error(StrconvOverflow)
+    return Success(trunc[i16](value))
+}
+
+/// Parse `text` as an `i8`.
+pub fn parse_i8(text str) Result[i8, StrconvError] {
+    const value = parse_i64(text)?
+    if value < -128 || value > 127
+        return Error(StrconvOverflow)
+    return Success(trunc[i8](value))
+}
+
+/// Parse `text` as an unsigned integer with an explicit radix, returning
+/// `Option` instead of an error.
+pub fn to_u64_radix(text str, radix u32) Option[u64] =>
+    match parse_u64_radix(text, radix) {
+        Success(value) => Some(value)
+        Error(_)       => None
+    }
+
+/// Parse `text` as a signed integer with an explicit radix, returning `Option`.
+pub fn to_i64_radix(text str, radix u32) Option[i64] =>
+    match parse_i64_radix(text, radix) {
+        Success(value) => Some(value)
+        Error(_)       => None
+    }
+
+/// Parse `text` as a decimal `u64`, returning `None` on failure.
+pub fn to_u64(text str) Option[u64] => match parse_u64(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Parse `text` as a decimal `i64`, returning `None` on failure.
+pub fn to_i64(text str) Option[i64] => match parse_i64(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Parse `text` as a `u32`, returning `None` on failure.
+pub fn to_u32(text str) Option[u32] => match parse_u32(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Parse `text` as a `u16`, returning `None` on failure.
+pub fn to_u16(text str) Option[u16] => match parse_u16(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Parse `text` as a `u8`, returning `None` on failure.
+pub fn to_u8(text str) Option[u8] => match parse_u8(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Parse `text` as an `i32`, returning `None` on failure.
+pub fn to_i32(text str) Option[i32] => match parse_i32(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Parse `text` as an `i16`, returning `None` on failure.
+pub fn to_i16(text str) Option[i16] => match parse_i16(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Parse `text` as an `i8`, returning `None` on failure.
+pub fn to_i8(text str) Option[i8] => match parse_i8(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Parse `text` with an optional radix prefix (`0x`, `0o`, `0b`) and return
+/// the unsigned value. Without a prefix the text is decimal.
+pub fn parse_u64_auto(text str) Result[u64, StrconvError] {
+    if text.len == 0
+        return Error(StrconvEmpty)
+    var start u64 = 0
+    if text[0] == 43
+        start = 1
+    if start >= text.len
+        return Error(StrconvEmpty)
+    if text[start] == 45
+        return Error(StrconvUnderflow)
+    if start + 2 <= text.len && text[start] == 48 {
+        const marker = lower(text[start + 1])
+        if marker == 120
+            return parse_u64_radix(str::slice(text, start + 2, text.len), 16)
+        if marker == 111
+            return parse_u64_radix(str::slice(text, start + 2, text.len), 8)
+        if marker == 98
+            return parse_u64_radix(str::slice(text, start + 2, text.len), 2)
+    }
+    return parse_u64(str::slice(text, start, text.len))
+}
+
+/// Parse `text` with an optional radix prefix (`0x`, `0o`, `0b`) and return
+/// the signed value. Without a prefix the text is decimal.
+pub fn parse_i64_auto(text str) Result[i64, StrconvError] {
+    if text.len == 0
+        return Error(StrconvEmpty)
+    var start u64 = 0
+    var negative = false
+    if text[0] == 45 {
+        negative = true
+        start = 1
+    } else if text[0] == 43 {
+        start = 1
+    }
+    if start >= text.len
+        return Error(StrconvEmpty)
+    if start + 2 <= text.len && text[start] == 48 {
+        const marker = lower(text[start + 1])
+        if marker == 120 || marker == 111 || marker == 98 {
+            const rest = str::slice(text, start + 2, text.len)
+            const radix u32 = if marker == 120 {
+                cast[u32](16)
+            } else if marker == 111 {
+                cast[u32](8)
+            } else {
+                cast[u32](2)
+            }
+            const magnitude = parse_u64_radix(rest, radix)?
+            if negative {
+                if magnitude > 9223372036854775808
+                    return Error(StrconvOverflow)
+                if magnitude == 9223372036854775808
+                    return Success(-9223372036854775807 - 1)
+                return Success(-cast[i64](magnitude))
+            }
+            if magnitude > 9223372036854775807
+                return Error(StrconvOverflow)
+            return Success(cast[i64](magnitude))
+        }
+    }
+    return parse_i64_radix(str::slice(text, start, text.len), 10)
+}
+
+/// Parse `text` as a floating-point number. Accepts a sign, a decimal point,
+/// an exponent, and the case-insensitive words `inf`, `infinity`, and `nan`.
+pub fn parse_f64(text str) Result[f64, StrconvError] {
+    if text.len == 0
+        return Error(StrconvEmpty)
+    var index u64 = 0
+    var negative = false
+    if text[0] == 45 {
+        negative = true
+        index = 1
+    } else if text[0] == 43 {
+        index = 1
+    }
+    if index >= text.len
+        return Error(StrconvEmpty)
+    const rest = str::slice(text, index, text.len)
+    if eq_ignore_case(rest, "inf") || eq_ignore_case(rest, "infinity") {
+        var huge f64 = 1.0
+        for i in 0..400
+            huge = huge * 10.0
+        return Success(if negative { -huge } else { huge })
+    }
+    if eq_ignore_case(rest, "nan")
+        return Success(0.0 / 0.0)
+    var value f64 = 0.0
+    var digits = 0
+    for index < text.len && is_digit(text[index]) {
+        value = value * 10.0 + cast[f64](text[index] - 48)
+        index += 1
+        digits += 1
+    }
+    var fraction = 0
+    if index < text.len && text[index] == 46 {
+        index += 1
+        for index < text.len && is_digit(text[index]) {
+            value = value * 10.0 + cast[f64](text[index] - 48)
+            index += 1
+            fraction += 1
+            digits += 1
+        }
+    }
+    if digits == 0
+        return Error(StrconvInvalidSyntax)
+    for i in 0..fraction
+        value = value / 10.0
+    var exponent = 0
+    var exponent_negative = false
+    if index < text.len && (text[index] == 101 || text[index] == 69) {
+        index += 1
+        if index < text.len && (text[index] == 43 || text[index] == 45) {
+            exponent_negative = text[index] == 45
+            index += 1
+        }
+        if index >= text.len || !is_digit(text[index])
+            return Error(StrconvInvalidSyntax)
+        var magnitude i64 = 0
+        for index < text.len && is_digit(text[index]) {
+            if magnitude < 100000
+                magnitude = magnitude * 10 + cast[i64](text[index] - 48)
+            index += 1
+        }
+        if exponent_negative
+            exponent = -trunc[i32](magnitude)
+        else
+            exponent = trunc[i32](magnitude)
+    }
+    if index != text.len
+        return Error(StrconvInvalidSyntax)
+    var count = if exponent < 0 { -exponent } else { exponent }
+    if count > 400
+        count = 400
+    if exponent < 0 {
+        for i in 0..count
+            value = value / 10.0
+    } else {
+        for i in 0..count
+            value = value * 10.0
+    }
+    return Success(if negative { -value } else { value })
+}
+
+/// Parse `text` as a boolean. Accepts `true`/`false`, `1`/`0`, `yes`/`no`,
+/// and `on`/`off`, without regard to ASCII case.
+pub fn parse_bool(text str) Result[bool, StrconvError] {
+    if text.len == 0
+        return Error(StrconvEmpty)
+    if eq_ignore_case(text, "true") || text == "1" || eq_ignore_case(text, "yes") ||
+        eq_ignore_case(text, "on")
+        return Success(true)
+    if eq_ignore_case(text, "false") || text == "0" || eq_ignore_case(text, "no") ||
+        eq_ignore_case(text, "off")
+        return Success(false)
+    return Error(StrconvInvalidSyntax)
+}
+
+/// Parse `text` as a float, returning `None` on failure.
+pub fn to_f64(text str) Option[f64] => match parse_f64(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Parse `text` as a boolean, returning `None` on failure.
+pub fn to_bool(text str) Option[bool] => match parse_bool(text) {
+    Success(value) => Some(value)
+    Error(_)       => None
+}
+
+/// Return `true` or `false` as text.
+pub fn format_bool(value bool) str => if value { "true" } else { "false" }
+
+/// Return the lowercase or uppercase digit character for `value` in base 36.
+fn digit_char(value u32, uppercase bool) u8 {
+    if value < 10
+        return trunc[u8](48 + value)
+    if uppercase
+        return trunc[u8](55 + value)
+    return trunc[u8](87 + value)
+}
+
+/// Format `value` in `radix` without a sign.
+pub fn format_u64_radix(value u64, radix u32, uppercase bool) str
+    : pre radix >= 2
+    : pre radix <= 36
+{
+    if value == 0
+        return "0"
+    const base = cast[u64](radix)
+    var buffer = bytes::new(65)
+    var position u64 = 65
+    var rest = value
+    for rest > 0 {
+        const digit = trunc[u32](rest % base)
+        position -= 1
+        buffer[position] = digit_char(digit, uppercase)
+        rest = rest / base
+    }
+    return bytes::to_str(bytes::slice(buffer, position, 65))
+}
+
+/// Format a signed `i64` in `radix`, with a leading `-` for negative values.
+pub fn format_i64_radix(value i64, radix u32, uppercase bool) str
+    : pre radix >= 2
+    : pre radix <= 36
+{
+    if value < 0 {
+        const magnitude = cast[u64](0 - value)
+        return "-" + format_u64_radix(magnitude, radix, uppercase)
+    }
+    return format_u64_radix(cast[u64](value), radix, uppercase)
+}
+
+/// Format an unsigned value with a radix prefix such as `0x`, `0o`, or `0b`.
+/// Radixes without a conventional prefix are formatted without one.
+pub fn format_u64_radix_prefixed(value u64, radix u32, uppercase bool) str
+    : pre radix >= 2
+    : pre radix <= 36
+{
+    const body = format_u64_radix(value, radix, uppercase)
+    if radix == 16
+        return (if uppercase { "0X" } else { "0x" }) + body
+    if radix == 8
+        return "0o" + body
+    if radix == 2
+        return "0b" + body
+    return body
+}
+
+/// Format a signed value with a radix prefix. The sign precedes the prefix.
+pub fn format_i64_radix_prefixed(value i64, radix u32, uppercase bool) str
+    : pre radix >= 2
+    : pre radix <= 36
+{
+    if value < 0 {
+        const magnitude = cast[u64](0 - value)
+        return "-" + format_u64_radix_prefixed(magnitude, radix, uppercase)
+    }
+    return format_u64_radix_prefixed(cast[u64](value), radix, uppercase)
+}
+
+/// Format an `i64` as decimal text.
+pub fn format_i64(value i64) str => format_i64_radix(value, 10, false)
+
+/// Format an `i32` as decimal text.
+pub fn format_i32(value i32) str => format_i64(cast[i64](value))
+
+/// Format an `i16` as decimal text.
+pub fn format_i16(value i16) str => format_i64(cast[i64](value))
+
+/// Format an `i8` as decimal text.
+pub fn format_i8(value i8) str => format_i64(cast[i64](value))
+
+/// Format a `u64` as decimal text.
+pub fn format_u64(value u64) str => format_u64_radix(value, 10, false)
+
+/// Format a `u32` as decimal text.
+pub fn format_u32(value u32) str => format_u64(cast[u64](value))
+
+/// Format a `u16` as decimal text.
+pub fn format_u16(value u16) str => format_u64(cast[u64](value))
+
+/// Format a `u8` as decimal text.
+pub fn format_u8(value u8) str => format_u64(cast[u64](value))
+
+/// Format a float with the default Haze representation.
+pub fn format_f64(value f64) str => $"{value}"
+
+/// Format a float with a fixed number of fractional digits; `digits` must be
+/// between 0 and 10.
+pub fn format_f64_fixed(value f64, digits i32) str
+    : pre digits >= 0
+    : pre digits <= 10
+{
+    if digits == 0
+        return $"{value:.0f}"
+    if digits == 1
+        return $"{value:.1f}"
+    if digits == 2
+        return $"{value:.2f}"
+    if digits == 3
+        return $"{value:.3f}"
+    if digits == 4
+        return $"{value:.4f}"
+    if digits == 5
+        return $"{value:.5f}"
+    if digits == 6
+        return $"{value:.6f}"
+    if digits == 7
+        return $"{value:.7f}"
+    if digits == 8
+        return $"{value:.8f}"
+    if digits == 9
+        return $"{value:.9f}"
+    return $"{value:.10f}"
+}
+
+/// Format a float in scientific notation with `digits` fractional places;
+/// `digits` must be between 0 and 10.
+pub fn format_f64_scientific(value f64, digits i32) str
+    : pre digits >= 0
+    : pre digits <= 10
+{
+    if digits == 0
+        return $"{value:.0e}"
+    if digits == 1
+        return $"{value:.1e}"
+    if digits == 2
+        return $"{value:.2e}"
+    if digits == 3
+        return $"{value:.3e}"
+    if digits == 4
+        return $"{value:.4e}"
+    if digits == 5
+        return $"{value:.5e}"
+    if digits == 6
+        return $"{value:.6e}"
+    if digits == 7
+        return $"{value:.7e}"
+    if digits == 8
+        return $"{value:.8e}"
+    if digits == 9
+        return $"{value:.9e}"
+    return $"{value:.10e}"
+}
+
+/// Return the `i32` form of `value`, or `None` when it is out of range.
+pub pure fn i64_to_i32(value i64) Option[i32] {
+    if value < -2147483648 || value > 2147483647
+        return None
+    return Some(trunc[i32](value))
+}
+
+/// Return the `i16` form of `value`, or `None` when it is out of range.
+pub pure fn i64_to_i16(value i64) Option[i16] {
+    if value < -32768 || value > 32767
+        return None
+    return Some(trunc[i16](value))
+}
+
+/// Return the `i8` form of `value`, or `None` when it is out of range.
+pub pure fn i64_to_i8(value i64) Option[i8] {
+    if value < -128 || value > 127
+        return None
+    return Some(trunc[i8](value))
+}
+
+/// Return the `u32` form of `value`, or `None` when it is out of range.
+pub pure fn u64_to_u32(value u64) Option[u32] {
+    if value > 4294967295
+        return None
+    return Some(trunc[u32](value))
+}
+
+/// Return the `u16` form of `value`, or `None` when it is out of range.
+pub pure fn u64_to_u16(value u64) Option[u16] {
+    if value > 65535
+        return None
+    return Some(trunc[u16](value))
+}
+
+/// Return the `u8` form of `value`, or `None` when it is out of range.
+pub pure fn u64_to_u8(value u64) Option[u8] {
+    if value > 255
+        return None
+    return Some(trunc[u8](value))
+}
+
+/// Return the `i64` form of `value`, or `None` above the signed maximum.
+pub pure fn u64_to_i64(value u64) Option[i64] {
+    if value > 9223372036854775807
+        return None
+    return Some(cast[i64](value))
+}
+
+/// Return the `u64` form of `value`, or `None` when it is negative.
+pub pure fn i64_to_u64(value i64) Option[u64] {
+    if value < 0
+        return None
+    return Some(cast[u64](value))
+}
+
+/// Return the `u64` form of `u32` without a range check.
+pub pure fn u32_to_u64(value u32) u64 => cast[u64](value)
+
+/// Return the `i64` form of `i32` without a range check.
+pub pure fn i32_to_i64(value i32) i64 => cast[i64](value)
+
+/// Clamp `value` to the `i32` range.
+pub pure fn clamp_to_i32(value i64) i32 {
+    if value < -2147483648
+        return -2147483647 - 1
+    if value > 2147483647
+        return 2147483647
+    return trunc[i32](value)
+}
+
+/// Clamp `value` to the `u32` range.
+pub pure fn clamp_to_u32(value u64) u32 {
+    if value > 4294967295
+        return 4294967295
+    return trunc[u32](value)
+}
+
+/// Clamp `value` to the `u8` range.
+pub pure fn clamp_to_u8(value i64) u8 {
+    if value < 0
+        return 0
+    if value > 255
+        return 255
+    return trunc[u8](value)
+}
+
+/// Return a human-readable description of a `StrconvError`.
+pub fn message(reason StrconvError) str => match reason {
+    StrconvEmpty               => "empty input"
+    StrconvInvalidChar(pos)    => "invalid character at byte " + $"{pos}"
+    StrconvInvalidRadix        => "radix must be between 2 and 36"
+    StrconvOverflow            => "value exceeds the target range"
+    StrconvUnderflow           => "negative value for an unsigned target"
+    StrconvInvalidSyntax       => "invalid syntax"
+}
+
+test "decimal parsing" {
+    assert match parse_u64("42") {
+        Success(value) => value == 42
+        Error(_)       => false
+    }
+    assert match parse_u64("+42") {
+        Success(value) => value == 42
+        Error(_)       => false
+    }
+    assert parse_u64("") is Error(_)
+    assert parse_u64("+") is Error(_)
+    assert parse_u64("-1") is Error(_)
+    assert parse_u64("12x") is Error(_)
+    assert match parse_i64("-42") {
+        Success(value) => value == -42
+        Error(_)       => false
+    }
+    assert match parse_i64("-9223372036854775808") {
+        Success(value) => value == -9223372036854775807 - 1
+        Error(_)       => false
+    }
+    assert match parse_i64("9223372036854775807") {
+        Success(value) => value == 9223372036854775807
+        Error(_)       => false
+    }
+    assert parse_i64("9223372036854775808") is Error(_)
+    assert match parse_u64("18446744073709551615") {
+        Success(value) => value == 18446744073709551615
+        Error(_)       => false
+    }
+    assert parse_u64("18446744073709551616") is Error(_)
+    assert match parse_i32("-2147483648") {
+        Success(value) => value == -2147483647 - 1
+        Error(_)       => false
+    }
+    assert parse_i32("2147483648") is Error(_)
+    assert to_u64("17") is Some(17)
+    assert to_i32("x") is None
+}
+
+test "narrow integer parsing" {
+    assert match parse_u8("255") {
+        Success(value) => value == 255
+        Error(_)       => false
+    }
+    assert parse_u8("256") is Error(_)
+    assert parse_u8("-1") is Error(_)
+    assert match parse_u16("65535") {
+        Success(value) => value == 65535
+        Error(_)       => false
+    }
+    assert parse_u16("65536") is Error(_)
+    assert match parse_u32("4294967295") {
+        Success(value) => value == 4294967295
+        Error(_)       => false
+    }
+    assert parse_u32("4294967296") is Error(_)
+    assert match parse_i8("-128") {
+        Success(value) => value == -128
+        Error(_)       => false
+    }
+    assert parse_i8("128") is Error(_)
+    assert match parse_i16("-32768") {
+        Success(value) => value == -32768
+        Error(_)       => false
+    }
+    assert parse_i16("32768") is Error(_)
+    assert to_u8("7") is Some(7)
+    assert to_i16("-9") is Some(-9)
+}
+
+test "radix parsing and formatting" {
+    assert match parse_u64_radix("ff", 16) {
+        Success(value) => value == 255
+        Error(_)       => false
+    }
+    assert match parse_u64_radix("FF", 16) {
+        Success(value) => value == 255
+        Error(_)       => false
+    }
+    assert match parse_u64_radix("1010", 2) {
+        Success(value) => value == 10
+        Error(_)       => false
+    }
+    assert match parse_u64_radix("777", 8) {
+        Success(value) => value == 511
+        Error(_)       => false
+    }
+    assert match parse_i64_radix("-ff", 16) {
+        Success(value) => value == -255
+        Error(_)       => false
+    }
+    assert parse_u64_radix("12", 2) is Error(_)
+    assert parse_u64_radix("1", 1) is Error(_)
+    assert parse_u64_radix("1", 37) is Error(_)
+    assert format_u64_radix(255, 16, false) == "ff"
+    assert format_u64_radix(255, 16, true) == "FF"
+    assert format_u64_radix(10, 2, false) == "1010"
+    assert format_u64_radix(511, 8, false) == "777"
+    assert format_u64_radix(0, 16, false) == "0"
+    assert format_i64_radix(-255, 16, false) == "-ff"
+    assert format_u64_radix_prefixed(255, 16, false) == "0xff"
+    assert format_i64_radix_prefixed(-255, 16, false) == "-0xff"
+    assert format_u64_radix_prefixed(10, 2, false) == "0b1010"
+}
+
+test "automatic radix parsing" {
+    assert match parse_u64_auto("42") {
+        Success(value) => value == 42
+        Error(_)       => false
+    }
+    assert match parse_u64_auto("0xff") {
+        Success(value) => value == 255
+        Error(_)       => false
+    }
+    assert match parse_u64_auto("0o777") {
+        Success(value) => value == 511
+        Error(_)       => false
+    }
+    assert match parse_u64_auto("0b1010") {
+        Success(value) => value == 10
+        Error(_)       => false
+    }
+    assert match parse_i64_auto("-0x10") {
+        Success(value) => value == -16
+        Error(_)       => false
+    }
+    assert match parse_i64_auto("+0b11") {
+        Success(value) => value == 3
+        Error(_)       => false
+    }
+    assert parse_u64_auto("-1") is Error(_)
+}
+
+test "float and boolean parsing" {
+    assert match parse_f64("3.5") {
+        Success(value) => value == 3.5
+        Error(_)       => false
+    }
+    assert match parse_f64("-2.5e2") {
+        Success(value) => value == -250.0
+        Error(_)       => false
+    }
+    assert match parse_f64(".5") {
+        Success(value) => value == 0.5
+        Error(_)       => false
+    }
+    assert match parse_f64("5.") {
+        Success(value) => value == 5.0
+        Error(_)       => false
+    }
+    assert parse_f64("1e") is Error(_)
+    assert parse_f64("abc") is Error(_)
+    assert parse_f64("") is Error(_)
+    assert match parse_bool("true") {
+        Success(value) => value
+        Error(_)       => false
+    }
+    assert match parse_bool("YES") {
+        Success(value) => value
+        Error(_)       => false
+    }
+    assert match parse_bool("0") {
+        Success(value) => !value
+        Error(_)       => false
+    }
+    assert parse_bool("maybe") is Error(_)
+    assert match parse_f64("inf") {
+        Success(value) => value > 1.0e300
+        Error(_)       => false
+    }
+    assert match parse_f64("nan") {
+        Success(value) => value != value
+        Error(_)       => false
+    }
+    assert to_f64("2.5") is Some(2.5)
+    assert to_bool("off") is Some(false)
+}
+
+test "formatting" {
+    assert format_i64(42) == "42"
+    assert format_i64(-42) == "-42"
+    assert format_i32(-7) == "-7"
+    assert format_i16(12) == "12"
+    assert format_i8(-3) == "-3"
+    assert format_u64(42) == "42"
+    assert format_u32(4294967295) == "4294967295"
+    assert format_u16(65535) == "65535"
+    assert format_u8(255) == "255"
+    assert format_i64(-9223372036854775807 - 1) == "-9223372036854775808"
+    assert format_u64(18446744073709551615) == "18446744073709551615"
+    assert format_bool(true) == "true"
+    assert format_bool(false) == "false"
+    assert format_f64(1.5) == "1.5"
+    assert format_f64_fixed(1.2345, 2) == "1.23"
+    assert format_f64_fixed(2.0, 3) == "2.000"
+    assert format_f64_scientific(1200.0, 2) == "1.20e+03"
+}
+
+test "numeric conversions" {
+    assert i64_to_i32(42) is Some(42)
+    assert i64_to_i32(2147483648) is None
+    assert i64_to_i16(-32768) is Some(-32768)
+    assert i64_to_i16(32768) is None
+    assert i64_to_i8(127) is Some(127)
+    assert i64_to_i8(-129) is None
+    assert u64_to_u32(4294967295) is Some(4294967295)
+    assert u64_to_u32(4294967296) is None
+    assert u64_to_u16(65535) is Some(65535)
+    assert u64_to_u16(65536) is None
+    assert u64_to_u8(255) is Some(255)
+    assert u64_to_u8(256) is None
+    assert match u64_to_i64(9223372036854775807) {
+        Some(value) => value == 9223372036854775807
+        None        => false
+    }
+    assert u64_to_i64(9223372036854775808) is None
+    assert i64_to_u64(-1) is None
+    assert i64_to_u64(1) is Some(1)
+    assert u32_to_u64(42) == 42
+    assert i32_to_i64(-42) == -42
+    assert clamp_to_i32(9223372036854775807) == 2147483647
+    assert clamp_to_i32(-9223372036854775807 - 1) == -2147483647 - 1
+    assert clamp_to_u32(18446744073709551615) == 4294967295
+    assert clamp_to_u8(-5) == 0
+    assert clamp_to_u8(300) == 255
+}
