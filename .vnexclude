@@ -5,3 +5,4 @@ docs/guide/dist
 docs/guide/.astro
 Testing
 benchmarks/*.json
+*-docs
