@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -720,6 +721,53 @@ int display_col(const std::string& line, int col) {
     return display;
 }
 
+std::pair<int, int> infer_label_span(const std::string& line, int start, int end) {
+    if (end > start)
+        return {start, end};
+    if (start < 1)
+        start = 1;
+    size_t index = static_cast<size_t>(start - 1);
+    if (index >= line.size())
+        return {start, start + 1};
+    auto is_ident = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    };
+    if (is_ident(line[index])) {
+        size_t begin = index;
+        while (begin > 0 && is_ident(line[begin - 1]))
+            begin--;
+        size_t finish = index + 1;
+        while (finish < line.size() && is_ident(line[finish]))
+            finish++;
+        return {static_cast<int>(begin) + 1, static_cast<int>(finish) + 1};
+    }
+    if (line[index] == '"') {
+        size_t finish = index + 1;
+        while (finish < line.size()) {
+            if (line[finish] == '\\') {
+                finish += 2;
+                continue;
+            }
+            if (line[finish] == '"') {
+                finish++;
+                break;
+            }
+            finish++;
+        }
+        return {start, static_cast<int>(finish) + 1};
+    }
+    auto is_op = [](char c) {
+        return std::strchr("+-*/%=<>!&|^~?", c) != nullptr;
+    };
+    if (is_op(line[index])) {
+        size_t finish = index + 1;
+        while (finish < line.size() && is_op(line[finish]))
+            finish++;
+        return {start, static_cast<int>(finish) + 1};
+    }
+    return {start, start + 1};
+}
+
 std::string format_error(const std::string& file, const std::string& source, const haze::Error& e) {
     bool color = haze::color_enabled(stderr);
     const char* kRed = "\x1b[1;31m";
@@ -755,8 +803,15 @@ std::string format_error(const std::string& file, const std::string& source, con
             return;
         RenderLabel label;
         label.line = pos.line;
-        label.start = pos.col;
-        label.end = end.line == pos.line && end.col > pos.col ? end.col : pos.col + 1;
+        if (end.line == pos.line && end.col > pos.col) {
+            label.start = pos.col;
+            label.end = end.col;
+        } else {
+            auto span = infer_label_span(lines[static_cast<size_t>(pos.line - 1)], pos.col,
+                                         pos.col);
+            label.start = span.first;
+            label.end = span.second;
+        }
         label.message = message;
         label.primary = primary;
         labels.push_back(std::move(label));
