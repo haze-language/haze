@@ -582,20 +582,75 @@ void peephole_amd64(const fs::path& p) {
             continue;
 
         // The flag value must not be live on the fallthrough path; otherwise
-        // removing the mov/test would lose a real value.
-        // Scan to the end of the function, not just the next label: the
-        // boolean may be consumed on a branch target or after a join.
+        // removing the mov/test would lose a real value.  Walk forward until
+        // the physical register is either read (the value is live) or written
+        // again (the value is dead).  Merely appearing later is fine: scratch
+        // registers are redefined by the next unrolled comparison.
+        std::string base = src;
+        if (base.size() >= 3 && base[0] == '%' && base[1] == 'r') {
+            char last = base.back();
+            if ((last == 'b' || last == 'w' || last == 'd') &&
+                std::isdigit(static_cast<unsigned char>(base[base.size() - 2])))
+                base.pop_back();
+        }
+        auto mentions = [&base](const std::string& line) {
+            size_t pos = 0;
+            while ((pos = line.find(base, pos)) != std::string::npos) {
+                size_t end = pos + base.size();
+                if (end >= line.size())
+                    return true;
+                if (line[end] != 'b' && line[end] != 'w' && line[end] != 'd' &&
+                    !std::isalnum(static_cast<unsigned char>(line[end])))
+                    return true;
+                if ((line[end] == 'b' || line[end] == 'w' || line[end] == 'd') &&
+                    (end + 1 >= line.size() ||
+                     !std::isalnum(static_cast<unsigned char>(line[end + 1]))))
+                    return true;
+                pos = end;
+            }
+            return false;
+        };
+
         bool used_after = false;
         for (size_t j = i + 4; j < lines.size(); j++) {
             std::string next = trim_copy(lines[j]);
             if (next.rfind("/* end function", 0) == 0)
                 break;
-            if (next.empty())
+            if (next.empty() || next.back() == ':' || next[0] == '#')
                 continue;
-            if (next.find(src) != std::string::npos || next.find(dst) != std::string::npos) {
+            bool m = mentions(next);
+            if (!m)
+                continue;
+            size_t nsp = next.find_first_of(" \t");
+            std::string mnem = nsp == std::string::npos ? next : next.substr(0, nsp);
+            std::string ops = nsp == std::string::npos ? std::string() : trim_copy(next.substr(nsp));
+            if (mnem.rfind("set", 0) == 0) {
+                // Redefines the low byte of the register: the old value is dead.
+                break;
+            }
+            bool is_branch = !mnem.empty() && (mnem[0] == 'j' || mnem == "call" ||
+                                               mnem == "callq" || mnem == "ret" ||
+                                               mnem == "retq");
+            if (is_branch) {
                 used_after = true;
                 break;
             }
+            size_t comma = ops.rfind(',');
+            if (comma == std::string::npos) {
+                // Single explicit operand reads and writes it.
+                used_after = true;
+                break;
+            }
+            std::string sources = ops.substr(0, comma);
+            std::string dest = trim_copy(ops.substr(comma + 1));
+            if (mentions(sources)) {
+                used_after = true;
+                break;
+            }
+            if (mentions(dest))
+                break;
+            used_after = true;
+            break;
         }
         if (used_after)
             continue;
