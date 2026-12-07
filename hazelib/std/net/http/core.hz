@@ -167,13 +167,13 @@ pub fn request_post(url str, body bytes) HttpRequest =>
 
 /// Return the uppercase wire verb for `method`.
 fn method_text(method HttpMethod) str => match method {
-    HttpMethod.GET     => "GET"
-    HttpMethod.POST    => "POST"
-    HttpMethod.PUT     => "PUT"
-    HttpMethod.PATCH   => "PATCH"
-    HttpMethod.DELETE  => "DELETE"
-    HttpMethod.HEAD    => "HEAD"
-    HttpMethod.OPTIONS => "OPTIONS"
+    GET     => "GET"
+    POST    => "POST"
+    PUT     => "PUT"
+    PATCH   => "PATCH"
+    DELETE  => "DELETE"
+    HEAD    => "HEAD"
+    OPTIONS => "OPTIONS"
 }
 
 /// Release the handle, header list, and buffer, skipping any null pointers.
@@ -514,9 +514,9 @@ pub fn url_decode(text str) Result[str, HttpError] {
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason HttpError) str => match reason {
-    HttpError.HttpInitFailed                  => "could not initialize HTTP client"
-    HttpError.HttpInvalidUrl(url)             => "invalid URL: " + url
-    HttpError.HttpRequestFailed(code, detail) => "request failed (" + $"{code}" + "): " + detail
-    HttpError.HttpIo(operation)               => "HTTP I/O failed: " + operation
-    HttpError.HttpTooLarge                    => "HTTP response is too large"
+    HttpInitFailed                  => "could not initialize HTTP client"
+    HttpInvalidUrl(url)             => "invalid URL: " + url
+    HttpRequestFailed(code, detail) => "request failed (" + $"{code}" + "): " + detail
+    HttpIo(operation)               => "HTTP I/O failed: " + operation
+    HttpTooLarge                    => "HTTP response is too large"
 }

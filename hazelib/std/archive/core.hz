@@ -1250,14 +1250,15 @@ pub fn zip_extract(data bytes, directory str) Result[bool, ArchiveError] =>
 
 /// Return a human-readable description of an `ArchiveError`.
 pub fn message(reason ArchiveError) str => match reason {
-    ArchiveError.ArchiveInvalidFormat                  => "invalid archive format"
-    ArchiveError.ArchiveTruncated                      => "archive is truncated"
-    ArchiveError.ArchiveUnsupportedCompression(method) => "unsupported compression method " + $"{method}"
-    ArchiveError.ArchiveCrcMismatch                    => "checksum mismatch"
-    ArchiveError.ArchiveNameTooLong                    => "archive member name is too long"
-    ArchiveError.ArchiveTooLarge                       => "archive member is too large"
-    ArchiveError.ArchiveUnsafePath(path)               => "unsafe archive path: " + path
-    ArchiveError.ArchiveIo(path)                       => "archive I/O failed for " + path
+    ArchiveInvalidFormat                  => "invalid archive format"
+    ArchiveTruncated                      => "archive is truncated"
+    ArchiveUnsupportedCompression(method) =>
+        "unsupported compression method " + $"{method}"
+    ArchiveCrcMismatch                    => "checksum mismatch"
+    ArchiveNameTooLong                    => "archive member name is too long"
+    ArchiveTooLarge                       => "archive member is too large"
+    ArchiveUnsafePath(path)               => "unsafe archive path: " + path
+    ArchiveIo(path)                       => "archive I/O failed for " + path
 }
 
 test "crc32 vectors" {

@@ -89,7 +89,7 @@ test "removes unreachable statements" {
     if result is Success(checked) {
         for function in checked.program.functions {
             if function.name == "dead" {
-                if function.body is FunctionBody.BlockBody(block) {
+                if function.body is BlockBody(block) {
                     assert block.statements.len == 1
                 } else {
                     assert false

@@ -9,12 +9,12 @@ fn note(tag str) {
 
 fn main() {
     match Maybe.Full(7) {
-        Maybe.Full(v) => {
+        Full(v) => {
             defer note("arm cleanup")
             note("arm body")
             print(v)
         }
-        Maybe.Empty => note("empty")
+        Empty => note("empty")
     }
     note("after")
 }

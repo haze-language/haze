@@ -152,12 +152,12 @@ type ReadHead {
 
 /// Return the wire value of `opcode`.
 pure fn opcode_byte(opcode Opcode) u8 => match opcode {
-    Opcode.Continuation => trunc[u8](0)
-    Opcode.Text         => trunc[u8](1)
-    Opcode.Binary       => trunc[u8](2)
-    Opcode.Close        => trunc[u8](8)
-    Opcode.Ping         => trunc[u8](9)
-    Opcode.Pong         => trunc[u8](10)
+    Continuation => trunc[u8](0)
+    Text         => trunc[u8](1)
+    Binary       => trunc[u8](2)
+    Close        => trunc[u8](8)
+    Ping         => trunc[u8](9)
+    Pong         => trunc[u8](10)
 }
 
 /// Return the opcode for `value`, or `None` when it is reserved.
@@ -643,7 +643,7 @@ pub fn receive_frame(socket WebSocket) Result[Frame, WebSocketError] {
                 return Success(decoded.frame)
             }
             Error(reason)    => {
-                if reason is WebSocketError.WebSocketIncomplete {
+                if reason is WebSocketIncomplete {
                     if socket.closed
                         return Error(WebSocketError.WebSocketClosed(trunc[u16](1006), ""))
                     const more = fill_buffer(socket)?
@@ -839,13 +839,13 @@ pub fn close(socket WebSocket) Result[bool, WebSocketError] {
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason WebSocketError) str => match reason {
-    WebSocketError.WebSocketClosed(code, text) => "closed (" + $"{code}" + ") " + text
-    WebSocketError.WebSocketIo(operation)      => "websocket i/o failed: " + operation
-    WebSocketError.WebSocketProtocol(text)     => "websocket protocol error: " + text
-    WebSocketError.WebSocketIncomplete         => "incomplete websocket frame"
-    WebSocketError.WebSocketTooLarge(limit)    => "websocket payload exceeds " + $"{limit}"
-    WebSocketError.WebSocketInvalidUtf8        => "invalid UTF-8 in websocket message"
-    WebSocketError.WebSocketRandomFailed       => "could not obtain a masking key"
+    WebSocketClosed(code, text) => "closed (" + $"{code}" + ") " + text
+    WebSocketIo(operation)      => "websocket i/o failed: " + operation
+    WebSocketProtocol(text)     => "websocket protocol error: " + text
+    WebSocketIncomplete         => "incomplete websocket frame"
+    WebSocketTooLarge(limit)    => "websocket payload exceeds " + $"{limit}"
+    WebSocketInvalidUtf8        => "invalid UTF-8 in websocket message"
+    WebSocketRandomFailed       => "could not obtain a masking key"
 }
 
 test "accept key vector" {

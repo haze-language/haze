@@ -7,7 +7,7 @@
 [[hlr-index]]
 == Introduction
 
-Haze is a statically typed, compiled programming language built around DbC. It was born out of a frustration with existing DbC solutions such as Dafny, and semi-solutions such as those offered by D and the recent C++26 proposal. Contracts are written by the programmer into function signatures and type headers, and are evaluated at compile-time by the Haze compiler.
+https://haze-lang.cc[Haze] is a statically typed, compiled programming language built around DbC. It was born out of a frustration with existing DbC solutions such as Dafny, and semi-solutions such as those offered by D and the recent C++26 proposal. Contracts are written by the programmer into function signatures and type headers, and are evaluated at compile-time by the Haze compiler.
 
 It uses a custom fork of QBE as its compiler backend, namely UQBE. UQBE aims to cover more targets such as Windows/arm64 and apply optimizations on top of the existing QBE optimizations, while maintaining lightness and ease of use relative to LLVM. UQBE can also be used as a library where QBE cannot.
 
@@ -135,7 +135,7 @@ Run `haze lsp` and connect over standard input and output.
 |Formatting, rename, code actions |Not implemented
 |===
 
-Use `haze fmt` for formatting. `haze fmt -w file.hz` rewrites in place; `haze fmt -fcheck file.hz` verifies formatting.
+Use `haze fmt` for formatting. `haze fmt -w file.hz` rewrites in place; `haze fmt -fcheck file.hz` verifies formatting. Both accept a directory, in which case every `.hz` file beneath it is processed recursively.
 
 ==== Troubleshooting
 
@@ -377,8 +377,8 @@ type Shape =
     | Rect(width f64, height f64)
 
 fn area(shape Shape) f64 => match shape {
-    Shape.Circle(radius) => 3.14159 * radius * radius
-    Shape.Rect(width, height) => width * height
+    Circle(radius) => 3.14159 * radius * radius
+    Rect(width, height) => width * height
 }
 ----
 
@@ -543,7 +543,7 @@ An identifier begins with an ASCII letter or an underscore and continues with AS
 |Type |`Account`, `Positive`, `Result` |`PascalCase`
 |Type parameter |`T`, `K`, `V`, `A` |Short and upper-case
 |Module path segment |`std/seq`, `orders`, `a/b/c` |`snake_case`
-|Enum or sum variant |`Color.Red`, `Shape.Circle`, `.Some` |`PascalCase`
+|Enum or sum variant |`Color.Red`, `Some`, `Cons` |`PascalCase`
 |===
 
 Names beginning with two underscores are reserved for the compiler and runtime. The built-in namespaces `str`, `bytes`, `rune`, `cstr`, and `ptr` should not be shadowed.
@@ -1217,12 +1217,12 @@ type Shape =
     | Rect(width f64, height f64)
 
 fn area(shape Shape) f64 => match shape {
-    Shape.Circle(radius) => 3.14159 * radius * radius
-    Shape.Rect(width, height) => width * height
+    Circle(radius) => 3.14159 * radius * radius
+    Rect(width, height) => width * height
 }
 ----
 
-An enum pattern is qualified with the enum type, as in `Color.Red`. A sum type pattern is qualified with the sum type, as in `Shape.Circle`. Bindings in an arm are immutable.
+An enum pattern may use the bare variant name, as in `Red`, or be qualified as in `Color.Red`. A sum type pattern uses the variant name directly. Bindings in an arm are immutable.
 
 [source,haze]
 ----
@@ -1339,7 +1339,7 @@ pub pure fn double(n i32) i32 => n * 2
 
 A type invariant may call only pure functions. Only pure functions are folded at compile time. A pure function may not call an impure function or an impure builtin such as `print`. Purity of indirect calls through function values is not tracked.
 
-`extern` functions have no Haze body and no contracts. They cannot be pure and cannot be used as values. See <<hlr-reference-extern-and-ffi,Extern and C FFI>>.
+A symbol-only `extern` function has no Haze body and no contracts. It cannot be pure and cannot be used as values. Declaring the same `extern (C)` form with a body defines a C callback instead. See <<hlr-reference-extern-and-ffi,Extern and C FFI>>.
 
 ==== Generic Functions
 
@@ -1433,7 +1433,7 @@ fn main() {
 }
 ----
 
-The function type syntax is `fn(T, U) R`. A function value may be stored in a `const`, passed to another function, or returned. Generic and extern functions cannot be used as values.
+The function type syntax is `fn(T, U) R`. A function value may be stored in a `const`, passed to another function, or returned. Generic and symbol-only extern functions cannot be used as values.
 
 ==== Closures
 
@@ -1509,8 +1509,8 @@ type Shape =
     | Rect(width f64, height f64)
 
 fn area(shape Shape) f64 => match shape {
-    Shape.Circle(radius) => 3.14159 * radius * radius
-    Shape.Rect(width, height) => width * height
+    Circle(radius) => 3.14159 * radius * radius
+    Rect(width, height) => width * height
 }
 ----
 
@@ -1528,7 +1528,7 @@ fn describe(value Option[i32]) {
 
 ==== Constructors and Bindings
 
-A sum pattern names a variant and binds each field to a name. The variant is qualified with the sum type. The number of bindings must match the number of fields. Bindings are immutable and scoped to the arm.
+A sum pattern names a variant and binds each field to a name. The number of bindings must match the number of fields. Bindings are immutable and scoped to the arm.
 
 [source,haze]
 ----
@@ -1537,8 +1537,8 @@ type Tree =
     | Node(left Tree, value i32, right Tree)
 
 fn sum(tree Tree) i32 => match tree {
-    Tree.Leaf => 0
-    Tree.Node(left, value, right) => sum(left) + value + sum(right)
+    Leaf => 0
+    Node(left, value, right) => sum(left) + value + sum(right)
 }
 ----
 
@@ -1547,7 +1547,7 @@ An underscore in a binding position discards that field. A bare underscore is th
 [source,haze]
 ----
 fn first_or(tree Tree, fallback i32) i32 => match tree {
-    Tree.Node(_, value, _) => value
+    Node(_, value, _) => value
     _ => fallback
 }
 ----
@@ -1556,7 +1556,7 @@ Without a wildcard, every variant must be covered. The compiler rejects a match 
 
 ==== Enum Patterns
 
-Enum variants are qualified by the enum type in patterns.
+Enum variants may be written with the bare name or qualified by the enum type in patterns.
 
 [source,haze]
 ----
@@ -1567,9 +1567,9 @@ type Color enum {
 }
 
 fn code(colour Color) i32 => match colour {
-    Color.Red => 1
-    Color.Green => 2
-    Color.Blue => 3
+    Red => 1
+    Green => 2
+    Blue => 3
 }
 ----
 
@@ -1679,8 +1679,8 @@ Patterns bind names; they do not nest. Bind the outer field and match it in a se
 ----
 fn depth(value Option[Tree]) i32 => match value {
     Some(tree) => match tree {
-        Tree.Leaf => 0
-        Tree.Node(left, _, right) => 1 + depth(Some(left)) + depth(Some(right))
+        Leaf => 0
+        Node(left, _, right) => 1 + depth(Some(left)) + depth(Some(right))
     }
     None => 0
 }
@@ -1965,6 +1965,18 @@ pub pure fn total(order Order) i32 => order.qty * order.price
 ----
 
 Importing or qualifying a private name is an error. A wildcard import skips private names.
+
+Record fields are readable from other modules, but they are writable only inside the module that declares the record. Mark a field `pub` to allow other modules to assign it or to construct the record with a literal.
+
+[source,haze]
+----
+pub type DivRem {
+    quotient      BigInt
+    pub remainder BigInt
+}
+----
+
+Another module can read both fields, but it can only write `remainder`. Constructing a record from another module requires every field in the literal to be `pub`.
 
 ==== Standard Library
 
@@ -2422,7 +2434,7 @@ buffer = bytes::append(buffer, 69)
 print(bytes::to_str(buffer))
 ----
 
-`bytes::from_str`, `bytes::to_str`, `bytes::slice`, and `bytes::ptr` convert and expose the buffer. Conversion to `str` does not validate UTF-8.
+`bytes::from_str`, `bytes::from_ptr`, `bytes::to_str`, `bytes::slice`, and `bytes::ptr` convert and expose the buffer. `bytes::from_ptr` copies `length` bytes from a raw pointer. Conversion to `str` does not validate UTF-8.
 
 [source,haze]
 ----
@@ -2989,6 +3001,20 @@ fn moved(point Point, dx i32, dy i32) Point =>
     Point { x = point.x + dx, y = point.y + dy }
 ----
 
+==== Field Visibility
+
+Fields are readable from any module that can see their type. Writing a field, including constructing a record with a literal, is restricted to the module that declares the record. Mark a field `pub` to allow writes from other modules.
+
+[source,haze]
+----
+/// A set that preserves insertion order.
+pub type OrderedSet[T] {
+    pub items List[T]
+}
+----
+
+Here `items` may be assigned and used in record literals by other modules. A field without `pub` can still be read elsewhere, but only the declaring module may write it. See link:../language/modules.md#visibility[Modules].
+
 ==== Invariants
 
 A record invariant appears after the type name and before the opening brace. Field names are in scope; `self` is not introduced for records. Multiple invariants use repeated `: invariant` clauses.
@@ -3178,25 +3204,25 @@ Sum types are managed values. Enums are scalar values.
 
 ==== Constructing a Sum Value
 
-A variant is always qualified. Write `Type.Variant` when the variant name is enough to identify the constructor. When the surrounding declaration, parameter, field, or assignment supplies the sum type, write `.Variant` instead and let the compiler infer the type.
+A variant with fields uses call syntax. A variant without fields is a bare expression. Type arguments are inferred from the fields when possible.
 
-A variant with fields uses call syntax. A variant without fields is a value expression. Type arguments are inferred from the fields when possible.
+A variant is written with the sum type as qualifier, as in `Shape.Circle(2.0)`. When the expected type is already known, a leading dot is accepted instead, as in `.Circle(2.0)`.
 
 [source,haze]
 ----
 const circle = Shape.Circle(2.0)
-const dot = Shape.Dot
 const tree = Tree.Node(Tree.Leaf, 2, Tree.Node(Tree.Leaf, 3, Tree.Leaf))
 const maybe = Maybe.Just(7)
 ----
 
-A leading dot is accepted only when the expected type is known. It is rejected when the sum type is ambiguous or absent.
+A leading dot is accepted only when the expected type is known, as in a typed declaration.
 
 [source,haze]
 ----
+const circle Shape = .Circle(2.0)
+const tree Tree = .Node(.Leaf, 2, .Leaf)
 const nothing Maybe[i32] = .Nothing
 const text Maybe[str] = .Just("hello")
-const empty Json = .JsonNull
 ----
 
 If the expected type cannot be determined, qualify the variant explicitly.
@@ -3207,14 +3233,6 @@ const dot = Shape.Dot
 const empty = Json.JsonNull
 ----
 
-Annotate the binding when the type argument cannot be inferred.
-
-[source,haze]
-----
-const nothing Maybe[i32] = .Nothing
-const text Maybe[str] = .Just("hello")
-----
-
 A sum type cannot declare invariants. Enforce constraints in constructor functions or wrap the sum in a record with an invariant.
 
 ==== Matching
@@ -3222,9 +3240,9 @@ A sum type cannot declare invariants. Enforce constraints in constructor functio
 [source,haze]
 ----
 fn area(shape Shape) f64 => match shape {
-    Shape.Circle(radius) => 3.14159 * radius * radius
-    Shape.Rect(width, height) => width * height
-    Shape.Dot => 0.0
+    Circle(radius) => 3.14159 * radius * radius
+    Rect(width, height) => width * height
+    Dot => 0.0
 }
 ----
 
@@ -3233,7 +3251,7 @@ The number of bindings must match the number of fields. `_` in a binding positio
 [source,haze]
 ----
 fn radius_or_zero(shape Shape) f64 => match shape {
-    Shape.Circle(radius) => radius
+    Circle(radius) => radius
     _ => 0.0
 }
 ----
@@ -3244,11 +3262,11 @@ A match without a wildcard must list every variant.
 
 [source,haze]
 ----
-if shape is Shape.Circle(radius) {
+if shape is Circle(radius) {
     print(radius)
 }
 
-if value is Maybe.Just(v) {
+if value is Just(v) {
     print(v)
 }
 ----
@@ -3305,20 +3323,20 @@ An enum is an unmanaged scalar with no payload. Values of the same enum type can
 
 ==== Matching an Enum
 
-An enum pattern is qualified by the enum type.
+An enum pattern may use the bare variant name or the qualified form.
 
 [source,haze]
 ----
 fn code(colour Color) i32 => match colour {
-    Color.Red => 1
-    Color.Green => 2
-    Color.Blue => 3
+    Red => 1
+    Green => 2
+    Blue => 3
 }
 ----
 
 [source,haze]
 ----
-if colour is Color.Green {
+if colour is Green {
     print("go")
 }
 ----
@@ -3694,9 +3712,9 @@ type Tree[T] =
     | Leaf
     | Node(left Tree[T], value T, right Tree[T])
 
-const number = Maybe.Just(7)              // Maybe[i32]
-const text Maybe[str] = .Just("hello")
-const nothing Maybe[i32] = .Nothing
+const number = Just(7)                    // Maybe[i32]
+const text Maybe[str] = Just("hello")
+const nothing Maybe[i32] = Nothing
 ----
 
 A recursive field is instantiated recursively: every node in a `Tree[i32]` is a `Tree[i32]`.
@@ -3706,8 +3724,8 @@ A recursive field is instantiated recursively: every node in a `Tree[i32]` is a 
 [source,haze]
 ----
 fn length[T](tree Tree[T]) i32 => match tree {
-    Tree.Leaf => 0
-    Tree.Node(left, _, right) => 1 + length(left) + length(right)
+    Leaf => 0
+    Node(left, _, right) => 1 + length(left) + length(right)
 }
 ----
 
@@ -6644,8 +6662,6 @@ A function that needs a collection of C-layout values should copy them into Haze
 
 `cstr` is a nullable pointer to a null-terminated byte sequence. `cstr::from_str` creates a view of a Haze string, `cstr::to_str` returns `Result[str, CStrError]`, and `cstr::is_null` tests for null.
 
-`cstr::from_str` returns a view into the string's managed storage. It remains valid only while the original `str` is still reachable; do not retain it across a collection point or after the source binding is gone.
-
 [source,haze]
 ----
 const value = getenv(cstr::from_str("HOME"))
@@ -7107,30 +7123,34 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 
 ==== Commands
 
-[width="100%",cols="31%,69%",options="header",]
+[width="100%",cols="25%,75%",options="header",]
 |===
 |Command |Behaviour
 |`haze file.hz` |Compile and link an executable
-|`haze run file.hz` |Compile and run the executable
-|`haze build file.hz` |Alias for ordinary compilation
-|`haze check file.hz` |Parse and type-check without generating output
+|`haze build [file.hz]` |Compile an executable; with no file, build the `haze.toml` entry point
+|`haze` (no file) |Build the entry point configured in `haze.toml`
+|`haze run [file.hz]` |Compile and run the executable
+|`haze check [file.hz]` |Parse and type-check without generating output
 |`haze compile file.hz` |Alias for ordinary compilation
 |`haze asm file.hz` |Stop after assembly
 |`haze qbe file.hz` |Stop after UQBE IL
 |`haze fmt file.hz` |Format to standard output
 |`haze fmt -w file.hz` |Format in place
 |`haze fmt -fcheck file.hz` |Fail if the file is not formatted
+|`haze fmt -w dir` |Format every `.hz` file under a directory recursively, in place
+|`haze fmt -fcheck dir` |Fail if any `.hz` file under a directory is not formatted
 |`haze fmt -stdin` |Read source from standard input and write formatted source
 |`haze ast file.hz` |Parse and print the syntax tree
 |`haze test path` |Run test blocks in a file or directory
 |`haze test -parallel path` |Run test files concurrently
 |`haze lsp` |Run the language server on standard input and output
 |`haze ref` |Write `HAZE_LANGUAGE_REFERENCE.adoc` to the current directory
+|`haze doctor` |Print installation, toolchain, VCS, CPU, memory, runtime, and project diagnostics
 |===
 
 ==== Flags
 
-[cols=",",options="header",]
+[width="100%",cols="33%,67%",options="header",]
 |===
 |Flag |Meaning
 |`-o file` or `-o:file` |Output path
@@ -7142,6 +7162,7 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 |`-release` |Omit runtime contract and invariant checks
 |`-immix:real` |Use the Immix mark-region collector (default)
 |`-immix:ms` |Use the parallel mark-and-sweep collector
+|`-D:NAME=value` |Define a compile-time value for `env.get_def`
 |`-d` |Link dynamically; the default is static
 |`-keep` |Keep temporary files
 |`-cc:path` |C compiler used for assembly and linking
@@ -7157,6 +7178,104 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 |===
 
 GNU-style long flags such as `--help` are rejected. Use single-dash forms.
+
+==== Project Manifest
+
+A directory containing `haze.toml` is a project root. When no source file is given, `haze`, `haze run`, `haze build`, `haze check`, and the emit commands use the entry point from the manifest. If an explicit file is given, the manifest’s build settings for that project still apply.
+
+The manifest is validated on every build. Syntax errors, unknown keys, duplicate keys, and wrong value types are reported with the same caret diagnostics as source errors.
+
+[source,toml]
+----
+[package]
+name = "hello"
+version = "0.1.0"
+haze = "0.0.3"
+license = "GPL-3.0-only"
+entry = "src/main.hz"
+
+[build]
+target = "amd64_sysv"
+release = true
+dynamic = false
+cc = "clang"
+runtime = "vendor/libhazert.a"
+automation = "build.hz"
+libs = ["m"]
+lib-dirs = ["vendor/lib"]
+cc-flags = ["-Wl,--as-needed"]
+
+[dependencies]
+example = { vcs = "git", url = "https://example.com/example.git", rev = "v1.2.0" }
+----
+
+`[package]` accepts `name` (required when the table is present), `version`, `haze`, `license`, and `entry`. `entry` must be a `.hz` file relative to the project root. If it is omitted, `src/main.hz` and then `main.hz` are tried. A build with no file and no matching entry point fails with a hint.
+
+`[build]` keys mirror the compiler flags:
+
+[width="100%",cols="15%,85%",options="header",]
+|===
+|Key |Equivalent flag
+|`target` |`-target:name`
+|`release` |`-release`
+|`dynamic` |`-d`
+|`cc` |`-cc:path`
+|`runtime` |`-runtime:path`
+|`automation` |Runs a Haze build script before compiling (relative to the project root)
+|`libs` |`-l:lib` (array)
+|`lib-dirs` |`-L:dir` (array)
+|`cc-flags` |Extra flags for the C compiler and linker
+|===
+
+Command-line flags take precedence over manifest values. `libs`, `lib-dirs`, and `cc-flags` are combined with flags given on the command line. Relative `runtime` and `lib-dirs` paths are resolved against the project root.
+
+`[dependencies]` maps a package name to either a URL string or an inline table with `vcs` (`git`, `vn`, or `svn`), `url`, and `rev`.
+
+==== Build Scripts and Defines
+
+Values can be embedded into the compiled program and read back with `env.get_def`, which returns `Option[str]`:
+
+[source,haze]
+----
+use std/env {get_def}
+
+fn main() {
+    match get_def("GIT_HASH") {
+        Some(hash) => print(hash)
+        None       => print("unknown")
+    }
+}
+----
+
+Define values from the command line with a repeatable `-D:NAME=value` flag:
+
+[source,sh]
+----
+haze build -D:GIT_HASH="$(git rev-parse HEAD)"
+----
+
+For values that should be computed on every build, point `[build]` at a Haze build script with `automation = "build.hz"`. The script runs from the project root before the program is compiled and defines values with `std/build::define`:
+
+[source,haze]
+----
+use std/build {define}
+use std/process {output}
+
+fn main() {
+    const rev = match output("git rev-parse HEAD") {
+        Success(text) => text
+        Error(_)      => "unknown"
+    }
+    match define("GIT_HASH", rev) {
+        Success(ok) => {
+        }
+        Error(_) => {
+        }
+    }
+}
+----
+
+Command-line `-D` values take precedence over values defined by the script. The script runs for commands that produce a program (`build`, `run`, `compile`, `asm`, and `uqbe`); `check`, `fmt`, and `test` do not run it. Defines are generic name/value pairs, so a build script can compute anything (VCS revisions, timestamps, feature flags) with `std/process` and the rest of the standard library.
 
 ==== Targets
 
@@ -7207,13 +7326,13 @@ Platform aliases such as `linux/amd64`, `darwin/arm64`, and `windows/amd64` are 
 
 ==== Formatting
 
-`haze fmt` uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into `=>` bodies. It also rewrites an exhaustive two-arm `match` with an empty `Success`/`Error` or `Some`/`None` arm into an equivalent `if ... is ...` expression. `-w` writes the result back; `-fcheck` exits non-zero when the file is not formatted.
+`haze fmt` uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into `=>` bodies. It also rewrites an exhaustive two-arm `match` with an empty `Success`/`Error` or `Some`/`None` arm into an equivalent `if ... is ...` expression. `-w` writes the result back; `-fcheck` exits non-zero when the file is not formatted. When given a directory, `haze fmt` processes every `.hz` file beneath it recursively.
 
 The formatter does not type-check and does not evaluate `@cfg`. A malformed token stream fails to format.
 
 ==== Environment Variables
 
-[width="100%",cols="24%,76%",options="header",]
+[width="100%",cols="27%,73%",options="header",]
 |===
 |Variable |Effect
 |`HAZE_RUNTIME` |Path to the runtime archive when `-runtime:path` is not given
@@ -7253,7 +7372,7 @@ The compiler identifies values that need tracing, emits root maps at collection 
 
 ==== Managed and Unmanaged Values
 
-[width="100%",cols="12%,44%,44%",options="header",]
+[width="100%",cols="11%,48%,41%",options="header",]
 |===
 |Category |Types |Management
 |Managed |`str`, `List[T]`, `Map[K, V]`, `bytes`, records, sum types, `Option`, `Result`, closures, `ptr` |Traced by the collector; `ptr` is traced as a root but its pointee is not. String literals are static and immortal.
@@ -7402,7 +7521,7 @@ fn sort(data bytes) {
 
 A callback parameter or return type must be a C-compatible scalar, `ptr`, or `cstr`. Callbacks are top-level functions: they cannot capture values or be generic. The callback is emitted with the C ABI, and its name has a C function pointer type that may be passed anywhere a `ptr` is expected or stored as a raw function pointer.
 
-A callback runs without a Haze call frame on the C side. Keep the callback free of managed state unless that state is reachable from the caller's roots, and do not retain foreign pointers after the call returns.
+A callback runs without a Haze call frame on the C side. Keep the callback free of managed state unless that state is reachable from the caller’s roots, and do not retain foreign pointers after the call returns.
 
 ==== Extern Records
 
@@ -7458,6 +7577,8 @@ A normal Haze function uses the Haze internal ABI. An extern call uses the C ABI
 |===
 
 `CStrError` has `NullPointer` and `InvalidUtf8`. Comparing `cstr` values with `==` compares addresses; convert to `str` for content equality.
+
+`cstr::from_str` returns a view into the string’s managed storage. It remains valid only while the original `str` is still reachable; do not retain it across a collection point or after the source binding is gone.
 
 ==== Raw Pointers
 

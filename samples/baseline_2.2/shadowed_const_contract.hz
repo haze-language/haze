@@ -26,7 +26,7 @@ fn main() {
     const v = 99
     const m = Maybe.Full(3)
     match m {
-        Maybe.Full(v) => print(v)
-        Maybe.Empty => print(0)
+        Full(v) => print(v)
+        Empty => print(0)
     }
 }

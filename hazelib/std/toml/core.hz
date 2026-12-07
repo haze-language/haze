@@ -395,7 +395,7 @@ fn parse_datetime(reader TomlReader) TomlValue {
         }
     }
     const token = trim(str::slice(reader.text, start, reader.index))
-    return TomlValue.TomlDatetime(token)
+    return .TomlDatetime(token)
 }
 
 /// Return whether the byte may appear in a numeric literal.
@@ -519,7 +519,7 @@ fn assign_path(root Map[str, TomlValue], path List[str], value TomlValue,
         match map_lookup(current, part) {
             Some(existing) => {
                 match existing {
-                    TomlValue.TomlTable(child) => {
+                    TomlTable(child) => {
                         current = child
                     }
                     _                => {
@@ -650,7 +650,7 @@ fn descend(root Map[str, TomlValue], path List[str],
         match map_lookup(current, part) {
             Some(existing) => {
                 match existing {
-                    TomlValue.TomlTable(child) => {
+                    TomlTable(child) => {
                         current = child
                     }
                     _                => {
@@ -715,7 +715,7 @@ fn open_header(root Map[str, TomlValue], header List[str],
     match map_lookup(parent, last) {
         Some(existing) => {
             match existing {
-                TomlValue.TomlArray(items) => {
+                TomlArray(items) => {
                     var updated = items
                     updated += [TomlValue.TomlTable(table)]
                     map_set(parent, last, TomlValue.TomlArray(updated))
@@ -766,7 +766,7 @@ pub fn get(document TomlDocument, key str) Option[TomlValue] =>
 
 /// Return a value from the given table, or `None` if it is not a table.
 pub fn get_in(value TomlValue, key str) Option[TomlValue] => match value {
-    TomlValue.TomlTable(entries) => map_lookup(entries, key)
+    TomlTable(entries) => map_lookup(entries, key)
     _                  => None
 }
 
@@ -795,62 +795,62 @@ pub fn get_path(document TomlDocument, path str) Option[TomlValue] {
 
 /// Return the value as a string, or `None` for other types.
 pub fn as_string(value TomlValue) Option[str] => match value {
-    TomlValue.TomlString(text) => Some(text)
+    TomlString(text) => Some(text)
     _                => None
 }
 
 /// Return the value as an integer, or `None` for other types.
 pub fn as_integer(value TomlValue) Option[i64] => match value {
-    TomlValue.TomlInteger(number) => Some(number)
+    TomlInteger(number) => Some(number)
     _                   => None
 }
 
 /// Return the value as a float, widening integers; `None` for other types.
 pub fn as_float(value TomlValue) Option[f64] => match value {
-    TomlValue.TomlFloat(number)   => Some(number)
-    TomlValue.TomlInteger(number) => Some(cast[f64](number))
+    TomlFloat(number)   => Some(number)
+    TomlInteger(number) => Some(cast[f64](number))
     _                   => None
 }
 
 /// Return the value as a boolean, or `None` for other types.
 pub fn as_boolean(value TomlValue) Option[bool] => match value {
-    TomlValue.TomlBoolean(flag) => Some(flag)
+    TomlBoolean(flag) => Some(flag)
     _                 => None
 }
 
 /// Return the value as a date-time string, or `None` for other types.
 pub fn as_datetime(value TomlValue) Option[str] => match value {
-    TomlValue.TomlDatetime(text) => Some(text)
+    TomlDatetime(text) => Some(text)
     _                  => None
 }
 
 /// Return the value as an array, or `None` for other types.
 pub fn as_array(value TomlValue) Option[List[TomlValue]] => match value {
-    TomlValue.TomlArray(items) => Some(items)
+    TomlArray(items) => Some(items)
     _                => None
 }
 
 /// Return the value as a table map, or `None` for other types.
 pub fn as_table(value TomlValue) Option[Map[str, TomlValue]] => match value {
-    TomlValue.TomlTable(entries) => Some(entries)
+    TomlTable(entries) => Some(entries)
     _                  => None
 }
 
 /// Return whether the value is a table.
 pub fn is_table(value TomlValue) bool => match value {
-    TomlValue.TomlTable(_) => true
+    TomlTable(_) => true
     _            => false
 }
 
 /// Return the TOML type name of the value.
 pub fn type_name(value TomlValue) str => match value {
-    TomlValue.TomlString(_)   => "string"
-    TomlValue.TomlInteger(_)  => "integer"
-    TomlValue.TomlFloat(_)    => "float"
-    TomlValue.TomlBoolean(_)  => "boolean"
-    TomlValue.TomlDatetime(_) => "datetime"
-    TomlValue.TomlArray(_)    => "array"
-    TomlValue.TomlTable(_)    => "table"
+    TomlString(_)   => "string"
+    TomlInteger(_)  => "integer"
+    TomlFloat(_)    => "float"
+    TomlBoolean(_)  => "boolean"
+    TomlDatetime(_) => "datetime"
+    TomlArray(_)    => "array"
+    TomlTable(_)    => "table"
 }
 
 /// Convert a value in `0..16` to its lowercase hex digit byte.
@@ -909,12 +909,12 @@ fn key_text(key str) str {
 
 /// Render a value as inline TOML text.
 fn value_text(value TomlValue) str => match value {
-    TomlValue.TomlString(text)    => escape_string(text)
-    TomlValue.TomlInteger(number) => $"{number}"
-    TomlValue.TomlFloat(number)   => $"{number}"
-    TomlValue.TomlBoolean(flag)   => if flag { "true" } else { "false" }
-    TomlValue.TomlDatetime(text)  => text
-    TomlValue.TomlArray(items)    => {
+    TomlString(text)    => escape_string(text)
+    TomlInteger(number) => $"{number}"
+    TomlFloat(number)   => $"{number}"
+    TomlBoolean(flag)   => if flag { "true" } else { "false" }
+    TomlDatetime(text)  => text
+    TomlArray(items)    => {
         var out = "["
         for i in 0..items.len {
             if i > 0
@@ -923,7 +923,7 @@ fn value_text(value TomlValue) str => match value {
         }
         out + "]"
     }
-    TomlValue.TomlTable(entries)  => {
+    TomlTable(entries)  => {
         var out = "{ "
         var first = true
         for key in entries {
@@ -960,9 +960,9 @@ fn write_table(prefix str, table Map[str, TomlValue]) str {
         out += "[" + prefix + "]\n"
     for key in table {
         match table[key] {
-            TomlValue.TomlTable(_)     => {
+            TomlTable(_)     => {
             }
-            TomlValue.TomlArray(items) => {
+            TomlArray(items) => {
                 if !is_array_of_tables(items)
                     out += key_text(key) + " = " + value_text(table[key]) + "\n"
             }
@@ -973,14 +973,14 @@ fn write_table(prefix str, table Map[str, TomlValue]) str {
     }
     for key in table {
         match table[key] {
-            TomlValue.TomlTable(child) => {
+            TomlTable(child) => {
                 out += "\n" + write_table(join_path(prefix, key), child)
             }
-            TomlValue.TomlArray(items) => {
+            TomlArray(items) => {
                 if is_array_of_tables(items) {
                     for item in items {
                         match item {
-                            TomlValue.TomlTable(child) => {
+                            TomlTable(child) => {
                                 const path = join_path(prefix, key)
                                 out += "\n[[" + path + "]]\n"
                                 out += write_table_body(child)
@@ -1003,9 +1003,9 @@ fn write_table_body(table Map[str, TomlValue]) str {
     var out = ""
     for key in table {
         match table[key] {
-            TomlValue.TomlTable(_)     => {
+            TomlTable(_)     => {
             }
-            TomlValue.TomlArray(items) => {
+            TomlArray(items) => {
                 if !is_array_of_tables(items)
                     out += key_text(key) + " = " + value_text(table[key]) + "\n"
             }
@@ -1016,7 +1016,7 @@ fn write_table_body(table Map[str, TomlValue]) str {
     }
     for key in table {
         match table[key] {
-            TomlValue.TomlTable(child) => {
+            TomlTable(child) => {
                 out += "\n" + write_table(join_path("", key), child)
             }
             _                => {
@@ -1037,17 +1037,17 @@ pub fn write(document TomlDocument) str {
 /// Format an error as a human-readable message with its location.
 pub fn message(reason TomlError) str => "TOML error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
-    TomlErrorKind.TomlUnexpectedEnd      => "unexpected end of input"
-    TomlErrorKind.TomlUnexpectedChar(ch) => "unexpected character " + $"{ch}"
-    TomlErrorKind.TomlInvalidKey         => "invalid key"
-    TomlErrorKind.TomlInvalidValue       => "invalid value"
-    TomlErrorKind.TomlInvalidEscape      => "invalid escape"
-    TomlErrorKind.TomlInvalidNumber      => "invalid number"
-    TomlErrorKind.TomlInvalidHeader      => "invalid table header"
-    TomlErrorKind.TomlDuplicateKey(key)  => "duplicate key '" + key + "'"
-    TomlErrorKind.TomlTypeConflict(key)  => "table/key conflict at '" + key + "'"
-    TomlErrorKind.TomlTrailingData       => "trailing data"
-    TomlErrorKind.TomlDepthExceeded      => "nesting depth exceeded"
+    TomlUnexpectedEnd      => "unexpected end of input"
+    TomlUnexpectedChar(ch) => "unexpected character " + $"{ch}"
+    TomlInvalidKey         => "invalid key"
+    TomlInvalidValue       => "invalid value"
+    TomlInvalidEscape      => "invalid escape"
+    TomlInvalidNumber      => "invalid number"
+    TomlInvalidHeader      => "invalid table header"
+    TomlDuplicateKey(key)  => "duplicate key '" + key + "'"
+    TomlTypeConflict(key)  => "table/key conflict at '" + key + "'"
+    TomlTrailingData       => "trailing data"
+    TomlDepthExceeded      => "nesting depth exceeded"
 }
 
 /// Parse text for tests, falling back to an empty document on error.
@@ -1058,32 +1058,32 @@ fn must_parse(text str) TomlDocument => match parse(text) {
 
 /// Extract a string from a test value, or `""` for other types.
 fn text_of(value TomlValue) str => match value {
-    TomlValue.TomlString(text) => text
+    TomlString(text) => text
     _                => ""
 }
 
 /// Extract an integer from a test value, or `0` for other types.
 fn int_of(value TomlValue) i64 => match value {
-    TomlValue.TomlInteger(number) => number
+    TomlInteger(number) => number
     _                   => 0
 }
 
 /// Extract a float from a test value, widening integers; `0.0` otherwise.
 fn float_of(value TomlValue) f64 => match value {
-    TomlValue.TomlFloat(number)   => number
-    TomlValue.TomlInteger(number) => cast[f64](number)
+    TomlFloat(number)   => number
+    TomlInteger(number) => cast[f64](number)
     _                   => 0.0
 }
 
 /// Extract a boolean from a test value, defaulting to `false`.
 fn bool_of(value TomlValue) bool => match value {
-    TomlValue.TomlBoolean(flag) => flag
+    TomlBoolean(flag) => flag
     _                 => false
 }
 
 /// Extract a date-time string from a test value, or `""` for other types.
 fn datetime_of(value TomlValue) str => match value {
-    TomlValue.TomlDatetime(text) => text
+    TomlDatetime(text) => text
     _                  => ""
 }
 
@@ -1091,7 +1091,7 @@ fn datetime_of(value TomlValue) str => match value {
 fn array_of(value TomlValue) List[TomlValue] {
     var empty List[TomlValue] = []
     return match value {
-        TomlValue.TomlArray(items) => items
+        TomlArray(items) => items
         _                => empty
     }
 }

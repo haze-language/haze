@@ -489,8 +489,8 @@ pub fn close_writer(value FileWriter) Result[bool, BufioError] {
 
 /// Return a human-readable description of a `BufioError`.
 pub fn message(reason BufioError) str => match reason {
-    BufioError.BufioIo(operation) => "buffered " + operation + " failed"
-    BufioError.BufioClosed        => "the buffered stream is closed"
+    BufioIo(operation) => "buffered " + operation + " failed"
+    BufioClosed        => "the buffered stream is closed"
 }
 
 test "memory reader" {

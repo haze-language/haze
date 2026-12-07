@@ -775,7 +775,7 @@ pub fn child_elements(element XmlElement) List[XmlElement] {
         : invariant out.len >= 0
     {
         match child {
-            XmlNode.XmlElementNode(inner) => {
+            XmlElementNode(inner) => {
                 out += [inner]
             }
             _                     => {
@@ -789,7 +789,7 @@ pub fn child_elements(element XmlElement) List[XmlElement] {
 pub fn child(element XmlElement, name str) Option[XmlElement] {
     for child in element.children {
         match child {
-            XmlNode.XmlElementNode(inner) => {
+            XmlElementNode(inner) => {
                 if inner.name == name {
                     return Some(inner)
                 }
@@ -808,7 +808,7 @@ pub fn elements_named(element XmlElement, name str) List[XmlElement] {
         : invariant out.len >= 0
     {
         match child {
-            XmlNode.XmlElementNode(inner) => {
+            XmlElementNode(inner) => {
                 if inner.name == name {
                     out += [inner]
                 }
@@ -827,7 +827,7 @@ pub fn descendants(element XmlElement) List[XmlElement] {
         : invariant out.len >= 0
     {
         match child {
-            XmlNode.XmlElementNode(inner) => {
+            XmlElementNode(inner) => {
                 out += [inner]
                 for nested in descendants(inner) {
                     out += [nested]
@@ -847,10 +847,10 @@ pub fn text(element XmlElement) str {
         : invariant out.len >= 0
     {
         match child {
-            XmlNode.XmlText(value)  => {
+            XmlText(value)  => {
                 out += value
             }
-            XmlNode.XmlCdata(value) => {
+            XmlCdata(value) => {
                 out += value
             }
             _               => {
@@ -867,13 +867,13 @@ pub fn text_content(element XmlElement) str {
         : invariant out.len >= 0
     {
         match child {
-            XmlNode.XmlText(value)        => {
+            XmlText(value)        => {
                 out += value
             }
-            XmlNode.XmlCdata(value)       => {
+            XmlCdata(value)       => {
                 out += value
             }
-            XmlNode.XmlElementNode(inner) => {
+            XmlElementNode(inner) => {
                 out += text_content(inner)
             }
             _                     => {
@@ -950,7 +950,7 @@ pub pure fn with_text(value XmlElement, content str) XmlElement
     with_child(value, XmlNode.XmlText(content))
 
 /// Create a text node.
-pub pure fn text_node(content str) XmlNode => XmlNode.XmlText(content)
+pub pure fn text_node(content str) XmlNode => .XmlText(content)
 
 /// Create a comment node. Comments may not contain `--` or end with `-`.
 pub pure fn comment(content str) XmlNode
@@ -960,7 +960,7 @@ pub pure fn comment(content str) XmlNode
     XmlNode.XmlComment(content)
 
 /// Create a CDATA node.
-pub pure fn cdata(content str) XmlNode => XmlNode.XmlCdata(content)
+pub pure fn cdata(content str) XmlNode => .XmlCdata(content)
 
 /// Create a processing-instruction node.
 pub pure fn processing_instruction(target str, content str) XmlNode
@@ -969,7 +969,7 @@ pub pure fn processing_instruction(target str, content str) XmlNode
     XmlNode.XmlProcessingInstruction(target, content)
 
 /// Create a DOCTYPE node.
-pub pure fn doctype(content str) XmlNode => XmlNode.XmlDoctype(content)
+pub pure fn doctype(content str) XmlNode => .XmlDoctype(content)
 
 /// Create a document with `root` and no declaration or surrounding markup.
 pub pure fn document(root XmlElement) XmlDocument =>
@@ -1094,18 +1094,18 @@ fn cdata_markup(text str) str =>
 
 /// Render a node without added whitespace.
 fn node_markup(node XmlNode) str => match node {
-    XmlNode.XmlElementNode(value) => element_markup(value)
-    XmlNode.XmlText(value) => escape_text(value)
-    XmlNode.XmlComment(value) => "<!--" + value + "-->"
-    XmlNode.XmlCdata(value) => cdata_markup(value)
-    XmlNode.XmlProcessingInstruction(target, content) => {
+    XmlElementNode(value) => element_markup(value)
+    XmlText(value) => escape_text(value)
+    XmlComment(value) => "<!--" + value + "-->"
+    XmlCdata(value) => cdata_markup(value)
+    XmlProcessingInstruction(target, content) => {
         if content.len == 0 {
             "<?" + target + "?>"
         } else {
             "<?" + target + " " + content + "?>"
         }
     }
-    XmlNode.XmlDoctype(value) => {
+    XmlDoctype(value) => {
         if value.len == 0 {
             "<!DOCTYPE>"
         } else {
@@ -1182,10 +1182,10 @@ fn indent_text(count i32) str {
 fn has_text_children(value XmlElement) bool {
     for child in value.children {
         match child {
-            XmlNode.XmlText(_)  => {
+            XmlText(_)  => {
                 return true
             }
-            XmlNode.XmlCdata(_) => {
+            XmlCdata(_) => {
                 return true
             }
             _           => {
@@ -1197,7 +1197,7 @@ fn has_text_children(value XmlElement) bool {
 
 /// Render a node with indentation.
 fn pretty_node(node XmlNode, depth i32, spaces i32) str => match node {
-    XmlNode.XmlElementNode(value) => pretty_element(value, depth, spaces)
+    XmlElementNode(value) => pretty_element(value, depth, spaces)
     _                     => indent_text(depth * spaces) + node_markup(node)
 }
 
@@ -1253,25 +1253,26 @@ pub fn write(document XmlDocument) str => stringify(document)
 /// Format an error as a human-readable line and column message.
 pub fn message(reason XmlError) str => "XML error at line " + $"{reason.line}" +
 ", column " + $"{reason.column}" + ": " + match reason.kind {
-    XmlErrorKind.XmlUnexpectedEnd                  => "unexpected end of input"
-    XmlErrorKind.XmlUnexpectedByte(ch)             => "unexpected byte " + $"{ch}"
-    XmlErrorKind.XmlInvalidName                    => "invalid name"
-    XmlErrorKind.XmlInvalidAttribute               => "invalid attribute"
-    XmlErrorKind.XmlDuplicateAttribute(name)       => "duplicate attribute '" + name + "'"
-    XmlErrorKind.XmlMismatchedTag(expected, found) => "mismatched tag: expected </" + expected +
+    XmlUnexpectedEnd                  => "unexpected end of input"
+    XmlUnexpectedByte(ch)             => "unexpected byte " + $"{ch}"
+    XmlInvalidName                    => "invalid name"
+    XmlInvalidAttribute               => "invalid attribute"
+    XmlDuplicateAttribute(name)       => "duplicate attribute '" + name + "'"
+    XmlMismatchedTag(expected, found) => "mismatched tag: expected </" + expected +
     "> but found </" + found + ">"
-    XmlErrorKind.XmlUnknownEntity(name)            => "unknown entity '&" + name + ";'"
-    XmlErrorKind.XmlInvalidEntity                  => "invalid entity reference"
-    XmlErrorKind.XmlInvalidCharacter               => "invalid character"
-    XmlErrorKind.XmlInvalidComment                 => "invalid comment"
-    XmlErrorKind.XmlInvalidCdata                   => "invalid CDATA section"
-    XmlErrorKind.XmlInvalidDeclaration             => "invalid declaration"
-    XmlErrorKind.XmlInvalidDoctype                 => "invalid DOCTYPE"
-    XmlErrorKind.XmlMultipleRoots                  => "multiple root elements"
-    XmlErrorKind.XmlNoRoot                         => "no root element"
-    XmlErrorKind.XmlTrailingData                   => "trailing data"
-    XmlErrorKind.XmlDepthExceeded                  => "nesting depth exceeded"
-    XmlErrorKind.XmlReservedTarget(target)         => "reserved processing-instruction target '" + target + "'"
+    XmlUnknownEntity(name)            => "unknown entity '&" + name + ";'"
+    XmlInvalidEntity                  => "invalid entity reference"
+    XmlInvalidCharacter               => "invalid character"
+    XmlInvalidComment                 => "invalid comment"
+    XmlInvalidCdata                   => "invalid CDATA section"
+    XmlInvalidDeclaration             => "invalid declaration"
+    XmlInvalidDoctype                 => "invalid DOCTYPE"
+    XmlMultipleRoots                  => "multiple root elements"
+    XmlNoRoot                         => "no root element"
+    XmlTrailingData                   => "trailing data"
+    XmlDepthExceeded                  => "nesting depth exceeded"
+    XmlReservedTarget(target)         =>
+        "reserved processing-instruction target '" + target + "'"
 }
 
 fn must_parse(text str) XmlDocument => match parse(text) {
@@ -1319,10 +1320,10 @@ test "parses mixed content, CDATA, comments, and instructions" {
     var kinds = 0
     for node in children(document.root) {
         match node {
-            XmlNode.XmlComment(_) => {
+            XmlComment(_) => {
                 kinds += 1
             }
-            XmlNode.XmlProcessingInstruction(target, content) => {
+            XmlProcessingInstruction(target, content) => {
                 if target == "pi" && content == "value" {
                     kinds += 10
                 }

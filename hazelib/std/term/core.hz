@@ -93,55 +93,55 @@ extern (C) _isatty(fd i32) i32 = "_isatty"
 
 /// Return the ANSI foreground sequence body for `color`.
 pub pure fn foreground_code(color Color) str => match color {
-    Color.ColorDefault               => "39"
-    Color.ColorBlack                 => "30"
-    Color.ColorRed                   => "31"
-    Color.ColorGreen                 => "32"
-    Color.ColorYellow                => "33"
-    Color.ColorBlue                  => "34"
-    Color.ColorMagenta               => "35"
-    Color.ColorCyan                  => "36"
-    Color.ColorWhite                 => "37"
-    Color.ColorBrightBlack           => "90"
-    Color.ColorBrightRed             => "91"
-    Color.ColorBrightGreen           => "92"
-    Color.ColorBrightYellow          => "93"
-    Color.ColorBrightBlue            => "94"
-    Color.ColorBrightMagenta         => "95"
-    Color.ColorBrightCyan            => "96"
-    Color.ColorBrightWhite           => "97"
-    Color.ColorIndexed(index)        => "38;5;" + $"{index}"
-    Color.ColorRgb(red, green, blue) => "38;2;" + $"{red}" + ";" + $"{green}" + ";" + $"{blue}"
+    ColorDefault               => "39"
+    ColorBlack                 => "30"
+    ColorRed                   => "31"
+    ColorGreen                 => "32"
+    ColorYellow                => "33"
+    ColorBlue                  => "34"
+    ColorMagenta               => "35"
+    ColorCyan                  => "36"
+    ColorWhite                 => "37"
+    ColorBrightBlack           => "90"
+    ColorBrightRed             => "91"
+    ColorBrightGreen           => "92"
+    ColorBrightYellow          => "93"
+    ColorBrightBlue            => "94"
+    ColorBrightMagenta         => "95"
+    ColorBrightCyan            => "96"
+    ColorBrightWhite           => "97"
+    ColorIndexed(index)        => "38;5;" + $"{index}"
+    ColorRgb(red, green, blue) => "38;2;" + $"{red}" + ";" + $"{green}" + ";" + $"{blue}"
 }
 
 /// Return the ANSI background sequence body for `color`.
 pub pure fn background_code(color Color) str => match color {
-    Color.ColorDefault               => "49"
-    Color.ColorBlack                 => "40"
-    Color.ColorRed                   => "41"
-    Color.ColorGreen                 => "42"
-    Color.ColorYellow                => "43"
-    Color.ColorBlue                  => "44"
-    Color.ColorMagenta               => "45"
-    Color.ColorCyan                  => "46"
-    Color.ColorWhite                 => "47"
-    Color.ColorBrightBlack           => "100"
-    Color.ColorBrightRed             => "101"
-    Color.ColorBrightGreen           => "102"
-    Color.ColorBrightYellow          => "103"
-    Color.ColorBrightBlue            => "104"
-    Color.ColorBrightMagenta         => "105"
-    Color.ColorBrightCyan            => "106"
-    Color.ColorBrightWhite           => "107"
-    Color.ColorIndexed(index)        => "48;5;" + $"{index}"
-    Color.ColorRgb(red, green, blue) => "48;2;" + $"{red}" + ";" + $"{green}" + ";" + $"{blue}"
+    ColorDefault               => "49"
+    ColorBlack                 => "40"
+    ColorRed                   => "41"
+    ColorGreen                 => "42"
+    ColorYellow                => "43"
+    ColorBlue                  => "44"
+    ColorMagenta               => "45"
+    ColorCyan                  => "46"
+    ColorWhite                 => "47"
+    ColorBrightBlack           => "100"
+    ColorBrightRed             => "101"
+    ColorBrightGreen           => "102"
+    ColorBrightYellow          => "103"
+    ColorBrightBlue            => "104"
+    ColorBrightMagenta         => "105"
+    ColorBrightCyan            => "106"
+    ColorBrightWhite           => "107"
+    ColorIndexed(index)        => "48;5;" + $"{index}"
+    ColorRgb(red, green, blue) => "48;2;" + $"{red}" + ";" + $"{green}" + ";" + $"{blue}"
 }
 
 /// Construct an indexed 256-colour value.
-pub pure fn indexed(index u8) Color => Color.ColorIndexed(index)
+pub pure fn indexed(index u8) Color => .ColorIndexed(index)
 
 /// Construct a 24-bit RGB colour.
-pub pure fn rgb(red u8, green u8, blue u8) Color => Color.ColorRgb(red, green, blue)
+pub pure fn rgb(red u8, green u8, blue u8) Color => .ColorRgb(red, green, blue)
 
 /// Create a style with no attributes or colours.
 pub pure fn new_style() Style => Style {

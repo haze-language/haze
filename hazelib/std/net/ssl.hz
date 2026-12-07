@@ -181,8 +181,8 @@ extern (C) ERR_error_string_n(code u64, buffer ptr, length u64) =
 
 /// Return the protocol code for `version`.
 pub pure fn version_code(version TlsVersion) i32 => match version {
-    TlsVersion.Tls12 => TLS1_2_VERSION
-    TlsVersion.Tls13 => TLS1_3_VERSION
+    Tls12 => TLS1_2_VERSION
+    Tls13 => TLS1_3_VERSION
 }
 
 /// Drain the OpenSSL error queue into a single human-readable message.
@@ -502,15 +502,15 @@ pub fn close(stream SslStream) Result[bool, SslError] {
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason SslError) str => match reason {
-    SslError.SslInitializationFailed(text) => "TLS initialization failed: " + text
-    SslError.SslContextFailed(text)        => "TLS context failed: " + text
-    SslError.SslCertificateFailed(path)    => "could not load certificate " + path
-    SslError.SslPrivateKeyFailed(path)     => "could not load private key " + path
-    SslError.SslHandshakeFailed(text)      => "TLS handshake failed: " + text
-    SslError.SslVerificationFailed(code)   => "certificate verification failed: " + $"{code}"
-    SslError.SslReadFailed(text)           => "TLS read failed: " + text
-    SslError.SslWriteFailed(text)          => "TLS write failed: " + text
-    SslError.SslClosed                     => "TLS stream is closed"
-    SslError.SslShutdownFailed(text)       => "TLS shutdown failed: " + text
-    SslError.SslUnsupported(operation)     => "unsupported TLS operation: " + operation
+    SslInitializationFailed(text) => "TLS initialization failed: " + text
+    SslContextFailed(text)        => "TLS context failed: " + text
+    SslCertificateFailed(path)    => "could not load certificate " + path
+    SslPrivateKeyFailed(path)     => "could not load private key " + path
+    SslHandshakeFailed(text)      => "TLS handshake failed: " + text
+    SslVerificationFailed(code)   => "certificate verification failed: " + $"{code}"
+    SslReadFailed(text)           => "TLS read failed: " + text
+    SslWriteFailed(text)          => "TLS write failed: " + text
+    SslClosed                     => "TLS stream is closed"
+    SslShutdownFailed(text)       => "TLS shutdown failed: " + text
+    SslUnsupported(operation)     => "unsupported TLS operation: " + operation
 }

@@ -103,7 +103,7 @@ const DIRENT_NAME_OFFSET i64 = @cfg {
 }
 
 /// Convert a failed file open into `FsNotFound` for `path`.
-fn open_failed(path str) FsError => FsError.FsNotFound(path)
+fn open_failed(path str) FsError => .FsNotFound(path)
 
 /// Read an entire file into a new byte buffer.
 ///

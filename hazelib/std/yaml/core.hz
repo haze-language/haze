@@ -204,8 +204,8 @@ fn mapping_colon(text str) Option[i32] {
 
 /// Report whether a value is a scalar or an empty collection.
 fn is_inline_value(value Yaml) bool => match value {
-    Yaml.YamlSequence(items)  => items.len == 0
-    Yaml.YamlMapping(entries) => entries.len == 0
+    YamlSequence(items)  => items.len == 0
+    YamlMapping(entries) => entries.len == 0
     _                    => true
 }
 
@@ -367,17 +367,17 @@ fn parse_float_text(text str) Option[f64] {
 fn scalar_text(text str) Yaml {
     const value = trim(text)
     if value.len == 0 || value == "~" {
-        return Yaml.YamlNull
+        return .YamlNull
     }
     const lower = to_lower(value)
     if lower == "null" {
-        return Yaml.YamlNull
+        return .YamlNull
     }
     if lower == "true" || lower == "yes" || lower == "on" {
-        return Yaml.YamlBool(true)
+        return .YamlBool(true)
     }
     if lower == "false" || lower == "no" || lower == "off" {
-        return Yaml.YamlBool(false)
+        return .YamlBool(false)
     }
     return match parse_integer_text(value) {
         Some(number) => Yaml.YamlInteger(number)
@@ -413,13 +413,13 @@ fn index_of_float_marker(text str) i32 {
 
 /// Return a display key for a scalar, or an empty string for containers.
 fn key_text(value Yaml) str => match value {
-    Yaml.YamlNull            => "null"
-    Yaml.YamlBool(flag)      => if flag { "true" } else { "false" }
-    Yaml.YamlInteger(number) => $"{number}"
-    Yaml.YamlFloat(number)   => $"{number}"
-    Yaml.YamlString(text)    => text
-    Yaml.YamlSequence(_)     => ""
-    Yaml.YamlMapping(_)      => ""
+    YamlNull            => "null"
+    YamlBool(flag)      => if flag { "true" } else { "false" }
+    YamlInteger(number) => $"{number}"
+    YamlFloat(number)   => $"{number}"
+    YamlString(text)    => text
+    YamlSequence(_)     => ""
+    YamlMapping(_)      => ""
 }
 
 /// Build a flow-parser error.
@@ -1009,20 +1009,20 @@ pub fn parse(text str) Result[Yaml, YamlError] {
 
 /// Return the value for `key` in a mapping, or `None`.
 pub fn get(value Yaml, key str) Option[Yaml] => match value {
-    Yaml.YamlMapping(entries) => map_lookup(entries, key)
+    YamlMapping(entries) => map_lookup(entries, key)
     _                    => None
 }
 
 /// Report whether `value` is a mapping containing `key`.
 pub fn has(value Yaml, key str) bool => match value {
-    Yaml.YamlMapping(entries) => map_has(entries, key)
+    YamlMapping(entries) => map_has(entries, key)
     _                    => false
 }
 
 /// Return the item at `index` when `value` is a sequence and the index is in
 /// range.
 pub fn at(value Yaml, index i32) Option[Yaml] => match value {
-    Yaml.YamlSequence(items) => {
+    YamlSequence(items) => {
         if index < 0 || index >= items.len {
             None
         } else {
@@ -1034,71 +1034,71 @@ pub fn at(value Yaml, index i32) Option[Yaml] => match value {
 
 /// Return the string contents, or `None` for other types.
 pub fn as_string(value Yaml) Option[str] => match value {
-    Yaml.YamlString(text) => Some(text)
+    YamlString(text) => Some(text)
     _                => None
 }
 
 /// Return the boolean contents, or `None` for other types.
 pub fn as_bool(value Yaml) Option[bool] => match value {
-    Yaml.YamlBool(flag) => Some(flag)
+    YamlBool(flag) => Some(flag)
     _              => None
 }
 
 /// Return the integer contents, or `None` for other types.
 pub fn as_integer(value Yaml) Option[i64] => match value {
-    Yaml.YamlInteger(number) => Some(number)
+    YamlInteger(number) => Some(number)
     _                   => None
 }
 
 /// Return the number as `f64`, widening integers.
 pub fn as_float(value Yaml) Option[f64] => match value {
-    Yaml.YamlFloat(number)   => Some(number)
-    Yaml.YamlInteger(number) => Some(cast[f64](number))
+    YamlFloat(number)   => Some(number)
+    YamlInteger(number) => Some(cast[f64](number))
     _                   => None
 }
 
 /// Return the items when `value` is a sequence.
 pub fn as_sequence(value Yaml) Option[List[Yaml]] => match value {
-    Yaml.YamlSequence(items) => Some(items)
+    YamlSequence(items) => Some(items)
     _                   => None
 }
 
 /// Return the entries when `value` is a mapping.
 pub fn as_mapping(value Yaml) Option[Map[str, Yaml]] => match value {
-    Yaml.YamlMapping(entries) => Some(entries)
+    YamlMapping(entries) => Some(entries)
     _                    => None
 }
 
 /// Report whether `value` is null.
 pub fn is_null(value Yaml) bool => match value {
-    Yaml.YamlNull => true
+    YamlNull => true
     _        => false
 }
 
 /// Return the item, entry, or byte count of a container or string.
 pub fn length(value Yaml) i32 => match value {
-    Yaml.YamlSequence(items)  => items.len
-    Yaml.YamlMapping(entries) => entries.len
-    Yaml.YamlString(text)     => trunc[i32](text.len)
+    YamlSequence(items)  => items.len
+    YamlMapping(entries) => entries.len
+    YamlString(text)     => trunc[i32](text.len)
     _                    => 0
 }
 
 /// Return the YAML type name of `value`.
 pub fn type_name(value Yaml) str => match value {
-    Yaml.YamlNull        => "null"
-    Yaml.YamlBool(_)     => "bool"
-    Yaml.YamlInteger(_)  => "integer"
-    Yaml.YamlFloat(_)    => "float"
-    Yaml.YamlString(_)   => "string"
-    Yaml.YamlSequence(_) => "sequence"
-    Yaml.YamlMapping(_)  => "mapping"
+    YamlNull        => "null"
+    YamlBool(_)     => "bool"
+    YamlInteger(_)  => "integer"
+    YamlFloat(_)    => "float"
+    YamlString(_)   => "string"
+    YamlSequence(_) => "sequence"
+    YamlMapping(_)  => "mapping"
 }
 
 /// Return mapping keys in insertion order.
 pub fn keys(value Yaml) List[str] {
     var out List[str] = []
     match value {
-        Yaml.YamlMapping(entries) => {
+        YamlMapping(entries) => {
             for name in entries
                 : invariant out.len >= 0
             {
@@ -1202,7 +1202,7 @@ fn plain_safe(text str) bool {
                 return false
         }
     }
-    return scalar_text(text) is Yaml.YamlString(_)
+    return scalar_text(text) is YamlString(_)
 }
 
 /// Render a string, quoting it when necessary.
@@ -1215,18 +1215,18 @@ fn string_scalar(text str) str {
 
 /// Render one scalar or an empty collection.
 fn inline_scalar(value Yaml) str => match value {
-    Yaml.YamlNull            => "null"
-    Yaml.YamlBool(flag)      => if flag { "true" } else { "false" }
-    Yaml.YamlInteger(number) => $"{number}"
-    Yaml.YamlFloat(number)   => $"{number}"
-    Yaml.YamlString(text)    => string_scalar(text)
-    Yaml.YamlSequence(_)     => "[]"
-    Yaml.YamlMapping(_)      => "{}"
+    YamlNull            => "null"
+    YamlBool(flag)      => if flag { "true" } else { "false" }
+    YamlInteger(number) => $"{number}"
+    YamlFloat(number)   => $"{number}"
+    YamlString(text)    => string_scalar(text)
+    YamlSequence(_)     => "[]"
+    YamlMapping(_)      => "{}"
 }
 
 /// Render a value in flow style.
 pub fn to_flow(value Yaml) str => match value {
-    Yaml.YamlSequence(items)  => {
+    YamlSequence(items)  => {
         var out = "["
         for i in 0..items.len
             : invariant out.len >= 0
@@ -1237,7 +1237,7 @@ pub fn to_flow(value Yaml) str => match value {
         }
         out + "]"
     }
-    Yaml.YamlMapping(entries) => {
+    YamlMapping(entries) => {
         var out = "{"
         var first = true
         for name in entries
@@ -1255,7 +1255,7 @@ pub fn to_flow(value Yaml) str => match value {
 
 /// Render a block value at a given depth.
 fn stringify_at(value Yaml, spaces i32, depth i32) str => match value {
-    Yaml.YamlSequence(items)  => {
+    YamlSequence(items)  => {
         if items.len == 0 {
             indent_text(depth * spaces) + "[]\n"
         } else {
@@ -1273,7 +1273,7 @@ fn stringify_at(value Yaml, spaces i32, depth i32) str => match value {
             out
         }
     }
-    Yaml.YamlMapping(entries) => {
+    YamlMapping(entries) => {
         if entries.len == 0 {
             indent_text(depth * spaces) + "{}\n"
         } else {
@@ -1317,17 +1317,17 @@ pub fn emit(value Yaml) str => stringify_at(value, 2, 0)
 /// Format a parse error as a human-readable line and column message.
 pub fn message(reason YamlError) str => "YAML error at line " + $"{reason.line}" +
 ", column " + $"{reason.column}" + ": " + match reason.kind {
-    YamlErrorKind.YamlUnexpectedEnd      => "unexpected end of input"
-    YamlErrorKind.YamlUnexpectedByte(ch) => "unexpected byte " + $"{ch}"
-    YamlErrorKind.YamlInvalidIndent      => "invalid indentation"
-    YamlErrorKind.YamlInvalidKey         => "invalid mapping key"
-    YamlErrorKind.YamlInvalidValue       => "invalid value"
-    YamlErrorKind.YamlInvalidEscape      => "invalid escape"
-    YamlErrorKind.YamlInvalidNumber      => "invalid number"
-    YamlErrorKind.YamlInvalidBlockScalar => "invalid block scalar indicator"
-    YamlErrorKind.YamlTrailingData       => "trailing data"
-    YamlErrorKind.YamlDepthExceeded      => "nesting depth exceeded"
-    YamlErrorKind.YamlDuplicateKey(key)  => "duplicate key '" + key + "'"
+    YamlUnexpectedEnd      => "unexpected end of input"
+    YamlUnexpectedByte(ch) => "unexpected byte " + $"{ch}"
+    YamlInvalidIndent      => "invalid indentation"
+    YamlInvalidKey         => "invalid mapping key"
+    YamlInvalidValue       => "invalid value"
+    YamlInvalidEscape      => "invalid escape"
+    YamlInvalidNumber      => "invalid number"
+    YamlInvalidBlockScalar => "invalid block scalar indicator"
+    YamlTrailingData       => "trailing data"
+    YamlDepthExceeded      => "nesting depth exceeded"
+    YamlDuplicateKey(key)  => "duplicate key '" + key + "'"
 }
 
 fn must_parse(text str) Yaml => match parse(text) {
@@ -1351,19 +1351,19 @@ test "parses scalars" {
     assert is_null(must_parse("null"))
     assert is_null(must_parse("~"))
     assert match must_parse("true") {
-        Yaml.YamlBool(flag) => flag
+        YamlBool(flag) => flag
         _              => false
     }
     assert match must_parse("42") {
-        Yaml.YamlInteger(number) => number == 42
+        YamlInteger(number) => number == 42
         _                   => false
     }
     assert match must_parse("-3.5e2") {
-        Yaml.YamlFloat(number) => number == -350.0
+        YamlFloat(number) => number == -350.0
         _                 => false
     }
     assert match must_parse("hello world") {
-        Yaml.YamlString(text) => text == "hello world"
+        YamlString(text) => text == "hello world"
         _                => false
     }
 }
@@ -1373,14 +1373,14 @@ test "parses block mappings and sequences" {
     const value = must_parse(text)
     assert match get(value, "name") {
         Some(inner) => match inner {
-            Yaml.YamlString(found) => found == "haze"
+            YamlString(found) => found == "haze"
             _                 => false
         }
         None        => false
     }
     assert match get(value, "items") {
         Some(inner) => match inner {
-            Yaml.YamlSequence(items) => items.len == 2
+            YamlSequence(items) => items.len == 2
             _                   => false
         }
         None        => false
@@ -1395,7 +1395,7 @@ test "parses flow collections and compact entries" {
     const value = must_parse("root: [1, two, true]\nchild: {a: 1, b: [2, 3]}\n")
     assert match get(value, "root") {
         Some(inner) => match inner {
-            Yaml.YamlSequence(items) => items.len == 3
+            YamlSequence(items) => items.len == 3
             _                   => false
         }
         None        => false
@@ -1403,7 +1403,7 @@ test "parses flow collections and compact entries" {
     assert match get(value, "child") {
         Some(inner) => match get(inner, "b") {
             Some(seq) => match seq {
-                Yaml.YamlSequence(items) => items.len == 2
+                YamlSequence(items) => items.len == 2
                 _                   => false
             }
             None      => false
@@ -1412,7 +1412,7 @@ test "parses flow collections and compact entries" {
     }
     const list = must_parse("- name: a\n  value: 1\n- name: b\n  value: 2\n")
     assert match list {
-        Yaml.YamlSequence(items) => items.len == 2
+        YamlSequence(items) => items.len == 2
         _                   => false
     }
 }
@@ -1422,21 +1422,21 @@ test "parses comments quotes and block scalars" {
     const value = must_parse(text)
     assert match get(value, "name") {
         Some(inner) => match inner {
-            Yaml.YamlString(found) => found == "a: b"
+            YamlString(found) => found == "a: b"
             _                 => false
         }
         None        => false
     }
     assert match get(value, "literal") {
         Some(inner) => match inner {
-            Yaml.YamlString(found) => found == "one\ntwo\n"
+            YamlString(found) => found == "one\ntwo\n"
             _                 => false
         }
         None        => false
     }
     assert match get(value, "folded") {
         Some(inner) => match inner {
-            Yaml.YamlString(found) => found == "a b\nc\n"
+            YamlString(found) => found == "a b\nc\n"
             _                 => false
         }
         None        => false
@@ -1467,14 +1467,14 @@ test "builds and round trips" {
     const again = must_parse(text)
     assert match get(again, "name") {
         Some(inner) => match inner {
-            Yaml.YamlString(found) => found == "haze"
+            YamlString(found) => found == "haze"
             _                 => false
         }
         None        => false
     }
     assert match get(again, "items") {
         Some(inner) => match inner {
-            Yaml.YamlSequence(items) => items.len == 2
+            YamlSequence(items) => items.len == 2
             _                   => false
         }
         None        => false

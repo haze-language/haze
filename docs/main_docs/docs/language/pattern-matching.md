@@ -59,7 +59,7 @@ Without a wildcard, every variant must be covered. The compiler rejects a match 
 
 ## Enum Patterns
 
-Enum variants are qualified by the enum type in patterns.
+Enum variants may be written with the bare name or qualified by the enum type in patterns.
 
 ```haze
 type Color enum {
@@ -69,9 +69,9 @@ type Color enum {
 }
 
 fn code(colour Color) i32 => match colour {
-    Color.Red => 1
-    Color.Green => 2
-    Color.Blue => 3
+    Red => 1
+    Green => 2
+    Blue => 3
 }
 ```
 

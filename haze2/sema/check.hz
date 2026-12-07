@@ -279,32 +279,32 @@ fn require_type_info(info Option[TypeInfo], at Span) Result[TypeInfo, Diagnostic
 }
 
 fn is_record_info(info TypeInfo) bool => match info {
-    TypeInfo.RecordInfo(_) => true
+    RecordInfo(_) => true
     _             => false
 }
 
 fn is_sum_info(info TypeInfo) bool => match info {
-    TypeInfo.SumInfo(_, _) => true
+    SumInfo(_, _) => true
     _             => false
 }
 
 fn is_enum_info(info TypeInfo) bool => match info {
-    TypeInfo.EnumInfo(_, _) => true
+    EnumInfo(_, _) => true
     _              => false
 }
 
 fn record_fields(info TypeInfo) List[FieldInfo] => match info {
-    TypeInfo.RecordInfo(fields) => fields
+    RecordInfo(fields) => fields
     _                  => no_fields()
 }
 
 fn sum_variants(info TypeInfo) List[VariantInfo] => match info {
-    TypeInfo.SumInfo(_, variants) => variants
+    SumInfo(_, variants) => variants
     _                    => no_variants()
 }
 
 fn enum_variants(info TypeInfo) List[str] => match info {
-    TypeInfo.EnumInfo(_, variants) => variants
+    EnumInfo(_, variants) => variants
     _                     => no_names()
 }
 
@@ -363,11 +363,11 @@ fn generic_name(base str, args List[Type]) str {
 }
 
 fn type_from_info(name str, info TypeInfo) Type => match info {
-    TypeInfo.RecordInfo(_)           => Type.TRecord(name)
-    TypeInfo.SumInfo(_, _)           => Type.TSum(name)
-    TypeInfo.EnumInfo(_, _)          => Type.TEnum(name)
-    TypeInfo.RefinementInfo(_, base) => base
-    TypeInfo.GenericTypeInfo(_, _)   => Type.TUnknown
+    RecordInfo(_)           => Type.TRecord(name)
+    SumInfo(_, _)           => Type.TSum(name)
+    EnumInfo(_, _)          => Type.TEnum(name)
+    RefinementInfo(_, base) => base
+    GenericTypeInfo(_, _)   => Type.TUnknown
 }
 
 fn instantiate_generic_type(
@@ -386,17 +386,17 @@ fn instantiate_generic_type(
         state.type_bindings.entries[declaration.type_params[i]] = args[i]
     }
     match declaration.kind {
-        TypeDeclKind.RecordDecl(fields)               => {
+        RecordDecl(fields)               => {
             state.type_names.entries[name] = TypeInfo.RecordInfo(no_fields())
             const resolved = resolve_fields(state, fields)?
             state.type_names.entries[name] = TypeInfo.RecordInfo(resolved)
         }
-        TypeDeclKind.RecordInvariantDecl(fields, _)   => {
+        RecordInvariantDecl(fields, _)   => {
             state.type_names.entries[name] = TypeInfo.RecordInfo(no_fields())
             const resolved = resolve_fields(state, fields)?
             state.type_names.entries[name] = TypeInfo.RecordInfo(resolved)
         }
-        TypeDeclKind.SumDecl(variants)                => {
+        SumDecl(variants)                => {
             state.type_names.entries[name] = TypeInfo.SumInfo(name, no_variants())
             var resolved_variants List[VariantInfo] = []
             for variant in variants {
@@ -411,11 +411,11 @@ fn instantiate_generic_type(
             }
             state.type_names.entries[name] = TypeInfo.SumInfo(name, resolved_variants)
         }
-        TypeDeclKind.EnumDecl(_)                      => {
+        EnumDecl(_)                      => {
             state.type_bindings = previous
             return Error(type_error("generic enum types are not supported", at))
         }
-        TypeDeclKind.RefinementDecl(base, invariants) => {
+        RefinementDecl(base, invariants) => {
             const resolved = resolve_type_expr(state, base)?
             state.type_names.entries[name] = TypeInfo.RefinementInfo(name, resolved)
         }
@@ -476,7 +476,7 @@ fn resolve_type_name(state CheckState, name str, at Span) Result[Type, Diagnosti
         }
     }
     if type_info_for(state, name) is Some(info) {
-        if info is TypeInfo.GenericTypeInfo(_, _) {
+        if info is GenericTypeInfo(_, _) {
             return Error(type_error("generic type '" + name + "' requires type arguments", at))
         }
         return Success(type_from_info(name, info))
@@ -486,8 +486,8 @@ fn resolve_type_name(state CheckState, name str, at Span) Result[Type, Diagnosti
 
 fn resolve_type_expr(state CheckState, value TypeExpr) Result[Type, Diagnostic] =>
     match value.kind {
-        TypeExprKind.TypeName(name)            => resolve_type_name(state, name, value.span)
-        TypeExprKind.TypeFunction(params, ret) => {
+        TypeName(name)            => resolve_type_name(state, name, value.span)
+        TypeFunction(params, ret) => {
             var resolved_params List[Type] = []
             for param in params {
                 resolved_params = resolved_params + [resolve_type_expr(state, param)?]
@@ -496,12 +496,12 @@ fn resolve_type_expr(state CheckState, value TypeExpr) Result[Type, Diagnostic] 
             const no_captures List[Type] = []
             Success(Type.TFunction(resolved_params, resolved_ret, no_captures))
         }
-        TypeExprKind.TypeApply(name, args)     => {
+        TypeApply(name, args)     => {
             if name == "List" && args.len == 1 {
                 const element = resolve_type_expr(state, args[0])?
                 Success(Type.TList(element))
             } else if type_info_for(state, name) is Some(info) {
-                if info is TypeInfo.GenericTypeInfo(_, params) {
+                if info is GenericTypeInfo(_, params) {
                     if args.len != params.len {
                         Error(type_error(
                                 "generic type '" + name + "' expects " + $"{params.len}" + " type argument(s), got " + $"{args.len}",
@@ -577,18 +577,19 @@ fn register_type_names(state CheckState, declarations List[TypeDecl]) Result[boo
                     }
                 }
             }
-            if declaration.kind is TypeDeclKind.EnumDecl(_) {
+            if declaration.kind is EnumDecl(_) {
                 return Error(type_error("generic enum types are not supported", declaration.span))
             }
             state.type_names.entries[declaration.name] = TypeInfo.GenericTypeInfo(declaration.name, declaration.type_params)
             continue
         }
         const info = match declaration.kind {
-            TypeDeclKind.RecordDecl(_)             => TypeInfo.RecordInfo(no_fields())
-            TypeDeclKind.RecordInvariantDecl(_, _) => TypeInfo.RecordInfo(no_fields())
-            TypeDeclKind.SumDecl(_)                => TypeInfo.SumInfo(declaration.name, no_variants())
-            TypeDeclKind.EnumDecl(_)               => TypeInfo.EnumInfo(declaration.name, no_names())
-            TypeDeclKind.RefinementDecl(_, _)      => TypeInfo.RefinementInfo(declaration.name, Type.TUnknown)
+            RecordDecl(_)             => TypeInfo.RecordInfo(no_fields())
+            RecordInvariantDecl(_, _) => TypeInfo.RecordInfo(no_fields())
+            SumDecl(_)                => TypeInfo.SumInfo(declaration.name, no_variants())
+            EnumDecl(_)               => TypeInfo.EnumInfo(declaration.name, no_names())
+            RefinementDecl(_, _)      =>
+                TypeInfo.RefinementInfo(declaration.name, Type.TUnknown)
         }
         state.type_names.entries[declaration.name] = info
     }
@@ -601,15 +602,15 @@ fn fill_type_names(state CheckState, declarations List[TypeDecl]) Result[bool, D
             continue
         }
         match declaration.kind {
-            TypeDeclKind.RecordDecl(fields)             => {
+            RecordDecl(fields)             => {
                 const resolved = resolve_fields(state, fields)?
                 state.type_names.entries[declaration.name] = TypeInfo.RecordInfo(resolved)
             }
-            TypeDeclKind.RecordInvariantDecl(fields, _) => {
+            RecordInvariantDecl(fields, _) => {
                 const resolved = resolve_fields(state, fields)?
                 state.type_names.entries[declaration.name] = TypeInfo.RecordInfo(resolved)
             }
-            TypeDeclKind.SumDecl(variants)              => {
+            SumDecl(variants)              => {
                 var resolved_variants List[VariantInfo] = []
                 for variant in variants {
                     if find_variant(state, variant.name) is Some(_) {
@@ -629,10 +630,10 @@ fn fill_type_names(state CheckState, declarations List[TypeDecl]) Result[bool, D
                 }
                 state.type_names.entries[declaration.name] = TypeInfo.SumInfo(declaration.name, resolved_variants)
             }
-            TypeDeclKind.EnumDecl(variants)             => {
+            EnumDecl(variants)             => {
                 state.type_names.entries[declaration.name] = TypeInfo.EnumInfo(declaration.name, variants)
             }
-            TypeDeclKind.RefinementDecl(base, _)        => {
+            RefinementDecl(base, _)        => {
                 const resolved = resolve_type_expr(state, base)?
                 state.type_names.entries[declaration.name] = TypeInfo.RefinementInfo(declaration.name, resolved)
             }
@@ -647,22 +648,22 @@ fn return_type_of(state CheckState, function FunctionDecl) Result[Type, Diagnost
         Some(value) => resolve_type_expr(state, value)?
         None        => Type.TVoid
     }
-    if declared is Type.TFunction(_, _, _) {
+    if declared is TFunction(_, _, _) {
         match function.body {
-            FunctionBody.ExprBody(expr)   => {
+            ExprBody(expr)   => {
                 if state.expr_types.entries.get(expr.id) is Some(actual) {
-                    if actual is Type.TFunction(_, _, _) {
+                    if actual is TFunction(_, _, _) {
                         return Success(actual)
                     }
                 }
             }
-            FunctionBody.BlockBody(block) => {
+            BlockBody(block) => {
                 if block.statements.len > 0 {
                     const last = block.statements[block.statements.len - 1]
-                    if last.kind is StmtKind.SReturn(value) {
+                    if last.kind is SReturn(value) {
                         if value is Some(expr) {
                             if state.expr_types.entries.get(expr.id) is Some(actual) {
-                                if actual is Type.TFunction(_, _, _) {
+                                if actual is TFunction(_, _, _) {
                                     return Success(actual)
                                 }
                             }
@@ -698,19 +699,19 @@ fn numeric_result(left Type, right Type, at Span) Result[Type, Diagnostic] {
     if !is_numeric(left) || !is_numeric(right) {
         return Error(type_error("numeric operands required", at))
     }
-    if left is Type.TF64 || right is Type.TF64 {
+    if left is TF64 || right is Type.TF64 {
         return Success(Type.TF64)
     }
-    if left is Type.TI64 || right is Type.TI64 {
+    if left is TI64 || right is Type.TI64 {
         return Success(Type.TI64)
     }
-    if left is Type.TU64 || right is Type.TU64 {
+    if left is TU64 || right is Type.TU64 {
         return Success(Type.TU64)
     }
-    if left is Type.TU32 || right is Type.TU32 {
+    if left is TU32 || right is Type.TU32 {
         return Success(Type.TU32)
     }
-    if left is Type.TU16 || right is Type.TU16 || left is Type.TU8 || right is Type.TU8 {
+    if left is TU16 || right is Type.TU16 || left is Type.TU8 || right is Type.TU8 {
         return Success(Type.TU32)
     }
     return Success(Type.TI32)
@@ -749,7 +750,7 @@ fn check_binary(
     }
     if op == BinaryOp.Lt || op == BinaryOp.Le || op == BinaryOp.Gt || op == BinaryOp.Ge {
         if (is_numeric(left_ty) && is_numeric(right_ty)) ||
-            left_ty is Type.TUnknown || right_ty is Type.TUnknown {
+            left_ty is TUnknown || right_ty is Type.TUnknown {
                 return Success(Type.TBool)
         }
         return Error(type_error("ordering requires numeric operands", at))
@@ -758,7 +759,7 @@ fn check_binary(
         if same_type(left_ty, Type.TStr) && same_type(right_ty, Type.TStr) {
             return Success(Type.TStr)
         }
-        if left_ty is Type.TList(_) && right_ty is Type.TList(_) {
+        if left_ty is TList(_) && right_ty is Type.TList(_) {
             if same_type(left_ty, right_ty) {
                 return Success(left_ty)
             }
@@ -803,27 +804,27 @@ fn check_match_arm(
     expected Option[Type],
 ) Result[Type, Diagnostic] {
     const kind = arm.pattern.kind
-    if kind is PatternKind.PatternWild {
+    if kind is PatternWild {
         push_scope(state)
         const body = check_expr(state, arm.body, expected)?
         pop_scope(state)
         return Success(body)
     }
     const ctor = match kind {
-        PatternKind.PatternCtor(name, _) => name
-        PatternKind.PatternWild          => ""
+        PatternCtor(name, _) => name
+        PatternWild          => ""
     }
     const binders = match kind {
-        PatternKind.PatternCtor(_, names) => names
-        PatternKind.PatternWild           => no_names()
+        PatternCtor(_, names) => names
+        PatternWild           => no_names()
     }
-    if subject is Type.TSum(sum_name) {
+    if subject is TSum(sum_name) {
         const info = require_type_info(type_info_for(state, sum_name), arm.pattern.span)?
         if !is_sum_info(info) {
             return Error(type_error("unknown sum type '" + sum_name + "'", arm.pattern.span))
         }
         const variants = sum_variants(info)
-        const found = find_variant_in(variants, ctor)
+        const found = find_variant_in(variants, variant_tail(ctor))
         if found is None {
             return Error(type_error(
                     "'" + ctor + "' is not a variant of " + sum_name,
@@ -847,7 +848,7 @@ fn check_match_arm(
         pop_scope(state)
         return Success(body)
     }
-    if subject is Type.TEnum(enum_name) {
+    if subject is TEnum(enum_name) {
         if !enum_pattern_matches(enum_name, ctor) {
             return Error(type_error("enum patterns must be qualified as " + enum_name + ".Variant", arm.pattern.span))
         }
@@ -878,7 +879,14 @@ fn check_match_arm(
 }
 
 fn enum_pattern_matches(enum_name str, ctor str) bool {
-    if ctor.len <= enum_name.len {
+    if ctor.len == 0 {
+        return false
+    }
+    const plain = variant_tail(ctor)
+    if plain == ctor {
+        return true
+    }
+    if ctor.len <= enum_name.len + 1 {
         return false
     }
     if str::slice(ctor, 0, enum_name.len) != enum_name {
@@ -920,6 +928,15 @@ fn enum_has(values List[str], name str) bool {
     return false
 }
 
+fn enum_variant_exists(state CheckState, enum_name str, name str) bool {
+    if type_info_for(state, enum_name) is Some(info) {
+        if info is EnumInfo(_, variants) {
+            return enum_has(variants, variant_tail(name))
+        }
+    }
+    return false
+}
+
 fn match_is_exhaustive(
     state   CheckState,
     subject Type,
@@ -929,16 +946,16 @@ fn match_is_exhaustive(
     var has_wildcard = false
     var covered List[str] = []
     for arm in arms {
-        if arm.pattern.kind is PatternKind.PatternWild {
+        if arm.pattern.kind is PatternWild {
             has_wildcard = true
-        } else if arm.pattern.kind is PatternKind.PatternCtor(pattern_name, _) {
+        } else if arm.pattern.kind is PatternCtor(pattern_name, _) {
             covered = covered + [variant_tail(pattern_name)]
         }
     }
     if has_wildcard {
         return Success(true)
     }
-    if subject is Type.TSum(sum_name) {
+    if subject is TSum(sum_name) {
         if type_info_for(state, sum_name) is Some(info) {
             if is_sum_info(info) {
                 for variant in sum_variants(info) {
@@ -952,7 +969,7 @@ fn match_is_exhaustive(
             }
         }
     }
-    if subject is Type.TEnum(enum_name) {
+    if subject is TEnum(enum_name) {
         if type_info_for(state, enum_name) is Some(info) {
             if is_enum_info(info) {
                 for variant in enum_variants(info) {
@@ -1003,7 +1020,7 @@ fn check_list(
 ) Result[Type, Diagnostic] {
     if items.len == 0 {
         if expected is Some(ty) {
-            if ty is Type.TList(_) {
+            if ty is TList(_) {
                 return Success(ty)
             }
             return Error(type_error("empty list requires a List type", at))
@@ -1012,7 +1029,7 @@ fn check_list(
     }
     var element Option[Type] = None
     if expected is Some(ty) {
-        if ty is Type.TList(inner) {
+        if ty is TList(inner) {
             element = Some(inner)
         }
     }
@@ -1044,7 +1061,7 @@ type GenericVariant {
 fn find_generic_variant(state CheckState, name str) Option[GenericVariant] {
     for declaration in state.type_decls {
         if declaration.type_params.len > 0 {
-            if declaration.kind is TypeDeclKind.SumDecl(variants) {
+            if declaration.kind is SumDecl(variants) {
                 for variant in variants {
                     if variant.name == name {
                         return Some(GenericVariant { declaration = declaration, variant = variant })
@@ -1062,7 +1079,7 @@ fn bind_infer(
     actual   Type,
     bindings TypeBindings,
 ) bool {
-    if pattern.kind is TypeExprKind.TypeName(name) {
+    if pattern.kind is TypeName(name) {
         if enum_has(params, name) && !same_type(actual, Type.TUnknown) {
             if bindings.entries.get(name) is Some(existing) {
                 return same_type(existing, actual)
@@ -1070,9 +1087,9 @@ fn bind_infer(
             bindings.entries[name] = actual
         }
     }
-    if pattern.kind is TypeExprKind.TypeApply(generic_name_value, arguments) {
+    if pattern.kind is TypeApply(generic_name_value, arguments) {
         if generic_name_value == "List" && arguments.len == 1 {
-            if actual is Type.TList(element) {
+            if actual is TList(element) {
                 return bind_infer(params, arguments[0], element, bindings)
             }
         }
@@ -1114,7 +1131,7 @@ fn infer_variant_bindings(
 
 fn find_variant_in_sum(state CheckState, sum_name str, variant_name str) Option[VariantInfo] {
     if type_info_for(state, sum_name) is Some(info) {
-        if info is TypeInfo.SumInfo(_, variants) {
+        if info is SumInfo(_, variants) {
             return find_variant_in(variants, variant_name)
         }
     }
@@ -1127,8 +1144,23 @@ fn concrete_variant_for_expected(
     name     str,
 ) Option[VariantInfo] {
     if expected is Some(inner) {
-        if inner is Type.TSum(sum_name) {
+        if inner is TSum(sum_name) {
             return find_variant_in_sum(state, sum_name, variant_tail(name))
+        }
+    }
+    return None
+}
+
+fn enum_value_for_expected(
+    state    CheckState,
+    expected Option[Type],
+    name     str,
+) Option[Type] {
+    if expected is Some(inner) {
+        if inner is TEnum(enum_name) {
+            if enum_variant_exists(state, enum_name, name) {
+                return Some(Type.TEnum(enum_name))
+            }
         }
     }
     return None
@@ -1167,13 +1199,13 @@ fn result_type(state CheckState, success Type, error Type, at Span) Result[Type,
 fn is_alignment(ch u8) bool => ch == 60 || ch == 62 || ch == 94
 
 fn valid_interpolation_spec(ty Type, spec str) bool {
-    if ty is Type.TRecord(_) || ty is Type.TList(_) || ty is Type.TBytes {
+    if ty is TRecord(_) || ty is Type.TList(_) || ty is Type.TBytes {
         return false
     }
     if spec.len == 0 {
         return true
     }
-    if ty is Type.TEnum(_) || ty is Type.TSum(_) {
+    if ty is TEnum(_) || ty is Type.TSum(_) {
         return false
     }
     var index = 0
@@ -1219,7 +1251,7 @@ fn valid_interpolation_spec(ty Type, spec str) bool {
         return false
     }
     const format = spec[index]
-    if ty is Type.TRune {
+    if ty is TRune {
         return format == 120 || format == 88 || format == 98 || format == 111 || format == 117
     }
     if is_float(ty) {
@@ -1239,8 +1271,8 @@ fn infer_function_binding(
     actual  Type,
     at      Span,
 ) Result[bool, Diagnostic] {
-    if pattern.kind is TypeExprKind.TypeName(name) {
-        if enum_has(params, name) && !(actual is Type.TUnknown) {
+    if pattern.kind is TypeName(name) {
+        if enum_has(params, name) && !(actual is TUnknown) {
             if state.type_bindings.entries.get(name) is Some(existing) {
                 if !same_type(existing, actual) {
                     return Error(type_error(
@@ -1254,19 +1286,19 @@ fn infer_function_binding(
         }
         return Success(true)
     }
-    if pattern.kind is TypeExprKind.TypeApply(name, arguments) {
+    if pattern.kind is TypeApply(name, arguments) {
         if name == "List" && arguments.len == 1 {
-            if actual is Type.TList(element) {
+            if actual is TList(element) {
                 return infer_function_binding(state, params, arguments[0], element, at)
             }
             return Success(true)
         }
         var actual_name = ""
-        if actual is Type.TRecord(found) {
+        if actual is TRecord(found) {
             actual_name = found
-        } else if actual is Type.TSum(found) {
+        } else if actual is TSum(found) {
             actual_name = found
-        } else if actual is Type.TEnum(found) {
+        } else if actual is TEnum(found) {
             actual_name = found
         }
         if actual_name.len > 0 {
@@ -1303,8 +1335,8 @@ fn check_generic_function_call(
     }
     for i in 0..args.len {
         const actual = check_expr(state, args[i], None)?
-        if function.params[i].ty.kind is TypeExprKind.TypeName(type_param) {
-            if enum_has(function.type_params, type_param) && !(actual is Type.TUnknown) {
+        if function.params[i].ty.kind is TypeName(type_param) {
+            if enum_has(function.type_params, type_param) && !(actual is TUnknown) {
                 state.type_bindings.entries[type_param] = actual
             }
         }
@@ -1359,7 +1391,7 @@ fn check_indirect_call(
     at     Span,
 ) Result[Type, Diagnostic] {
     const callee_ty = check_expr(state, callee, None)?
-    if callee_ty is Type.TFunction(params, ret, _) {
+    if callee_ty is TFunction(params, ret, _) {
         if args.len != params.len {
             return Error(type_error(
                     "function value expects " + $"{params.len}" + " argument(s), got " + $"{args.len}",
@@ -1389,16 +1421,56 @@ fn check_call(
     at       Span,
 ) Result[Type, Diagnostic] {
     var callee_name = ""
-    if callee.kind is ExprKind.EName(name) {
+    if callee.kind is EName(name) {
         callee_name = name
-    } else if callee.kind is ExprKind.EField(object, method) {
+    } else if callee.kind is EField(object, method) {
+        if object.kind is EName(type_name) {
+            if lookup_binding(state, type_name) is None {
+                if state.const_types.entries.get(type_name) is None {
+                    if type_info_for(state, type_name) is Some(info) {
+                        if info is SumInfo(sum_name, variants) {
+                            if find_variant_in(variants, method) is Some(variant) {
+                                check_variant_args(state, variant, args, at)?
+                                return Success(Type.TSum(sum_name))
+                            }
+                            return Error(type_error(
+                                    "'" + type_name + "." + method + "' is not a variant of " + type_name,
+                                    at,
+                            ))
+                        }
+                        if info is GenericTypeInfo(_, _) {
+                            if find_generic_variant(state, method) is Some(generic) {
+                                if generic.declaration.name == type_name {
+                                    const resolved = infer_variant_bindings(state, generic, args, at)?
+                                    const concrete = instantiate_generic_type(state, generic.declaration, resolved, at)?
+                                    const variant = require_variant(
+                                        find_variant_in_sum(state, concrete, generic.variant.name),
+                                        method,
+                                        at,
+                                    )?
+                                    check_variant_args(state, variant, args, at)?
+                                    return Success(Type.TSum(concrete))
+                                }
+                            }
+                            return Error(type_error(
+                                    "'" + type_name + "." + method + "' is not a variant of " + type_name,
+                                    at,
+                            ))
+                        }
+                        if info is EnumInfo(_, _) {
+                            return Error(type_error("enum variants take no arguments", at))
+                        }
+                    }
+                }
+            }
+        }
         const receiver = check_expr(state, object, None)?
         var rewritten List[Expr] = [object]
         for arg in args {
             rewritten = rewritten + [arg]
         }
         if method == "reserve" || method == "resize" {
-            if receiver is Type.TList(element) {
+            if receiver is TList(element) {
                 if method == "reserve" && args.len == 1 {
                     const amount = check_expr(state, args[0], None)?
                     if !is_integer(amount) {
@@ -1416,7 +1488,7 @@ fn check_call(
                 }
             }
         }
-        if receiver is Type.TUnknown {
+        if receiver is TUnknown {
             return match expected {
                 Some(ty) => Success(ty)
                 None     => Success(Type.TUnknown)
@@ -1473,9 +1545,9 @@ fn check_call(
     } else {
         return check_indirect_call(state, callee, args, at)
     }
-    if callee.kind is ExprKind.EName(local_name) {
+    if callee.kind is EName(local_name) {
         if lookup_binding(state, local_name) is Some(binding) {
-            if binding.ty is Type.TFunction(_, _, _) {
+            if binding.ty is TFunction(_, _, _) {
                 return check_indirect_call(state, callee, args, at)
             }
         }
@@ -1614,7 +1686,7 @@ fn check_call(
             if !same_type(spec, Type.TStr) || !same_type(text, Type.TStr) {
                 return Error(type_error("interpolation format and text must be str", args[index + 1].span))
             }
-            if args[index + 1].kind is ExprKind.EString(format) {
+            if args[index + 1].kind is EString(format) {
                 if !valid_interpolation_spec(value_ty, format) {
                     return Error(type_error("invalid format specification", args[index + 1].span))
                 }
@@ -1729,7 +1801,7 @@ fn check_record(
     at         Span,
 ) Result[Type, Diagnostic] {
     const info = require_type_info(type_info_for(state, type_named), at)?
-    if info is TypeInfo.RefinementInfo(_, base) {
+    if info is RefinementInfo(_, base) {
         if fields.len != 1 || fields[0].name != "__value" {
             return Error(type_error(
                     "refinement '" + type_named + "' construction expects one positional value",
@@ -1782,21 +1854,57 @@ fn check_record(
     return Success(Type.TRecord(type_named))
 }
 
-fn check_field(state CheckState, object Expr, field_name str, at Span) Result[Type, Diagnostic] {
-    if object.kind is ExprKind.EName(enum_name) {
-        if type_info_for(state, enum_name) is Some(info) {
-            if info is TypeInfo.EnumInfo(_, variants) {
+fn check_field(
+    state      CheckState,
+    object     Expr,
+    field_name str,
+    expected   Option[Type],
+    at         Span,
+) Result[Type, Diagnostic] {
+    if object.kind is EName(type_name) {
+        if type_info_for(state, type_name) is Some(info) {
+            if info is EnumInfo(_, variants) {
                 if enum_has(variants, field_name) {
-                    return Success(Type.TEnum(enum_name))
+                    return Success(Type.TEnum(type_name))
+                }
+            }
+            if info is SumInfo(sum_name, variants) {
+                if find_variant_in(variants, field_name) is Some(variant) {
+                    if variant.fields.len == 0 {
+                        return Success(Type.TSum(sum_name))
+                    }
+                    return Error(type_error(
+                            "variant '" + type_name + "." + field_name + "' expects " + $"{variant.fields.len}" + " argument(s)",
+                            at,
+                    ))
+                }
+            }
+            if info is GenericTypeInfo(_, _) {
+                if find_generic_variant(state, field_name) is Some(generic) {
+                    if generic.declaration.name == type_name {
+                        if generic.variant.fields.len != 0 {
+                            return Error(type_error(
+                                    "variant '" + type_name + "." + field_name + "' expects " + $"{generic.variant.fields.len}" + " argument(s)",
+                                    at,
+                            ))
+                        }
+                        if concrete_variant_for_expected(state, expected, field_name) is Some(variant) {
+                            return Success(Type.TSum(variant.sum_name))
+                        }
+                        return Error(type_error(
+                                "cannot infer type arguments for '" + type_name + "." + field_name + "'",
+                                at,
+                        ))
+                    }
                 }
             }
         }
     }
     const object_ty = check_expr(state, object, None)?
-    if object_ty is Type.TUnknown {
+    if object_ty is TUnknown {
         return Success(Type.TUnknown)
     }
-    if object_ty is Type.TRecord(record_name) {
+    if object_ty is TRecord(record_name) {
         if type_info_for(state, record_name) is Some(info) {
             if is_record_info(info) {
                 for field in record_fields(info) {
@@ -1808,10 +1916,10 @@ fn check_field(state CheckState, object Expr, field_name str, at Span) Result[Ty
         }
         return Error(type_error("record '" + record_name + "' has no field '" + field_name + "'", at))
     }
-    if object_ty is Type.TList(_) && field_name == "len" {
+    if object_ty is TList(_) && field_name == "len" {
         return Success(Type.TI32)
     }
-    if object_ty is Type.TList(_) && field_name == "capacity" {
+    if object_ty is TList(_) && field_name == "capacity" {
         return Success(Type.TI32)
     }
     if same_type(object_ty, Type.TStr) && field_name == "len" {
@@ -1832,7 +1940,7 @@ fn check_index(state CheckState, object Expr, index Expr, at Span) Result[Type, 
     if !is_integer(index_ty) {
         return Error(type_error("index must be an integer", index.span))
     }
-    if object_ty is Type.TList(element) {
+    if object_ty is TList(element) {
         return Success(element)
     }
     if same_type(object_ty, Type.TStr) {
@@ -1845,26 +1953,26 @@ fn check_index(state CheckState, object Expr, index Expr, at Span) Result[Type, 
 }
 
 fn unsigned_fits(ty Type, value u64) bool => match ty {
-    Type.TI8  => value <= 127
-    Type.TI16 => value <= 32767
-    Type.TI32 => value <= 2147483647
-    Type.TI64 => value <= 9223372036854775807
-    Type.TU8  => value <= 255
-    Type.TU16 => value <= 65535
-    Type.TU32 => value <= 4294967295
-    Type.TU64 => true
+    TI8  => value <= 127
+    TI16 => value <= 32767
+    TI32 => value <= 2147483647
+    TI64 => value <= 9223372036854775807
+    TU8  => value <= 255
+    TU16 => value <= 65535
+    TU32 => value <= 4294967295
+    TU64 => true
     _    => false
 }
 
 fn signed_fits(ty Type, value i64) bool => match ty {
-    Type.TI8  => value >= -128 && value <= 127
-    Type.TI16 => value >= -32768 && value <= 32767
-    Type.TI32 => value >= -2147483648 && value <= 2147483647
-    Type.TI64 => true
-    Type.TU8  => value >= 0 && value <= 255
-    Type.TU16 => value >= 0 && value <= 65535
-    Type.TU32 => value >= 0 && value <= 4294967295
-    Type.TU64 => value >= 0
+    TI8  => value >= -128 && value <= 127
+    TI16 => value >= -32768 && value <= 32767
+    TI32 => value >= -2147483648 && value <= 2147483647
+    TI64 => true
+    TU8  => value >= 0 && value <= 255
+    TU16 => value >= 0 && value <= 65535
+    TU32 => value >= 0 && value <= 4294967295
+    TU64 => value >= 0
     _    => false
 }
 
@@ -1886,7 +1994,7 @@ fn literal_type(
             }
             return Success(ty)
         }
-        if ty is Type.TF64 && !unsigned {
+        if ty is TF64 && !unsigned {
             return Success(Type.TF64)
         }
     }
@@ -1906,19 +2014,19 @@ fn check_cast(
     inner    Expr,
     at       Span,
 ) Result[Type, Diagnostic] {
-    if target_x.kind is TypeExprKind.TypeName(target_name) {
+    if target_x.kind is TypeName(target_name) {
         if type_info_for(state, target_name) is Some(info) {
-            if info is TypeInfo.RefinementInfo(_, _) {
+            if info is RefinementInfo(_, _) {
                 return Error(type_error("cannot cast to refinement type '" + target_name + "'", at))
             }
         }
     }
     const target = resolve_type_expr(state, target_x)?
-    if target is Type.TVoid {
+    if target is TVoid {
         return Error(type_error("cannot cast to void", at))
     }
-    if target is Type.TStr || target is Type.TBool || target is Type.TList(_) || target is Type.TRecord(_) ||
-        target is Type.TSum(_) || target is Type.TEnum(_) || target is Type.TBytes {
+    if target is TStr || target is Type.TBool || target is Type.TList(_) || target is Type.TRecord(_) ||
+        target is TSum(_) || target is Type.TEnum(_) || target is Type.TBytes {
             return Error(type_error("cannot cast to " + type_name(target), at))
     }
     const source = check_expr(state, inner, None)?
@@ -1945,19 +2053,19 @@ fn bind_is_pattern(
     pattern Pattern,
     at      Span,
 ) Result[bool, Diagnostic] {
-    if pattern.kind is PatternKind.PatternWild {
+    if pattern.kind is PatternWild {
         return Success(true)
     }
     const ctor = match pattern.kind {
-        PatternKind.PatternCtor(name, _) => name
-        PatternKind.PatternWild          => ""
+        PatternCtor(name, _) => name
+        PatternWild          => ""
     }
     const binders = match pattern.kind {
-        PatternKind.PatternCtor(_, names) => names
-        PatternKind.PatternWild           => no_names()
+        PatternCtor(_, names) => names
+        PatternWild           => no_names()
     }
     if type_info_for(state, ctor) is Some(info) {
-        if info is TypeInfo.RefinementInfo(_, base) {
+        if info is RefinementInfo(_, base) {
             if !same_type(subject, base) {
                 return Error(type_error("pattern does not match " + type_name(subject), at))
             }
@@ -1974,7 +2082,7 @@ fn bind_is_pattern(
         }
     }
     const plain = variant_tail(ctor)
-    if subject is Type.TSum(sum_name) {
+    if subject is TSum(sum_name) {
         const variant = require_variant(find_variant_in_sum(state, sum_name, plain), ctor, at)?
         if binders.len != variant.fields.len {
             return Error(type_error(
@@ -1989,7 +2097,7 @@ fn bind_is_pattern(
         }
         return Success(true)
     }
-    if subject is Type.TEnum(enum_name) {
+    if subject is TEnum(enum_name) {
         if !enum_pattern_matches(enum_name, ctor) {
             return Error(type_error("enum patterns must be qualified as " + enum_name + ".Variant", at))
         }
@@ -2027,14 +2135,14 @@ fn first_variant_type(state CheckState, sum_name str, variant_name str) Option[T
 
 fn check_try(state CheckState, inner Expr, at Span) Result[Type, Diagnostic] {
     const value_ty = check_expr(state, inner, None)?
-    if inner.kind is ExprKind.ERecord(type_name, _) {
-        if state.current_return is Type.TSum(return_name) {
+    if inner.kind is ERecord(type_name, _) {
+        if state.current_return is TSum(return_name) {
             return Success(value_ty)
         }
         return Success(value_ty)
     }
-    if state.current_return is Type.TSum(return_name) {
-        if value_ty is Type.TSum(value_name) {
+    if state.current_return is TSum(return_name) {
+        if value_ty is TSum(value_name) {
             const return_error = first_variant_type(state, return_name, "Error")
             const value_error = first_variant_type(state, value_name, "Error")
             const value_ok = first_variant_type(state, value_name, "Success")
@@ -2069,7 +2177,7 @@ fn check_unary_expr(
                 return Error(type_error("unary '-' cannot be applied to an unsigned value", at))
             }
             if is_integer(ty) {
-                if operand.kind is ExprKind.EInt(number) {
+                if operand.kind is EInt(number) {
                     if !signed_fits(ty, -number) {
                         return Error(type_error("integer literal does not fit in " + type_name(ty), operand.span))
                     }
@@ -2128,21 +2236,21 @@ fn collect_declared_block(value Block, collector NameCollector) {
 
 fn collect_declared_stmt(value Stmt, collector NameCollector) {
     match value.kind {
-        StmtKind.SLet(_, name, _, _) => add_name(collector, name)
-        StmtKind.SFor(kind, _, body) => {
+        SLet(_, name, _, _) => add_name(collector, name)
+        SFor(kind, _, body) => {
             const name = match kind {
-                ForKind.ForRange(found, _, _) => found
-                ForKind.ForEach(found, _)     => found
-                ForKind.ForWhile(_)           => ""
-                ForKind.ForEver               => ""
+                ForRange(found, _, _) => found
+                ForEach(found, _)     => found
+                ForWhile(_)           => ""
+                ForEver               => ""
             }
             if name.len > 0 {
                 add_name(collector, name)
             }
             collect_declared_block(body, collector)
         }
-        StmtKind.SBlock(block)       => collect_declared_block(block, collector)
-        StmtKind.SBulk(declarations) => {
+        SBlock(block)       => collect_declared_block(block, collector)
+        SBulk(declarations) => {
             for declaration in declarations {
                 collect_declared_stmt(declaration, collector)
             }
@@ -2160,21 +2268,21 @@ fn collect_used_block(value Block, collector NameCollector) {
 
 fn collect_used_stmt(value Stmt, collector NameCollector) {
     match value.kind {
-        StmtKind.SLet(_, _, _, initial) => collect_used_expr(initial, collector)
-        StmtKind.SAssign(target, _, operand) => {
+        SLet(_, _, _, initial) => collect_used_expr(initial, collector)
+        SAssign(target, _, operand) => {
             collect_used_expr(target, collector)
             collect_used_expr(operand, collector)
         }
-        StmtKind.SExpr(expr) => collect_used_expr(expr, collector)
-        StmtKind.SFor(kind, invariants, body) => {
+        SExpr(expr) => collect_used_expr(expr, collector)
+        SFor(kind, invariants, body) => {
             match kind {
-                ForKind.ForRange(_, lower, upper) => {
+                ForRange(_, lower, upper) => {
                     collect_used_expr(lower, collector)
                     collect_used_expr(upper, collector)
                 }
-                ForKind.ForEach(_, iterable)      => collect_used_expr(iterable, collector)
-                ForKind.ForWhile(condition)       => collect_used_expr(condition, collector)
-                ForKind.ForEver                   => {
+                ForEach(_, iterable)      => collect_used_expr(iterable, collector)
+                ForWhile(condition)       => collect_used_expr(condition, collector)
+                ForEver                   => {
                 }
             }
             for invariant in invariants {
@@ -2182,14 +2290,14 @@ fn collect_used_stmt(value Stmt, collector NameCollector) {
             }
             collect_used_block(body, collector)
         }
-        StmtKind.SReturn(value) => match value {
+        SReturn(value) => match value {
             Some(expr) => collect_used_expr(expr, collector)
             None       => {
             }
         }
-        StmtKind.SDefer(inner) => collect_used_expr(inner, collector)
-        StmtKind.SBlock(block) => collect_used_block(block, collector)
-        StmtKind.SBulk(declarations) => {
+        SDefer(inner) => collect_used_expr(inner, collector)
+        SBlock(block) => collect_used_block(block, collector)
+        SBulk(declarations) => {
             for declaration in declarations {
                 collect_used_stmt(declaration, collector)
             }
@@ -2201,42 +2309,42 @@ fn collect_used_stmt(value Stmt, collector NameCollector) {
 
 fn collect_used_expr(value Expr, collector NameCollector) {
     match value.kind {
-        ExprKind.EName(name) => add_name(collector, name)
-        ExprKind.EUnary(_, operand) => collect_used_expr(operand, collector)
-        ExprKind.EBinary(_, left, right) => {
+        EName(name) => add_name(collector, name)
+        EUnary(_, operand) => collect_used_expr(operand, collector)
+        EBinary(_, left, right) => {
             collect_used_expr(left, collector)
             collect_used_expr(right, collector)
         }
-        ExprKind.ECall(callee, args) => {
+        ECall(callee, args) => {
             collect_used_expr(callee, collector)
             for arg in args {
                 collect_used_expr(arg, collector)
             }
         }
-        ExprKind.EField(object, _) => collect_used_expr(object, collector)
-        ExprKind.EIndex(object, index) => {
+        EField(object, _) => collect_used_expr(object, collector)
+        EIndex(object, index) => {
             collect_used_expr(object, collector)
             collect_used_expr(index, collector)
         }
-        ExprKind.EList(items) => {
+        EList(items) => {
             for item in items {
                 collect_used_expr(item, collector)
             }
         }
-        ExprKind.ERecord(_, fields) => {
+        ERecord(_, fields) => {
             for field in fields {
                 collect_used_expr(field.value, collector)
             }
         }
-        ExprKind.EGenericRecord(_, _, fields) => {
+        EGenericRecord(_, _, fields) => {
             for field in fields {
                 collect_used_expr(field.value, collector)
             }
         }
-        ExprKind.ECast(_, _, inner) => collect_used_expr(inner, collector)
-        ExprKind.EIs(subject, _) => collect_used_expr(subject, collector)
-        ExprKind.ETry(inner) => collect_used_expr(inner, collector)
-        ExprKind.EIf(condition, then_block, else_block) => {
+        ECast(_, _, inner) => collect_used_expr(inner, collector)
+        EIs(subject, _) => collect_used_expr(subject, collector)
+        ETry(inner) => collect_used_expr(inner, collector)
+        EIf(condition, then_block, else_block) => {
             collect_used_expr(condition, collector)
             collect_used_block(then_block, collector)
             match else_block {
@@ -2245,21 +2353,21 @@ fn collect_used_expr(value Expr, collector NameCollector) {
                 }
             }
         }
-        ExprKind.EMatch(subject, arms) => {
+        EMatch(subject, arms) => {
             collect_used_expr(subject, collector)
             for arm in arms {
                 collect_used_expr(arm.body, collector)
             }
         }
-        ExprKind.EBlock(block) => collect_used_block(block, collector)
-        ExprKind.ELambda(params, _, body) => {
+        EBlock(block) => collect_used_block(block, collector)
+        ELambda(params, _, body) => {
             const inner = NameCollector { names = [] }
             for param in params {
                 add_name(inner, param.name)
             }
             match body {
-                FunctionBody.ExprBody(expr)   => collect_used_expr(expr, inner)
-                FunctionBody.BlockBody(block) => collect_used_block(block, inner)
+                ExprBody(expr)   => collect_used_expr(expr, inner)
+                BlockBody(block) => collect_used_block(block, inner)
             }
             for name in inner.names {
                 if !list_has_text(params_names(params), name) {
@@ -2267,7 +2375,7 @@ fn collect_used_expr(value Expr, collector NameCollector) {
                 }
             }
         }
-        ExprKind.EClosure(_, captures) => {
+        EClosure(_, captures) => {
             for capture in captures {
                 collect_used_expr(capture, collector)
             }
@@ -2296,7 +2404,7 @@ fn check_lambda(
     var expected_params List[Type] = []
     var expected_ret = Type.TUnknown
     if expected is Some(fn_ty) {
-        if fn_ty is Type.TFunction(found_params, found_ret, _) {
+        if fn_ty is TFunction(found_params, found_ret, _) {
             expected_params = found_params
             expected_ret = found_ret
         }
@@ -2304,7 +2412,7 @@ fn check_lambda(
     var param_types List[Type] = []
     for i in 0..params.len {
         var ty = Type.TUnknown
-        if params[i].ty.kind is TypeExprKind.TypeName(param_name) {
+        if params[i].ty.kind is TypeName(param_name) {
             if param_name.len == 0 {
                 if i < expected_params.len {
                     ty = expected_params[i]
@@ -2321,8 +2429,8 @@ fn check_lambda(
     const locals = params_names(params) + collect_all_declared(body)
     const used = NameCollector { names = [] }
     match body {
-        FunctionBody.ExprBody(expr)   => collect_used_expr(expr, used)
-        FunctionBody.BlockBody(block) => collect_used_block(block, used)
+        ExprBody(expr)   => collect_used_expr(expr, used)
+        BlockBody(block) => collect_used_block(block, used)
     }
     for name in used.names {
         if !list_has_text(locals, name) {
@@ -2346,10 +2454,10 @@ fn check_lambda(
     state.current_return = ret_ty
     var body_ty = Type.TUnknown
     match body {
-        FunctionBody.ExprBody(expr)   => {
+        ExprBody(expr)   => {
             body_ty = check_expr(state, expr, if same_type(ret_ty, Type.TUnknown) { None } else { Some(ret_ty) })?
         }
-        FunctionBody.BlockBody(block) => {
+        BlockBody(block) => {
             body_ty = check_block(state, block, if same_type(ret_ty, Type.TUnknown) { None } else { Some(ret_ty) })?
         }
     }
@@ -2380,15 +2488,15 @@ fn capture_types(captures List[LambdaCapture]) List[Type] {
 fn collect_all_declared(body FunctionBody) List[str] {
     const collector = NameCollector { names = [] }
     match body {
-        FunctionBody.ExprBody(expr)   => collect_declared_expr(expr, collector)
-        FunctionBody.BlockBody(block) => collect_declared_block(block, collector)
+        ExprBody(expr)   => collect_declared_expr(expr, collector)
+        BlockBody(block) => collect_declared_block(block, collector)
     }
     return collector.names
 }
 
 fn collect_declared_expr(value Expr, collector NameCollector) {
     match value.kind {
-        ExprKind.EIf(_, then_block, else_block) => {
+        EIf(_, then_block, else_block) => {
             collect_declared_block(then_block, collector)
             match else_block {
                 Some(other) => collect_declared_block(other, collector)
@@ -2396,8 +2504,8 @@ fn collect_declared_expr(value Expr, collector NameCollector) {
                 }
             }
         }
-        ExprKind.EBlock(block) => collect_declared_block(block, collector)
-        ExprKind.EMatch(_, arms) => {
+        EBlock(block) => collect_declared_block(block, collector)
+        EMatch(_, arms) => {
             for arm in arms {
                 collect_declared_expr(arm.body, collector)
             }
@@ -2434,16 +2542,18 @@ fn check_closure(
 
 fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, Diagnostic] {
     const result = match value.kind {
-        ExprKind.EInt(number) => literal_type(number, false, expected, value.span)
-        ExprKind.EUInt(number) => literal_type(cast[i64](number), true, expected, value.span)
-        ExprKind.EFloat(_) => Success(Type.TF64)
-        ExprKind.EString(_) => Success(Type.TStr)
-        ExprKind.EBool(_) => Success(Type.TBool)
-        ExprKind.EName(name) => {
+        EInt(number) => literal_type(number, false, expected, value.span)
+        EUInt(number) => literal_type(cast[i64](number), true, expected, value.span)
+        EFloat(_) => Success(Type.TF64)
+        EString(_) => Success(Type.TStr)
+        EBool(_) => Success(Type.TBool)
+        EName(name) => {
             if lookup_binding(state, name) is Some(found) {
                 Success(found.ty)
             } else if state.const_types.entries.get(name) is Some(ty) {
                 Success(ty)
+            } else if enum_value_for_expected(state, expected, name) is Some(enum_ty) {
+                Success(enum_ty)
             } else if concrete_variant_for_expected(state, expected, name) is Some(variant) {
                 if variant.fields.len == 0 {
                     Success(Type.TSum(variant.sum_name))
@@ -2470,26 +2580,27 @@ fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, 
                 Error(type_error("unknown name '" + name + "'", value.span))
             }
         }
-        ExprKind.EUnary(op, operand) => check_unary_expr(state, op, operand, expected, value.span)
-        ExprKind.EBinary(op, left, right) => check_binary(state, op, left, right, value.span)
-        ExprKind.ECall(callee, args) => check_call(state, callee, args, expected, value.span)
-        ExprKind.EField(object, field_name) => check_field(state, object, field_name, value.span)
-        ExprKind.EIndex(object, index) => check_index(state, object, index, value.span)
-        ExprKind.EList(items) => check_list(state, items, expected, value.span)
-        ExprKind.ERecord(type_named, fields) => check_record(state, type_named, fields, value.span)
-        ExprKind.EGenericRecord(type_named, args, fields) => {
+        EUnary(op, operand) => check_unary_expr(state, op, operand, expected, value.span)
+        EBinary(op, left, right) => check_binary(state, op, left, right, value.span)
+        ECall(callee, args) => check_call(state, callee, args, expected, value.span)
+        EField(object, field_name) => check_field(state, object, field_name, expected, value.span)
+        EIndex(object, index) => check_index(state, object, index, value.span)
+        EList(items) => check_list(state, items, expected, value.span)
+        ERecord(type_named, fields) => check_record(state, type_named, fields, value.span)
+        EGenericRecord(type_named, args, fields) => {
             const applied = TypeExpr { span = value.span, kind = TypeExprKind.TypeApply(type_named, args) }
             const resolved = resolve_type_expr(state, applied)?
-            if resolved is Type.TRecord(concrete) {
+            if resolved is TRecord(concrete) {
                 check_record(state, concrete, fields, value.span)
             } else {
                 Error(type_error("'" + type_named + "' is not a generic record", value.span))
             }
         }
-        ExprKind.ECast(target, truncate, inner) => check_cast(state, target, truncate, inner, value.span)
-        ExprKind.EIs(subject, pattern) => check_is(state, subject, pattern, value.span)
-        ExprKind.ETry(inner) => check_try(state, inner, value.span)
-        ExprKind.EIf(condition, then_block, else_block) => {
+        ECast(target, truncate, inner) =>
+            check_cast(state, target, truncate, inner, value.span)
+        EIs(subject, pattern) => check_is(state, subject, pattern, value.span)
+        ETry(inner) => check_try(state, inner, value.span)
+        EIf(condition, then_block, else_block) => {
             push_scope(state)
             check_condition(state, condition, condition.span)?
             const then_ty = check_block(state, then_block, expected)?
@@ -2514,11 +2625,11 @@ fn check_expr(state CheckState, value Expr, expected Option[Type]) Result[Type, 
             pop_scope(state)
             branch
         }
-        ExprKind.EMatch(subject, arms) => check_match(state, subject, arms, expected, value.span)
-        ExprKind.EBlock(inner) => check_block(state, inner, expected)
-        ExprKind.ELambda(params, ret_ann, body) =>
+        EMatch(subject, arms) => check_match(state, subject, arms, expected, value.span)
+        EBlock(inner) => check_block(state, inner, expected)
+        ELambda(params, ret_ann, body) =>
             check_lambda(state, value, params, ret_ann, body, expected)
-        ExprKind.EClosure(name, captures) => check_closure(state, name, captures, value.span)
+        EClosure(name, captures) => check_closure(state, name, captures, value.span)
     }
     return match result {
         Success(ty) => {
@@ -2552,16 +2663,16 @@ fn check_block(state CheckState, value Block, expected Option[Type]) Result[Type
 }
 
 fn is_mutable_target(state CheckState, target Expr) bool {
-    if target.kind is ExprKind.EName(name) {
+    if target.kind is EName(name) {
         if lookup_binding(state, name) is Some(found) {
             return !found.is_const
         }
         return false
     }
-    if target.kind is ExprKind.EField(object, _) {
+    if target.kind is EField(object, _) {
         return is_mutable_target(state, object)
     }
-    if target.kind is ExprKind.EIndex(object, _) {
+    if target.kind is EIndex(object, _) {
         return is_mutable_target(state, object)
     }
     return false
@@ -2574,7 +2685,7 @@ fn check_assign(
     value  Expr,
     at     Span,
 ) Result[Type, Diagnostic] {
-    if target.kind is ExprKind.EName(const_name) {
+    if target.kind is EName(const_name) {
         if lookup_binding(state, const_name) is Some(found) {
             if found.is_const {
                 return Error(type_error("cannot assign to constant '" + const_name + "'", target.span))
@@ -2585,17 +2696,17 @@ fn check_assign(
         return Error(type_error("cannot assign through an immutable value", target.span))
     }
     var target_ty = Type.TUnknown
-    if target.kind is ExprKind.EName(name) {
+    if target.kind is EName(name) {
         if lookup_binding(state, name) is Some(found) {
             target_ty = found.ty
         } else {
             return Error(type_error("unknown variable '" + name + "'", target.span))
         }
-    } else if target.kind is ExprKind.EField(object, field_name) {
+    } else if target.kind is EField(object, field_name) {
         const object_ty = check_expr(state, object, None)?
-        if object_ty is Type.TRecord(record_name) {
+        if object_ty is TRecord(record_name) {
             for declaration in state.type_decls {
-                if declaration.name == record_name && declaration.kind is TypeDeclKind.RecordInvariantDecl(_, _) {
+                if declaration.name == record_name && declaration.kind is RecordInvariantDecl(_, _) {
                     return Error(type_error(
                             "cannot assign to a field of '" + record_name + "' because it has invariants; replace the whole value",
                             target.span,
@@ -2604,7 +2715,7 @@ fn check_assign(
             }
             var found = false
             if type_info_for(state, record_name) is Some(info) {
-                if info is TypeInfo.RecordInfo(fields) {
+                if info is RecordInfo(fields) {
                     for field in fields {
                         if field.name == field_name {
                             target_ty = field.ty
@@ -2619,17 +2730,17 @@ fn check_assign(
         } else {
             return Error(type_error("cannot assign field '" + field_name + "' on " + type_name(object_ty), target.span))
         }
-    } else if target.kind is ExprKind.EIndex(object, index) {
+    } else if target.kind is EIndex(object, index) {
         const object_ty = check_expr(state, object, None)?
         const index_ty = check_expr(state, index, None)?
         if !is_integer(index_ty) {
             return Error(type_error("index must be an integer", index.span))
         }
-        if object_ty is Type.TList(element) {
+        if object_ty is TList(element) {
             target_ty = element
-        } else if object_ty is Type.TBytes {
+        } else if object_ty is TBytes {
             target_ty = Type.TU8
-        } else if object_ty is Type.TStr {
+        } else if object_ty is TStr {
             return Error(type_error("strings are immutable", target.span))
         } else {
             return Error(type_error("cannot assign an index of " + type_name(object_ty), target.span))
@@ -2645,14 +2756,14 @@ fn check_assign(
         ))
     }
     if op != AssignOp.Assign {
-        if op == AssignOp.Add && target_ty is Type.TStr {
+        if op == AssignOp.Add && target_ty is TStr {
             if !same_type(value_ty, Type.TStr) {
                 return Error(type_error("string append requires a str operand", value.span))
             }
             set_expr_type(state, target.id, target_ty)
             return Success(target_ty)
         }
-        if op == AssignOp.Add && target_ty is Type.TList(_) {
+        if op == AssignOp.Add && target_ty is TList(_) {
             if !same_type(target_ty, value_ty) {
                 return Error(type_error(
                         "list append requires a list with the same element type",
@@ -2685,7 +2796,7 @@ fn check_loop_invariants(
 
 fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, Diagnostic] {
     const result = match value.kind {
-        StmtKind.SLet(is_const, name, annotation, initial) => {
+        SLet(is_const, name, annotation, initial) => {
             if is_reserved_value_name(name) {
                 return Error(type_error("reserved word '" + name + "' cannot be used as a binding", value.span))
             }
@@ -2699,8 +2810,8 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
             } else {
                 target_ty
             }
-            if final_ty is Type.TFunction(_, _, _) {
-                if value_ty is Type.TFunction(_, _, _) {
+            if final_ty is TFunction(_, _, _) {
+                if value_ty is TFunction(_, _, _) {
                     final_ty = value_ty
                 }
             }
@@ -2715,14 +2826,14 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                 Success(Type.TVoid)
             }
         }
-        StmtKind.SAssign(target, op, operand) => {
+        SAssign(target, op, operand) => {
             check_assign(state, target, op, operand, value.span)?
             Success(Type.TVoid)
         }
-        StmtKind.SExpr(inner) => check_expr(state, inner, expected)
-        StmtKind.SFor(kind, invariants, body) => {
+        SExpr(inner) => check_expr(state, inner, expected)
+        SFor(kind, invariants, body) => {
             match kind {
-                ForKind.ForRange(name, lower, upper) => {
+                ForRange(name, lower, upper) => {
                     const lower_ty = check_expr(state, lower, None)?
                     const upper_ty = check_expr(state, upper, None)?
                     if !is_integer(lower_ty) || !is_integer(upper_ty) {
@@ -2738,9 +2849,9 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                     state.in_loop = previous
                     pop_scope(state)
                 }
-                ForKind.ForEach(name, iterable)      => {
+                ForEach(name, iterable)      => {
                     const iterable_ty = check_expr(state, iterable, None)?
-                    if iterable_ty is Type.TList(element) {
+                    if iterable_ty is TList(element) {
                         push_scope(state)
                         bind(state, name, element, true)
                         set_expr_type(state, value.id, element)
@@ -2757,7 +2868,7 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                         ))
                     }
                 }
-                ForKind.ForWhile(condition)          => {
+                ForWhile(condition)          => {
                     check_condition(state, condition, condition.span)?
                     check_loop_invariants(state, invariants)?
                     const previous = state.in_loop
@@ -2765,7 +2876,7 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                     check_block(state, body, None)?
                     state.in_loop = previous
                 }
-                ForKind.ForEver                      => {
+                ForEver                      => {
                     check_loop_invariants(state, invariants)?
                     const previous = state.in_loop
                     state.in_loop = true
@@ -2775,8 +2886,8 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
             }
             Success(Type.TVoid)
         }
-        StmtKind.SReturn(value_expr) => {
-            if state.current_return is Type.TVoid {
+        SReturn(value_expr) => {
+            if state.current_return is TVoid {
                 match value_expr {
                     Some(inner) =>
                         Error(type_error("void function cannot return a value", inner.span))
@@ -2799,32 +2910,32 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
                 }
             }
         }
-        StmtKind.SBreak => {
+        SBreak => {
             if state.in_loop {
                 Success(Type.TVoid)
             } else {
                 Error(type_error("'break' outside a loop", value.span))
             }
         }
-        StmtKind.SContinue => {
+        SContinue => {
             if state.in_loop {
                 Success(Type.TVoid)
             } else {
                 Error(type_error("'continue' outside a loop", value.span))
             }
         }
-        StmtKind.SDefer(inner) => {
+        SDefer(inner) => {
             check_expr(state, inner, None)?
             Success(Type.TVoid)
         }
-        StmtKind.SBlock(inner) => {
+        SBlock(inner) => {
             check_block(state, inner, None)?
             Success(Type.TVoid)
         }
-        StmtKind.SBulk(declarations) => {
+        SBulk(declarations) => {
             var declared List[str] = []
             for decl in declarations {
-                if decl.kind is StmtKind.SLet(_, name, _, _) {
+                if decl.kind is SLet(_, name, _, _) {
                     var duplicate = false
                     for existing in declared {
                         if existing == name {
@@ -2845,12 +2956,12 @@ fn check_stmt(state CheckState, value Stmt, expected Option[Type]) Result[Type, 
 }
 
 fn expr_terminates(value Expr) bool => match value.kind {
-    ExprKind.EIf(_, then_block, else_block) => match else_block {
+    EIf(_, then_block, else_block) => match else_block {
         Some(other) => block_terminates(then_block) && block_terminates(other)
         None        => false
     }
-    ExprKind.EBlock(inner) => block_terminates(inner)
-    ExprKind.EMatch(_, arms) => {
+    EBlock(inner) => block_terminates(inner)
+    EMatch(_, arms) => {
         var all = true
         for arm in arms {
             if !expr_terminates(arm.body) {
@@ -2863,9 +2974,9 @@ fn expr_terminates(value Expr) bool => match value.kind {
 }
 
 fn stmt_terminates(value Stmt) bool => match value.kind {
-    StmtKind.SReturn(_)    => true
-    StmtKind.SBlock(inner) => block_terminates(inner)
-    StmtKind.SExpr(inner)  => expr_terminates(inner)
+    SReturn(_)    => true
+    SBlock(inner) => block_terminates(inner)
+    SExpr(inner)  => expr_terminates(inner)
     _             => false
 }
 
@@ -2885,12 +2996,12 @@ fn check_clauses(
 ) Result[bool, Diagnostic] {
     for clause in function.clauses {
         match clause {
-            ContractClause.PreClause(expr)               => {
+            PreClause(expr)               => {
                 const _checked = check_condition(state, expr, expr.span)?
             }
-            ContractClause.PostClause(_, _)              => {
+            PostClause(_, _)              => {
             }
-            ContractClause.NamedClause(name, args, span) => {
+            NamedClause(name, args, span) => {
                 if find_contract_decl(state.contracts, name) is Some(target) {
                     if args.len != target.params.len {
                         return Error(diagnostic(
@@ -2923,7 +3034,7 @@ fn check_clauses(
     }
     var has_post = false
     for clause in function.clauses {
-        if clause is ContractClause.PostClause(_, _) {
+        if clause is PostClause(_, _) {
             has_post = true
         }
     }
@@ -2931,7 +3042,7 @@ fn check_clauses(
         push_scope(state)
         var post_names List[str] = []
         for clause in function.clauses {
-            if clause is ContractClause.PostClause(result_name, expr) {
+            if clause is PostClause(result_name, expr) {
                 if result_name is Some(name) {
                     for param in function.params {
                         if param.name == name {
@@ -2978,7 +3089,7 @@ fn check_function(state CheckState, function FunctionDecl) Result[FunctionBindin
     state.current_return = signature.ret
     check_clauses(state, function, signature.ret)?
     match function.body {
-        FunctionBody.ExprBody(expr)   => {
+        ExprBody(expr)   => {
             const body_ty = check_expr(state, expr, Some(signature.ret))?
             if !is_assignable(signature.ret, body_ty) {
                 return Error(type_error(
@@ -2986,17 +3097,17 @@ fn check_function(state CheckState, function FunctionDecl) Result[FunctionBindin
                         expr.span,
                 ))
             }
-            if signature.ret is Type.TFunction(_, _, _) {
-                if body_ty is Type.TFunction(_, _, _) {
+            if signature.ret is TFunction(_, _, _) {
+                if body_ty is TFunction(_, _, _) {
                     signature.ret = body_ty
                 }
             }
         }
-        FunctionBody.BlockBody(inner) => {
+        BlockBody(inner) => {
             const block_ty = check_block(state, inner, Some(signature.ret))?
             if !same_type(signature.ret, Type.TVoid) {
                 if !block_terminates(inner) {
-                    if inner.statements.len > 0 && (inner.statements[inner.statements.len - 1].kind is StmtKind.SExpr(_)) {
+                    if inner.statements.len > 0 && (inner.statements[inner.statements.len - 1].kind is SExpr(_)) {
                         if !is_assignable(signature.ret, block_ty) {
                             return Error(type_error(
                                     "block value has type " + type_name(block_ty) + ", expected " + type_name(signature.ret),
@@ -3065,7 +3176,7 @@ fn check_contract_composition(
     }
     const next_stack = stack + [contract.name]
     for clause in contract.clauses {
-        if clause is ContractClause.NamedClause(name, _, span) {
+        if clause is NamedClause(name, _, span) {
             if enum_has(next_stack, name) {
                 return Error(diagnostic(
                         DiagnosticKind.Contract,
@@ -3097,10 +3208,10 @@ fn check_contract_declarations(
         var post_names List[str] = []
         for clause in contract.clauses {
             match clause {
-                ContractClause.PreClause(expr)               => {
+                PreClause(expr)               => {
                     const _checked = check_condition(state, expr, expr.span)?
                 }
-                ContractClause.PostClause(result_name, expr) => {
+                PostClause(result_name, expr) => {
                     if result_name is Some(name) {
                         if !enum_has(post_names, name) {
                             bind(state, name, Type.TUnknown, true)
@@ -3109,7 +3220,7 @@ fn check_contract_declarations(
                     }
                     const _checked = check_condition(state, expr, expr.span)?
                 }
-                ContractClause.NamedClause(name, args, span) => {
+                NamedClause(name, args, span) => {
                     if find_contract_decl(contracts, name) is Some(target) {
                         if args.len != target.params.len {
                             pop_scope(state)
@@ -3182,7 +3293,7 @@ fn check_type_invariants(
 ) Result[bool, Diagnostic] {
     for declaration in declarations {
         match declaration.kind {
-            TypeDeclKind.RefinementDecl(base, invariants) => {
+            RefinementDecl(base, invariants) => {
                 const previous_pure = state.current_pure
                 state.current_pure = true
                 push_scope(state)
@@ -3194,7 +3305,7 @@ fn check_type_invariants(
                 pop_scope(state)
                 state.current_pure = previous_pure
             }
-            TypeDeclKind.RecordInvariantDecl(fields, invariants) => {
+            RecordInvariantDecl(fields, invariants) => {
                 const previous_pure = state.current_pure
                 state.current_pure = true
                 push_scope(state)
@@ -3242,7 +3353,8 @@ fn no_fields_decl() List[FieldDecl] {
     return empty
 }
 
-fn builtin_type_expr(name str) TypeExpr => TypeExpr { span = zero_span(), kind = TypeExprKind.TypeName(name) }
+fn builtin_type_expr(name str) TypeExpr =>
+    TypeExpr { span = zero_span(), kind = TypeExprKind.TypeName(name) }
 
 fn builtin_field(name str, ty str) FieldDecl => FieldDecl {
     name = name,

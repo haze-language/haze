@@ -545,17 +545,17 @@ pub fn serve(listener Listener,
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason ServerError) str => match reason {
-    ServerError.ServerInvalidAddress(address) => "invalid address " + address
-    ServerError.ServerInvalidPort(port)       => "invalid port " + $"{port}"
-    ServerError.ServerSocketFailed(operation) => "socket operation failed: " + operation
-    ServerError.ServerBindFailed(address)     => "failed to bind " + address
-    ServerError.ServerListenFailed(address)   => "failed to listen on " + address
-    ServerError.ServerConnectFailed(address)  => "failed to connect to " + address
-    ServerError.ServerAcceptFailed            => "accept failed"
-    ServerError.ServerReadFailed              => "read failed"
-    ServerError.ServerWriteFailed             => "write failed"
-    ServerError.ServerShutdownFailed          => "shutdown failed"
-    ServerError.ServerUnsupported(feature)    => "unsupported: " + feature
+    ServerInvalidAddress(address) => "invalid address " + address
+    ServerInvalidPort(port)       => "invalid port " + $"{port}"
+    ServerSocketFailed(operation) => "socket operation failed: " + operation
+    ServerBindFailed(address)     => "failed to bind " + address
+    ServerListenFailed(address)   => "failed to listen on " + address
+    ServerConnectFailed(address)  => "failed to connect to " + address
+    ServerAcceptFailed            => "accept failed"
+    ServerReadFailed              => "read failed"
+    ServerWriteFailed             => "write failed"
+    ServerShutdownFailed          => "shutdown failed"
+    ServerUnsupported(feature)    => "unsupported: " + feature
 }
 
 @cfg(family == unix)

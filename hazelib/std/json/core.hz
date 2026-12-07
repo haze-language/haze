@@ -467,12 +467,12 @@ fn indent_text(count i32) str {
 
 /// Serialize `value` as compact JSON.
 pub fn stringify(value Json) str => match value {
-    Json.JsonNull            => "null"
-    Json.JsonBool(flag)      => if flag { "true" } else { "false" }
-    Json.JsonInteger(number) => $"{number}"
-    Json.JsonFloat(number)   => $"{number}"
-    Json.JsonString(text)    => escape_string(text)
-    Json.JsonArray(items)    => {
+    JsonNull            => "null"
+    JsonBool(flag)      => if flag { "true" } else { "false" }
+    JsonInteger(number) => $"{number}"
+    JsonFloat(number)   => $"{number}"
+    JsonString(text)    => escape_string(text)
+    JsonArray(items)    => {
         var out = "["
         for i in 0..items.len {
             if i > 0
@@ -481,7 +481,7 @@ pub fn stringify(value Json) str => match value {
         }
         out + "]"
     }
-    Json.JsonObject(fields)  => {
+    JsonObject(fields)  => {
         var out = "{"
         const names = fields.keys()
         for i in 0..names.len {
@@ -497,7 +497,7 @@ pub fn stringify(value Json) str => match value {
 
 /// Serialize `value` with newlines and indentation at the given nesting depth.
 fn stringify_pretty_at(value Json, indent i32, depth i32) str => match value {
-    Json.JsonArray(items)   => {
+    JsonArray(items)   => {
         if items.len == 0 {
             "[]"
         } else {
@@ -512,7 +512,7 @@ fn stringify_pretty_at(value Json, indent i32, depth i32) str => match value {
             out + indent_text(depth * indent) + "]"
         }
     }
-    Json.JsonObject(fields) => {
+    JsonObject(fields) => {
         const names = fields.keys()
         if names.len == 0 {
             "{}"
@@ -551,13 +551,13 @@ fn object_lookup(fields Map[str, Json], key str) Option[Json] {
 
 /// Return the value of `key` when `value` is an object, otherwise `None`.
 pub fn get(value Json, key str) Option[Json] => match value {
-    Json.JsonObject(fields) => object_lookup(fields, key)
+    JsonObject(fields) => object_lookup(fields, key)
     _                  => None
 }
 
 /// Report whether `value` is an object containing `key`.
 pub fn has(value Json, key str) bool => match value {
-    Json.JsonObject(fields) => {
+    JsonObject(fields) => {
         for name in fields
             if name == key
                 return true
@@ -569,7 +569,7 @@ pub fn has(value Json, key str) bool => match value {
 /// Return the item at `index` when `value` is an array and the index is in
 /// range, otherwise `None`.
 pub fn at(value Json, index i32) Option[Json] => match value {
-    Json.JsonArray(items) => {
+    JsonArray(items) => {
         if index < 0 || index >= items.len
             None
         else
@@ -580,78 +580,78 @@ pub fn at(value Json, index i32) Option[Json] => match value {
 
 /// Return the string contents, or `None` for other types.
 pub fn as_string(value Json) Option[str] => match value {
-    Json.JsonString(text) => Some(text)
+    JsonString(text) => Some(text)
     _                => None
 }
 
 /// Return the boolean contents, or `None` for other types.
 pub fn as_bool(value Json) Option[bool] => match value {
-    Json.JsonBool(flag) => Some(flag)
+    JsonBool(flag) => Some(flag)
     _              => None
 }
 
 /// Return the integer contents, or `None` for other types.
 pub fn as_integer(value Json) Option[i64] => match value {
-    Json.JsonInteger(number) => Some(number)
+    JsonInteger(number) => Some(number)
     _                   => None
 }
 
 /// Return the number as `f64`, widening integers, or `None` for other types.
 pub fn as_float(value Json) Option[f64] => match value {
-    Json.JsonFloat(number)   => Some(number)
-    Json.JsonInteger(number) => Some(cast[f64](number))
+    JsonFloat(number)   => Some(number)
+    JsonInteger(number) => Some(cast[f64](number))
     _                   => None
 }
 
 /// Return the items when `value` is an array, otherwise `None`.
 pub fn as_array(value Json) Option[List[Json]] => match value {
-    Json.JsonArray(items) => Some(items)
+    JsonArray(items) => Some(items)
     _                => None
 }
 
 /// Return the fields when `value` is an object, otherwise `None`.
 pub fn as_object(value Json) Option[Map[str, Json]] => match value {
-    Json.JsonObject(fields) => Some(fields)
+    JsonObject(fields) => Some(fields)
     _                  => None
 }
 
 /// Report whether `value` is `JsonNull`.
 pub fn is_null(value Json) bool => match value {
-    Json.JsonNull => true
+    JsonNull => true
     _        => false
 }
 
 /// Return the item count, field count, or byte length for arrays, objects, and
 /// strings; 0 for scalars.
 pub fn length(value Json) i32 => match value {
-    Json.JsonArray(items)   => items.len
-    Json.JsonObject(fields) => fields.len
-    Json.JsonString(text)   => trunc[i32](text.len)
+    JsonArray(items)   => items.len
+    JsonObject(fields) => fields.len
+    JsonString(text)   => trunc[i32](text.len)
     _                  => 0
 }
 
 /// Return the JSON type name of `value`.
 pub fn type_name(value Json) str => match value {
-    Json.JsonNull       => "null"
-    Json.JsonBool(_)    => "bool"
-    Json.JsonInteger(_) => "integer"
-    Json.JsonFloat(_)   => "float"
-    Json.JsonString(_)  => "string"
-    Json.JsonArray(_)   => "array"
-    Json.JsonObject(_)  => "object"
+    JsonNull       => "null"
+    JsonBool(_)    => "bool"
+    JsonInteger(_) => "integer"
+    JsonFloat(_)   => "float"
+    JsonString(_)  => "string"
+    JsonArray(_)   => "array"
+    JsonObject(_)  => "object"
 }
 
 /// Format an error as a human-readable line and column message.
 pub fn message(reason JsonError) str => "JSON error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
-    JsonErrorKind.JsonUnexpectedEnd      => "unexpected end of input"
-    JsonErrorKind.JsonUnexpectedByte(ch) => "unexpected byte " + $"{ch}"
-    JsonErrorKind.JsonInvalidString      => "invalid string"
-    JsonErrorKind.JsonInvalidEscape      => "invalid escape"
-    JsonErrorKind.JsonInvalidUnicode     => "invalid unicode escape"
-    JsonErrorKind.JsonInvalidNumber      => "invalid number"
-    JsonErrorKind.JsonTrailingData       => "trailing data"
-    JsonErrorKind.JsonDepthExceeded      => "nesting depth exceeded"
+    JsonUnexpectedEnd      => "unexpected end of input"
+    JsonUnexpectedByte(ch) => "unexpected byte " + $"{ch}"
+    JsonInvalidString      => "invalid string"
+    JsonInvalidEscape      => "invalid escape"
+    JsonInvalidUnicode     => "invalid unicode escape"
+    JsonInvalidNumber      => "invalid number"
+    JsonTrailingData       => "trailing data"
+    JsonDepthExceeded      => "nesting depth exceeded"
 }
 
 /// Parse `text`, falling back to `JsonNull` on failure.
@@ -663,23 +663,23 @@ fn must_parse(text str) Json => match parse(text) {
 test "parses primitives" {
     assert is_null(must_parse("null"))
     assert match must_parse("true") {
-        Json.JsonBool(value) => value
+        JsonBool(value) => value
         _               => false
     }
     assert match must_parse(" -42 ") {
-        Json.JsonInteger(value) => value == -42
+        JsonInteger(value) => value == -42
         _                  => false
     }
     assert match must_parse("3.5e2") {
-        Json.JsonFloat(value) => value == 350.0
+        JsonFloat(value) => value == 350.0
         _                => false
     }
     assert match must_parse("\"hello\\nworld\"") {
-        Json.JsonString(value) => value == "hello\nworld"
+        JsonString(value) => value == "hello\nworld"
         _                 => false
     }
     assert match must_parse("\"\\u00e9\"") {
-        Json.JsonString(value) => value == "é"
+        JsonString(value) => value == "é"
         _                 => false
     }
 }
@@ -689,7 +689,7 @@ test "parses arrays and objects" {
     assert !is_null(value)
     assert match get(value, "a") {
         Some(inner) => match inner {
-            Json.JsonArray(items) => items.len == 3
+            JsonArray(items) => items.len == 3
             _                => false
         }
         None        => false
@@ -697,7 +697,7 @@ test "parses arrays and objects" {
     assert match get(value, "b") {
         Some(inner) => match get(inner, "c") {
             Some(flag) => match flag {
-                Json.JsonBool(enabled) => enabled
+                JsonBool(enabled) => enabled
                 _                 => false
             }
             None       => false
@@ -712,7 +712,7 @@ test "parses arrays and objects" {
     }
     assert match at(items_value, 1) {
         Some(inner) => match inner {
-            Json.JsonInteger(number) => number == 2
+            JsonInteger(number) => number == 2
             _                   => false
         }
         None        => false

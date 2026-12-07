@@ -13,8 +13,8 @@ type Choice =
 
 fn choose(choice Choice) Result[i32, Payload] {
     const result = match choice {
-        Choice.First  => Success(1)
-        Choice.Second => Error(Payload { label = "match-bad" })
+        First  => Success(1)
+        Second => Error(Payload { label = "match-bad" })
     }
     return match result {
         Success(value) => Success(value)

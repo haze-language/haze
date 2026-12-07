@@ -295,7 +295,8 @@ fn parse_escape_atom(parser RegexParser) Result[RegexNode, RegexError] {
         }
     return match escaped_literal(escaped) {
         Some(value) => Success(RegexNode.RLiteral(value))
-        None        => Error(RegexError.RegexUnexpectedByte(error_at(parser.text, parser.index - 1), escaped))
+        None        =>
+            Error(RegexError.RegexUnexpectedByte(error_at(parser.text, parser.index - 1), escaped))
     }
 }
 
@@ -367,7 +368,7 @@ fn parse_sequence(parser RegexParser) Result[RegexNode, RegexError] {
             break
         if ch == 42 || ch == 43 || ch == 63
             return Error(RegexError.RegexUnexpectedByte(error_at(parser.text, parser.index), ch))
-        var atom RegexNode = RegexNode.RAny
+        var atom RegexNode = .RAny
         if ch == 40 {
             parser.index += 1
             var capture = true
@@ -544,14 +545,14 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
     if !step(state)
         return false
     match node {
-        RegexNode.RLiteral(value)          => {
+        RLiteral(value)          => {
             if pos >= state.text.len
                 return false
             if !byte_equal(value, state.text[cast[u64](pos)], state.options)
                 return false
             return cont(pos + 1)
         }
-        RegexNode.RAny                     => {
+        RAny                     => {
             if pos >= state.text.len
                 return false
             const ch = state.text[cast[u64](pos)]
@@ -559,14 +560,14 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
                 return false
             return cont(pos + 1)
         }
-        RegexNode.RClass(negated, ranges)  => {
+        RClass(negated, ranges)  => {
             if pos >= state.text.len
                 return false
             if !class_matches(negated, ranges, state.text[cast[u64](pos)], state.options)
                 return false
             return cont(pos + 1)
         }
-        RegexNode.RStart                   => {
+        RStart                   => {
             if pos == 0
                 return cont(pos)
             if state.options.multiline && pos > 0 &&
@@ -574,14 +575,14 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
                 return cont(pos)
             return false
         }
-        RegexNode.REnd                     => {
+        REnd                     => {
             if pos >= state.text.len
                 return cont(pos)
             if state.options.multiline && state.text[cast[u64](pos)] == 10
                 return cont(pos)
             return false
         }
-        RegexNode.RWordBoundary(negated)   => {
+        RWordBoundary(negated)   => {
             var before = false
             var after = false
             if pos > 0
@@ -593,10 +594,10 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
                 return cont(pos)
             return false
         }
-        RegexNode.RSequence(parts)         => {
+        RSequence(parts)         => {
             return match_parts_then(parts, 0, pos, state, cont)
         }
-        RegexNode.RAlternation(options)    => {
+        RAlternation(options)    => {
             for option in options {
                 const snapshot = copy_captures(state.captures)
                 if match_node(option, pos, state, cont)
@@ -605,10 +606,10 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
             }
             return false
         }
-        RegexNode.RRepeat(inner, min, max) => {
+        RRepeat(inner, min, max) => {
             return match_repeat(inner, 0, pos, min, max, state, cont)
         }
-        RegexNode.RGroup(inner, index)     => {
+        RGroup(inner, index)     => {
             const snapshot = copy_captures(state.captures)
             var previous = RegexCapture { start = -1, end = -1 }
             if index >= 0 && index < state.captures.len

@@ -34,7 +34,7 @@ fn main() {
 
     const box = Box.Full(5)
     match box {
-        Box.Full(v) => print(v)
-        Box.Empty => print(0)
+        Full(v) => print(v)
+        Empty => print(0)
     }
 }

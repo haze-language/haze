@@ -1,4 +1,4 @@
-// Enum patterns are qualified.
+// Enum patterns may use the bare variant name.
 
 type Color enum {
     Red

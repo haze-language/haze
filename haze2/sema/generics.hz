@@ -173,9 +173,9 @@ fn bind_type(
     type_args TypeArgsTable,
     at        Span,
 ) Result[List[TypeArg], Diagnostic] {
-    if pattern.kind is TypeExprKind.TypeName(name) {
+    if pattern.kind is TypeName(name) {
         if enum_has(generic.type_params, name) {
-            if actual is Type.TUnknown {
+            if actual is TUnknown {
                 return Error(infer_error("cannot infer type parameter '" + name + "'", at))
             }
             if type_arg_get(bindings, name) is Some(existing) {
@@ -191,18 +191,18 @@ fn bind_type(
         }
         return Success(bindings)
     }
-    if pattern.kind is TypeExprKind.TypeApply(name, args) {
+    if pattern.kind is TypeApply(name, args) {
         if name == "List" && args.len == 1 {
-            if actual is Type.TList(element) {
+            if actual is TList(element) {
                 return bind_type(generic, args[0], element, bindings, type_args, at)
             }
         }
         var actual_name = ""
-        if actual is Type.TRecord(record_name) {
+        if actual is TRecord(record_name) {
             actual_name = record_name
-        } else if actual is Type.TSum(sum_name) {
+        } else if actual is TSum(sum_name) {
             actual_name = sum_name
-        } else if actual is Type.TEnum(enum_name) {
+        } else if actual is TEnum(enum_name) {
             actual_name = enum_name
         }
         if actual_name.len > 0 {
@@ -237,8 +237,8 @@ fn infer_type_args(
             Some(found) => found
             None        => Type.TUnknown
         }
-        if actual is Type.TUnknown {
-            if args[i].kind is ExprKind.EName(argument_name) {
+        if actual is TUnknown {
+            if args[i].kind is EName(argument_name) {
                 if type_arg_get(state.param_env, argument_name) is Some(found) {
                     actual = found
                 }
@@ -283,7 +283,7 @@ fn instance_name(generic FunctionDecl, args List[TypeArg]) str {
 }
 
 fn type_to_expr(at Span, ty Type) TypeExpr => match ty {
-    Type.TList(element) => TypeExpr {
+    TList(element) => TypeExpr {
         span = at,
         kind = TypeExprKind.TypeApply("List", [type_to_expr(at, element)]),
     }
@@ -291,77 +291,77 @@ fn type_to_expr(at Span, ty Type) TypeExpr => match ty {
 }
 
 fn type_from_expr(value TypeExpr, bindings List[TypeArg]) Type {
-    if value.kind is TypeExprKind.TypeName(name) {
+    if value.kind is TypeName(name) {
         if type_arg_get(bindings, name) is Some(found) {
             return found
         }
         if name == "i8" {
-            return Type.TI8
+            return .TI8
         }
         if name == "i16" {
-            return Type.TI16
+            return .TI16
         }
         if name == "i32" {
-            return Type.TI32
+            return .TI32
         }
         if name == "i64" {
-            return Type.TI64
+            return .TI64
         }
         if name == "u8" {
-            return Type.TU8
+            return .TU8
         }
         if name == "u16" {
-            return Type.TU16
+            return .TU16
         }
         if name == "u32" {
-            return Type.TU32
+            return .TU32
         }
         if name == "u64" {
-            return Type.TU64
+            return .TU64
         }
         if name == "f64" {
-            return Type.TF64
+            return .TF64
         }
         if name == "bool" {
-            return Type.TBool
+            return .TBool
         }
         if name == "str" {
-            return Type.TStr
+            return .TStr
         }
         if name == "bytes" {
-            return Type.TBytes
+            return .TBytes
         }
         if name == "rune" {
-            return Type.TRune
+            return .TRune
         }
         if name == "void" {
-            return Type.TVoid
+            return .TVoid
         }
-        return Type.TRecord(name)
+        return .TRecord(name)
     }
-    if value.kind is TypeExprKind.TypeApply(name, args) {
+    if value.kind is TypeApply(name, args) {
         if name == "List" && args.len == 1 {
-            return Type.TList(type_from_expr(args[0], bindings))
+            return .TList(type_from_expr(args[0], bindings))
         }
     }
-    return Type.TUnknown
+    return .TUnknown
 }
 
 fn subst_type(value TypeExpr, bindings List[TypeArg]) TypeExpr {
-    if value.kind is TypeExprKind.TypeName(name) {
+    if value.kind is TypeName(name) {
         if type_arg_get(bindings, name) is Some(ty) {
             return type_to_expr(value.span, ty)
         }
         return value
     }
-    if value.kind is TypeExprKind.TypeApply(name, args) {
+    if value.kind is TypeApply(name, args) {
         var new_args List[TypeExpr] = []
         for arg in args {
             new_args = new_args + [subst_type(arg, bindings)]
         }
         return TypeExpr { span = value.span, kind = TypeExprKind.TypeApply(name, new_args) }
     }
-    if value.kind is TypeExprKind.TypeFunction(params, ret) {
+    if value.kind is TypeFunction(params, ret) {
         var new_params List[TypeExpr] = []
         for param in params {
             new_params = new_params + [subst_type(param, bindings)]
@@ -391,29 +391,29 @@ fn subst_expr(value Expr, bindings List[TypeArg]) Expr => value
 
 fn subst_stmt(value Stmt, bindings List[TypeArg]) Stmt {
     const kind = match value.kind {
-        StmtKind.SLet(is_const, name, annotation, initial) => StmtKind.SLet(
+        SLet(is_const, name, annotation, initial) => StmtKind.SLet(
             is_const,
             name,
             subst_annotation(annotation, bindings),
             initial,
         )
-        StmtKind.SAssign(target, op, operand) => StmtKind.SAssign(target, op, operand)
-        StmtKind.SExpr(expr) => StmtKind.SExpr(expr)
-        StmtKind.SFor(kind, invariants, body) => {
+        SAssign(target, op, operand) => StmtKind.SAssign(target, op, operand)
+        SExpr(expr) => StmtKind.SExpr(expr)
+        SFor(kind, invariants, body) => {
             const for_kind = match kind {
-                ForKind.ForRange(name, lower, upper) => ForKind.ForRange(name, lower, upper)
-                ForKind.ForEach(name, iterable)      => ForKind.ForEach(name, iterable)
-                ForKind.ForWhile(condition)          => ForKind.ForWhile(condition)
-                ForKind.ForEver                      => ForKind.ForEver
+                ForRange(name, lower, upper) => ForKind.ForRange(name, lower, upper)
+                ForEach(name, iterable)      => ForKind.ForEach(name, iterable)
+                ForWhile(condition)          => ForKind.ForWhile(condition)
+                ForEver                      => ForKind.ForEver
             }
             StmtKind.SFor(for_kind, invariants, subst_block(body, bindings))
         }
-        StmtKind.SReturn(result) => StmtKind.SReturn(result)
-        StmtKind.SBreak => StmtKind.SBreak
-        StmtKind.SContinue => StmtKind.SContinue
-        StmtKind.SDefer(inner) => StmtKind.SDefer(subst_expr(inner, bindings))
-        StmtKind.SBlock(block) => StmtKind.SBlock(subst_block(block, bindings))
-        StmtKind.SBulk(declarations) => {
+        SReturn(result) => StmtKind.SReturn(result)
+        SBreak => StmtKind.SBreak
+        SContinue => StmtKind.SContinue
+        SDefer(inner) => StmtKind.SDefer(subst_expr(inner, bindings))
+        SBlock(block) => StmtKind.SBlock(subst_block(block, bindings))
+        SBulk(declarations) => {
             var new_declarations List[Stmt] = []
             for declaration in declarations {
                 new_declarations = new_declarations + [subst_stmt(declaration, bindings)]
@@ -429,31 +429,33 @@ fn clone_pattern(state MonoState, value Pattern) Pattern =>
 
 fn clone_expr(state MonoState, value Expr) Expr {
     const kind = match value.kind {
-        ExprKind.EInt(number) => ExprKind.EInt(number)
-        ExprKind.EUInt(number) => ExprKind.EUInt(number)
-        ExprKind.EFloat(number) => ExprKind.EFloat(number)
-        ExprKind.EString(text) => ExprKind.EString(text)
-        ExprKind.EBool(flag) => ExprKind.EBool(flag)
-        ExprKind.EName(name) => ExprKind.EName(name)
-        ExprKind.EUnary(op, operand) => ExprKind.EUnary(op, clone_expr(state, operand))
-        ExprKind.EBinary(op, left, right) => ExprKind.EBinary(op, clone_expr(state, left), clone_expr(state, right))
-        ExprKind.ECall(callee, args) => {
+        EInt(number) => ExprKind.EInt(number)
+        EUInt(number) => ExprKind.EUInt(number)
+        EFloat(number) => ExprKind.EFloat(number)
+        EString(text) => ExprKind.EString(text)
+        EBool(flag) => ExprKind.EBool(flag)
+        EName(name) => ExprKind.EName(name)
+        EUnary(op, operand) => ExprKind.EUnary(op, clone_expr(state, operand))
+        EBinary(op, left, right) =>
+            ExprKind.EBinary(op, clone_expr(state, left), clone_expr(state, right))
+        ECall(callee, args) => {
             var new_args List[Expr] = []
             for arg in args {
                 new_args = new_args + [clone_expr(state, arg)]
             }
             ExprKind.ECall(clone_expr(state, callee), new_args)
         }
-        ExprKind.EField(object, field) => ExprKind.EField(clone_expr(state, object), field)
-        ExprKind.EIndex(object, index) => ExprKind.EIndex(clone_expr(state, object), clone_expr(state, index))
-        ExprKind.EList(items) => {
+        EField(object, field) => ExprKind.EField(clone_expr(state, object), field)
+        EIndex(object, index) =>
+            ExprKind.EIndex(clone_expr(state, object), clone_expr(state, index))
+        EList(items) => {
             var new_items List[Expr] = []
             for item in items {
                 new_items = new_items + [clone_expr(state, item)]
             }
             ExprKind.EList(new_items)
         }
-        ExprKind.ERecord(type_name, fields) => {
+        ERecord(type_name, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -464,7 +466,7 @@ fn clone_expr(state MonoState, value Expr) Expr {
             }
             ExprKind.ERecord(type_name, new_fields)
         }
-        ExprKind.EGenericRecord(type_name, type_args, fields) => {
+        EGenericRecord(type_name, type_args, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -475,10 +477,12 @@ fn clone_expr(state MonoState, value Expr) Expr {
             }
             ExprKind.EGenericRecord(type_name, type_args, new_fields)
         }
-        ExprKind.ECast(target, truncate, inner) => ExprKind.ECast(target, truncate, clone_expr(state, inner))
-        ExprKind.EIs(subject, pattern) => ExprKind.EIs(clone_expr(state, subject), clone_pattern(state, pattern))
-        ExprKind.ETry(inner) => ExprKind.ETry(clone_expr(state, inner))
-        ExprKind.EIf(condition, then_block, else_block) => ExprKind.EIf(
+        ECast(target, truncate, inner) =>
+            ExprKind.ECast(target, truncate, clone_expr(state, inner))
+        EIs(subject, pattern) =>
+            ExprKind.EIs(clone_expr(state, subject), clone_pattern(state, pattern))
+        ETry(inner) => ExprKind.ETry(clone_expr(state, inner))
+        EIf(condition, then_block, else_block) => ExprKind.EIf(
             clone_expr(state, condition),
             clone_block(state, then_block),
             match else_block {
@@ -486,7 +490,7 @@ fn clone_expr(state MonoState, value Expr) Expr {
                 None        => None
             },
         )
-        ExprKind.EMatch(subject, arms) => {
+        EMatch(subject, arms) => {
             var new_arms List[MatchArm] = []
             for arm in arms {
                 new_arms = new_arms + [MatchArm {
@@ -497,12 +501,12 @@ fn clone_expr(state MonoState, value Expr) Expr {
             }
             ExprKind.EMatch(clone_expr(state, subject), new_arms)
         }
-        ExprKind.EBlock(block) => ExprKind.EBlock(clone_block(state, block))
-        ExprKind.ELambda(params, ret, body) => ExprKind.ELambda(params, ret, match body {
-                FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(clone_expr(state, expr))
-                FunctionBody.BlockBody(block) => FunctionBody.BlockBody(clone_block(state, block))
+        EBlock(block) => ExprKind.EBlock(clone_block(state, block))
+        ELambda(params, ret, body) => ExprKind.ELambda(params, ret, match body {
+                ExprBody(expr)   => FunctionBody.ExprBody(clone_expr(state, expr))
+                BlockBody(block) => FunctionBody.BlockBody(clone_block(state, block))
             })
-        ExprKind.EClosure(name, captures) => {
+        EClosure(name, captures) => {
             var new_captures List[Expr] = []
             for capture in captures {
                 new_captures = new_captures + [clone_expr(state, capture)]
@@ -515,18 +519,19 @@ fn clone_expr(state MonoState, value Expr) Expr {
 
 fn clone_stmt(state MonoState, value Stmt) Stmt {
     const kind = match value.kind {
-        StmtKind.SLet(is_const, name, annotation, initial) =>
+        SLet(is_const, name, annotation, initial) =>
             StmtKind.SLet(is_const, name, annotation, clone_expr(state, initial))
-        StmtKind.SAssign(target, op, operand) =>
+        SAssign(target, op, operand) =>
             StmtKind.SAssign(clone_expr(state, target), op, clone_expr(state, operand))
-        StmtKind.SExpr(expr) => StmtKind.SExpr(clone_expr(state, expr))
-        StmtKind.SFor(kind, invariants, body) => {
+        SExpr(expr) => StmtKind.SExpr(clone_expr(state, expr))
+        SFor(kind, invariants, body) => {
             const new_kind = match kind {
-                ForKind.ForRange(name, lower, upper) =>
+                ForRange(name, lower, upper) =>
                     ForKind.ForRange(name, clone_expr(state, lower), clone_expr(state, upper))
-                ForKind.ForEach(name, iterable)      => ForKind.ForEach(name, clone_expr(state, iterable))
-                ForKind.ForWhile(condition)          => ForKind.ForWhile(clone_expr(state, condition))
-                ForKind.ForEver                      => ForKind.ForEver
+                ForEach(name, iterable)      =>
+                    ForKind.ForEach(name, clone_expr(state, iterable))
+                ForWhile(condition)          => ForKind.ForWhile(clone_expr(state, condition))
+                ForEver                      => ForKind.ForEver
             }
             var new_invariants List[Expr] = []
             for invariant in invariants {
@@ -534,15 +539,15 @@ fn clone_stmt(state MonoState, value Stmt) Stmt {
             }
             StmtKind.SFor(new_kind, new_invariants, clone_block(state, body))
         }
-        StmtKind.SReturn(value) => StmtKind.SReturn(match value {
+        SReturn(value) => StmtKind.SReturn(match value {
                 Some(expr) => Some(clone_expr(state, expr))
                 None       => None
             })
-        StmtKind.SBreak => StmtKind.SBreak
-        StmtKind.SContinue => StmtKind.SContinue
-        StmtKind.SDefer(inner) => StmtKind.SDefer(clone_expr(state, inner))
-        StmtKind.SBlock(block) => StmtKind.SBlock(clone_block(state, block))
-        StmtKind.SBulk(declarations) => {
+        SBreak => StmtKind.SBreak
+        SContinue => StmtKind.SContinue
+        SDefer(inner) => StmtKind.SDefer(clone_expr(state, inner))
+        SBlock(block) => StmtKind.SBlock(clone_block(state, block))
+        SBulk(declarations) => {
             var new_declarations List[Stmt] = []
             for declaration in declarations {
                 new_declarations = new_declarations + [clone_stmt(state, declaration)]
@@ -562,9 +567,10 @@ fn clone_block(state MonoState, value Block) Block {
 }
 
 fn clone_clause(state MonoState, value ContractClause) ContractClause => match value {
-    ContractClause.PreClause(expr)               => ContractClause.PreClause(clone_expr(state, expr))
-    ContractClause.PostClause(result_name, expr) => ContractClause.PostClause(result_name, clone_expr(state, expr))
-    ContractClause.NamedClause(name, args, span) => {
+    PreClause(expr)               => ContractClause.PreClause(clone_expr(state, expr))
+    PostClause(result_name, expr) =>
+        ContractClause.PostClause(result_name, clone_expr(state, expr))
+    NamedClause(name, args, span) => {
         var new_args List[Expr] = []
         for arg in args {
             new_args = new_args + [clone_expr(state, arg)]
@@ -588,8 +594,8 @@ fn substitute_function(
             }]
     }
     const body = match generic.body {
-        FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(expr)
-        FunctionBody.BlockBody(block) => FunctionBody.BlockBody(subst_block(block, args))
+        ExprBody(expr)   => FunctionBody.ExprBody(expr)
+        BlockBody(block) => FunctionBody.BlockBody(subst_block(block, args))
     }
     var clauses List[ContractClause] = []
     for clause in generic.clauses {
@@ -629,28 +635,30 @@ fn rewrite_stmt(
     statement Stmt,
 ) Result[Stmt, Diagnostic] {
     const kind = match statement.kind {
-        StmtKind.SLet(is_const, name, annotation, initial) => StmtKind.SLet(
+        SLet(is_const, name, annotation, initial) => StmtKind.SLet(
             is_const,
             name,
             annotation,
             rewrite_expr(state, checked, initial)?,
         )
-        StmtKind.SAssign(target, op, operand) => StmtKind.SAssign(
+        SAssign(target, op, operand) => StmtKind.SAssign(
             rewrite_expr(state, checked, target)?,
             op,
             rewrite_expr(state, checked, operand)?,
         )
-        StmtKind.SExpr(expr) => StmtKind.SExpr(rewrite_expr(state, checked, expr)?)
-        StmtKind.SFor(for_kind, invariants, body) => {
+        SExpr(expr) => StmtKind.SExpr(rewrite_expr(state, checked, expr)?)
+        SFor(for_kind, invariants, body) => {
             const new_kind = match for_kind {
-                ForKind.ForRange(name, lower, upper) => ForKind.ForRange(
+                ForRange(name, lower, upper) => ForKind.ForRange(
                     name,
                     rewrite_expr(state, checked, lower)?,
                     rewrite_expr(state, checked, upper)?,
                 )
-                ForKind.ForEach(name, iterable)      => ForKind.ForEach(name, rewrite_expr(state, checked, iterable)?)
-                ForKind.ForWhile(condition)          => ForKind.ForWhile(rewrite_expr(state, checked, condition)?)
-                ForKind.ForEver                      => ForKind.ForEver
+                ForEach(name, iterable)      =>
+                    ForKind.ForEach(name, rewrite_expr(state, checked, iterable)?)
+                ForWhile(condition)          =>
+                    ForKind.ForWhile(rewrite_expr(state, checked, condition)?)
+                ForEver                      => ForKind.ForEver
             }
             var new_invariants List[Expr] = []
             for invariant in invariants {
@@ -658,15 +666,15 @@ fn rewrite_stmt(
             }
             StmtKind.SFor(new_kind, new_invariants, rewrite_block(state, checked, body)?)
         }
-        StmtKind.SReturn(value) => StmtKind.SReturn(match value {
+        SReturn(value) => StmtKind.SReturn(match value {
                 Some(expr) => Some(rewrite_expr(state, checked, expr)?)
                 None       => None
             })
-        StmtKind.SBreak => StmtKind.SBreak
-        StmtKind.SContinue => StmtKind.SContinue
-        StmtKind.SDefer(inner) => StmtKind.SDefer(rewrite_expr(state, checked, inner)?)
-        StmtKind.SBlock(block) => StmtKind.SBlock(rewrite_block(state, checked, block)?)
-        StmtKind.SBulk(declarations) => {
+        SBreak => StmtKind.SBreak
+        SContinue => StmtKind.SContinue
+        SDefer(inner) => StmtKind.SDefer(rewrite_expr(state, checked, inner)?)
+        SBlock(block) => StmtKind.SBlock(rewrite_block(state, checked, block)?)
+        SBulk(declarations) => {
             var new_declarations List[Stmt] = []
             for declaration in declarations {
                 new_declarations = new_declarations + [rewrite_stmt(state, checked, declaration)?]
@@ -683,24 +691,24 @@ fn rewrite_expr(
     value   Expr,
 ) Result[Expr, Diagnostic] {
     const kind = match value.kind {
-        ExprKind.EInt(number) => ExprKind.EInt(number)
-        ExprKind.EUInt(number) => ExprKind.EUInt(number)
-        ExprKind.EFloat(number) => ExprKind.EFloat(number)
-        ExprKind.EString(text) => ExprKind.EString(text)
-        ExprKind.EBool(flag) => ExprKind.EBool(flag)
-        ExprKind.EName(name) => ExprKind.EName(name)
-        ExprKind.EUnary(op, operand) => ExprKind.EUnary(op, rewrite_expr(state, checked, operand)?)
-        ExprKind.EBinary(op, left, right) => ExprKind.EBinary(
+        EInt(number) => ExprKind.EInt(number)
+        EUInt(number) => ExprKind.EUInt(number)
+        EFloat(number) => ExprKind.EFloat(number)
+        EString(text) => ExprKind.EString(text)
+        EBool(flag) => ExprKind.EBool(flag)
+        EName(name) => ExprKind.EName(name)
+        EUnary(op, operand) => ExprKind.EUnary(op, rewrite_expr(state, checked, operand)?)
+        EBinary(op, left, right) => ExprKind.EBinary(
             op,
             rewrite_expr(state, checked, left)?,
             rewrite_expr(state, checked, right)?,
         )
-        ExprKind.ECall(callee, args) => {
+        ECall(callee, args) => {
             var new_args List[Expr] = []
             for arg in args {
                 new_args = new_args + [rewrite_expr(state, checked, arg)?]
             }
-            if callee.kind is ExprKind.EName(name) {
+            if callee.kind is EName(name) {
                 if find_generic(state, name) is Some(generic) {
                     const type_args = infer_type_args(state, checked, generic, args, value.span)?
                     const instance = specialize(state, checked, generic, type_args, value.span)?
@@ -717,19 +725,20 @@ fn rewrite_expr(
                 ExprKind.ECall(rewrite_expr(state, checked, callee)?, new_args)
             }
         }
-        ExprKind.EField(object, field) => ExprKind.EField(rewrite_expr(state, checked, object)?, field)
-        ExprKind.EIndex(object, index) => ExprKind.EIndex(
+        EField(object, field) =>
+            ExprKind.EField(rewrite_expr(state, checked, object)?, field)
+        EIndex(object, index) => ExprKind.EIndex(
             rewrite_expr(state, checked, object)?,
             rewrite_expr(state, checked, index)?,
         )
-        ExprKind.EList(items) => {
+        EList(items) => {
             var new_items List[Expr] = []
             for item in items {
                 new_items = new_items + [rewrite_expr(state, checked, item)?]
             }
             ExprKind.EList(new_items)
         }
-        ExprKind.ERecord(type_name_value, fields) => {
+        ERecord(type_name_value, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -740,7 +749,7 @@ fn rewrite_expr(
             }
             ExprKind.ERecord(type_name_value, new_fields)
         }
-        ExprKind.EGenericRecord(type_name_value, type_args, fields) => {
+        EGenericRecord(type_name_value, type_args, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -751,11 +760,12 @@ fn rewrite_expr(
             }
             ExprKind.EGenericRecord(type_name_value, type_args, new_fields)
         }
-        ExprKind.ECast(target, truncate, inner) =>
+        ECast(target, truncate, inner) =>
             ExprKind.ECast(target, truncate, rewrite_expr(state, checked, inner)?)
-        ExprKind.EIs(subject, pattern) => ExprKind.EIs(rewrite_expr(state, checked, subject)?, pattern)
-        ExprKind.ETry(inner) => ExprKind.ETry(rewrite_expr(state, checked, inner)?)
-        ExprKind.EIf(condition, then_block, else_block) => ExprKind.EIf(
+        EIs(subject, pattern) =>
+            ExprKind.EIs(rewrite_expr(state, checked, subject)?, pattern)
+        ETry(inner) => ExprKind.ETry(rewrite_expr(state, checked, inner)?)
+        EIf(condition, then_block, else_block) => ExprKind.EIf(
             rewrite_expr(state, checked, condition)?,
             rewrite_block(state, checked, then_block)?,
             match else_block {
@@ -763,7 +773,7 @@ fn rewrite_expr(
                 None        => None
             },
         )
-        ExprKind.EMatch(subject, arms) => {
+        EMatch(subject, arms) => {
             var new_arms List[MatchArm] = []
             for arm in arms {
                 new_arms = new_arms + [MatchArm {
@@ -774,12 +784,14 @@ fn rewrite_expr(
             }
             ExprKind.EMatch(rewrite_expr(state, checked, subject)?, new_arms)
         }
-        ExprKind.EBlock(block) => ExprKind.EBlock(rewrite_block(state, checked, block)?)
-        ExprKind.ELambda(params, ret, body) => ExprKind.ELambda(params, ret, match body {
-                FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(rewrite_expr(state, checked, expr)?)
-                FunctionBody.BlockBody(block) => FunctionBody.BlockBody(rewrite_block(state, checked, block)?)
-            })
-        ExprKind.EClosure(name, captures) => {
+        EBlock(block) => ExprKind.EBlock(rewrite_block(state, checked, block)?)
+        ELambda(params, ret, body) => ExprKind.ELambda(params, ret, match body {
+                ExprBody(expr)   =>
+                    FunctionBody.ExprBody(rewrite_expr(state, checked, expr)?)
+                    BlockBody(block) =>
+                        FunctionBody.BlockBody(rewrite_block(state, checked, block)?)
+                    })
+            EClosure(name, captures) => {
             var new_captures List[Expr] = []
             for capture in captures {
                 new_captures = new_captures + [rewrite_expr(state, checked, capture)?]
@@ -796,8 +808,9 @@ fn rewrite_function(
     function FunctionDecl,
 ) Result[FunctionDecl, Diagnostic] {
     const body = match function.body {
-        FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(rewrite_expr(state, checked, expr)?)
-        FunctionBody.BlockBody(block) => FunctionBody.BlockBody(rewrite_block(state, checked, block)?)
+        ExprBody(expr)   => FunctionBody.ExprBody(rewrite_expr(state, checked, expr)?)
+        BlockBody(block) =>
+            FunctionBody.BlockBody(rewrite_block(state, checked, block)?)
     }
     return Success(FunctionDecl {
             name = function.name,

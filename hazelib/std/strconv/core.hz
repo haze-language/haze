@@ -676,12 +676,12 @@ pub pure fn clamp_to_u8(value i64) u8 {
 
 /// Return a human-readable description of a `StrconvError`.
 pub fn message(reason StrconvError) str => match reason {
-    StrconvError.StrconvEmpty            => "empty input"
-    StrconvError.StrconvInvalidChar(pos) => "invalid character at byte " + $"{pos}"
-    StrconvError.StrconvInvalidRadix     => "radix must be between 2 and 36"
-    StrconvError.StrconvOverflow         => "value exceeds the target range"
-    StrconvError.StrconvUnderflow        => "negative value for an unsigned target"
-    StrconvError.StrconvInvalidSyntax    => "invalid syntax"
+    StrconvEmpty            => "empty input"
+    StrconvInvalidChar(pos) => "invalid character at byte " + $"{pos}"
+    StrconvInvalidRadix     => "radix must be between 2 and 36"
+    StrconvOverflow         => "value exceeds the target range"
+    StrconvUnderflow        => "negative value for an unsigned target"
+    StrconvInvalidSyntax    => "invalid syntax"
 }
 
 test "decimal parsing" {

@@ -507,7 +507,7 @@ test "invalid pattern" {
     assert expand("[abc") is Error(_)
     assert match expand_in(".", "a[b") {
         Error(reason) => match reason {
-            GlobError.GlobInvalid(_, position) => position == 1
+            GlobInvalid(_, position) => position == 1
             _                        => false
         }
         _             => false

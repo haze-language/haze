@@ -338,7 +338,8 @@ fn typed_value(def FlagDef, text str, argument str, index i32) Result[FlagValue,
     if (def.kind == FlagKind.FlagBool) {
         return match parse_bool_word(text) {
             Some(value) => Success(FlagValue.FlagBoolValue(value))
-            None        => Error(make_error(FlagErrorKind.FlagInvalidValue(def.name, text), argument, index))
+            None        =>
+                Error(make_error(FlagErrorKind.FlagInvalidValue(def.name, text), argument, index))
         }
     }
     if (def.kind == FlagKind.FlagString) {
@@ -347,12 +348,14 @@ fn typed_value(def FlagDef, text str, argument str, index i32) Result[FlagValue,
     if (def.kind == FlagKind.FlagInteger) {
         return match parse_i64(text) {
             Success(value) => Success(FlagValue.FlagIntegerValue(value))
-            Error(_)       => Error(make_error(FlagErrorKind.FlagInvalidValue(def.name, text), argument, index))
+            Error(_)       =>
+                Error(make_error(FlagErrorKind.FlagInvalidValue(def.name, text), argument, index))
         }
     }
     return match parse_f64(text) {
         Success(value) => Success(FlagValue.FlagFloatValue(value))
-        Error(_)       => Error(make_error(FlagErrorKind.FlagInvalidValue(def.name, text), argument, index))
+        Error(_)       =>
+            Error(make_error(FlagErrorKind.FlagInvalidValue(def.name, text), argument, index))
     }
 }
 
@@ -482,7 +485,7 @@ pub fn has(parsed Parsed, name str) bool => value(parsed, name) is Some(_)
 /// Return a parsed boolean, or `None` when the flag is missing or mistyped.
 pub fn boolean(parsed Parsed, name str) Option[bool] => match value(parsed, name) {
     Some(found) => match found {
-        FlagValue.FlagBoolValue(inner) => Some(inner)
+        FlagBoolValue(inner) => Some(inner)
         _                    => None
     }
     None        => None
@@ -491,7 +494,7 @@ pub fn boolean(parsed Parsed, name str) Option[bool] => match value(parsed, name
 /// Return a parsed string, or `None` when the flag is missing or mistyped.
 pub fn string(parsed Parsed, name str) Option[str] => match value(parsed, name) {
     Some(found) => match found {
-        FlagValue.FlagStringValue(inner) => Some(inner)
+        FlagStringValue(inner) => Some(inner)
         _                      => None
     }
     None        => None
@@ -500,7 +503,7 @@ pub fn string(parsed Parsed, name str) Option[str] => match value(parsed, name) 
 /// Return a parsed integer, or `None` when the flag is missing or mistyped.
 pub fn integer(parsed Parsed, name str) Option[i64] => match value(parsed, name) {
     Some(found) => match found {
-        FlagValue.FlagIntegerValue(inner) => Some(inner)
+        FlagIntegerValue(inner) => Some(inner)
         _                       => None
     }
     None        => None
@@ -509,7 +512,7 @@ pub fn integer(parsed Parsed, name str) Option[i64] => match value(parsed, name)
 /// Return a parsed float, or `None` when the flag is missing or mistyped.
 pub fn float(parsed Parsed, name str) Option[f64] => match value(parsed, name) {
     Some(found) => match found {
-        FlagValue.FlagFloatValue(inner) => Some(inner)
+        FlagFloatValue(inner) => Some(inner)
         _                     => None
     }
     None        => None
@@ -547,10 +550,10 @@ pub fn positional_count(parsed Parsed) i32 => parsed.positionals.len
 
 /// Render a value for help output.
 fn value_text(value FlagValue) str => match value {
-    FlagValue.FlagBoolValue(inner)    => if inner { "true" } else { "false" }
-    FlagValue.FlagStringValue(inner)  => "\"" + inner + "\""
-    FlagValue.FlagIntegerValue(inner) => $"{inner}"
-    FlagValue.FlagFloatValue(inner)   => $"{inner}"
+    FlagBoolValue(inner)    => if inner { "true" } else { "false" }
+    FlagStringValue(inner)  => "\"" + inner + "\""
+    FlagIntegerValue(inner) => $"{inner}"
+    FlagFloatValue(inner)   => $"{inner}"
 }
 
 /// Return the preferred prefix for option names in help output.
@@ -603,12 +606,13 @@ pub fn usage(set FlagSet) str {
 
 /// Format a parse error as a human-readable message.
 pub fn message(reason FlagError) str => match reason.kind {
-    FlagErrorKind.FlagUnknown(name)            => "unknown flag '-" + name + "'"
-    FlagErrorKind.FlagMissingValue(name)       => "missing value for flag '-" + name + "'"
-    FlagErrorKind.FlagInvalidValue(name, raw)  => "invalid value '" + raw + "' for flag '-" + name + "'"
-    FlagErrorKind.FlagGnuStyleDisabled(name)   => "GNU-style flag '" + name + "' is disabled"
-    FlagErrorKind.FlagPlan9StyleDisabled(name) => "Plan 9-style flag '" + name + "' is disabled"
-    FlagErrorKind.FlagBadDefinition(name)      => "invalid or duplicate flag definition '" + name + "'"
+    FlagUnknown(name)            => "unknown flag '-" + name + "'"
+    FlagMissingValue(name)       => "missing value for flag '-" + name + "'"
+    FlagInvalidValue(name, raw)  =>
+        "invalid value '" + raw + "' for flag '-" + name + "'"
+    FlagGnuStyleDisabled(name)   => "GNU-style flag '" + name + "' is disabled"
+    FlagPlan9StyleDisabled(name) => "Plan 9-style flag '" + name + "' is disabled"
+    FlagBadDefinition(name)      => "invalid or duplicate flag definition '" + name + "'"
 }
 
 fn sample_set() FlagSet {

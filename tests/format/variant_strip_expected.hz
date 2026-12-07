@@ -1,0 +1,30 @@
+type Shape =
+    | Circle(radius f64)
+    | Dot
+
+type Color enum {
+    Red
+    Green
+}
+
+fn area(shape Shape) f64 => match shape {
+    Circle(radius) => radius
+    Dot            => 0.0
+}
+
+fn make() Shape => .Circle(2.0)
+
+fn start() Shape => .Dot
+
+fn pick() Color => .Red
+
+fn choose() Color => .Green
+
+fn main() {
+    const shape Shape = .Circle(1.0)
+    const kept = Shape.Circle(3.0)
+    if shape is Circle(radius) {
+        print(radius)
+    }
+    print(kept is Dot)
+}

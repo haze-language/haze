@@ -426,10 +426,10 @@ pub fn write(document IniDocument) str =>
 /// Format an error as a human-readable line and column message.
 pub fn message(reason IniError) str => "INI error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
-    IniErrorKind.IniInvalidSection => "invalid section header"
-    IniErrorKind.IniInvalidEntry   => "invalid key/value entry"
-    IniErrorKind.IniInvalidOptions => "invalid parser options"
-    IniErrorKind.IniEmptyName      => "empty key or section name"
+    IniInvalidSection => "invalid section header"
+    IniInvalidEntry   => "invalid key/value entry"
+    IniInvalidOptions => "invalid parser options"
+    IniEmptyName      => "empty key or section name"
 }
 
 /// Parse `text`, falling back to an empty document on failure.

@@ -27,6 +27,7 @@ ExprPtr clone_var(const std::string& name, const Expr& src, const Subst& subst) 
     e->end = src.end;
     e->ty = src.ty;
     e->text = name;
+    e->variant_literal = src.variant_literal;
     return e;
 }
 
@@ -3289,18 +3290,19 @@ private:
         }
         if (s->kind == Type::Kind::Enum) {
             size_t dot = pat.ctor.rfind('.');
-            if (dot == std::string::npos)
-                throw Error(pat.pos, "enum pattern must be qualified as Type.Variant");
-            std::string type_part = pat.ctor.substr(0, dot);
-            std::string variant = pat.ctor.substr(dot + 1);
-            bool matches = type_part == s->name;
-            if (!matches && s->name.size() > type_part.size() + 2 &&
-                s->name.compare(s->name.size() - type_part.size() - 2, 2, "::") == 0 &&
-                s->name.substr(s->name.size() - type_part.size()) == type_part)
-                matches = true;
-            if (!matches)
-                throw Error(pat.pos,
-                            "pattern '" + pat.ctor + "' does not belong to " + type_name(s));
+            std::string variant = pat.ctor;
+            if (dot != std::string::npos) {
+                std::string type_part = pat.ctor.substr(0, dot);
+                variant = pat.ctor.substr(dot + 1);
+                bool matches = type_part == s->name;
+                if (!matches && s->name.size() > type_part.size() + 2 &&
+                    s->name.compare(s->name.size() - type_part.size() - 2, 2, "::") == 0 &&
+                    s->name.substr(s->name.size() - type_part.size()) == type_part)
+                    matches = true;
+                if (!matches)
+                    throw Error(pat.pos,
+                                "pattern '" + pat.ctor + "' does not belong to " + type_name(s));
+            }
             bool found = false;
             for (auto& v : s->variants)
                 if (v.name == variant)
@@ -3314,25 +3316,26 @@ private:
         }
         const Variant* variant = nullptr;
         size_t dot = pat.ctor.rfind('.');
-        if (dot == std::string::npos)
-            throw Error(pat.pos, "sum pattern must be qualified as Type.Variant");
-        std::string type_part = pat.ctor.substr(0, dot);
-        std::string variant_name = pat.ctor.substr(dot + 1);
-        bool matches = type_part == s->name;
-        if (!matches && s->base) {
-            std::string base_name = s->base->name;
-            size_t sep = base_name.rfind("::");
-            if (sep != std::string::npos)
-                base_name = base_name.substr(sep + 2);
-            matches = type_part == base_name;
+        std::string variant_name = pat.ctor;
+        if (dot != std::string::npos) {
+            std::string type_part = pat.ctor.substr(0, dot);
+            variant_name = pat.ctor.substr(dot + 1);
+            bool matches = type_part == s->name;
+            if (!matches && s->base) {
+                std::string base_name = s->base->name;
+                size_t sep = base_name.rfind("::");
+                if (sep != std::string::npos)
+                    base_name = base_name.substr(sep + 2);
+                matches = type_part == base_name;
+            }
+            if (!matches && s->name.size() > type_part.size() + 2 &&
+                s->name.compare(s->name.size() - type_part.size() - 2, 2, "::") == 0 &&
+                s->name.substr(s->name.size() - type_part.size()) == type_part)
+                matches = true;
+            if (!matches)
+                throw Error(pat.pos,
+                            "pattern '" + pat.ctor + "' does not belong to " + type_name(s));
         }
-        if (!matches && s->name.size() > type_part.size() + 2 &&
-            s->name.compare(s->name.size() - type_part.size() - 2, 2, "::") == 0 &&
-            s->name.substr(s->name.size() - type_part.size()) == type_part)
-            matches = true;
-        if (!matches)
-            throw Error(pat.pos,
-                        "pattern '" + pat.ctor + "' does not belong to " + type_name(s));
         for (auto& v : s->variants)
             if (v.name == variant_name)
                 variant = &v;
@@ -3402,7 +3405,7 @@ private:
 
     static const Variant* find_variant(const TypePtr& type, const std::string& name) {
         TypePtr t = unrefined(type);
-        if (!t || t->kind != Type::Kind::Sum)
+        if (!t || (t->kind != Type::Kind::Sum && t->kind != Type::Kind::Enum))
             return nullptr;
         for (auto& variant : t->variants)
             if (variant.name == name)

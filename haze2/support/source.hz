@@ -40,12 +40,12 @@ pub fn zero_pos() Pos => Pos { offset = 0, line = 1, col = 1 }
 pub fn zero_span() Span => Span { start = zero_pos(), end = zero_pos() }
 
 pub fn kind_name(kind DiagnosticKind) str => match kind {
-    DiagnosticKind.Lex      => "lex error"
-    DiagnosticKind.Parse    => "parse error"
-    DiagnosticKind.Type     => "type error"
-    DiagnosticKind.Contract => "contract error"
-    DiagnosticKind.Codegen  => "codegen error"
-    DiagnosticKind.Io       => "io error"
+    Lex      => "lex error"
+    Parse    => "parse error"
+    Type     => "type error"
+    Contract => "contract error"
+    Codegen  => "codegen error"
+    Io       => "io error"
 }
 
 pub fn diagnostic(kind DiagnosticKind, message str, at Span) Diagnostic =>

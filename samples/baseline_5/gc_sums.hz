@@ -8,19 +8,19 @@ type Payload {
 
 fn build_tree(depth i32) Tree {
     if depth <= 0 {
-        return Tree.Leaf
+        return .Leaf
     }
-    return Tree.Branch(build_tree(depth - 1), depth, build_tree(depth - 1))
+    return .Branch(build_tree(depth - 1), depth, build_tree(depth - 1))
 }
 
 fn sum_tree(tree Tree) i32 => match tree {
-    Tree.Leaf => 0
-    Tree.Branch(left, value, right) => sum_tree(left) + value + sum_tree(right)
+    Leaf => 0
+    Branch(left, value, right) => sum_tree(left) + value + sum_tree(right)
 }
 
 fn count_tree(tree Tree) i32 => match tree {
-    Tree.Leaf => 0
-    Tree.Branch(left, _, right) => 1 + count_tree(left) + count_tree(right)
+    Leaf => 0
+    Branch(left, _, right) => 1 + count_tree(left) + count_tree(right)
 }
 
 fn make_payload(n i32) Payload {

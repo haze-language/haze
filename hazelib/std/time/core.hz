@@ -635,8 +635,8 @@ pub fn parse_rfc3339(text str) Result[i64, TimeError] {
 
 /// Return a human-readable description of a `TimeError`.
 pub fn message(reason TimeError) str => match reason {
-    TimeError.TimeInvalidFormat => "invalid time format"
-    TimeError.TimeOutOfRange    => "time value is out of range"
+    TimeInvalidFormat => "invalid time format"
+    TimeOutOfRange    => "time value is out of range"
 }
 
 test "clock reads" {

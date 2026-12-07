@@ -575,12 +575,12 @@ pub fn is_valid(text str) bool => parse(text) is Success(_)
 /// Format an error as a human-readable message.
 pub fn message(reason MimeError) str => "MIME error at byte " + $"{reason.position}" + ": " +
 match reason.kind {
-    MimeErrorKind.MimeEmpty              => "empty media type"
-    MimeErrorKind.MimeMissingSlash       => "missing '/' between type and subtype"
-    MimeErrorKind.MimeInvalidToken       => "invalid token"
-    MimeErrorKind.MimeInvalidParameter   => "invalid parameter"
-    MimeErrorKind.MimeUnexpectedByte(ch) => "unexpected byte " + $"{ch}"
-    MimeErrorKind.MimeUnexpectedEnd      => "unexpected end of input"
+    MimeEmpty              => "empty media type"
+    MimeMissingSlash       => "missing '/' between type and subtype"
+    MimeInvalidToken       => "invalid token"
+    MimeInvalidParameter   => "invalid parameter"
+    MimeUnexpectedByte(ch) => "unexpected byte " + $"{ch}"
+    MimeUnexpectedEnd      => "unexpected end of input"
 }
 
 fn must_parse(text str) Mime => match parse(text) {

@@ -94,9 +94,9 @@ pub fn decompress(data bytes, limit u64) Result[bytes, ZlibError]
 
 /// Translate a DEFLATE failure into the matching zlib failure.
 fn map_deflate(reason DeflateError) ZlibError => match reason {
-    DeflateError.DeflateTruncated     => ZlibError.ZlibTruncated
-    DeflateError.DeflateTooLarge      => ZlibError.ZlibTooLarge
-    DeflateError.DeflateInvalidFormat => ZlibError.ZlibInvalidHeader
+    DeflateTruncated     => ZlibError.ZlibTruncated
+    DeflateTooLarge      => ZlibError.ZlibTooLarge
+    DeflateInvalidFormat => ZlibError.ZlibInvalidHeader
 }
 
 /// Return the low 32 bits of an integer literal.

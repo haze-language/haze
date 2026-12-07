@@ -458,7 +458,7 @@ pub fn split_extension(path str) List[str] {
 
 /// Return a human-readable description of a `PathError`.
 pub fn message(reason PathError) str => match reason {
-    PathError.PathCwdFailed => "could not read the current working directory"
+    PathCwdFailed => "could not read the current working directory"
 }
 
 test "absolute and relative" {

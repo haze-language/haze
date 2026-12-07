@@ -324,20 +324,20 @@ pub fn version(uuid Uuid) u8 => trunc[u8]((uuid.hi >> 12) & cast[u64](15))
 pub fn variant(uuid Uuid) UuidVariant {
     const octet = trunc[u32](uuid.lo >> 56)
     if (octet & cast[u32](128)) == 0
-        return UuidVariant.Ncs
+        return .Ncs
     if (octet & cast[u32](192)) == cast[u32](128)
-        return UuidVariant.Rfc9562
+        return .Rfc9562
     if (octet & cast[u32](224)) == cast[u32](192)
-        return UuidVariant.Microsoft
-    return UuidVariant.Future
+        return .Microsoft
+    return .Future
 }
 
 /// Return a human-readable label for a UUID variant.
 pub fn variant_name(value UuidVariant) str => match value {
-    UuidVariant.Ncs       => "NCS"
-    UuidVariant.Rfc9562   => "RFC 9562"
-    UuidVariant.Microsoft => "Microsoft"
-    UuidVariant.Future    => "future"
+    Ncs       => "NCS"
+    Rfc9562   => "RFC 9562"
+    Microsoft => "Microsoft"
+    Future    => "future"
 }
 
 /// Return the version 1 time_high field from the low 12 bits of octets 6 and 7.
@@ -524,11 +524,11 @@ fn from_hash(hash bytes, version_value u8) Uuid {
 
 /// Return a description of a UUID failure.
 pub fn message(reason UuidError) str => match reason {
-    UuidError.UuidInvalidLength     => "UUID must be 16 bytes or 32, 36, 38, or 45 characters"
-    UuidError.UuidInvalidFormat     => "UUID text has an invalid format"
-    UuidError.UuidInvalidCharacter  => "UUID text contains a non-hexadecimal character"
-    UuidError.UuidRandomUnavailable => "random data is unavailable"
-    UuidError.UuidTimeUnavailable   => "the system clock is unavailable"
+    UuidInvalidLength     => "UUID must be 16 bytes or 32, 36, 38, or 45 characters"
+    UuidInvalidFormat     => "UUID text has an invalid format"
+    UuidInvalidCharacter  => "UUID text contains a non-hexadecimal character"
+    UuidRandomUnavailable => "random data is unavailable"
+    UuidTimeUnavailable   => "the system clock is unavailable"
 }
 
 test "UUID text forms" {

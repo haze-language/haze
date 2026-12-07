@@ -47,14 +47,14 @@ fn main() {
     }
 
     const color = Color.Green
-    if color is Color.Green {
+    if color is Green {
         print(99)
     }
 
     match color {
-        Color.Red => print(1)
-        Color.Green => print(2)
-        Color.Blue => print(3)
+        Red => print(1)
+        Green => print(2)
+        Blue => print(3)
     }
 
     const good = outer(true)
@@ -68,8 +68,8 @@ fn main() {
     match bad {
         Success(value) => print(value)
         Error(err) => match err {
-            FsError.NotFound(path) => print(path)
-            FsError.Denied(path) => print(path)
+            NotFound(path) => print(path)
+            Denied(path) => print(path)
         }
     }
 
