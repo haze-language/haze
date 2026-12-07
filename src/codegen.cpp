@@ -18,6 +18,10 @@ constexpr size_t kObjectHeader = 8;
 // there).
 constexpr size_t kMutatorBlockBase = 88;
 constexpr size_t kMutatorLineBase = 96;
+// reserved[0]: non-zero when the mutator's current block belongs to the old
+// generation, in which case freshly allocated objects need the old bit.
+constexpr size_t kMutatorOldBlock = 66;
+constexpr uint32_t kHeaderOld = 0x80;
 
 size_t slot_size(const TypePtr& t) {
     return (qbe_type(t) == "l" || qbe_type(t) == "d") ? 8 : 4;
@@ -887,9 +891,12 @@ private:
 
         start_block(bump);
         std::string en = new_temp();
-        std::string en0 = new_temp();
+        std::string check = new_label("alloc.check");
         emit(en + " =w loadw $haze_gc_inline");
-        emit(en0 + " =w ceqw " + en + ", 0");
+        emit("jnz " + en + ", " + check + ", " + slow);
+        blocks_[cur_].terminated = true;
+
+        start_block(check);
         std::string cur = new_temp();
         std::string limaddr = new_temp();
         std::string lim = new_temp();
@@ -901,15 +908,9 @@ private:
         emit(nxt + " =l add " + cur + ", " + std::to_string(total));
         emit(gt + " =w cugtl " + nxt + ", " + lim);
         std::string tid = new_temp();
-        std::string tid0 = new_temp();
         emit(tid + " =w loadw $" + id_sym);
-        emit(tid0 + " =w ceqw " + tid + ", 0");
-        std::string bad = new_temp();
-        emit(bad + " =w or " + en0 + ", " + tid0);
-        std::string over = new_temp();
-        emit(over + " =w or " + bad + ", " + gt);
         std::string ok = new_label("alloc.ok");
-        emit("jnz " + over + ", " + slow + ", " + ok);
+        emit("jnz " + gt + ", " + slow + ", " + ok);
         blocks_[cur_].terminated = true;
 
         start_block(ok);
@@ -917,7 +918,21 @@ private:
         std::string fl = new_temp();
         emit(fl + " =l add " + cur + ", 4");
         emit("storew " + tid + ", " + cur);
-        emit("storew 0, " + fl);
+        std::string obaddr = new_temp();
+        std::string ob = new_temp();
+        std::string obf = new_temp();
+        emit(obaddr + " =l add " + m + ", " + std::to_string(kMutatorOldBlock));
+        emit(ob + " =w loadub " + obaddr);
+        emit(obf + " =w shl " + ob + ", 15");
+        emit("storew " + obf + ", " + fl);
+        // Nursery blocks are bump allocated and never contain holes, and the
+        // collector re-derives their line marks by tracing.  Only allocations
+        // in old blocks have to mark lines eagerly.
+        std::string mark_old = new_label("alloc.mark");
+        std::string set_slot = new_label("alloc.slot");
+        emit("jnz " + ob + ", " + mark_old + ", " + set_slot);
+        blocks_[cur_].terminated = true;
+        start_block(mark_old);
         // Mark every line the object may intersect.  The start offset is not
         // line-aligned, so the range is conservative by at most one line.
         std::string bbaddr = new_temp();
@@ -969,6 +984,7 @@ private:
             jump(cond);
             start_block(end);
         }
+        start_block(set_slot);
         emit("storel " + cur + ", " + slot);
         jump(done);
 
@@ -1020,6 +1036,54 @@ private:
         std::string t = new_temp();
         emit(t + " =" + qbe_type(ty) + " load" + load_suffix(ty) + " " + addr);
         return Value{ty, t, true};
+    }
+
+    // Mark a freshly allocated list as pointer-scanned and record that its
+    // elements are pointer sized.
+    void mark_list_scan(const Value& obj) {
+        std::string faddr = new_temp();
+        emit(faddr + " =l add " + obj.s + ", 5");
+        std::string f = new_temp();
+        emit(f + " =w loadub " + faddr);
+        std::string f2 = new_temp();
+        emit(f2 + " =w or " + f + ", " + std::to_string(1u << 3));
+        emit("storeb " + f2 + ", " + faddr);
+        std::string aaddr = new_temp();
+        emit(aaddr + " =l add " + obj.s + ", 6");
+        emit("storeb 8, " + aaddr);
+    }
+
+    // Sum variants share a payload; clear slots a different variant could
+    // leave uninitialized, since the collector traces the union.
+    void zero_object_payload(const Value& obj, size_t payload) {
+        for (size_t off = 0; off + 8 <= payload; off += 8) {
+            std::string addr = new_temp();
+            emit(addr + " =l add " + obj.s + ", " + std::to_string(kObjectHeader + off));
+            emit("storel 0, " + addr);
+        }
+    }
+
+    // Managed stores test the owner's old-generation bit inline and only call
+    // the runtime barrier for old owners, which is the uncommon case.
+    void emit_store_with_barrier(const Value& owner, const std::string& addr,
+                                 const std::string& value, const std::string& store) {
+        std::string fast = new_label("wb.fast");
+        std::string slow = new_label("wb.slow");
+        std::string done = new_label("wb.done");
+        std::string faddr = new_temp();
+        emit(faddr + " =l add " + owner.s + ", 5");
+        std::string f = new_temp();
+        emit(f + " =w loadub " + faddr);
+        std::string oldbit = new_temp();
+        emit(oldbit + " =w and " + f + ", " + std::to_string(kHeaderOld));
+        emit("jnz " + oldbit + ", " + slow + ", " + fast);
+        blocks_[cur_].terminated = true;
+        start_block(slow);
+        emit("call $haze_wb(l " + owner.s + ", l " + addr + ", l " + value + ")");
+        jump(done);
+        start_block(fast);
+        emit(store + " " + value + ", " + addr);
+        start_block(done);
     }
 
     Value coerce(Value v, TypePtr to) {
@@ -2474,14 +2538,17 @@ private:
         funcs_ << f.str();
     }
 
-    Value gen_block_value(Block& b) {
+    Value gen_block_value(Block& b, bool want_result = true) {
         push_scope();
         Value result;
         for (size_t i = 0; i < b.stmts.size(); i++) {
             if (terminated())
                 break;
             if (i + 1 == b.stmts.size() && b.stmts[i]->kind == Stmt::Kind::Expr) {
-                result = gen_expr(*b.stmts[i]->expr);
+                if (!want_result && gen_discard_expr(*b.stmts[i]->expr))
+                    result = Value{};
+                else
+                    result = gen_expr(*b.stmts[i]->expr);
             } else {
                 gen_stmt(*b.stmts[i]);
             }
@@ -2743,7 +2810,7 @@ private:
         case Expr::Kind::Match:
             return gen_match(e);
         case Expr::Kind::Block:
-            return gen_block_value(*e.block);
+            return gen_block_value(*e.block, !e.ty || e.ty->kind != Type::Kind::Void);
         case Expr::Kind::List:
             return e.map_literal ? gen_map_literal(e) : gen_list_lit(e);
         case Expr::Kind::RecordLit:
@@ -2969,6 +3036,15 @@ private:
     }
 
     Value gen_is_value(Expr& e) {
+        DirectOption direct;
+        bool use_direct = !e.pattern.wildcard && !pattern_has_literals(e.pattern) && e.lhs &&
+                          gen_direct_option(*e.lhs, direct);
+        if (use_direct) {
+            std::string cmp = new_temp();
+            emit(cmp + " =w ceqw " + direct.tag + ", " +
+                 std::to_string(builtin_pattern_tag(e.lhs->ty, e.pattern)));
+            return Value{t_bool(), cmp, true};
+        }
         Value subject = gen_expr(*e.lhs);
         if (e.pattern.wildcard)
             return Value{t_bool(), "1", true};
@@ -3079,9 +3155,16 @@ private:
     }
 
     Value gen_match_builtin(Expr& e, const TypePtr& s) {
-        Value scrutinee = gen_expr(*e.lhs);
-        Value tag =
-            s->kind == Type::Kind::Enum ? scrutinee : load_at(scrutinee, kObjectHeader, t_i32());
+        DirectOption direct;
+        bool use_direct = s->kind == Type::Kind::Option && e.lhs &&
+                          !arms_have_literals(e.arms) && gen_direct_option(*e.lhs, direct);
+        Value scrutinee;
+        if (!use_direct)
+            scrutinee = gen_expr(*e.lhs);
+        Value tag = s->kind == Type::Kind::Enum
+                        ? scrutinee
+                        : (use_direct ? Value{t_i32(), direct.tag, true}
+                                      : load_at(scrutinee, kObjectHeader, t_i32()));
         TypePtr rt = e.ty;
         bool want = rt && rt->kind != Type::Kind::Void;
         std::string slot;
@@ -3107,7 +3190,8 @@ private:
             emit(cmp + " =w ceqw " + tag.s + ", " +
                  std::to_string(builtin_pattern_tag(s, e.arms[i].pat)));
             Value condition = Value{t_bool(), cmp, true};
-            condition = gen_pattern_literal_test(scrutinee, s, e.arms[i].pat, condition);
+            if (!use_direct)
+                condition = gen_pattern_literal_test(scrutinee, s, e.arms[i].pat, condition);
             std::string next = new_label("match.next");
             emit("jnz " + condition.s + ", " + labels[i] + ", " + next);
             blocks_[cur_].terminated = true;
@@ -3124,10 +3208,13 @@ private:
                     if (name == "_")
                         continue;
                     TypePtr bt = e.arms[i].pat.binder_types[j];
-                    declare_local(name, bt, load_at(scrutinee, kObjectHeader + 8, bt));
+                    Value bound = use_direct
+                                      ? coerce(direct.value, bt)
+                                      : load_at(scrutinee, kObjectHeader + 8, bt);
+                    declare_local(name, bt, bound);
                 }
             }
-            Value bv = gen_branch_value(*e.arms[i].body);
+            Value bv = gen_branch_value(*e.arms[i].body, want);
             if (!terminated()) {
                 if (want) {
                     bv = coerce(bv, rt);
@@ -3151,7 +3238,9 @@ private:
         TypePtr sum = e.ctor_type;
         const Variant& v = *e.ctor_variant;
         FieldLayout lay = layout_fields(v.fields, 8);
-        Value obj = alloc_object(sum_payload_size(sum), sum_pointer_offsets(sum));
+        size_t payload = sum_payload_size(sum);
+        Value obj = alloc_object(payload, sum_pointer_offsets(sum));
+        zero_object_payload(obj, payload);
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(e.ctor_index), true}, t_i32());
         for (size_t i = 0; i < args.size(); i++)
             store_at(obj, kObjectHeader + lay.offsets[i], args[i], v.fields[i].type);
@@ -3169,7 +3258,9 @@ private:
             if (&sum->variants[i] == &v)
                 index = i;
         FieldLayout lay = layout_fields(v.fields, 8);
-        Value obj = alloc_object(sum_payload_size(sum), sum_pointer_offsets(sum));
+        size_t payload = sum_payload_size(sum);
+        Value obj = alloc_object(payload, sum_pointer_offsets(sum));
+        zero_object_payload(obj, payload);
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(index), true}, t_i32());
         for (size_t i = 0; i < args.size(); i++)
             store_at(obj, kObjectHeader + lay.offsets[i], args[i], v.fields[i].type);
@@ -3235,7 +3326,7 @@ private:
         size_t payload = align_up(8 + args.size() * stride, 8);
         Value obj = alloc_object(payload);
         if (trace_slot(elem))
-            store_at(obj, 5, Value{t_u8(), std::to_string(1u << 3), true}, t_u8());
+            mark_list_scan(obj);
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(args.size()), true}, t_i32());
         store_at(obj, kObjectHeader + 4, Value{t_i32(), std::to_string(args.size()), true},
                  t_i32());
@@ -4166,7 +4257,7 @@ private:
                     declare_local(e.arms[i].pat.binders[j], v->fields[j].type, fv);
                 }
             }
-            Value bv = gen_branch_value(*e.arms[i].body);
+            Value bv = gen_branch_value(*e.arms[i].body, want);
             if (!terminated()) {
                 if (want) {
                     bv = coerce(bv, rt);
@@ -4306,7 +4397,7 @@ private:
         emit(obj.s + " =l call $haze_alloc_slow(w " + payload + ", w 0)");
         obj = root_temp(obj);
         if (trace_slot(elem))
-            store_at(obj, 5, Value{t_u8(), std::to_string(1u << 3), true}, t_u8());
+            mark_list_scan(obj);
         store_at(obj, kObjectHeader, Value{t_i32(), total, true}, t_i32());
         store_at(obj, kObjectHeader + 4, Value{t_i32(), total, true}, t_i32());
 
@@ -4530,8 +4621,15 @@ private:
     }
 
     Value gen_if_is(Expr& e) {
-        Value subject = gen_expr(*e.cond->lhs);
-        TypePtr s = subject.ty;
+        TypePtr refinement = refined_pattern_type(e.cond->pattern);
+        DirectOption direct;
+        bool use_direct = !refinement && e.cond->lhs && !e.cond->pattern.wildcard &&
+                          !pattern_has_literals(e.cond->pattern) &&
+                          gen_direct_option(*e.cond->lhs, direct);
+        Value subject;
+        if (!use_direct)
+            subject = gen_expr(*e.cond->lhs);
+        TypePtr s = use_direct ? e.cond->lhs->ty : subject.ty;
         TypePtr rt = e.ty;
         bool want = rt && rt->kind != Type::Kind::Void;
         std::string slot;
@@ -4542,8 +4640,6 @@ private:
         std::string else_l = new_label("else");
         std::string end_l = new_label("endif");
 
-        TypePtr refinement = refined_pattern_type(e.cond->pattern);
-
         if (e.cond->pattern.wildcard) {
             emit("jmp " + then_l);
             blocks_[cur_].terminated = true;
@@ -4551,13 +4647,16 @@ private:
             Value cond = gen_refinement_test(refinement, subject);
             branch(cond, then_l, else_l);
         } else {
-            Value tag =
-                s->kind == Type::Kind::Enum ? subject : load_at(subject, kObjectHeader, t_i32());
+            Value tag = use_direct ? Value{t_i32(), direct.tag, true}
+                                   : (s->kind == Type::Kind::Enum
+                                          ? subject
+                                          : load_at(subject, kObjectHeader, t_i32()));
             std::string cmp = new_temp();
             emit(cmp + " =w ceqw " + tag.s + ", " +
                  std::to_string(builtin_pattern_tag(s, e.cond->pattern)));
             Value condition = Value{t_bool(), cmp, true};
-            condition = gen_pattern_literal_test(subject, s, e.cond->pattern, condition);
+            if (!use_direct)
+                condition = gen_pattern_literal_test(subject, s, e.cond->pattern, condition);
             branch(condition, then_l, else_l);
         }
 
@@ -4570,7 +4669,9 @@ private:
                     continue;
                 TypePtr bt = e.cond->pattern.binder_types[j];
                 Value payload;
-                if (refinement) {
+                if (use_direct) {
+                    payload = coerce(direct.value, bt);
+                } else if (refinement) {
                     payload = Value{bt, subject.s, true};
                 } else if (s->kind == Type::Kind::Sum) {
                     const Variant* v = nullptr;
@@ -4589,7 +4690,7 @@ private:
                 declare_local(name, bt, payload);
             }
         }
-        Value a = gen_branch_value(*e.then_e);
+        Value a = gen_branch_value(*e.then_e, want);
         if (!terminated()) {
             if (want) {
                 a = coerce(a, rt);
@@ -4601,7 +4702,7 @@ private:
 
         start_block(else_l);
         if (e.else_e) {
-            Value b = gen_branch_value(*e.else_e);
+            Value b = gen_branch_value(*e.else_e, want);
             if (!terminated()) {
                 if (want) {
                     b = coerce(b, rt);
@@ -4638,7 +4739,7 @@ private:
 
         start_block(then_l);
         index_cache_ = cond_cache;
-        Value a = gen_branch_value(*e.then_e);
+        Value a = gen_branch_value(*e.then_e, want);
         if (!terminated()) {
             if (want) {
                 a = coerce(a, rt);
@@ -4650,7 +4751,7 @@ private:
         start_block(else_l);
         index_cache_ = cond_cache;
         if (e.else_e) {
-            Value b = gen_branch_value(*e.else_e);
+            Value b = gen_branch_value(*e.else_e, want);
             if (!terminated()) {
                 if (want) {
                     b = coerce(b, rt);
@@ -4668,9 +4769,9 @@ private:
         return Value{};
     }
 
-    Value gen_branch_value(Expr& e) {
+    Value gen_branch_value(Expr& e, bool want_result = true) {
         if (e.kind == Expr::Kind::Block)
-            return gen_block_value(*e.block);
+            return gen_block_value(*e.block, want_result);
         return gen_expr(e);
     }
 
@@ -5052,6 +5153,81 @@ private:
         emit(bits + " =l call $haze_map_get(l " + map.s + ", l " + key_bits + ", w " +
              std::to_string(map_key_kind(map_type->key)) + ", l " + found + ")");
         return gen_map_option_from_bits(e, bits, found, map_type->value);
+    }
+
+    // An Option produced by a map lookup and consumed immediately by an `is`
+    // test or `match` does not need to be materialized on the heap.  Emitting
+    // the lookup directly avoids one allocation per query.
+    struct DirectOption {
+        std::string tag;
+        Value value;
+    };
+
+    bool gen_direct_option(Expr& e, DirectOption& out) {
+        if (e.kind != Expr::Kind::Call || !e.lhs || e.lhs->kind != Expr::Kind::Var)
+            return false;
+        if (!e.builtin_map_get && !e.builtin_map_remove)
+            return false;
+        if (!e.ty || e.ty->kind != Type::Kind::Option || e.args.size() != 2)
+            return false;
+        if (!e.args[0]->ty || e.args[0]->ty->kind != Type::Kind::Map)
+            return false;
+        std::vector<Value> args;
+        for (auto& a : e.args)
+            args.push_back(root_temp(gen_expr(*a)));
+        TypePtr map_type = args[0].ty;
+        Value map = root_temp(args[0]);
+        Value key = coerce(args[1], map_type->key);
+        std::string key_bits = map_bits(key, map_type->key);
+        std::string found = alloc_slot(t_i32());
+        emit("storew 0, " + found);
+        std::string bits = new_temp();
+        emit(bits + " =l call $haze_map_" + std::string(e.builtin_map_get ? "get" : "remove") +
+             "(l " + map.s + ", l " + key_bits + ", w " +
+             std::to_string(map_key_kind(map_type->key)) + ", l " + found + ")");
+        out.tag = new_temp();
+        emit(out.tag + " =w loadw " + found);
+        out.value = map_value_from_bits(bits, map_type->value);
+        if (trace_slot(map_type->value))
+            out.value = root_temp(out.value);
+        return true;
+    }
+
+    // Run an expression purely for its side effects.  A discarded
+    // `map.remove(k)` does not need its Option result materialized.
+    bool gen_discard_expr(Expr& e) {
+        if (e.kind != Expr::Kind::Call || !e.lhs || e.lhs->kind != Expr::Kind::Var)
+            return false;
+        if (!e.builtin_map_remove || e.args.size() != 2)
+            return false;
+        if (!e.args[0]->ty || e.args[0]->ty->kind != Type::Kind::Map)
+            return false;
+        std::vector<Value> args;
+        for (auto& a : e.args)
+            args.push_back(root_temp(gen_expr(*a)));
+        TypePtr map_type = args[0].ty;
+        Value map = root_temp(args[0]);
+        Value key = coerce(args[1], map_type->key);
+        std::string key_bits = map_bits(key, map_type->key);
+        std::string found = alloc_slot(t_i32());
+        emit("storew 0, " + found);
+        emit("call $haze_map_remove(l " + map.s + ", l " + key_bits + ", w " +
+             std::to_string(map_key_kind(map_type->key)) + ", l " + found + ")");
+        return true;
+    }
+
+    static bool pattern_has_literals(const Pattern& p) {
+        for (auto& literal : p.literals)
+            if (literal.kind != 0)
+                return true;
+        return false;
+    }
+
+    static bool arms_have_literals(const std::vector<MatchArm>& arms) {
+        for (auto& arm : arms)
+            if (pattern_has_literals(arm.pat))
+                return true;
+        return false;
     }
 
     Value gen_map_remove(Expr& e, const std::vector<Value>& args) {
@@ -5449,8 +5625,8 @@ private:
         emit(base + " =l add " + old.s + ", " + std::to_string(kObjectHeader + 8));
         std::string addr = new_temp();
         emit(addr + " =l add " + base + ", " + off);
-        if (program_.immix_real && scan)
-            emit("call $haze_wb(l " + old.s + ", l " + addr + ", l " + bits + ")");
+        if (program_.immix_real && scan && stride == 8)
+            emit_store_with_barrier(old, addr, bits, "storel");
         else if (stride == 1)
             emit("storeb " + (byte_value.empty() ? bits : byte_value) + ", " + addr);
         else
@@ -5460,15 +5636,6 @@ private:
         std::string lenaddr = new_temp();
         emit(lenaddr + " =l add " + old.s + ", " + std::to_string(kObjectHeader));
         emit("storew " + next + ", " + lenaddr);
-        if (scan) {
-            std::string faddr = new_temp();
-            emit(faddr + " =l add " + old.s + ", 5");
-            std::string f = new_temp();
-            emit(f + " =w loadub " + faddr);
-            std::string f2 = new_temp();
-            emit(f2 + " =w or " + f + ", " + std::to_string(1u << 3));
-            emit("storeb " + f2 + ", " + faddr);
-        }
         jump(done);
 
         start_block(slow);
@@ -5588,7 +5755,7 @@ private:
                         v = Value{t_bool(), zero_byte_temp(), true};
                     if (program_.immix_real && owner.valid && trace_slot(s.expr->ty) &&
                         qbe_type(s.expr->ty) == "l")
-                        emit("call $haze_wb(l " + owner.s + ", l " + addr.s + ", l " + v.s + ")");
+                        emit_store_with_barrier(owner, addr.s, v.s, store);
                     else
                         emit(store + " " + v.s + ", " + addr.s);
                 } else if (s.op == "+=" && s.expr->ty && s.expr->ty->kind == Type::Kind::Str) {
@@ -5598,8 +5765,7 @@ private:
                     emit(t + " =l call $haze_str_concat(l " + old.s + ", l " + rhs.s + ")");
                     Value joined = root_temp(Value{t_str(), t, true});
                     if (program_.immix_real && owner.valid)
-                        emit("call $haze_wb(l " + owner.s + ", l " + addr.s + ", l " + joined.s +
-                             ")");
+                        emit_store_with_barrier(owner, addr.s, joined.s, store);
                     else
                         emit(store + " " + joined.s + ", " + addr.s);
                 } else {
@@ -5731,7 +5897,8 @@ private:
                 jump(loops_.back().continue_label);
             break;
         case Stmt::Kind::Expr:
-            gen_expr(*s.expr);
+            if (!gen_discard_expr(*s.expr))
+                gen_expr(*s.expr);
             break;
         case Stmt::Kind::Block:
             gen_block_stmt(*s.block);
