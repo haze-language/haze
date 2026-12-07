@@ -852,7 +852,7 @@ test "radix parsing" {
     assert from_str("12x") is Error(_)
     assert match from_str("12x") {
         Error(reason) => match reason {
-            BigParseError.BigInvalid(offset) => offset == 2
+            BigInvalid(offset) => offset == 2
             _                  => false
         }
         _             => false

@@ -670,10 +670,13 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i, int initial_brack
         return false;
     if (cur == ".") {
         // Member access binds directly to its receiver, but a leading-dot
-        // variant literal needs separation from the preceding operator.
+        // variant literal needs separation from a preceding keyword or
+        // operator.
         if (prev == "(" || prev == "[" || prev == "," || prev == ":" ||
             prev == "{" || prev == "." || prev == "::")
             return false;
+        if (prev == "return" || prev == "is" || is_control_keyword(prev))
+            return true;
         bool member = is_wordlike(tokens[i - 1]) || prev == ")" || prev == "]" ||
                       prev == "?";
         return !member;
@@ -1677,6 +1680,307 @@ void strip_declaration_colons(std::vector<FmtLine>& lines) {
     }
 }
 
+bool starts_upper_word(const std::string& text) {
+    return !text.empty() && std::isupper(static_cast<unsigned char>(text[0]));
+}
+
+bool token_is_word(const FmtToken& token, const std::string& text) {
+    return token.kind == FmtToken::Kind::Word && token.text == text;
+}
+
+size_t first_code_token_in(const FmtLine& line) {
+    size_t i = 0;
+    while (i < line.tokens.size() && line.tokens[i].kind == FmtToken::Kind::Comment)
+        i++;
+    return i;
+}
+
+// Rewrites `Type.Variant` at the start of a pattern to the bare `Variant`.
+bool strip_bare_pattern(std::vector<FmtToken>& tokens, size_t start, size_t end) {
+    if (start + 2 >= end || start + 1 >= tokens.size())
+        return false;
+    if (tokens[start].kind != FmtToken::Kind::Word ||
+        !starts_upper_word(tokens[start].text))
+        return false;
+    if (tokens[start + 1].text != ".")
+        return false;
+    size_t last = start;
+    size_t i = start + 1;
+    while (i + 1 < end && tokens[i].text == "." &&
+           tokens[i + 1].kind == FmtToken::Kind::Word &&
+           starts_upper_word(tokens[i + 1].text)) {
+        last = i + 1;
+        i += 2;
+    }
+    if (last == start)
+        return false;
+    tokens.erase(tokens.begin() + static_cast<std::ptrdiff_t>(start),
+                 tokens.begin() + static_cast<std::ptrdiff_t>(last));
+    return true;
+}
+
+// Recognizes a `Type.Variant` construct chain. The qualifier is the name
+// immediately before the variant, so module-qualified names still compare
+// against the declared type.
+bool qualified_variant_at(const std::vector<FmtToken>& tokens, size_t start,
+                          std::string& qualifier, size_t& variant_pos) {
+    if (start + 2 >= tokens.size())
+        return false;
+    if (tokens[start].kind != FmtToken::Kind::Word ||
+        !starts_upper_word(tokens[start].text))
+        return false;
+    if (tokens[start + 1].text != ".")
+        return false;
+    size_t last = start;
+    std::string previous = tokens[start].text;
+    size_t i = start + 1;
+    while (i + 1 < tokens.size() && tokens[i].text == "." &&
+           tokens[i + 1].kind == FmtToken::Kind::Word &&
+           starts_upper_word(tokens[i + 1].text)) {
+        qualifier = previous;
+        last = i + 1;
+        previous = tokens[i + 1].text;
+        i += 2;
+    }
+    if (last == start)
+        return false;
+    variant_pos = last;
+    return true;
+}
+
+bool strip_dot_constructor(std::vector<FmtToken>& tokens, size_t start,
+                           const std::string& expected) {
+    if (expected.empty())
+        return false;
+    std::string qualifier;
+    size_t variant_pos = 0;
+    if (!qualified_variant_at(tokens, start, qualifier, variant_pos))
+        return false;
+    if (qualifier != expected)
+        return false;
+    tokens.erase(tokens.begin() + static_cast<std::ptrdiff_t>(start + 1),
+                 tokens.begin() + static_cast<std::ptrdiff_t>(variant_pos));
+    tokens[start] = FmtToken{FmtToken::Kind::Punct, "."};
+    return true;
+}
+
+std::string base_type_name(const std::vector<FmtToken>& tokens, size_t begin, size_t end) {
+    for (size_t i = begin; i < end; i++) {
+        if (tokens[i].kind == FmtToken::Kind::Comment)
+            break;
+        if (tokens[i].text == "?")
+            return {};
+        if (tokens[i].kind != FmtToken::Kind::Word)
+            continue;
+        if (tokens[i].text == "fn" || tokens[i].text == "pub" ||
+            tokens[i].text == "pure" || tokens[i].text == "const" ||
+            tokens[i].text == "var")
+            return {};
+        return tokens[i].text;
+    }
+    return {};
+}
+
+void strip_typed_declarations(std::vector<FmtLine>& lines, const std::vector<int>& depth_before) {
+    for (size_t i = 0; i < lines.size(); i++) {
+        FmtLine& line = lines[i];
+        if (line.removed || line.raw || depth_before[i] <= 0)
+            continue;
+        size_t first = first_code_token_in(line);
+        if (first >= line.tokens.size())
+            continue;
+        if (!token_is_word(line.tokens[first], "const") &&
+            !token_is_word(line.tokens[first], "var"))
+            continue;
+        size_t name = first + 1;
+        if (name >= line.tokens.size() || line.tokens[name].kind != FmtToken::Kind::Word)
+            continue;
+        int parens = 0;
+        int brackets = 0;
+        size_t eq = line.tokens.size();
+        for (size_t k = name + 1; k < line.tokens.size(); k++) {
+            const FmtToken& token = line.tokens[k];
+            if (token.kind == FmtToken::Kind::Comment)
+                break;
+            if (token.text == "(")
+                parens++;
+            else if (token.text == ")")
+                parens--;
+            else if (token.text == "[")
+                brackets++;
+            else if (token.text == "]")
+                brackets--;
+            else if (token.text == "=" && parens == 0 && brackets == 0) {
+                eq = k;
+                break;
+            }
+        }
+        if (eq == line.tokens.size() || eq == name + 1)
+            continue;
+        std::string expected = base_type_name(line.tokens, name + 1, eq);
+        strip_dot_constructor(line.tokens, eq + 1, expected);
+    }
+}
+
+void strip_function_bodies(std::vector<FmtLine>& lines, const std::vector<int>& depth_before) {
+    struct FnCtx {
+        int body_depth = 0;
+        std::string ret;
+    };
+    std::vector<FnCtx> active;
+    bool pending = false;
+    std::string pending_ret;
+
+    for (size_t i = 0; i < lines.size(); i++) {
+        FmtLine& line = lines[i];
+        if (line.removed || line.raw)
+            continue;
+        while (!active.empty() && depth_before[i] < active.back().body_depth)
+            active.pop_back();
+
+        if (line_starts_function_decl(line)) {
+            pending = true;
+            pending_ret.clear();
+            size_t open = function_param_open(line);
+            size_t close = line.tokens.size();
+            if (open < line.tokens.size()) {
+                int parens = 0;
+                for (size_t k = open; k < line.tokens.size(); k++) {
+                    if (line.tokens[k].kind == FmtToken::Kind::Comment)
+                        break;
+                    if (line.tokens[k].text == "(")
+                        parens++;
+                    else if (line.tokens[k].text == ")") {
+                        parens--;
+                        if (parens == 0) {
+                            close = k;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (close < line.tokens.size()) {
+                size_t ret_end = close + 1;
+                while (ret_end < line.tokens.size() &&
+                       line.tokens[ret_end].text != ":" &&
+                       line.tokens[ret_end].text != "=>" &&
+                       line.tokens[ret_end].text != "{")
+                    ret_end++;
+                pending_ret = base_type_name(line.tokens, close + 1, ret_end);
+            }
+            if (last_non_comment_text(line.tokens) == "{") {
+                active.push_back(FnCtx{depth_before[i] + 1, pending_ret});
+                pending = false;
+            } else {
+                size_t arrow = 0;
+                if (has_top_level_arrow(line, arrow)) {
+                    strip_dot_constructor(line.tokens, arrow + 1, pending_ret);
+                    pending = false;
+                }
+            }
+            continue;
+        }
+
+        if (pending) {
+            size_t first = first_code_token_in(line);
+            if (first < line.tokens.size()) {
+                if (line.tokens[first].text == "{") {
+                    active.push_back(FnCtx{depth_before[i] + 1, pending_ret});
+                    pending = false;
+                } else if (line.tokens[first].text == "=>") {
+                    strip_dot_constructor(line.tokens, first + 1, pending_ret);
+                    pending = false;
+                } else if (line.tokens[first].text != ":") {
+                    pending = false;
+                }
+            }
+            if (pending)
+                continue;
+        }
+
+        if (active.empty() || depth_before[i] < active.back().body_depth)
+            continue;
+        for (size_t k = 0; k < line.tokens.size(); k++) {
+            if (!token_is_word(line.tokens[k], "return"))
+                continue;
+            strip_dot_constructor(line.tokens, k + 1, active.back().ret);
+        }
+    }
+}
+
+void strip_variant_qualifiers(std::vector<FmtLine>& lines) {
+    std::vector<int> depth_before(lines.size(), 0);
+    int depth = 0;
+    for (size_t i = 0; i < lines.size(); i++) {
+        depth_before[i] = depth;
+        if (lines[i].removed || lines[i].raw)
+            continue;
+        for (const auto& token : lines[i].tokens) {
+            if (token.kind == FmtToken::Kind::Comment)
+                continue;
+            if (token.text == "{")
+                depth++;
+            else if (token.text == "}")
+                depth--;
+        }
+        if (depth < 0)
+            depth = 0;
+    }
+
+    std::vector<size_t> match_starts;
+    bool match_pending = false;
+    for (size_t i = 0; i < lines.size(); i++) {
+        if (lines[i].removed || lines[i].raw)
+            continue;
+        for (const auto& token : lines[i].tokens) {
+            if (token_is_word(token, "match")) {
+                match_pending = true;
+                break;
+            }
+        }
+        if (match_pending && last_non_comment_text(lines[i].tokens) == "{") {
+            match_starts.push_back(i);
+            match_pending = false;
+        }
+    }
+
+    for (size_t i : match_starts) {
+        int base = depth_before[i];
+        size_t close = lines.size();
+        for (size_t j = i + 1; j < lines.size(); j++) {
+            if (lines[j].removed || lines[j].raw)
+                continue;
+            if (depth_before[j] == base) {
+                close = j;
+                break;
+            }
+        }
+        for (size_t j = i + 1; j < close; j++) {
+            FmtLine& line = lines[j];
+            if (line.removed || line.raw || depth_before[j] != base + 1)
+                continue;
+            size_t arrow = 0;
+            if (!has_top_level_arrow(line, arrow))
+                continue;
+            strip_bare_pattern(line.tokens, 0, arrow);
+        }
+    }
+
+    for (auto& line : lines) {
+        if (line.removed || line.raw)
+            continue;
+        for (size_t i = 0; i < line.tokens.size(); i++) {
+            if (!token_is_word(line.tokens[i], "is"))
+                continue;
+            strip_bare_pattern(line.tokens, i + 1, line.tokens.size());
+            break;
+        }
+    }
+
+    strip_typed_declarations(lines, depth_before);
+    strip_function_bodies(lines, depth_before);
+}
+
 void align_declarations(std::vector<FmtLine>& lines) {
     constexpr size_t kMaxMatchPadding = 24;
 
@@ -1998,6 +2302,7 @@ std::string format_source(const std::string& source) {
     collapse_for_true(lines);
     move_braces_after_chains(lines);
     expand_inline_blocks(lines);
+    strip_variant_qualifiers(lines);
     collapse_empty_match_arms(lines);
     flatten_single_return_functions(lines);
     fold_long_function_signatures(lines);

@@ -30,13 +30,13 @@ type PriorityHeap[T] =
     | PriorityNode(value T, left PriorityHeap[T], right PriorityHeap[T], rank i32, count i32)
 
 pure fn heap_rank[T](heap PriorityHeap[T]) i32 => match heap {
-    PriorityHeap.PriorityEmpty                  => 0
-    PriorityHeap.PriorityNode(_, _, _, rank, _) => rank
+    PriorityEmpty                  => 0
+    PriorityNode(_, _, _, rank, _) => rank
 }
 
 pure fn heap_count[T](heap PriorityHeap[T]) i32 => match heap {
-    PriorityHeap.PriorityEmpty                   => 0
-    PriorityHeap.PriorityNode(_, _, _, _, count) => count
+    PriorityEmpty                   => 0
+    PriorityNode(_, _, _, _, count) => count
 }
 
 fn heap_node[T](value T, left PriorityHeap[T], right PriorityHeap[T]) PriorityHeap[T] {
@@ -47,7 +47,7 @@ fn heap_node[T](value T, left PriorityHeap[T], right PriorityHeap[T]) PriorityHe
         l = r
         r = swap
     }
-    return PriorityHeap.PriorityNode(value, l, r, heap_rank(r) + 1, heap_count(l) + heap_count(r) + 1)
+    return .PriorityNode(value, l, r, heap_rank(r) + 1, heap_count(l) + heap_count(r) + 1)
 }
 
 fn make_queue[T](root PriorityHeap[T], largest bool) PriorityQueue[T] =>
@@ -55,15 +55,15 @@ fn make_queue[T](root PriorityHeap[T], largest bool) PriorityQueue[T] =>
 
 fn merge_impl[T](a PriorityHeap[T], b PriorityHeap[T], largest bool) PriorityHeap[T] {
     match a {
-        PriorityHeap.PriorityEmpty                  => {
+        PriorityEmpty                  => {
             return b
         }
-        PriorityHeap.PriorityNode(av, al, ar, _, _) => {
+        PriorityNode(av, al, ar, _, _) => {
             match b {
-                PriorityHeap.PriorityEmpty                  => {
+                PriorityEmpty                  => {
                     return a
                 }
-                PriorityHeap.PriorityNode(bv, bl, br, _, _) => {
+                PriorityNode(bv, bl, br, _, _) => {
                     const b_wins = if largest {
                         av.lt(bv)
                     } else {
@@ -105,8 +105,8 @@ pub pure fn priority_queue_is_empty[T](queue PriorityQueue[T]) bool =>
     priority_queue_len(queue) == 0
 
 pure fn peek_impl[T](queue PriorityQueue[T]) Option[T] => match queue.root {
-    PriorityHeap.PriorityEmpty                   => None
-    PriorityHeap.PriorityNode(value, _, _, _, _) => Some(value)
+    PriorityEmpty                   => None
+    PriorityNode(value, _, _, _, _) => Some(value)
 }
 
 pub pure fn priority_queue_peek[T](queue PriorityQueue[T]) Option[T]
@@ -115,10 +115,10 @@ pub pure fn priority_queue_peek[T](queue PriorityQueue[T]) Option[T]
 
 fn pop_impl[T](queue PriorityQueue[T]) Option[PriorityPop[T]] {
     match queue.root {
-        PriorityHeap.PriorityEmpty => {
+        PriorityEmpty => {
             return None
         }
-        PriorityHeap.PriorityNode(value, left, right, _, _) => {
+        PriorityNode(value, left, right, _, _) => {
             const rest = make_queue(merge_impl(left, right, queue.largest), queue.largest)
             return Some(PriorityPop[T] { value = value, queue = rest })
         }
@@ -131,7 +131,7 @@ pub fn priority_queue_pop[T Ord](queue PriorityQueue[T]) Option[PriorityPop[T]]
     => pop_impl(queue)
 
 fn from_list_impl[T](values List[T], largest bool) PriorityQueue[T] {
-    var root PriorityHeap[T] = PriorityHeap.PriorityEmpty
+    var root PriorityHeap[T] = .PriorityEmpty
     var queue PriorityQueue[T] = make_queue(root, largest)
     for i in 0..values.len
         : invariant priority_queue_len(queue) == i
@@ -156,10 +156,10 @@ fn sorted_values[T](queue PriorityQueue[T], out List[T]) List[T] {
     var values = out
     for !priority_queue_is_empty(current) {
         match current.root {
-            PriorityHeap.PriorityEmpty => {
+            PriorityEmpty => {
                 return values
             }
-            PriorityHeap.PriorityNode(value, left, right, _, _) => {
+            PriorityNode(value, left, right, _, _) => {
                 values += [value]
                 current = make_queue(merge_impl(left, right, current.largest), current.largest)
             }
@@ -177,11 +177,11 @@ pub fn priority_queue_to_list[T Ord](queue PriorityQueue[T]) List[T]
 
 pure fn heap_valid[T](heap PriorityHeap[T], largest bool) bool {
     match heap {
-        PriorityHeap.PriorityEmpty => {
+        PriorityEmpty => {
             return true
         }
-        PriorityHeap.PriorityNode(value, left, right, rank, count) => {
-            if left is PriorityHeap.PriorityNode(lv, _, _, _, _) {
+        PriorityNode(value, left, right, rank, count) => {
+            if left is PriorityNode(lv, _, _, _, _) {
                 const bad = if largest {
                     value.lt(lv)
                 } else {
@@ -191,7 +191,7 @@ pure fn heap_valid[T](heap PriorityHeap[T], largest bool) bool {
                     return false
                 }
             }
-            if right is PriorityHeap.PriorityNode(rv, _, _, _, _) {
+            if right is PriorityNode(rv, _, _, _, _) {
                 const bad = if largest {
                     value.lt(rv)
                 } else {

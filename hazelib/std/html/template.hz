@@ -273,8 +273,8 @@ fn resolve(value Json, path List[str]) Option[Json] {
         if part == "."
             return None
         const next = match current {
-            Json.JsonObject(fields) => fields.get(part)
-            Json.JsonArray(items)   => {
+            JsonObject(fields) => fields.get(part)
+            JsonArray(items)   => {
                 const index = array_index(part)
                 match index {
                     Some(position) => if position >= 0 && position < items.len {
@@ -308,22 +308,22 @@ fn resolve_or_null(context Json, path List[str]) Json => match resolve(
 
 /// Report whether a section value is rendered.
 fn is_truthy(value Json) bool => match value {
-    Json.JsonNull         => false
-    Json.JsonBool(flag)   => flag
-    Json.JsonArray(items) => items.len > 0
-    Json.JsonString(text) => text.len > 0
+    JsonNull         => false
+    JsonBool(flag)   => flag
+    JsonArray(items) => items.len > 0
+    JsonString(text) => text.len > 0
     _                => true
 }
 
 /// Render one interpolated value, escaping strings unless `raw` is set.
 fn scalar_text(value Json, raw bool) str => match value {
-    Json.JsonNull          => ""
-    Json.JsonBool(flag)    => if flag { "true" } else { "false" }
-    Json.JsonInteger(text) => $"{text}"
-    Json.JsonFloat(text)   => $"{text}"
-    Json.JsonString(text)  => if raw { text } else { escape(text) }
-    Json.JsonArray(_)      => ""
-    Json.JsonObject(_)     => ""
+    JsonNull          => ""
+    JsonBool(flag)    => if flag { "true" } else { "false" }
+    JsonInteger(text) => $"{text}"
+    JsonFloat(text)   => $"{text}"
+    JsonString(text)  => if raw { text } else { escape(text) }
+    JsonArray(_)      => ""
+    JsonObject(_)     => ""
 }
 
 /// Render a section body for a value.
@@ -334,7 +334,7 @@ fn section_text(body List[TemplateNode], value Json, inverted bool,
             return Success("")
         return render_nodes(body, context, depth + 1)
     }
-    if value is Json.JsonArray(items) {
+    if value is JsonArray(items) {
         var out = ""
         for item in items
             out += render_nodes(body, item, depth + 1)?
@@ -348,10 +348,10 @@ fn section_text(body List[TemplateNode], value Json, inverted bool,
 /// Render one parsed node against a JSON context.
 fn render_node(node TemplateNode, context Json, depth i32)
 Result[str, TemplateError] => match node {
-    TemplateNode.TemplateText(text)                    => Success(text)
-    TemplateNode.TemplateVariable(path, raw)           =>
+    TemplateText(text)                    => Success(text)
+    TemplateVariable(path, raw)           =>
         Success(scalar_text(resolve_or_null(context, path), raw))
-    TemplateNode.TemplateSection(path, inverted, body) =>
+    TemplateSection(path, inverted, body) =>
         section_text(body, resolve_or_null(context, path), inverted, context,
             depth)
 }
@@ -388,21 +388,21 @@ pub fn render_source(source str, data Json) Result[str, TemplateError] {
 pub fn message(reason TemplateError) str => "template error at line " +
 $"{reason.line}" + ", column " + $"{reason.column}" + ": " +
 match reason.kind {
-    TemplateErrorKind.TemplateUnexpectedEnd                      => "unexpected end of input"
-    TemplateErrorKind.TemplateUnclosedTag                        => "unclosed tag"
-    TemplateErrorKind.TemplateUnclosedSection(name)              => "unclosed section '" + name + "'"
-    TemplateErrorKind.TemplateUnexpectedSection(name)            => "unexpected closing section '" + name + "'"
-    TemplateErrorKind.TemplateMismatchedSection(expected, found) =>
+    TemplateUnexpectedEnd                      => "unexpected end of input"
+    TemplateUnclosedTag                        => "unclosed tag"
+    TemplateUnclosedSection(name)              => "unclosed section '" + name + "'"
+    TemplateUnexpectedSection(name)            => "unexpected closing section '" + name + "'"
+    TemplateMismatchedSection(expected, found) =>
         "closing section '" + found + "' does not match '" + expected + "'"
-    TemplateErrorKind.TemplateInvalidName(name)                  => "invalid name '" + name + "'"
-    TemplateErrorKind.TemplateInvalidTag(tag)                    => "invalid tag '" + tag + "'"
-    TemplateErrorKind.TemplateDepthExceeded                      => "nesting depth exceeded"
+    TemplateInvalidName(name)                  => "invalid name '" + name + "'"
+    TemplateInvalidTag(tag)                    => "invalid tag '" + tag + "'"
+    TemplateDepthExceeded                      => "nesting depth exceeded"
 }
 
 fn empty_list() List[Json] => []
 
 test "variables are escaped by default" {
-    const data Json = Json.JsonObject([
+    const data Json = .JsonObject([
             "name": Json.JsonString("<Ada & Grace>"),
             "html": Json.JsonString("<b>bold</b>")
     ])
@@ -425,7 +425,7 @@ test "variables are escaped by default" {
 }
 
 test "dotted names and missing values" {
-    const data Json = Json.JsonObject([
+    const data Json = .JsonObject([
             "user": Json.JsonObject(["name": Json.JsonString("Ada")]),
             "items": Json.JsonArray([Json.JsonString("a"), Json.JsonString("b")]),
             "empty": Json.JsonArray(empty_list())
@@ -445,7 +445,7 @@ test "dotted names and missing values" {
 }
 
 test "sections iterate and test truthiness" {
-    const data Json = Json.JsonObject([
+    const data Json = .JsonObject([
             "items": Json.JsonArray([Json.JsonString("a"), Json.JsonString("b")]),
             "empty": Json.JsonArray(empty_list()),
             "visible": Json.JsonBool(true),
@@ -474,7 +474,7 @@ test "sections iterate and test truthiness" {
 }
 
 test "comments and whitespace are handled" {
-    const data Json = Json.JsonObject(["name": Json.JsonString("Ada")])
+    const data Json = .JsonObject(["name": Json.JsonString("Ada")])
     assert match render_source("a{{! ignored }}b", data) {
         Success(value) => value == "ab"
         Error(_)       => false
@@ -497,7 +497,7 @@ test "compile errors are reported" {
 }
 
 test "compiled templates can be rendered repeatedly" {
-    const data Json = Json.JsonObject(["name": Json.JsonString("Ada")])
+    const data Json = .JsonObject(["name": Json.JsonString("Ada")])
     const template = match compile("Hi {{name}}") {
         Success(value) => value
         Error(_)       => Template { nodes = [] }

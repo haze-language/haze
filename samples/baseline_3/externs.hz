@@ -45,8 +45,8 @@ fn main() {
     match text {
         Success(value) => print(value)
         Error(err) => match err {
-            CStrError.NullPointer => print(-1)
-            CStrError.InvalidUtf8 => print(-2)
+            NullPointer => print(-1)
+            InvalidUtf8 => print(-2)
         }
     }
 

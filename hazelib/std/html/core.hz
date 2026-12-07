@@ -685,9 +685,9 @@ pub fn unescape_strict(text str) Result[str, HtmlError] => decode(text, true)
 
 /// Format an entity error as a human-readable message.
 pub fn message(reason HtmlError) str => match reason {
-    HtmlError.HtmlUnknownEntity(name, position) =>
+    HtmlUnknownEntity(name, position) =>
         "unknown HTML entity '&" + name + ";' at byte " + $"{position}"
-    HtmlError.HtmlInvalidEntity(position)       =>
+    HtmlInvalidEntity(position)       =>
         "invalid HTML entity at byte " + $"{position}"
 }
 

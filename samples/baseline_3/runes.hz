@@ -24,8 +24,8 @@ fn main() {
     match str::runes("a\xFFb") {
         Success(runes) => print(runes.len)
         Error(err) => match err {
-            Utf8Error.InvalidEncoding => print(-3)
-            Utf8Error.OutOfBounds => print(-4)
+            InvalidEncoding => print(-3)
+            OutOfBounds => print(-4)
         }
     }
 

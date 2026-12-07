@@ -7,31 +7,31 @@ type Tree[T] =
     | Node(left Tree[T], value T, right Tree[T])
 
 fn show_i(value Maybe[i32]) i32 => match value {
-    Maybe.Nothing => -1
-    Maybe.Just(v) => v
+    Nothing => -1
+    Just(v) => v
 }
 
 fn show_s(value Maybe[str]) str => match value {
-    Maybe.Nothing => "none"
-    Maybe.Just(v) => v
+    Nothing => "none"
+    Just(v) => v
 }
 
 fn sum(tree Tree[i32]) i32 => match tree {
-    Tree.Leaf => 0
-    Tree.Node(left, value, right) => sum(left) + value + sum(right)
+    Leaf => 0
+    Node(left, value, right) => sum(left) + value + sum(right)
 }
 
 fn main() {
     const a = Maybe.Just(7)
     print(show_i(a))
 
-    const b Maybe[str] = Maybe.Just("hello")
+    const b Maybe[str] = .Just("hello")
     print(show_s(b))
 
-    const c Maybe[i32] = Maybe.Nothing
+    const c Maybe[i32] = .Nothing
     print(show_i(c))
 
-    if a is Maybe.Just(v) {
+    if a is Just(v) {
         print(v)
     }
 

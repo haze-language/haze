@@ -136,7 +136,7 @@ fn area(shape Shape) f64 => match shape {
 }
 ```
 
-An enum pattern is qualified with the enum type, as in `Color.Red`. A sum type pattern uses the variant name directly. Bindings in an arm are immutable.
+An enum pattern may use the bare variant name, as in `Red`, or be qualified as in `Color.Red`. A sum type pattern uses the variant name directly. Bindings in an arm are immutable.
 
 ```haze
 type Color enum {

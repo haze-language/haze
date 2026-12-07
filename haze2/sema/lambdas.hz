@@ -113,32 +113,33 @@ fn find_lambda(values List[LambdaInfo], id i32) Option[LambdaInfo] {
 fn expr(id i32, span Span, kind ExprKind) Expr => Expr { id = id, span = span, kind = kind }
 
 fn type_expr(at Span, ty Type) TypeExpr => match ty {
-    Type.TList(element)            => TypeExpr { span = at, kind = TypeExprKind.TypeApply("List", [type_expr(at, element)]) }
-    Type.TFunction(params, ret, _) => {
+    TList(element)            =>
+        TypeExpr { span = at, kind = TypeExprKind.TypeApply("List", [type_expr(at, element)]) }
+    TFunction(params, ret, _) => {
         var args List[TypeExpr] = []
         for param in params {
             args = args + [type_expr(at, param)]
         }
         TypeExpr { span = at, kind = TypeExprKind.TypeFunction(args, type_expr(at, ret)) }
     }
-    Type.TVoid                     => TypeExpr { span = at, kind = TypeExprKind.TypeName("void") }
-    Type.TI8                       => TypeExpr { span = at, kind = TypeExprKind.TypeName("i8") }
-    Type.TI16                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("i16") }
-    Type.TI32                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("i32") }
-    Type.TI64                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("i64") }
-    Type.TU8                       => TypeExpr { span = at, kind = TypeExprKind.TypeName("u8") }
-    Type.TU16                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("u16") }
-    Type.TU32                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("u32") }
-    Type.TU64                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("u64") }
-    Type.TF64                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("f64") }
-    Type.TBool                     => TypeExpr { span = at, kind = TypeExprKind.TypeName("bool") }
-    Type.TStr                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("str") }
-    Type.TBytes                    => TypeExpr { span = at, kind = TypeExprKind.TypeName("bytes") }
-    Type.TRune                     => TypeExpr { span = at, kind = TypeExprKind.TypeName("rune") }
-    Type.TUnknown                  => TypeExpr { span = at, kind = TypeExprKind.TypeName("i64") }
-    Type.TRecord(name)             => TypeExpr { span = at, kind = TypeExprKind.TypeName(name) }
-    Type.TSum(name)                => TypeExpr { span = at, kind = TypeExprKind.TypeName(name) }
-    Type.TEnum(name)               => TypeExpr { span = at, kind = TypeExprKind.TypeName(name) }
+    TVoid                     => TypeExpr { span = at, kind = TypeExprKind.TypeName("void") }
+    TI8                       => TypeExpr { span = at, kind = TypeExprKind.TypeName("i8") }
+    TI16                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("i16") }
+    TI32                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("i32") }
+    TI64                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("i64") }
+    TU8                       => TypeExpr { span = at, kind = TypeExprKind.TypeName("u8") }
+    TU16                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("u16") }
+    TU32                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("u32") }
+    TU64                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("u64") }
+    TF64                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("f64") }
+    TBool                     => TypeExpr { span = at, kind = TypeExprKind.TypeName("bool") }
+    TStr                      => TypeExpr { span = at, kind = TypeExprKind.TypeName("str") }
+    TBytes                    => TypeExpr { span = at, kind = TypeExprKind.TypeName("bytes") }
+    TRune                     => TypeExpr { span = at, kind = TypeExprKind.TypeName("rune") }
+    TUnknown                  => TypeExpr { span = at, kind = TypeExprKind.TypeName("i64") }
+    TRecord(name)             => TypeExpr { span = at, kind = TypeExprKind.TypeName(name) }
+    TSum(name)                => TypeExpr { span = at, kind = TypeExprKind.TypeName(name) }
+    TEnum(name)               => TypeExpr { span = at, kind = TypeExprKind.TypeName(name) }
 }
 
 fn capture_exprs(state LowerState, info LambdaInfo, at Span) List[Expr] {
@@ -151,8 +152,8 @@ fn capture_exprs(state LowerState, info LambdaInfo, at Span) List[Expr] {
 
 fn lower_function(state LowerState, function FunctionDecl, checked CheckedProgram) FunctionDecl {
     const body = match function.body {
-        FunctionBody.ExprBody(inner)  => FunctionBody.ExprBody(lower_expr(state, inner, checked))
-        FunctionBody.BlockBody(inner) => FunctionBody.BlockBody(lower_block(state, inner, checked))
+        ExprBody(inner)  => FunctionBody.ExprBody(lower_expr(state, inner, checked))
+        BlockBody(inner) => FunctionBody.BlockBody(lower_block(state, inner, checked))
     }
     return FunctionDecl {
         name = function.name,
@@ -180,28 +181,30 @@ fn lower_block(state LowerState, value Block, checked CheckedProgram) Block {
 
 fn lower_stmt(state LowerState, value Stmt, checked CheckedProgram) Stmt {
     const kind = match value.kind {
-        StmtKind.SLet(is_const, name, annotation, initial) => StmtKind.SLet(
+        SLet(is_const, name, annotation, initial) => StmtKind.SLet(
             is_const,
             name,
             annotation,
             lower_expr(state, initial, checked),
         )
-        StmtKind.SAssign(target, op, operand) => StmtKind.SAssign(
+        SAssign(target, op, operand) => StmtKind.SAssign(
             lower_expr(state, target, checked),
             op,
             lower_expr(state, operand, checked),
         )
-        StmtKind.SExpr(inner) => StmtKind.SExpr(lower_expr(state, inner, checked))
-        StmtKind.SFor(for_kind, invariants, body) => {
+        SExpr(inner) => StmtKind.SExpr(lower_expr(state, inner, checked))
+        SFor(for_kind, invariants, body) => {
             const new_kind = match for_kind {
-                ForKind.ForRange(name, lower, upper) => ForKind.ForRange(
+                ForRange(name, lower, upper) => ForKind.ForRange(
                     name,
                     lower_expr(state, lower, checked),
                     lower_expr(state, upper, checked),
                 )
-                ForKind.ForEach(name, iterable)      => ForKind.ForEach(name, lower_expr(state, iterable, checked))
-                ForKind.ForWhile(condition)          => ForKind.ForWhile(lower_expr(state, condition, checked))
-                ForKind.ForEver                      => ForKind.ForEver
+                ForEach(name, iterable)      =>
+                    ForKind.ForEach(name, lower_expr(state, iterable, checked))
+                ForWhile(condition)          =>
+                    ForKind.ForWhile(lower_expr(state, condition, checked))
+                ForEver                      => ForKind.ForEver
             }
             var new_invariants List[Expr] = []
             for invariant in invariants {
@@ -209,32 +212,34 @@ fn lower_stmt(state LowerState, value Stmt, checked CheckedProgram) Stmt {
             }
             StmtKind.SFor(new_kind, new_invariants, lower_block(state, body, checked))
         }
-        StmtKind.SReturn(value_expr) => StmtKind.SReturn(match value_expr {
+        SReturn(value_expr) => StmtKind.SReturn(match value_expr {
                 Some(inner) => Some(lower_expr(state, inner, checked))
                 None        => None
             })
-        StmtKind.SDefer(inner) => StmtKind.SDefer(lower_expr(state, inner, checked))
-        StmtKind.SBlock(inner) => StmtKind.SBlock(lower_block(state, inner, checked))
-        StmtKind.SBulk(declarations) => {
+        SDefer(inner) => StmtKind.SDefer(lower_expr(state, inner, checked))
+        SBlock(inner) => StmtKind.SBlock(lower_block(state, inner, checked))
+        SBulk(declarations) => {
             var new_declarations List[Stmt] = []
             for declaration in declarations {
                 new_declarations = new_declarations + [lower_stmt(state, declaration, checked)]
             }
             StmtKind.SBulk(new_declarations)
         }
-        StmtKind.SBreak => StmtKind.SBreak
-        StmtKind.SContinue => StmtKind.SContinue
+        SBreak => StmtKind.SBreak
+        SContinue => StmtKind.SContinue
     }
     return Stmt { id = value.id, span = value.span, kind = kind }
 }
 
 fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
-    if value.kind is ExprKind.ELambda(_, _, _) {
+    if value.kind is ELambda(_, _, _) {
         if find_lambda(checked.lambdas, value.id) is Some(info) {
             const body_value = match value.kind {
-                ExprKind.ELambda(_, _, body) => match body {
-                    FunctionBody.ExprBody(inner)  => FunctionBody.ExprBody(lower_expr(state, inner, checked))
-                    FunctionBody.BlockBody(inner) => FunctionBody.BlockBody(lower_block(state, inner, checked))
+                ELambda(_, _, body) => match body {
+                    ExprBody(inner)  =>
+                        FunctionBody.ExprBody(lower_expr(state, inner, checked))
+                    BlockBody(inner) =>
+                        FunctionBody.BlockBody(lower_block(state, inner, checked))
                 }
                 _                   => FunctionBody.ExprBody(value)
             }
@@ -261,7 +266,7 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
                         span = span,
                     }]
             }
-            const return_type = if info.ret is Type.TVoid {
+            const return_type = if info.ret is TVoid {
                 None
             } else {
                 Some(type_expr(value.span, info.ret))
@@ -286,38 +291,38 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
         }
     }
     const kind = match value.kind {
-        ExprKind.EInt(number) => ExprKind.EInt(number)
-        ExprKind.EUInt(number) => ExprKind.EUInt(number)
-        ExprKind.EFloat(number) => ExprKind.EFloat(number)
-        ExprKind.EString(text) => ExprKind.EString(text)
-        ExprKind.EBool(flag) => ExprKind.EBool(flag)
-        ExprKind.EName(name) => ExprKind.EName(name)
-        ExprKind.EUnary(op, operand) => ExprKind.EUnary(op, lower_expr(state, operand, checked))
-        ExprKind.EBinary(op, left, right) => ExprKind.EBinary(
+        EInt(number) => ExprKind.EInt(number)
+        EUInt(number) => ExprKind.EUInt(number)
+        EFloat(number) => ExprKind.EFloat(number)
+        EString(text) => ExprKind.EString(text)
+        EBool(flag) => ExprKind.EBool(flag)
+        EName(name) => ExprKind.EName(name)
+        EUnary(op, operand) => ExprKind.EUnary(op, lower_expr(state, operand, checked))
+        EBinary(op, left, right) => ExprKind.EBinary(
             op,
             lower_expr(state, left, checked),
             lower_expr(state, right, checked),
         )
-        ExprKind.ECall(callee, args) => {
+        ECall(callee, args) => {
             var new_args List[Expr] = []
             for arg in args {
                 new_args = new_args + [lower_expr(state, arg, checked)]
             }
             ExprKind.ECall(lower_expr(state, callee, checked), new_args)
         }
-        ExprKind.EField(object, field) => ExprKind.EField(lower_expr(state, object, checked), field)
-        ExprKind.EIndex(object, index) => ExprKind.EIndex(
+        EField(object, field) => ExprKind.EField(lower_expr(state, object, checked), field)
+        EIndex(object, index) => ExprKind.EIndex(
             lower_expr(state, object, checked),
             lower_expr(state, index, checked),
         )
-        ExprKind.EList(items) => {
+        EList(items) => {
             var new_items List[Expr] = []
             for item in items {
                 new_items = new_items + [lower_expr(state, item, checked)]
             }
             ExprKind.EList(new_items)
         }
-        ExprKind.ERecord(type_name_value, fields) => {
+        ERecord(type_name_value, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -328,7 +333,7 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
             }
             ExprKind.ERecord(type_name_value, new_fields)
         }
-        ExprKind.EGenericRecord(type_name_value, type_args, fields) => {
+        EGenericRecord(type_name_value, type_args, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -339,11 +344,11 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
             }
             ExprKind.EGenericRecord(type_name_value, type_args, new_fields)
         }
-        ExprKind.ECast(target, truncate, inner) =>
+        ECast(target, truncate, inner) =>
             ExprKind.ECast(target, truncate, lower_expr(state, inner, checked))
-        ExprKind.EIs(subject, pattern) => ExprKind.EIs(lower_expr(state, subject, checked), pattern)
-        ExprKind.ETry(inner) => ExprKind.ETry(lower_expr(state, inner, checked))
-        ExprKind.EIf(condition, then_block, else_block) => ExprKind.EIf(
+        EIs(subject, pattern) => ExprKind.EIs(lower_expr(state, subject, checked), pattern)
+        ETry(inner) => ExprKind.ETry(lower_expr(state, inner, checked))
+        EIf(condition, then_block, else_block) => ExprKind.EIf(
             lower_expr(state, condition, checked),
             lower_block(state, then_block, checked),
             match else_block {
@@ -351,7 +356,7 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
                 None        => None
             },
         )
-        ExprKind.EMatch(subject, arms) => {
+        EMatch(subject, arms) => {
             var new_arms List[MatchArm] = []
             for arm in arms {
                 new_arms = new_arms + [MatchArm {
@@ -362,9 +367,9 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
             }
             ExprKind.EMatch(lower_expr(state, subject, checked), new_arms)
         }
-        ExprKind.EBlock(block) => ExprKind.EBlock(lower_block(state, block, checked))
-        ExprKind.ELambda(_, _, _) => ExprKind.EName("")
-        ExprKind.EClosure(name, captures) => {
+        EBlock(block) => ExprKind.EBlock(lower_block(state, block, checked))
+        ELambda(_, _, _) => ExprKind.EName("")
+        EClosure(name, captures) => {
             var new_captures List[Expr] = []
             for capture in captures {
                 new_captures = new_captures + [lower_expr(state, capture, checked)]
@@ -376,12 +381,12 @@ fn lower_expr(state LowerState, value Expr, checked CheckedProgram) Expr {
 }
 
 fn lambda_param_count(value Expr) i32 => match value.kind {
-    ExprKind.ELambda(params, _, _) => params.len
+    ELambda(params, _, _) => params.len
     _                     => 0
 }
 
 fn lambda_param_at(value Expr, index i32) Param => match value.kind {
-    ExprKind.ELambda(params, _, _) => params[index]
+    ELambda(params, _, _) => params[index]
     _                     =>
         Param { name = "", ty = TypeExpr { span = value.span, kind = TypeExprKind.TypeName("") }, span = value.span }
 }

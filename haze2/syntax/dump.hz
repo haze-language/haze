@@ -88,9 +88,10 @@ fn join_type_texts(values List[TypeExpr]) str {
 }
 
 fn type_text(value TypeExpr) str => match value.kind {
-    TypeExprKind.TypeName(name)            => name
-    TypeExprKind.TypeApply(name, args)     => name + "[" + join_types(args) + "]"
-    TypeExprKind.TypeFunction(params, ret) => "fn(" + join_type_texts(params) + ") " + type_text(ret)
+    TypeName(name)            => name
+    TypeApply(name, args)     => name + "[" + join_types(args) + "]"
+    TypeFunction(params, ret) =>
+        "fn(" + join_type_texts(params) + ") " + type_text(ret)
 }
 
 fn join_types(values List[TypeExpr]) str {
@@ -123,8 +124,8 @@ fn escape_string(value str) str {
 }
 
 fn pattern_text(value Pattern) str => match value.kind {
-    PatternKind.PatternWild                => "_"
-    PatternKind.PatternCtor(name, binders) => {
+    PatternWild                => "_"
+    PatternCtor(name, binders) => {
         if binders.len == 0 {
             name
         } else {
@@ -134,39 +135,39 @@ fn pattern_text(value Pattern) str => match value.kind {
 }
 
 fn unary_name(op UnaryOp) str => match op {
-    UnaryOp.Neg    => "-"
-    UnaryOp.Not    => "!"
-    UnaryOp.BitNot => "~"
+    Neg    => "-"
+    Not    => "!"
+    BitNot => "~"
 }
 
 fn binary_name(op BinaryOp) str => match op {
-    BinaryOp.Add    => "+"
-    BinaryOp.Sub    => "-"
-    BinaryOp.Mul    => "*"
-    BinaryOp.Div    => "/"
-    BinaryOp.Rem    => "%"
-    BinaryOp.Eq     => "=="
-    BinaryOp.Ne     => "!="
-    BinaryOp.Lt     => "<"
-    BinaryOp.Le     => "<="
-    BinaryOp.Gt     => ">"
-    BinaryOp.Ge     => ">="
-    BinaryOp.And    => "&&"
-    BinaryOp.Or     => "||"
-    BinaryOp.BitAnd => "&"
-    BinaryOp.BitOr  => "|"
-    BinaryOp.BitXor => "^"
-    BinaryOp.Shl    => "<<"
-    BinaryOp.Shr    => ">>"
+    Add    => "+"
+    Sub    => "-"
+    Mul    => "*"
+    Div    => "/"
+    Rem    => "%"
+    Eq     => "=="
+    Ne     => "!="
+    Lt     => "<"
+    Le     => "<="
+    Gt     => ">"
+    Ge     => ">="
+    And    => "&&"
+    Or     => "||"
+    BitAnd => "&"
+    BitOr  => "|"
+    BitXor => "^"
+    Shl    => "<<"
+    Shr    => ">>"
 }
 
 fn assign_name(op AssignOp) str => match op {
-    AssignOp.Assign => "="
-    AssignOp.Add    => "+="
-    AssignOp.Sub    => "-="
-    AssignOp.Mul    => "*="
-    AssignOp.Div    => "/="
-    AssignOp.Rem    => "%="
+    Assign => "="
+    Add    => "+="
+    Sub    => "-="
+    Mul    => "*="
+    Div    => "/="
+    Rem    => "%="
 }
 
 fn block_node(value Block) Node {
@@ -183,10 +184,10 @@ fn lambda_node(params List[Param], body FunctionBody) Node {
         node = with_child(node, leaf("param", param.name + " " + type_text(param.ty), ANSI_CYAN))
     }
     match body {
-        FunctionBody.ExprBody(inner)  => {
+        ExprBody(inner)  => {
             node = with_child(node, relabel(expr_node(inner), "expr "))
         }
-        FunctionBody.BlockBody(block) => {
+        BlockBody(block) => {
             node = with_child(node, relabel(block_node(block), "body "))
         }
     }
@@ -203,36 +204,36 @@ fn closure_node(name str, captures List[Expr]) Node {
 
 fn expr_node(value Expr) Node {
     match value.kind {
-        ExprKind.EInt(number) => {
+        EInt(number) => {
             leaf("Int", $"{number}", ANSI_YELLOW)
         }
-        ExprKind.EUInt(number) => {
+        EUInt(number) => {
             leaf("Int", $"{number}", ANSI_YELLOW)
         }
-        ExprKind.EFloat(number) => {
+        EFloat(number) => {
             leaf("Float", $"{number}", ANSI_YELLOW)
         }
-        ExprKind.EString(text) => {
+        EString(text) => {
             leaf("String", "\"" + escape_string(text) + "\"", ANSI_YELLOW)
         }
-        ExprKind.EBool(flag) => {
+        EBool(flag) => {
             leaf("Bool", if flag { "true" } else { "false" }, ANSI_YELLOW)
         }
-        ExprKind.EName(name) => {
+        EName(name) => {
             leaf("Var", name, ANSI_YELLOW)
         }
-        ExprKind.EUnary(op, operand) => {
+        EUnary(op, operand) => {
             var node = leaf("Unary", unary_name(op), ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(operand), "lhs "))
             node
         }
-        ExprKind.EBinary(op, left, right) => {
+        EBinary(op, left, right) => {
             var node = leaf("Binary", binary_name(op), ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(left), "lhs "))
             node = with_child(node, relabel(expr_node(right), "rhs "))
             node
         }
-        ExprKind.ECall(callee, args) => {
+        ECall(callee, args) => {
             var node = leaf("Call", "", ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(callee), "callee "))
             for arg in args {
@@ -240,25 +241,25 @@ fn expr_node(value Expr) Node {
             }
             node
         }
-        ExprKind.EField(object, field) => {
+        EField(object, field) => {
             var node = leaf("Field", field, ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(object), "lhs "))
             node
         }
-        ExprKind.EIndex(object, index) => {
+        EIndex(object, index) => {
             var node = leaf("Index", "", ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(object), "lhs "))
             node = with_child(node, relabel(expr_node(index), "rhs "))
             node
         }
-        ExprKind.EList(items) => {
+        EList(items) => {
             var node = leaf("List", "", ANSI_YELLOW)
             for item in items {
                 node = with_child(node, relabel(expr_node(item), "arg "))
             }
             node
         }
-        ExprKind.ERecord(type_named, fields) => {
+        ERecord(type_named, fields) => {
             var node = leaf("RecordLit", type_named, ANSI_YELLOW)
             for field in fields {
                 node = with_child(node, relabel(expr_node(field.value), "arg "))
@@ -268,7 +269,7 @@ fn expr_node(value Expr) Node {
             }
             node
         }
-        ExprKind.EGenericRecord(type_named, args, fields) => {
+        EGenericRecord(type_named, args, fields) => {
             var node = leaf("RecordLit", type_named, ANSI_YELLOW)
             for field in fields {
                 node = with_child(node, relabel(expr_node(field.value), "arg "))
@@ -278,7 +279,7 @@ fn expr_node(value Expr) Node {
             }
             node
         }
-        ExprKind.ECast(target, truncate, inner) => {
+        ECast(target, truncate, inner) => {
             const op = if truncate {
                 "trunc"
             } else {
@@ -288,17 +289,17 @@ fn expr_node(value Expr) Node {
             node = with_child(node, relabel(expr_node(inner), "lhs "))
             node
         }
-        ExprKind.EIs(subject, pattern) => {
+        EIs(subject, pattern) => {
             var node = leaf("Is", pattern_text(pattern), ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(subject), "lhs "))
             node
         }
-        ExprKind.ETry(inner) => {
+        ETry(inner) => {
             var node = leaf("Try", "", ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(inner), "lhs "))
             node
         }
-        ExprKind.EIf(condition, then_block, else_block) => {
+        EIf(condition, then_block, else_block) => {
             var node = leaf("If", "", ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(condition), "cond "))
             node = with_child(node, Node {
@@ -309,8 +310,8 @@ fn expr_node(value Expr) Node {
                 })
             if else_block is Some(block) {
                 if block.statements.len == 1 {
-                    if block.statements[0].kind is StmtKind.SExpr(inner) {
-                        if inner.kind is ExprKind.EIf(_, _, _) {
+                    if block.statements[0].kind is SExpr(inner) {
+                        if inner.kind is EIf(_, _, _) {
                             node = with_child(node, relabel(expr_node(inner), "else "))
                         } else {
                             node = with_child(node, Node {
@@ -339,7 +340,7 @@ fn expr_node(value Expr) Node {
             }
             node
         }
-        ExprKind.EMatch(subject, arms) => {
+        EMatch(subject, arms) => {
             var node = leaf("Match", "", ANSI_YELLOW)
             node = with_child(node, relabel(expr_node(subject), "lhs "))
             for arm in arms {
@@ -349,19 +350,19 @@ fn expr_node(value Expr) Node {
             }
             node
         }
-        ExprKind.EBlock(block) => {
+        EBlock(block) => {
             var node = leaf("Block", "", ANSI_YELLOW)
             node = with_child(node, relabel(block_node(block), "body "))
             node
         }
-        ExprKind.ELambda(params, _, body) => lambda_node(params, body)
-        ExprKind.EClosure(name, captures) => closure_node(name, captures)
+        ELambda(params, _, body) => lambda_node(params, body)
+        EClosure(name, captures) => closure_node(name, captures)
     }
 }
 
 fn stmt_node(value Stmt) Node {
     match value.kind {
-        StmtKind.SLet(is_const, name, annotation, initial) => {
+        SLet(is_const, name, annotation, initial) => {
             var node = leaf("Stmt " + if is_const { "Let" } else { "Var" }, name, ANSI_BLUE)
             if annotation is Some(ty) {
                 node = with_child(node, leaf("type", type_text(ty), ANSI_GREEN))
@@ -369,36 +370,36 @@ fn stmt_node(value Stmt) Node {
             node = with_child(node, relabel(expr_node(initial), "expr "))
             node
         }
-        StmtKind.SAssign(target, op, operand) => {
+        SAssign(target, op, operand) => {
             var node = leaf("Stmt Assign", assign_name(op), ANSI_BLUE)
             node = with_child(node, relabel(expr_node(target), "expr "))
             node = with_child(node, relabel(expr_node(operand), "rhs "))
             node
         }
-        StmtKind.SExpr(inner) => {
+        SExpr(inner) => {
             var node = leaf("Stmt Expr", "", ANSI_BLUE)
             node = with_child(node, relabel(expr_node(inner), "expr "))
             node
         }
-        StmtKind.SFor(kind, invariants, body) => {
+        SFor(kind, invariants, body) => {
             var node = match kind {
-                ForKind.ForRange(name, lower, upper) => {
+                ForRange(name, lower, upper) => {
                     var n = leaf("Stmt ForRange", name, ANSI_BLUE)
                     n = with_child(n, relabel(expr_node(lower), "lo "))
                     n = with_child(n, relabel(expr_node(upper), "hi "))
                     n
                 }
-                ForKind.ForEach(name, iterable)      => {
+                ForEach(name, iterable)      => {
                     var n = leaf("Stmt ForIn", name, ANSI_BLUE)
                     n = with_child(n, relabel(expr_node(iterable), "expr "))
                     n
                 }
-                ForKind.ForWhile(condition)          => {
+                ForWhile(condition)          => {
                     var n = leaf("Stmt ForCond", "", ANSI_BLUE)
                     n = with_child(n, relabel(expr_node(condition), "cond "))
                     n
                 }
-                ForKind.ForEver                      => leaf("Stmt ForCond", "", ANSI_BLUE)
+                ForEver                      => leaf("Stmt ForCond", "", ANSI_BLUE)
             }
             for invariant in invariants {
                 node = with_child(node, relabel(expr_node(invariant), "invariant "))
@@ -406,26 +407,26 @@ fn stmt_node(value Stmt) Node {
             node = with_child(node, relabel(block_node(body), "body "))
             node
         }
-        StmtKind.SReturn(value) => {
+        SReturn(value) => {
             var node = leaf("Stmt Return", "", ANSI_BLUE)
             if value is Some(inner) {
                 node = with_child(node, relabel(expr_node(inner), "expr "))
             }
             node
         }
-        StmtKind.SBreak => leaf("Stmt Break", "", ANSI_BLUE)
-        StmtKind.SContinue => leaf("Stmt Continue", "", ANSI_BLUE)
-        StmtKind.SDefer(inner) => {
+        SBreak => leaf("Stmt Break", "", ANSI_BLUE)
+        SContinue => leaf("Stmt Continue", "", ANSI_BLUE)
+        SDefer(inner) => {
             var node = leaf("Stmt Defer", "", ANSI_BLUE)
             node = with_child(node, relabel(expr_node(inner), "expr "))
             node
         }
-        StmtKind.SBlock(block) => {
+        SBlock(block) => {
             var node = leaf("Stmt Block", "", ANSI_BLUE)
             node = with_child(node, relabel(block_node(block), "body "))
             node
         }
-        StmtKind.SBulk(declarations) => {
+        SBulk(declarations) => {
             var node = leaf("Stmt Bulk", "", ANSI_BLUE)
             for decl in declarations {
                 node = with_child(node, relabel(stmt_node(decl), "decl "))
@@ -437,17 +438,17 @@ fn stmt_node(value Stmt) Node {
 
 fn contract_node(clause ContractClause) Node {
     match clause {
-        ContractClause.PreClause(value)               => {
+        PreClause(value)               => {
             var node = leaf("Contract pre", "", ANSI_MAGENTA)
             node = with_child(node, relabel(expr_node(value), "expr "))
             node
         }
-        ContractClause.PostClause(result_name, value) => {
+        PostClause(result_name, value) => {
             var node = leaf("Contract post", "", ANSI_MAGENTA)
             node = with_child(node, relabel(expr_node(value), "expr "))
             node
         }
-        ContractClause.NamedClause(name, args, at)    => {
+        NamedClause(name, args, at)    => {
             var node = leaf("Contract " + name, "", ANSI_MAGENTA)
             for arg in args {
                 node = with_child(node, relabel(expr_node(arg), "arg "))
@@ -458,18 +459,18 @@ fn contract_node(clause ContractClause) Node {
 }
 
 fn type_kind_text(value TypeDecl) str => match value.kind {
-    TypeDeclKind.RecordDecl(_)                    => "record"
-    TypeDeclKind.RecordInvariantDecl(_, _)        => "record"
-    TypeDeclKind.SumDecl(_)                       => "sum"
-    TypeDeclKind.EnumDecl(_)                      => "enum"
-    TypeDeclKind.RefinementDecl(base, invariants) => type_text(base)
+    RecordDecl(_)                    => "record"
+    RecordInvariantDecl(_, _)        => "record"
+    SumDecl(_)                       => "sum"
+    EnumDecl(_)                      => "enum"
+    RefinementDecl(base, invariants) => type_text(base)
 }
 
 fn type_node(value TypeDecl) Node {
     var node = leaf("Type " + value.name, "", ANSI_CYAN)
     node = with_child(node, leaf("kind", type_kind_text(value), ANSI_GREEN))
     match value.kind {
-        TypeDeclKind.RefinementDecl(base, invariants) => {
+        RefinementDecl(base, invariants) => {
             node = with_child(node, leaf("refinement", "true", ANSI_GREEN))
             node = with_child(node, leaf("base", type_text(base), ANSI_GREEN))
         }
@@ -484,7 +485,7 @@ fn type_node(value TypeDecl) Node {
         node = with_child(node, params)
     }
     match value.kind {
-        TypeDeclKind.RecordDecl(fields)                      => {
+        RecordDecl(fields)                      => {
             if fields.len > 0 {
                 var list = leaf("fields", "", ANSI_MAGENTA)
                 for field in fields {
@@ -493,7 +494,7 @@ fn type_node(value TypeDecl) Node {
                 node = with_child(node, list)
             }
         }
-        TypeDeclKind.RecordInvariantDecl(fields, invariants) => {
+        RecordInvariantDecl(fields, invariants) => {
             if fields.len > 0 {
                 var list = leaf("fields", "", ANSI_MAGENTA)
                 for field in fields {
@@ -509,7 +510,7 @@ fn type_node(value TypeDecl) Node {
                 node = with_child(node, list)
             }
         }
-        TypeDeclKind.SumDecl(variants)                       => {
+        SumDecl(variants)                       => {
             if variants.len > 0 {
                 var list = leaf("variants", "", ANSI_MAGENTA)
                 for variant in variants {
@@ -522,7 +523,7 @@ fn type_node(value TypeDecl) Node {
                 node = with_child(node, list)
             }
         }
-        TypeDeclKind.EnumDecl(variants)                      => {
+        EnumDecl(variants)                      => {
             if variants.len > 0 {
                 var list = leaf("variants", "", ANSI_MAGENTA)
                 for variant in variants {
@@ -531,7 +532,7 @@ fn type_node(value TypeDecl) Node {
                 node = with_child(node, list)
             }
         }
-        TypeDeclKind.RefinementDecl(base, invariants)        => {
+        RefinementDecl(base, invariants)        => {
             if invariants.len > 0 {
                 var list = leaf("invariants", "", ANSI_MAGENTA)
                 for invariant in invariants {
@@ -586,10 +587,10 @@ fn function_node(value FunctionDecl) Node {
         node = with_child(node, contracts)
     }
     match value.body {
-        FunctionBody.ExprBody(expr)   => {
+        ExprBody(expr)   => {
             node = with_child(node, relabel(expr_node(expr), "arrow "))
         }
-        FunctionBody.BlockBody(block) => {
+        BlockBody(block) => {
             node = with_child(node, relabel(block_node(block), "body "))
         }
     }

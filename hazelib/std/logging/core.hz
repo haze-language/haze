@@ -54,40 +54,40 @@ extern (C) _isatty(fd i32) i32 = "_isatty"
 
 /// Return the raw label for `level`, before width fitting.
 pub pure fn level_label(level Level) str => match level {
-    Level.LogTrace         => "TRACE"
-    Level.LogDebug         => "DEBUG"
-    Level.LogInfo          => "INFO"
-    Level.LogOk            => "OK"
-    Level.LogWarn          => "WARN"
-    Level.LogError         => "ERROR"
-    Level.LogFail          => "FAIL"
-    Level.LogCustom(label) => label
+    LogTrace         => "TRACE"
+    LogDebug         => "DEBUG"
+    LogInfo          => "INFO"
+    LogOk            => "OK"
+    LogWarn          => "WARN"
+    LogError         => "ERROR"
+    LogFail          => "FAIL"
+    LogCustom(label) => label
 }
 
 /// Return a numeric severity used for filtering. Custom labels have the
 /// severity of `LogInfo`.
 pub pure fn level_severity(level Level) i32 => match level {
-    Level.LogTrace         => 0
-    Level.LogDebug         => 1
-    Level.LogInfo          => 2
-    Level.LogOk            => 2
-    Level.LogWarn          => 3
-    Level.LogError         => 4
-    Level.LogFail          => 4
-    Level.LogCustom(label) => 2
+    LogTrace         => 0
+    LogDebug         => 1
+    LogInfo          => 2
+    LogOk            => 2
+    LogWarn          => 3
+    LogError         => 4
+    LogFail          => 4
+    LogCustom(label) => 2
 }
 
 /// Return the ANSI colour sequence for `level`, or the empty string for custom
 /// labels.
 fn level_color(level Level) str => match level {
-    Level.LogTrace         => "\x1b[35m"
-    Level.LogDebug         => "\x1b[1;34m"
-    Level.LogInfo          => "\x1b[36m"
-    Level.LogOk            => "\x1b[32m"
-    Level.LogWarn          => "\x1b[1;33m"
-    Level.LogError         => "\x1b[1;31m"
-    Level.LogFail          => "\x1b[31m"
-    Level.LogCustom(label) => ""
+    LogTrace         => "\x1b[35m"
+    LogDebug         => "\x1b[1;34m"
+    LogInfo          => "\x1b[36m"
+    LogOk            => "\x1b[32m"
+    LogWarn          => "\x1b[1;33m"
+    LogError         => "\x1b[1;31m"
+    LogFail          => "\x1b[31m"
+    LogCustom(label) => ""
 }
 
 /// Repeat `byte` `count` times as text.
@@ -118,9 +118,9 @@ pub fn bracket_label(level Level, width i32) str =>
 
 /// Return whether colour should be used for `logger`.
 pub fn color_enabled(logger Logger, fd i32) bool => match logger.color {
-    ColorMode.ColorAlways => true
-    ColorMode.ColorNever  => false
-    ColorMode.ColorAuto   => {
+    ColorAlways => true
+    ColorNever  => false
+    ColorAuto   => {
         if get_or("NO_COLOR", "").len > 0
             return false
         const forced = get_or("HAZE_LOG_COLOR", "")

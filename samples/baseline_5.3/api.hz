@@ -44,14 +44,14 @@ fn todo_value(todo Todo) Json {
     fields["id"] = Json.JsonInteger(todo.id)
     fields["title"] = Json.JsonString(todo.title)
     fields["done"] = Json.JsonBool(todo.done)
-    return Json.JsonObject(fields)
+    return .JsonObject(fields)
 }
 
 /// Build a JSON error object.
 fn error_value(reason str) Json {
     var fields Map[str, Json] = [:]
     fields["error"] = Json.JsonString(reason)
-    return Json.JsonObject(fields)
+    return .JsonObject(fields)
 }
 
 /// Build a JSON error response.
@@ -78,7 +78,7 @@ fn read_done(body Json, fallback bool) bool =>
 
 /// Validate and decode a create/replace request body.
 fn read_input(request Request, fallback_done bool) Result[TodoInput, str] {
-    var body Json = Json.JsonNull
+    var body Json = .JsonNull
     match web::body_json(request) {
         Success(value) => {
             body = value

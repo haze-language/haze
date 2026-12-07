@@ -538,10 +538,10 @@ pub fn to_string(url Url) str {
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason UrlError) str => match reason {
-    UrlError.UrlInvalidScheme(scheme)  => "invalid URL scheme: " + scheme
-    UrlError.UrlInvalidHost(host)      => "invalid URL host: " + host
-    UrlError.UrlInvalidPort(port)      => "invalid URL port: " + port
-    UrlError.UrlInvalidPercentEncoding => "invalid percent encoding"
+    UrlInvalidScheme(scheme)  => "invalid URL scheme: " + scheme
+    UrlInvalidHost(host)      => "invalid URL host: " + host
+    UrlInvalidPort(port)      => "invalid URL port: " + port
+    UrlInvalidPercentEncoding => "invalid percent encoding"
 }
 
 /// Parse a fixture for tests, returning an empty URL if parsing fails.

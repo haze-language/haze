@@ -285,6 +285,11 @@ list(SORT baseline_51_samples)
 list(SORT baseline_52_samples)
 list(SORT baseline_53_samples)
 
+# api.hz starts a blocking HTTP server, so it is compiled but not run
+# automatically. Run it by hand with `haze run samples/baseline_5.3/api.hz`.
+list(REMOVE_ITEM baseline_53_samples
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.3/api.hz")
+
 foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
         baseline_23_samples baseline_24_samples baseline_25_samples baseline_26_samples
         baseline_27_samples baseline_28_samples baseline_29_samples
@@ -295,6 +300,12 @@ foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
     add_haze_sample_test("${source}")
 endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
+
+add_test(
+    NAME baseline_5.3_api.hz_compile
+    COMMAND $<TARGET_FILE:haze>
+        "-o:${CMAKE_CURRENT_BINARY_DIR}/sample-tests/baseline_5.3_api.hz_compile"
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.3/api.hz")
 
 add_test(
     NAME defer_semantics
@@ -558,6 +569,15 @@ add_test(
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/pub_fields.hz"
         "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/pub_fields_expected.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-pub-fields-test.hz"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
+
+add_test(
+    NAME format_variant_strip
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:haze>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/variant_strip.hz"
+        "-DEXPECTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/format/variant_strip_expected.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/format-variant-strip-test.hz"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_format_test.cmake")
 
 add_test(

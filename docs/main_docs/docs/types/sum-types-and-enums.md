@@ -34,17 +34,28 @@ Sum types are managed values. Enums are scalar values.
 
 A variant with fields uses call syntax. A variant without fields is a bare expression. Type arguments are inferred from the fields when possible.
 
+A variant is written with the sum type as qualifier, as in `Shape.Circle(2.0)`. When the expected type is already known, a leading dot is accepted instead, as in `.Circle(2.0)`.
+
 ```haze
-const circle = Circle(2.0)
-const tree = Node(Leaf, 2, Node(Leaf, 3, Leaf))
-const maybe = Just(7)
+const circle = Shape.Circle(2.0)
+const tree = Tree.Node(Tree.Leaf, 2, Tree.Node(Tree.Leaf, 3, Tree.Leaf))
+const maybe = Maybe.Just(7)
 ```
 
-Annotate the binding when the type argument cannot be inferred.
+A leading dot is accepted only when the expected type is known, as in a typed declaration.
 
 ```haze
-const nothing Maybe[i32] = Nothing
-const text Maybe[str] = Just("hello")
+const circle Shape = .Circle(2.0)
+const tree Tree = .Node(.Leaf, 2, .Leaf)
+const nothing Maybe[i32] = .Nothing
+const text Maybe[str] = .Just("hello")
+```
+
+If the expected type cannot be determined, qualify the variant explicitly.
+
+```haze
+const dot = Shape.Dot
+const empty = Json.JsonNull
 ```
 
 A sum type cannot declare invariants. Enforce constraints in constructor functions or wrap the sum in a record with an invariant.
@@ -131,18 +142,18 @@ An enum is an unmanaged scalar with no payload. Values of the same enum type can
 
 ## Matching an Enum
 
-An enum pattern is qualified by the enum type.
+An enum pattern may use the bare variant name or the qualified form.
 
 ```haze
 fn code(colour Color) i32 => match colour {
-    Color.Red => 1
-    Color.Green => 2
-    Color.Blue => 3
+    Red => 1
+    Green => 2
+    Blue => 3
 }
 ```
 
 ```haze
-if colour is Color.Green {
+if colour is Green {
     print("go")
 }
 ```

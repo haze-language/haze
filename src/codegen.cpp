@@ -2662,9 +2662,11 @@ private:
             return Value{e.ty, "$" + intern_string(e.embedded), true};
         }
         case Expr::Kind::Var: {
-            if (e.ctor_type)
+            if (e.ctor_type) {
+                if (e.ctor_type->kind == Type::Kind::Enum)
+                    return Value{e.ctor_type, std::to_string(e.ctor_index), true};
                 return gen_construct_expr(e, {});
-            if (e.text == "None" && !ctors_.count("None")) {
+            }            if (e.text == "None" && !ctors_.count("None")) {
                 Value obj = alloc_object(16);
                 store_at(obj, kObjectHeader, Value{t_i32(), "0", true}, t_i32());
                 return Value{e.ty, obj.s, true};
@@ -5159,6 +5161,8 @@ private:
             }
         } clear_index_cache{&index_cache_};
         if (e.ctor_type) {
+            if (e.ctor_type->kind == Type::Kind::Enum)
+                return Value{e.ctor_type, std::to_string(e.ctor_index), true};
             std::vector<Value> ctor_args;
             for (auto& a : e.args)
                 ctor_args.push_back(root_temp(gen_expr(*a)));

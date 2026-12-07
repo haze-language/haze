@@ -422,10 +422,10 @@ pub fn interrupted() bool {
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason EventError) str => match reason {
-    EventError.EventInvalidHandle(handle)     => "invalid handle " + $"{handle}"
-    EventError.EventInvalidInterest(interest) => "invalid interest mask " + $"{interest}"
-    EventError.EventPollFailed                => "poll failed"
-    EventError.EventNonBlockingFailed(handle) => "could not make handle " + $"{handle}" +
+    EventInvalidHandle(handle)     => "invalid handle " + $"{handle}"
+    EventInvalidInterest(interest) => "invalid interest mask " + $"{interest}"
+    EventPollFailed                => "poll failed"
+    EventNonBlockingFailed(handle) => "could not make handle " + $"{handle}" +
     " non-blocking"
 }
 

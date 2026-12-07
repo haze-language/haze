@@ -158,8 +158,8 @@ pub fn wait_for(signum i32, timeout_ms i64) Option[i32] =>
 
 /// Format a human-readable description of a `SignalError`.
 pub fn message(reason SignalError) str => match reason {
-    SignalError.SignalUnsupported(signum) => "signal " + $"{signum}" + " is not supported"
-    SignalError.SignalFailed(signum)      => "signal operation failed for " + $"{signum}"
+    SignalUnsupported(signum) => "signal " + $"{signum}" + " is not supported"
+    SignalFailed(signum)      => "signal operation failed for " + $"{signum}"
 }
 
 test "watch take and raise" {

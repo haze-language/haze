@@ -5,6 +5,6 @@ type Shape =
 fn main() {
     const shape Shape = .Dot
     const other = .Dot
-    print(shape is Shape.Dot)
+    print(shape is Dot)
     print(other)
 }

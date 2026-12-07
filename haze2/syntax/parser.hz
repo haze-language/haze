@@ -733,7 +733,7 @@ fn parse_statement(state ParserState) Result[Stmt, Diagnostic] {
         }
         const deferred = parse_expression(state)?
         const valid = match deferred.kind {
-            ExprKind.ECall(_, _) => true
+            ECall(_, _) => true
             _           => false
         }
         if !valid {
@@ -778,13 +778,13 @@ fn is_assign_kind(kind TokenKind) bool =>
     kind == TokenKind.Eq || kind == TokenKind.PlusEq || kind == TokenKind.MinusEq || kind == TokenKind.StarEq || kind == TokenKind.SlashEq || kind == TokenKind.PercentEq
 
 fn assign_op(kind TokenKind) AssignOp => match kind {
-    TokenKind.Eq        => AssignOp.Assign
-    TokenKind.PlusEq    => AssignOp.Add
-    TokenKind.MinusEq   => AssignOp.Sub
-    TokenKind.StarEq    => AssignOp.Mul
-    TokenKind.SlashEq   => AssignOp.Div
-    TokenKind.PercentEq => AssignOp.Rem
-    _                   => AssignOp.Assign
+    Eq        => AssignOp.Assign
+    PlusEq    => AssignOp.Add
+    MinusEq   => AssignOp.Sub
+    StarEq    => AssignOp.Mul
+    SlashEq   => AssignOp.Div
+    PercentEq => AssignOp.Rem
+    _         => AssignOp.Assign
 }
 
 fn looks_like_annotation(state ParserState) bool {
@@ -906,7 +906,7 @@ fn parse_for(state ParserState) Result[Stmt, Diagnostic] {
         const name_token = advance(state)
         advance(state)
         const first = parse_expression(state)?
-        var kind ForKind = ForKind.ForEach(name_token.text, first)
+        var kind ForKind = .ForEach(name_token.text, first)
         if match_token(state, TokenKind.DotDot) {
             const upper = parse_expression(state)?
             kind = ForKind.ForRange(name_token.text, first, upper)
@@ -1454,6 +1454,10 @@ fn parse_primary(state ParserState) Result[Expr, Diagnostic] {
         const callee = name("__assert", fresh(state), value.span)
         return Success(call(callee, [condition], fresh(state), from_start(state, value.span)))
     }
+    if match_token(state, TokenKind.Dot) {
+        const name_token = expect(state, TokenKind.Ident, "expected a variant name after '.'")?
+        return Success(name("." + name_token.text, fresh(state), join(value.span, name_token.span)))
+    }
     if value.kind == TokenKind.Ident {
         advance(state)
         var name_value = value.text
@@ -1568,7 +1572,7 @@ fn parse_pattern(state ParserState) Result[Pattern, Diagnostic] {
             return Success(pattern(value.span, PatternKind.PatternWild))
         }
         var name_value = value.text
-        if match_token(state, TokenKind.Dot) {
+        for match_token(state, TokenKind.Dot) {
             name_value += "." + expect(state, TokenKind.Ident, "expected a variant name")?.text
         }
         var binders List[str] = []
@@ -1608,7 +1612,7 @@ fn parse_trait_method(
         advance(state)
         clauses = clauses + parse_clause(state)?
     }
-    var body FunctionBody = FunctionBody.BlockBody(empty_block(previous(state).span))
+    var body FunctionBody = .BlockBody(empty_block(previous(state).span))
     if match_token(state, TokenKind.Arrow) {
         body = FunctionBody.ExprBody(parse_expression(state)?)
     } else if check(state, TokenKind.LBrace) {

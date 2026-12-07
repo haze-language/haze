@@ -325,10 +325,10 @@ pub fn value(table CsvTable, row_index i32, name str) Option[str] =>
 /// Format an error as a human-readable string with line and column.
 pub fn message(reason CsvError) str => "CSV error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
-    CsvErrorKind.CsvInvalidOptions    => "invalid delimiter or quote"
-    CsvErrorKind.CsvUnterminatedQuote => "unterminated quoted field"
-    CsvErrorKind.CsvInvalidQuote      => "invalid quote in unquoted field"
-    CsvErrorKind.CsvUnexpectedEnd     => "unexpected end of input"
+    CsvInvalidOptions    => "invalid delimiter or quote"
+    CsvUnterminatedQuote => "unterminated quoted field"
+    CsvInvalidQuote      => "invalid quote in unquoted field"
+    CsvUnexpectedEnd     => "unexpected end of input"
 }
 
 /// Return whether two string lists have equal length and contents.

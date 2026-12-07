@@ -501,57 +501,57 @@ fn kind_or_none(value Option[TokenKind]) TokenKind => match value {
 
 fn operator_kind(text str) TokenKind {
     if text == ".." {
-        return TokenKind.DotDot
+        return .DotDot
     }
     if text == "::" {
-        return TokenKind.ColonColon
+        return .ColonColon
     }
     if text == "=>" {
-        return TokenKind.Arrow
+        return .Arrow
     }
     if text == "==" {
-        return TokenKind.EqEq
+        return .EqEq
     }
     if text == "!=" {
-        return TokenKind.NotEq
+        return .NotEq
     }
     if text == "<=" {
-        return TokenKind.Le
+        return .Le
     }
     if text == ">=" {
-        return TokenKind.Ge
+        return .Ge
     }
     if text == ">>" {
-        return TokenKind.Shr
+        return .Shr
     }
     if text == "&&" {
-        return TokenKind.AndAnd
+        return .AndAnd
     }
     if text == "||" {
-        return TokenKind.OrOr
+        return .OrOr
     }
     if text == "<<" {
-        return TokenKind.Shl
+        return .Shl
     }
     if text == "+=" {
-        return TokenKind.PlusEq
+        return .PlusEq
     }
     if text == "-=" {
-        return TokenKind.MinusEq
+        return .MinusEq
     }
     if text == "*=" {
-        return TokenKind.StarEq
+        return .StarEq
     }
     if text == "/=" {
-        return TokenKind.SlashEq
+        return .SlashEq
     }
     if text == "%=" {
-        return TokenKind.PercentEq
+        return .PercentEq
     }
     if text == "++" {
-        return TokenKind.PlusPlus
+        return .PlusPlus
     }
-    return TokenKind.MinusMinus
+    return .MinusMinus
 }
 
 fn single_operator(ch u8) Option[TokenKind] {

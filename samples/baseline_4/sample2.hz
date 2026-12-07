@@ -11,12 +11,12 @@ impl i32 of Ord {
 }
 
 pure fn len[T](xs ListCon[T]) i32 => match xs {
-    ListCon.Nil        => 0
-    ListCon.Cons(_, t) => 1 + len(t)
+    Nil        => 0
+    Cons(_, t) => 1 + len(t)
 }
 
 pure fn sorted[T Ord](xs ListCon[T]) bool => match xs {
-    ListCon.Cons(a, ListCon.Cons(b, _) as rest) => !b.lt(a) && sorted(rest)
+    Cons(a, ListCon.Cons(b, _) as rest) => !b.lt(a) && sorted(rest)
     _ => true
 }
 
@@ -30,12 +30,12 @@ contract Inserted[T Ord](x T, xs ListCon[T]) {
 
 // Do some stuff...
 fn insert[T Ord](x T, xs ListCon[T]) ListCon[T] : Inserted(x, xs) => match xs {
-    ListCon.Nil        => ListCon.Cons(x, ListCon.Nil)
-    ListCon.Cons(h, t) => {
+    Nil        => ListCon.Cons(x, ListCon.Nil)
+    Cons(h, t) => {
         if x.lt(h) {
-            return ListCon.Cons(x, xs)
+            return .Cons(x, xs)
         }
-        return ListCon.Cons(h, insert(x, t))
+        return .Cons(h, insert(x, t))
     }
 }
 
@@ -48,8 +48,8 @@ fn sort[T Ord](xs ListCon[T]) ListCon[T] : {
 
 fn print_list(xs ListCon[i32]) {
     match xs {
-        ListCon.Nil        => print("end")
-        ListCon.Cons(h, t) => {
+        Nil        => print("end")
+        Cons(h, t) => {
             print(h)
             print_list(t)
         }
