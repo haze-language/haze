@@ -787,6 +787,11 @@ struct Heap {
 
     uint32_t workers = 1;
     WorkerPool pool;
+    // The worker pool is created on the first collection rather than on the
+    // first allocation.  Many programs (including short benchmark runs) never
+    // collect, and spawning threads during startup would otherwise dominate
+    // their whole execution time.
+    std::atomic<bool> pool_initialized{false};
 
     Mutator* mutators[MAX_MUTATORS];
     uint32_t nmutators = 0;
@@ -795,6 +800,7 @@ struct Heap {
     bool reserve_heap(size_t wanted);
     bool init_metadata();
     bool init_pool();
+    void ensure_pool();
     void pool_run(PoolTask task, void* arg);
     static void pool_mark_task(void* arg, uint32_t index);
     static void pool_sweep_task(void* arg, uint32_t index);
@@ -1007,10 +1013,26 @@ bool Heap::init_pool() {
 #endif
 }
 
+void Heap::ensure_pool() {
+    // The mark-and-sweep subset has always collected serially; keep its
+    // behavior (and its thread footprint) unchanged.
+    if (!real_mode)
+        return;
+    if (pool_initialized.load(std::memory_order_acquire))
+        return;
+    spin_lock(init_lock);
+    if (!pool_initialized.load(std::memory_order_relaxed)) {
+        init_pool();
+        pool_initialized.store(true, std::memory_order_release);
+    }
+    spin_unlock(init_lock);
+}
+
 void Heap::pool_run(PoolTask task, void* arg) {
 #if defined(_WIN32)
     task(arg, 0);
 #else
+    ensure_pool();
     if (!pool.ready) {
         task(arg, 0);
         return;
@@ -1119,8 +1141,6 @@ bool Heap::init() {
         nursery_threshold = 1ull << 20;
     inline_ok = real_mode && stress_n == 0 && !poison;
     haze_gc_inline = inline_ok ? 1u : 0u;
-    if (real_mode)
-        init_pool();
 
     std::memset(&main_mutator, 0, sizeof(main_mutator));
     main_mutator.current_block = NO_BLOCK;
@@ -3671,7 +3691,9 @@ void* haze_list_push(void* dest, uint64_t bits, uint32_t stride) {
 static void haze_list_fill(uint8_t* list, uint32_t from, uint32_t to, uint64_t bits,
                            uint32_t stride) {
     uint8_t* slot = list + 16 + static_cast<size_t>(from) * stride;
-    if (stride == 4) {
+    if (stride == 1) {
+        std::memset(slot, static_cast<int>(bits & 0xffu), static_cast<size_t>(to - from));
+    } else if (stride == 4) {
         uint32_t value = static_cast<uint32_t>(bits);
         for (uint32_t i = from; i < to; i++) {
             std::memcpy(slot, &value, sizeof(value));
@@ -4402,7 +4424,10 @@ static void* map_collect(void* map, uint32_t stride, int32_t scan, bool keys) {
         if (!hashes[i])
             continue;
         uint8_t* slot = list + 16 + static_cast<size_t>(count) * stride;
-        if (stride == 4) {
+        if (stride == 1) {
+            uint8_t bits = static_cast<uint8_t>(source[i]);
+            std::memcpy(slot, &bits, sizeof(bits));
+        } else if (stride == 4) {
             uint32_t bits = static_cast<uint32_t>(source[i]);
             std::memcpy(slot, &bits, sizeof(bits));
         } else {

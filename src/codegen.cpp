@@ -23,6 +23,19 @@ size_t slot_size(const TypePtr& t) {
     return (qbe_type(t) == "l" || qbe_type(t) == "d") ? 8 : 4;
 }
 
+// List elements are packed by storage width rather than by the width of the
+// register-level value.  Bools live in registers as words (so conditions and
+// calls stay cheap), but keeping one byte per element in a list quarters the
+// memory traffic of the common "flag array" pattern without changing the
+// language-level type.
+bool byte_list_element(const TypePtr& t) {
+    return t && t->kind == Type::Kind::Bool;
+}
+
+size_t list_element_size(const TypePtr& t) {
+    return byte_list_element(t) ? 1 : slot_size(t);
+}
+
 size_t align_up(size_t n, size_t a) {
     return (n + a - 1) / a * a;
 }
@@ -220,6 +233,11 @@ private:
     std::unordered_map<std::string, std::string> bytes_syms_;
     std::unordered_map<std::string, std::string> descriptor_syms_;
     std::unordered_map<std::string, std::string> type_id_syms_;
+    std::string zero_byte_temp_;
+    bool zero_byte_sym_ = false;
+    // Set while emitting unrolled copies whose induction advance is applied
+    // once in bulk after the copies.
+    const Stmt* suppress_advance_stmt_ = nullptr;
     struct TypeInit {
         size_t total = 0;
         size_t count = 0;
@@ -293,6 +311,21 @@ private:
     };
     std::unordered_map<std::string, RangeInfo> var_ranges_;
     std::unordered_map<std::string, Value> index_cache_;
+
+    // Loop-local cache of a list's base pointer, data pointer, and length.
+    // Populated only for loops that cannot allocate, rebind a list, or declare
+    // a new managed binding; in that case the list header is immutable for the
+    // whole loop and reloading it on every iteration is pure overhead.
+    struct ListMetaCacheEntry {
+        Value base;
+        Value data;
+        Value len;
+    };
+    std::unordered_map<std::string, ListMetaCacheEntry> list_meta_cache_;
+    // Precomputed element addresses for the fused while-loop fast path.
+    // Keyed by the Index node itself so two lists indexed by the same value
+    // cannot accidentally share a pointer.
+    std::unordered_map<const Expr*, Value> index_addr_cache_;
     struct AffineInfo {
         TypePtr ty;
         std::string slot;
@@ -1015,6 +1048,19 @@ private:
         return store_suffix(ty);
     }
 
+    std::string list_store_suffix(const TypePtr& elem) {
+        return byte_list_element(elem) ? "b" : store_suffix(elem);
+    }
+
+    Value load_list_element(const std::string& addr, const TypePtr& elem) {
+        std::string t = new_temp();
+        if (byte_list_element(elem))
+            emit(t + " =w loadub " + addr);
+        else
+            emit(t + " =" + qbe_type(elem) + " load" + load_suffix(elem) + " " + addr);
+        return Value{elem, t, true};
+    }
+
     void store_local(const Local& l, Value v) {
         v = coerce(v, l.ty);
         if (l.ty && l.ty->kind == Type::Kind::ExternRecord && v.valid)
@@ -1076,6 +1122,22 @@ private:
         scopes_.back()[name] = l;
         store_local(scopes_.back()[name], std::move(init));
         return scopes_.back()[name];
+    }
+
+    // A shared zero byte kept in a register.  QBE rematerializes an immediate
+    // zero before every store, but a value loaded from a global stays in a
+    // register across loops, so clearing flag arrays costs one instruction per
+    // element instead of two.
+    std::string zero_byte_temp() {
+        if (zero_byte_temp_.empty()) {
+            if (!zero_byte_sym_) {
+                zero_byte_sym_ = true;
+                data_ << "data $haze_zero_byte = { b 0 }\n\n";
+            }
+            zero_byte_temp_ = new_temp();
+            pre_entry_.push_back(zero_byte_temp_ + " =w loadub $haze_zero_byte");
+        }
+        return zero_byte_temp_;
     }
 
     std::string intern_string(const std::string& s) {
@@ -2170,6 +2232,8 @@ private:
         memo_val_slot_.clear();
         memo_param_type_ = nullptr;
         gc_pending_addr_.clear();
+        zero_byte_temp_.clear();
+        suppress_advance_stmt_ = nullptr;
         has_post_ = false;
         checking_post_ = false;
         post_slots_.clear();
@@ -2181,6 +2245,7 @@ private:
         }
         var_ranges_.clear();
         index_cache_.clear();
+        index_addr_cache_.clear();
         affine_cache_.clear();
         affine_entries_.clear();
         affine_marks_.clear();
@@ -2964,11 +3029,20 @@ private:
             throw Error(e.pos, "record has no field '" + e.text + "'");
         }
         if (e.kind == Expr::Kind::Index) {
-            Value base = gen_expr(*e.lhs);
+            ListMetaCacheEntry* meta = list_meta_for(*e.lhs);
+            Value base = meta ? meta->base : gen_expr(*e.lhs);
+            if (base.ty && base.ty->kind == Type::Kind::List) {
+                auto pit = index_addr_cache_.find(&e);
+                if (pit != index_addr_cache_.end()) {
+                    if (owner)
+                        *owner = base;
+                    return Value{base.ty->elem, pit->second.s, true};
+                }
+            }
             Value idx = gen_expr(*e.rhs);
             Value wide = index_to_long(idx);
             if (!index_provably_in_bounds(*e.lhs, *e.rhs, base.ty))
-                gen_index_bounds_check(base, wide, e.pos);
+                gen_index_bounds_check(base, wide, e.pos, meta ? &meta->len : nullptr, &idx);
             if (base.ty && base.ty->kind == Type::Kind::Bytes) {
                 std::string addr = new_temp();
                 emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 16));
@@ -2980,13 +3054,17 @@ private:
                 throw Error(e.pos, "index assignment requires a list or bytes");
             if (owner)
                 *owner = base;
-            size_t stride = slot_size(base.ty->elem);
+            size_t stride = list_element_size(base.ty->elem);
             std::string off = new_temp();
             emit(off + " =l mul " + wide.s + ", " + std::to_string(stride));
-            std::string addr = new_temp();
-            emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 8));
             std::string final_addr = new_temp();
-            emit(final_addr + " =l add " + addr + ", " + off);
+            if (meta) {
+                emit(final_addr + " =l add " + meta->data.s + ", " + off);
+            } else {
+                std::string addr = new_temp();
+                emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 8));
+                emit(final_addr + " =l add " + addr + ", " + off);
+            }
             return Value{base.ty->elem, final_addr, true};
         }
         throw Error(e.pos, "invalid assignment target");
@@ -3142,7 +3220,7 @@ private:
     Value gen_list_lit(Expr& e) {
         TypePtr lt = e.ty;
         TypePtr elem = lt->elem;
-        size_t stride = slot_size(elem);
+        size_t stride = list_element_size(elem);
         std::vector<Value> args;
         for (auto& a : e.args)
             args.push_back(gen_expr(*a));
@@ -3153,8 +3231,13 @@ private:
         store_at(obj, kObjectHeader, Value{t_i32(), std::to_string(args.size()), true}, t_i32());
         store_at(obj, kObjectHeader + 4, Value{t_i32(), std::to_string(args.size()), true},
                  t_i32());
-        for (size_t i = 0; i < args.size(); i++)
-            store_at(obj, kObjectHeader + 8 + i * stride, args[i], elem);
+        for (size_t i = 0; i < args.size(); i++) {
+            Value v = coerce(args[i], elem);
+            std::string addr = new_temp();
+            emit(addr + " =l add " + obj.s + ", " +
+                 std::to_string(kObjectHeader + 8 + i * stride));
+            emit("store" + list_store_suffix(elem) + " " + v.s + ", " + addr);
+        }
         return Value{lt, obj.s, true};
     }
 
@@ -3548,6 +3631,147 @@ private:
         }
     }
 
+    bool expr_rebinds_list(const Expr& e) {
+        if (e.kind == Expr::Kind::Assign && e.lhs && e.lhs->ty &&
+            e.lhs->ty->kind == Type::Kind::List)
+            return true;
+        if (e.kind == Expr::Kind::Lambda)
+            return false;
+        if (e.lhs && expr_rebinds_list(*e.lhs))
+            return true;
+        if (e.rhs && expr_rebinds_list(*e.rhs))
+            return true;
+        if (e.cond && expr_rebinds_list(*e.cond))
+            return true;
+        if (e.then_e && expr_rebinds_list(*e.then_e))
+            return true;
+        if (e.else_e && expr_rebinds_list(*e.else_e))
+            return true;
+        if (e.arrow && expr_rebinds_list(*e.arrow))
+            return true;
+        for (auto& a : e.args)
+            if (a && expr_rebinds_list(*a))
+                return true;
+        for (auto& arm : e.arms)
+            if (arm.body && expr_rebinds_list(*arm.body))
+                return true;
+        if (e.block && block_rebinds_list(*e.block))
+            return true;
+        return false;
+    }
+
+    bool block_rebinds_list(const Block& b) {
+        for (auto& s : b.stmts) {
+            if (s->kind == Stmt::Kind::Assign && s->expr && s->expr->ty &&
+                s->expr->ty->kind == Type::Kind::List)
+                return true;
+            if (s->expr && expr_rebinds_list(*s->expr))
+                return true;
+            if (s->rhs && expr_rebinds_list(*s->rhs))
+                return true;
+            if (s->cond && expr_rebinds_list(*s->cond))
+                return true;
+            if (s->lo && expr_rebinds_list(*s->lo))
+                return true;
+            if (s->hi && expr_rebinds_list(*s->hi))
+                return true;
+            if (s->block && block_rebinds_list(*s->block))
+                return true;
+        }
+        return false;
+    }
+
+    bool expr_stores_managed_element(const Expr& e) {
+        if (e.kind == Expr::Kind::Assign && e.lhs && e.lhs->kind == Expr::Kind::Index &&
+            e.lhs->lhs && e.lhs->lhs->ty && e.lhs->lhs->ty->kind == Type::Kind::List &&
+            is_managed(e.lhs->lhs->ty->elem))
+            return true;
+        if (e.kind == Expr::Kind::Lambda)
+            return false;
+        if (e.lhs && expr_stores_managed_element(*e.lhs))
+            return true;
+        if (e.rhs && expr_stores_managed_element(*e.rhs))
+            return true;
+        if (e.cond && expr_stores_managed_element(*e.cond))
+            return true;
+        if (e.then_e && expr_stores_managed_element(*e.then_e))
+            return true;
+        if (e.else_e && expr_stores_managed_element(*e.else_e))
+            return true;
+        for (auto& a : e.args)
+            if (a && expr_stores_managed_element(*a))
+                return true;
+        if (e.block && block_stores_managed_element(*e.block))
+            return true;
+        return false;
+    }
+
+    bool block_stores_managed_element(const Block& b) {
+        for (auto& s : b.stmts) {
+            // Managed element stores insert a write barrier, and an
+            // overflowing remembered set can collect from inside the store.
+            if (s->kind == Stmt::Kind::Assign && s->expr &&
+                s->expr->kind == Expr::Kind::Index && s->expr->lhs &&
+                s->expr->lhs->ty && s->expr->lhs->ty->kind == Type::Kind::List &&
+                is_managed(s->expr->lhs->ty->elem))
+                return true;
+            if (s->expr && expr_stores_managed_element(*s->expr))
+                return true;
+            if (s->rhs && expr_stores_managed_element(*s->rhs))
+                return true;
+            if (s->cond && expr_stores_managed_element(*s->cond))
+                return true;
+            if (s->lo && expr_stores_managed_element(*s->lo))
+                return true;
+            if (s->hi && expr_stores_managed_element(*s->hi))
+                return true;
+            if (s->block && block_stores_managed_element(*s->block))
+                return true;
+        }
+        return false;
+    }
+
+    void prepare_loop_list_cache(Stmt& s,
+                                 std::unordered_map<std::string, ListMetaCacheEntry>& saved) {
+        saved = list_meta_cache_;
+        if (!s.block || block_may_alloc(*s.block, fn_->name) ||
+            block_rebinds_list(*s.block) || block_declares_managed(*s.block) ||
+            block_stores_managed_element(*s.block))
+            return;
+        if (s.cond && (expr_may_alloc(*s.cond, fn_->name) || expr_rebinds_list(*s.cond)))
+            return;
+        std::vector<Expr*> indexes;
+        block_collect_index_exprs(*s.block, indexes);
+        if (s.cond)
+            collect_index_exprs(*s.cond, indexes);
+        for (Expr* idx : indexes) {
+            if (!idx->lhs || idx->lhs->kind != Expr::Kind::Var)
+                continue;
+            Local* l = lookup_local(idx->lhs->text);
+            if (!l || !l->ty || l->ty->kind != Type::Kind::List)
+                continue;
+            std::string key;
+            if (!expr_local_key(*idx->lhs, key) || list_meta_cache_.count(key))
+                continue;
+            Value base = load_slot(l->slot, l->ty);
+            std::string data = new_temp();
+            emit(data + " =l add " + base.s + ", " +
+                 std::to_string(kObjectHeader + 8));
+            Value len = load_at(base, kObjectHeader, t_i32());
+            list_meta_cache_[key] = ListMetaCacheEntry{base, Value{t_i64(), data, true}, len};
+        }
+    }
+
+    ListMetaCacheEntry* list_meta_for(const Expr& base_expr) {
+        std::string key;
+        if (!expr_local_key(base_expr, key))
+            return nullptr;
+        auto it = list_meta_cache_.find(key);
+        if (it == list_meta_cache_.end())
+            return nullptr;
+        return &it->second;
+    }
+
     Value gen_bound_expr(const Expr& e, const std::string& slot, const Value& subst) {
         switch (e.kind) {
         case Expr::Kind::Int:
@@ -3617,8 +3841,18 @@ private:
     bool stmt_bounds_versionable(const Stmt& s) {
         switch (s.kind) {
         case Stmt::Kind::Assign:
-            if (!s.expr || s.expr->kind == Expr::Kind::Var)
+            if (!s.expr)
                 return false;
+            if (s.expr->kind == Expr::Kind::Var) {
+                // Rebinding a list (or any managed value) can move or resize
+                // the backing store, so it forbids unchecked indexing.  Plain
+                // scalar updates such as an accumulator do not affect list
+                // bounds and are safe to keep inside a versioned loop.
+                Local* l = lookup_local(s.expr->text);
+                if (!l || (l->ty && l->ty->kind == Type::Kind::List))
+                    return false;
+                return s.rhs && expr_bounds_versionable(*s.rhs);
+            }
             return expr_bounds_versionable(*s.expr) && s.rhs && expr_bounds_versionable(*s.rhs);
         case Stmt::Kind::Expr:
             return s.expr && expr_bounds_versionable(*s.expr);
@@ -3759,14 +3993,17 @@ private:
         return Value{t_i64(), t, true};
     }
 
-    void gen_index_bounds_check(const Value& base, const Value& index, const Pos& pos) {
+    void gen_index_bounds_check(const Value& base, const Value& index, const Pos& pos,
+                                const Value* cached_len = nullptr,
+                                const Value* narrow_index = nullptr) {
         if (!base.ty)
             return;
         Value len;
+        Value raw32;
         if (base.ty->kind == Type::Kind::List) {
-            Value raw = load_at(base, kObjectHeader, t_i32());
+            raw32 = cached_len ? *cached_len : load_at(base, kObjectHeader, t_i32());
             std::string wide = new_temp();
-            emit(wide + " =l extsw " + raw.s);
+            emit(wide + " =l extsw " + raw32.s);
             len = Value{t_i64(), wide, true};
         } else if (base.ty->kind == Type::Kind::Bytes) {
             len = load_at(base, kObjectHeader, t_u64());
@@ -3782,7 +4019,11 @@ private:
         // very large unsigned values) and indices past the end, halving the
         // work of the hot path compared to separate signed checks.
         std::string bad = new_temp();
-        emit(bad + " =w cugel " + index.s + ", " + len.s);
+        if (narrow_index && qbe_type(narrow_index->ty) == "w" &&
+            base.ty->kind == Type::Kind::List)
+            emit(bad + " =w cugew " + narrow_index->s + ", " + raw32.s);
+        else
+            emit(bad + " =w cugel " + index.s + ", " + len.s);
         std::string ok = new_label("index.ok");
         std::string fail = new_label("index.fail");
         branch(Value{t_bool(), bad, true}, fail, ok);
@@ -3792,7 +4033,8 @@ private:
     }
 
     Value gen_index(Expr& e) {
-        Value base = gen_expr(*e.lhs);
+        ListMetaCacheEntry* meta = list_meta_for(*e.lhs);
+        Value base = meta ? meta->base : gen_expr(*e.lhs);
         if (base.ty && base.ty->kind == Type::Kind::Map) {
             Value map = root_temp(base);
             Value idx = gen_expr(*e.rhs);
@@ -3805,9 +4047,18 @@ private:
             if (it != index_cache_.end())
                 return it->second;
         }
+        if (base.ty && base.ty->kind == Type::Kind::List) {
+            auto pit = index_addr_cache_.find(&e);
+            if (pit != index_addr_cache_.end()) {
+                Value result = load_list_element(pit->second.s, base.ty->elem);
+                if (!cache_key.empty())
+                    index_cache_[cache_key] = result;
+                return result;
+            }
+        }
         Value wide = index_to_long(idx);
         if (!index_provably_in_bounds(*e.lhs, *e.rhs, base.ty))
-            gen_index_bounds_check(base, wide, e.pos);
+            gen_index_bounds_check(base, wide, e.pos, meta ? &meta->len : nullptr, &idx);
         if (base.ty->kind == Type::Kind::Str || base.ty->kind == Type::Kind::Bytes) {
             std::string addr = new_temp();
             if (base.ty->kind == Type::Kind::Bytes) {
@@ -3825,16 +4076,18 @@ private:
             return result;
         }
         TypePtr elem = base.ty->elem;
-        size_t stride = slot_size(elem);
+        size_t stride = list_element_size(elem);
         std::string off = new_temp();
         emit(off + " =l mul " + wide.s + ", " + std::to_string(stride));
-        std::string addr = new_temp();
-        emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 8));
         std::string final_addr = new_temp();
-        emit(final_addr + " =l add " + addr + ", " + off);
-        std::string t = new_temp();
-        emit(t + " =" + qbe_type(elem) + " load" + load_suffix(elem) + " " + final_addr);
-        Value result{elem, t, true};
+        if (meta) {
+            emit(final_addr + " =l add " + meta->data.s + ", " + off);
+        } else {
+            std::string addr = new_temp();
+            emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 8));
+            emit(final_addr + " =l add " + addr + ", " + off);
+        }
+        Value result = load_list_element(final_addr, elem);
         if (!cache_key.empty())
             index_cache_[cache_key] = result;
         return result;
@@ -4027,7 +4280,7 @@ private:
     }
 
     Value gen_list_concat(Value a, Value b, TypePtr elem) {
-        size_t stride = slot_size(elem);
+        size_t stride = list_element_size(elem);
         Value alen = load_at(a, kObjectHeader, t_i32());
         Value blen = load_at(b, kObjectHeader, t_i32());
         std::string total = new_temp();
@@ -4065,8 +4318,7 @@ private:
             emit(saddr + " =l add " + src.s + ", " + std::to_string(kObjectHeader + 8));
             std::string saddr2 = new_temp();
             emit(saddr2 + " =l add " + saddr + ", " + off);
-            std::string ev = new_temp();
-            emit(ev + " =" + qbe_type(elem) + " load" + load_suffix(elem) + " " + saddr2);
+            Value ev = load_list_element(saddr2, elem);
 
             std::string dest_index = i.s;
             if (append) {
@@ -4080,7 +4332,7 @@ private:
             emit(daddr + " =l add " + obj.s + ", " + std::to_string(kObjectHeader + 8));
             std::string daddr2 = new_temp();
             emit(daddr2 + " =l add " + daddr + ", " + doff);
-            emit(std::string("store") + store_suffix(elem) + " " + ev + ", " + daddr2);
+            emit("store" + list_store_suffix(elem) + " " + ev.s + ", " + daddr2);
 
             std::string next = new_temp();
             emit(next + " =w add " + i.s + ", 1");
@@ -4475,21 +4727,20 @@ private:
         branch(Value{t_bool(), out_of_range, true}, out_range, in_range);
 
         start_block(in_range);
-        size_t stride = slot_size(elem);
+        size_t stride = list_element_size(elem);
         std::string off = new_temp();
         emit(off + " =l mul " + index.s + ", " + std::to_string(stride));
         std::string addr = new_temp();
         emit(addr + " =l add " + list.s + ", " + std::to_string(kObjectHeader + 8));
         std::string final_addr = new_temp();
         emit(final_addr + " =l add " + addr + ", " + off);
-        std::string value = new_temp();
-        emit(value + " =" + qbe_type(elem) + " load" + load_suffix(elem) + " " + final_addr);
+        Value value = load_list_element(final_addr, elem);
         std::vector<size_t> found_offsets;
         if (trace_slot(elem))
             found_offsets.push_back(kObjectHeader + 8);
         Value found = alloc_object(16, found_offsets);
         store_at(found, kObjectHeader, Value{t_i32(), "1", true}, t_i32());
-        store_at(found, kObjectHeader + 8, Value{elem, value, true}, elem);
+        store_at(found, kObjectHeader + 8, value, elem);
         store_local(Local{opt, slot, -1}, found);
         jump(end);
 
@@ -4528,7 +4779,7 @@ private:
     Value gen_list_reserve(Expr& e) {
         TypePtr list_ty = e.args[0]->ty;
         TypePtr elem = list_ty->elem;
-        size_t stride = slot_size(elem);
+        size_t stride = list_element_size(elem);
         bool scan = trace_slot(elem);
         std::string result_slot = alloc_slot(e.ty);
         Local result{e.ty, result_slot, -1};
@@ -4587,7 +4838,7 @@ private:
     Value gen_list_resize(Expr& e) {
         TypePtr list_ty = e.args[0]->ty;
         TypePtr elem = list_ty->elem;
-        size_t stride = slot_size(elem);
+        size_t stride = list_element_size(elem);
         bool scan = trace_slot(elem);
         std::string result_slot = alloc_slot(e.ty);
         Local result{e.ty, result_slot, -1};
@@ -4814,7 +5065,7 @@ private:
         TypePtr map_type = args[0].ty;
         TypePtr element = keys ? map_type->key : map_type->value;
         Value map = root_temp(args[0]);
-        size_t stride = slot_size(element);
+        size_t stride = list_element_size(element);
         bool scan = trace_slot(element);
         std::string result = new_temp();
         const char* symbol = keys ? "$haze_map_keys" : "$haze_map_values";
@@ -4856,7 +5107,7 @@ private:
             Value old = gen_map_index_read(map, key, *s.expr);
             Value rhs = coerce(gen_expr(*s.rhs), value_type);
             if (value_type->kind == Type::Kind::List && s.op == "+=") {
-                size_t stride = slot_size(value_type->elem);
+                size_t stride = list_element_size(value_type->elem);
                 bool scan = trace_slot(value_type->elem);
                 std::string grown = new_temp();
                 emit(grown + " =l call $haze_list_extend_scan(l " + old.s + ", l " + rhs.s +
@@ -5155,7 +5406,7 @@ private:
     /// Inline the capacity-hit path of a single-element list push.  The slow
     /// path handles growth and is the only part that needs a runtime call.
     void gen_list_push_fast(Local& l, Value old, const std::string& bits, size_t stride,
-                            bool scan) {
+                            bool scan, const std::string& byte_value = {}) {
         Value len = load_at(old, kObjectHeader, t_i32());
         Value cap = load_at(old, kObjectHeader + 4, t_i32());
         std::string cmp = new_temp();
@@ -5175,6 +5426,8 @@ private:
         emit(addr + " =l add " + base + ", " + off);
         if (program_.immix_real && scan)
             emit("call $haze_wb(l " + old.s + ", l " + addr + ", l " + bits + ")");
+        else if (stride == 1)
+            emit("storeb " + (byte_value.empty() ? bits : byte_value) + ", " + addr);
         else
             emit(std::string("store") + (stride == 4 ? "w" : "l") + " " + bits + ", " + addr);
         std::string next = new_temp();
@@ -5278,6 +5531,8 @@ private:
             break;
         }
         case Stmt::Kind::Assign: {
+            if (&s == suppress_advance_stmt_)
+                break;
             if (s.expr->kind != Expr::Kind::Var) {
                 if (s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
                     s.expr->lhs->ty->kind == Type::Kind::Map) {
@@ -5287,13 +5542,25 @@ private:
                 }
                 Value owner;
                 Value addr = gen_lvalue(*s.expr, &owner);
-                bool byte_store = s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
-                                  s.expr->lhs->ty->kind == Type::Kind::Bytes;
+                bool byte_list_store =
+                    s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
+                    s.expr->lhs->ty->kind == Type::Kind::List &&
+                    byte_list_element(s.expr->lhs->ty->elem);
+                bool byte_store = (s.expr->kind == Expr::Kind::Index && s.expr->lhs->ty &&
+                                   s.expr->lhs->ty->kind == Type::Kind::Bytes) ||
+                                  byte_list_store;
                 std::string store =
                     std::string("store") + (byte_store ? "b" : store_suffix(s.expr->ty));
+                auto load_old = [&]() {
+                    if (byte_list_store)
+                        return load_list_element(addr.s, s.expr->lhs->ty->elem);
+                    return load_at(addr, 0, s.expr->ty);
+                };
                 if (s.op == "=") {
                     Value v = gen_expr(*s.rhs);
                     v = coerce(v, s.expr->ty);
+                    if (byte_list_store && s.rhs->kind == Expr::Kind::Bool && !s.rhs->bval)
+                        v = Value{t_bool(), zero_byte_temp(), true};
                     if (program_.immix_real && owner.valid && trace_slot(s.expr->ty) &&
                         qbe_type(s.expr->ty) == "l")
                         emit("call $haze_wb(l " + owner.s + ", l " + addr.s + ", l " + v.s + ")");
@@ -5311,7 +5578,7 @@ private:
                     else
                         emit(store + " " + joined.s + ", " + addr.s);
                 } else {
-                    Value old = load_at(addr, 0, s.expr->ty);
+                    Value old = load_old();
                     Value rhs = coerce(gen_expr(*s.rhs), s.expr->ty);
                     std::string ins = s.op == "+="   ? "add"
                                       : s.op == "-=" ? "sub"
@@ -5340,7 +5607,7 @@ private:
             } else {
                 Value old = load_slot(l->slot, l->ty);
                 if (l->ty->kind == Type::Kind::List && s.op == "+=") {
-                    size_t stride = slot_size(l->ty->elem);
+                    size_t stride = list_element_size(l->ty->elem);
                     if (s.rhs->kind == Expr::Kind::List && s.rhs->args.size() == 1) {
                         Value elem = coerce(gen_expr(*s.rhs->args[0]), l->ty->elem);
                         std::string bits = elem.s;
@@ -5353,7 +5620,8 @@ private:
                             emit(widened + " =l extuw " + elem.s);
                             bits = widened;
                         }
-                        gen_list_push_fast(*l, old, bits, stride, trace_slot(l->ty->elem));
+                        gen_list_push_fast(*l, old, bits, stride, trace_slot(l->ty->elem),
+                                           elem.s);
                     } else {
                         Value rhs = coerce(gen_expr(*s.rhs), l->ty);
                         std::string t = new_temp();
@@ -5570,6 +5838,9 @@ private:
         if (track_range && loop_range.lower_known && loop_range.upper_known)
             var_ranges_[i_slot] = loop_range;
 
+        std::unordered_map<std::string, ListMetaCacheEntry> saved_list_cache;
+        prepare_loop_list_cache(s, saved_list_cache);
+
         auto saved_affine_cache = affine_cache_;
         size_t affine_mark = affine_entries_.size();
         affine_marks_.push_back(affine_mark);
@@ -5632,6 +5903,7 @@ private:
             affine_cache_ = std::move(saved_affine_cache);
             affine_entries_.resize(affine_mark);
             affine_marks_.pop_back();
+            list_meta_cache_ = std::move(saved_list_cache);
             pop_scope();
             return;
         }
@@ -5808,6 +6080,7 @@ private:
         affine_cache_ = std::move(saved_affine_cache);
         affine_entries_.resize(affine_mark);
         affine_marks_.pop_back();
+        list_meta_cache_ = std::move(saved_list_cache);
         pop_scope();
     }
 
@@ -5816,7 +6089,7 @@ private:
         if (listv.ty && listv.ty->kind == Type::Kind::Map) {
             TypePtr key_type = listv.ty->key;
             Value map = root_temp(listv);
-            size_t key_stride = slot_size(key_type);
+            size_t key_stride = list_element_size(key_type);
             bool key_scan = trace_slot(key_type);
             std::string keys = new_temp();
             emit(keys + " =l call $haze_map_keys(l " + map.s + ", w " + std::to_string(key_stride) +
@@ -5825,7 +6098,7 @@ private:
         }
         TypePtr lt = listv.ty;
         TypePtr elem = lt->elem;
-        size_t stride = slot_size(elem);
+        size_t stride = list_element_size(elem);
 
         push_scope();
         std::string hidden = "$iter" + std::to_string(next_slot_);
@@ -5864,9 +6137,8 @@ private:
         emit(addr + " =l add " + base.s + ", " + std::to_string(kObjectHeader + 8));
         std::string final_addr = new_temp();
         emit(final_addr + " =l add " + addr + ", " + off);
-        std::string ev = new_temp();
-        emit(ev + " =" + qbe_type(elem) + " load" + load_suffix(elem) + " " + final_addr);
-        store_local(eleml, Value{elem, ev, true});
+        Value ev = load_list_element(final_addr, elem);
+        store_local(eleml, ev);
 
         loops_.push_back(LoopCtx{end, incr, defer_scopes_.size()});
         gen_block_stmt(*s.block);
@@ -5885,26 +6157,640 @@ private:
         pop_scope();
     }
 
+    bool const_except_slot(const Expr& e, const std::string& slot, long long v, long long& out,
+                           int depth = 0) {
+        if (depth > 64)
+            return false;
+        switch (e.kind) {
+        case Expr::Kind::Int:
+            if (e.unsigned_literal)
+                return false;
+            out = e.ival;
+            return true;
+        case Expr::Kind::Var: {
+            Local* l = lookup_local(e.text);
+            if (!l || l->slot != slot)
+                return false;
+            out = v;
+            return true;
+        }
+        case Expr::Kind::Unary: {
+            if (e.op != "-" || !e.lhs || !const_except_slot(*e.lhs, slot, v, out, depth + 1))
+                return false;
+            out = -out;
+            return true;
+        }
+        case Expr::Kind::Binary: {
+            long long a = 0, b = 0;
+            if (!e.lhs || !e.rhs || !const_except_slot(*e.lhs, slot, v, a, depth + 1) ||
+                !const_except_slot(*e.rhs, slot, v, b, depth + 1))
+                return false;
+            if (e.op == "+")
+                return !__builtin_add_overflow(a, b, &out);
+            if (e.op == "-")
+                return !__builtin_sub_overflow(a, b, &out);
+            if (e.op == "*")
+                return !__builtin_mul_overflow(a, b, &out);
+            return false;
+        }
+        default:
+            return false;
+        }
+    }
+
+    int expr_count_assigns(const Expr& e, const std::string& name) {
+        int n = (e.kind == Expr::Kind::Assign && e.lhs && e.lhs->kind == Expr::Kind::Var &&
+                 e.lhs->text == name)
+                    ? 1
+                    : 0;
+        if (e.kind == Expr::Kind::Lambda)
+            return n;
+        if (e.lhs)
+            n += expr_count_assigns(*e.lhs, name);
+        if (e.rhs)
+            n += expr_count_assigns(*e.rhs, name);
+        if (e.cond)
+            n += expr_count_assigns(*e.cond, name);
+        if (e.then_e)
+            n += expr_count_assigns(*e.then_e, name);
+        if (e.else_e)
+            n += expr_count_assigns(*e.else_e, name);
+        if (e.arrow)
+            n += expr_count_assigns(*e.arrow, name);
+        for (auto& a : e.args)
+            if (a)
+                n += expr_count_assigns(*a, name);
+        for (auto& arm : e.arms)
+            if (arm.body)
+                n += expr_count_assigns(*arm.body, name);
+        if (e.block)
+            n += block_count_assigns(*e.block, name);
+        return n;
+    }
+
+    int block_count_assigns(const Block& b, const std::string& name) {
+        int n = 0;
+        for (auto& st : b.stmts) {
+            if (st->kind == Stmt::Kind::Assign && st->expr &&
+                st->expr->kind == Expr::Kind::Var && st->expr->text == name)
+                n++;
+            if (st->expr)
+                n += expr_count_assigns(*st->expr, name);
+            if (st->rhs)
+                n += expr_count_assigns(*st->rhs, name);
+            if (st->cond)
+                n += expr_count_assigns(*st->cond, name);
+            if (st->lo)
+                n += expr_count_assigns(*st->lo, name);
+            if (st->hi)
+                n += expr_count_assigns(*st->hi, name);
+            if (st->block)
+                n += block_count_assigns(*st->block, name);
+        }
+        return n;
+    }
+
+    bool while_body_advances_var(const Block& b, const std::string& name, long long& inc_max,
+                                 const Expr*& inc_out) {
+        inc_out = nullptr;
+        int total = block_count_assigns(b, name);
+        if (total == 0) {
+            inc_max = 0;
+            return true;
+        }
+        if (total != 1 || b.stmts.empty())
+            return false;
+        const Stmt& last = *b.stmts.back();
+        if (last.kind != Stmt::Kind::Assign || !last.expr ||
+            last.expr->kind != Expr::Kind::Var || last.expr->text != name)
+            return false;
+        const Expr* inc = nullptr;
+        if (last.op == "+=") {
+            inc = last.rhs.get();
+        } else if (last.op == "=" && last.rhs && last.rhs->kind == Expr::Kind::Binary &&
+                   last.rhs->op == "+" && last.rhs->lhs &&
+                   last.rhs->lhs->kind == Expr::Kind::Var && last.rhs->lhs->text == name) {
+            inc = last.rhs->rhs.get();
+        }
+        if (!inc)
+            return false;
+        // The increment must be loop-invariant so its statically analyzed
+        // range stays valid for every iteration (an assignment inside the
+        // body could otherwise make the advance negative or overflow).
+        if (inc->kind == Expr::Kind::Var) {
+            Local* l = lookup_local(inc->text);
+            if (!l || !l->ty || !is_int(l->ty) || block_count_assigns(b, inc->text) != 0)
+                return false;
+        } else if (inc->kind != Expr::Kind::Int) {
+            return false;
+        }
+        RangeInfo r = analyze_range(*inc);
+        if (!r.lower_known || r.lower <= 0 || !r.upper_known || r.upper_coeff != 0 ||
+            r.upper_offset < 0 || r.upper_offset > INT32_MAX)
+            return false;
+        inc_max = r.upper_offset;
+        inc_out = inc;
+        return true;
+    }
+
+    bool expr_has_break_or_continue(const Expr& e) {
+        if (e.kind == Expr::Kind::Lambda)
+            return false;
+        if (e.block && block_has_break_or_continue(*e.block))
+            return true;
+        if (e.cond && expr_has_break_or_continue(*e.cond))
+            return true;
+        if (e.then_e && expr_has_break_or_continue(*e.then_e))
+            return true;
+        if (e.else_e && expr_has_break_or_continue(*e.else_e))
+            return true;
+        for (auto& a : e.args)
+            if (a && expr_has_break_or_continue(*a))
+                return true;
+        for (auto& arm : e.arms)
+            if (arm.body && expr_has_break_or_continue(*arm.body))
+                return true;
+        return false;
+    }
+
+    bool block_has_break_or_continue(const Block& b) {
+        for (auto& s : b.stmts) {
+            if (s->kind == Stmt::Kind::Break || s->kind == Stmt::Kind::Continue)
+                return true;
+            if (s->block && block_has_break_or_continue(*s->block))
+                return true;
+            if (s->expr && expr_has_break_or_continue(*s->expr))
+                return true;
+            if (s->rhs && expr_has_break_or_continue(*s->rhs))
+                return true;
+            if (s->cond && expr_has_break_or_continue(*s->cond))
+                return true;
+            if (s->lo && expr_has_break_or_continue(*s->lo))
+                return true;
+            if (s->hi && expr_has_break_or_continue(*s->hi))
+                return true;
+        }
+        return false;
+    }
+
+    bool expr_uses_var_outside_indexes(const Expr& e, const std::string& name,
+                                       const std::unordered_set<const Expr*>& cached_indexes) {
+        if (e.kind == Expr::Kind::Var)
+            return e.text == name;
+        if (e.kind == Expr::Kind::Lambda)
+            return false;
+        if (e.kind == Expr::Kind::Index && cached_indexes.count(&e))
+            return e.lhs && expr_uses_var_outside_indexes(*e.lhs, name, cached_indexes);
+        if (e.lhs && expr_uses_var_outside_indexes(*e.lhs, name, cached_indexes))
+            return true;
+        if (e.rhs && expr_uses_var_outside_indexes(*e.rhs, name, cached_indexes))
+            return true;
+        if (e.cond && expr_uses_var_outside_indexes(*e.cond, name, cached_indexes))
+            return true;
+        if (e.then_e && expr_uses_var_outside_indexes(*e.then_e, name, cached_indexes))
+            return true;
+        if (e.else_e && expr_uses_var_outside_indexes(*e.else_e, name, cached_indexes))
+            return true;
+        if (e.arrow && expr_uses_var_outside_indexes(*e.arrow, name, cached_indexes))
+            return true;
+        for (auto& a : e.args)
+            if (a && expr_uses_var_outside_indexes(*a, name, cached_indexes))
+                return true;
+        for (auto& arm : e.arms)
+            if (arm.body && expr_uses_var_outside_indexes(*arm.body, name, cached_indexes))
+                return true;
+        if (e.block && block_uses_var_outside_indexes(*e.block, name, cached_indexes, nullptr))
+            return true;
+        return false;
+    }
+
+    bool block_uses_var_outside_indexes(const Block& b, const std::string& name,
+                                        const std::unordered_set<const Expr*>& cached_indexes,
+                                        const Stmt* skip) {
+        for (auto& s : b.stmts) {
+            if (&*s == skip)
+                continue;
+            if (s->expr && expr_uses_var_outside_indexes(*s->expr, name, cached_indexes))
+                return true;
+            if (s->rhs && expr_uses_var_outside_indexes(*s->rhs, name, cached_indexes))
+                return true;
+            if (s->cond && expr_uses_var_outside_indexes(*s->cond, name, cached_indexes))
+                return true;
+            if (s->lo && expr_uses_var_outside_indexes(*s->lo, name, cached_indexes))
+                return true;
+            if (s->hi && expr_uses_var_outside_indexes(*s->hi, name, cached_indexes))
+                return true;
+            if (s->block && block_uses_var_outside_indexes(*s->block, name, cached_indexes, skip))
+                return true;
+        }
+        return false;
+    }
+
+    struct WhilePtrPlan {
+        const Expr* node = nullptr;
+        std::string list_key;
+        long long offset = 0;
+        size_t stride = 1;
+    };
+
+    struct WhileFusionPlan {
+        std::string slot;
+        TypePtr ty;
+        long long upper = 0;
+        long long first_offset = 0;
+        std::vector<const Expr*> prechecked;
+        std::vector<std::string> list_keys;
+        std::vector<long long> list_offsets;
+        std::vector<WhilePtrPlan> pointers;
+        const Expr* inc = nullptr;
+        long long inc_value = 0;
+        long long inc_max = 0;
+        bool inc_const = false;
+        bool can_unroll = false;
+        // When the induction variable is only read through the prechecked
+        // index expressions and the final advance statement, the unrolled
+        // copies can skip the per-copy advance and apply one bulk update.
+        bool bulk_advance = false;
+        const Stmt* advance_stmt = nullptr;
+    };
+
+    bool plan_while_fusion(Stmt& s, WhileFusionPlan& plan) {
+        if (!s.block || !s.cond || !s.invariants.empty() || program_.profile)
+            return false;
+        const Expr& c = *s.cond;
+        if (c.kind != Expr::Kind::Binary || !c.lhs || !c.rhs)
+            return false;
+        std::vector<Expr*> cond_indexes;
+        collect_index_exprs(const_cast<Expr&>(c), cond_indexes);
+        for (Expr* idx : cond_indexes)
+            if (idx->lhs && idx->lhs->kind == Expr::Kind::Var) {
+                Local* l = lookup_local(idx->lhs->text);
+                if (l && l->ty && l->ty->kind == Type::Kind::List)
+                    return false;
+            }
+
+        // Orient the comparison so the induction variable is on the left.
+        const Expr* var = nullptr;
+        const Expr* lim = nullptr;
+        bool inclusive = false;
+        if ((c.op == "<=" || c.op == "<") && c.lhs->kind == Expr::Kind::Var) {
+            var = c.lhs.get();
+            lim = c.rhs.get();
+            inclusive = c.op == "<=";
+        } else if ((c.op == ">=" || c.op == ">") && c.rhs->kind == Expr::Kind::Var) {
+            var = c.rhs.get();
+            lim = c.lhs.get();
+            inclusive = c.op == ">=";
+        } else {
+            return false;
+        }
+        Local* l = lookup_local(var->text);
+        if (!l || !l->ty || qbe_type(l->ty) != "w" || !is_int(l->ty))
+            return false;
+        long long bound = 0;
+        if (!const_int_expr(*lim, bound))
+            return false;
+        long long upper = inclusive ? bound : bound - 1;
+        if (upper < 0 || upper > INT32_MAX)
+            return false;
+        if (!block_bounds_versionable(*s.block))
+            return false;
+        long long inc_max = 0;
+        const Expr* inc = nullptr;
+        if (!while_body_advances_var(*s.block, var->text, inc_max, inc))
+            return false;
+        if (upper + inc_max > INT32_MAX)
+            return false;
+        if (inc) {
+            if (inc->kind == Expr::Kind::Int) {
+                plan.inc_const = true;
+                plan.inc_value = inc->ival;
+            } else if (inc->kind == Expr::Kind::Var) {
+                Local* il = lookup_local(inc->text);
+                if (!il || !il->ty || qbe_type(il->ty) != "w" || !is_int(il->ty))
+                    return false;
+            } else {
+                return false;
+            }
+            plan.inc = inc;
+        }
+        constexpr long long kUnrollBy = 8;
+        plan.can_unroll = inc && !block_has_break_or_continue(*s.block) &&
+                          upper + (kUnrollBy - 1) * inc_max <= INT32_MAX;
+
+        std::vector<Expr*> indexes;
+        block_collect_index_exprs(*s.block, indexes);
+        for (Expr* idx : indexes) {
+            if (!idx->lhs || idx->lhs->kind != Expr::Kind::Var || !idx->rhs)
+                continue;
+            Local* base = lookup_local(idx->lhs->text);
+            if (!base || !base->ty || base->ty->kind != Type::Kind::List)
+                continue;
+            long long at0 = 0, at1 = 0;
+            if (!const_except_slot(*idx->rhs, l->slot, 0, at0) ||
+                !const_except_slot(*idx->rhs, l->slot, 1, at1) || at1 - at0 != 1 || at0 < 0)
+                continue;
+            if (upper + at0 > INT32_MAX)
+                return false;
+            std::string key;
+            if (!expr_local_key(*idx->lhs, key) || !list_meta_cache_.count(key))
+                return false;
+            if (plan.prechecked.empty())
+                plan.first_offset = at0;
+            plan.list_keys.push_back(key);
+            plan.list_offsets.push_back(at0);
+            // Bounds elimination is keyed by the index expression node.
+            plan.prechecked.push_back(idx->rhs.get());
+            plan.pointers.push_back(
+                WhilePtrPlan{idx, key, at0, list_element_size(base->ty->elem)});
+        }
+        if (plan.prechecked.empty())
+            return false;
+        if (plan.can_unroll && !s.block->stmts.empty()) {
+            std::unordered_set<const Expr*> cached_indexes;
+            for (auto& pp : plan.pointers)
+                cached_indexes.insert(pp.node);
+            const Stmt* last = s.block->stmts.back().get();
+            if (!block_uses_var_outside_indexes(*s.block, var->text, cached_indexes, last)) {
+                plan.bulk_advance = true;
+                plan.advance_stmt = last;
+            }
+        }
+        plan.slot = l->slot;
+        plan.ty = l->ty;
+        plan.upper = upper;
+        plan.inc_max = inc_max;
+        return true;
+    }
+
+    ListMetaCacheEntry* list_meta_by_key(const std::string& key) {
+        auto it = list_meta_cache_.find(key);
+        return it == list_meta_cache_.end() ? nullptr : &it->second;
+    }
+
     void gen_for_cond(Stmt& s) {
-        std::string cond = new_label("while.cond");
-        std::string body = new_label("while.body");
-        std::string end = new_label("while.end");
+        std::unordered_map<std::string, ListMetaCacheEntry> saved_list_cache;
+        prepare_loop_list_cache(s, saved_list_cache);
 
-        start_block(cond);
-        if (loop_needs_gc_poll(s))
-            gen_gc_poll();
-        gen_invariants(s);
-        Value c = gen_expr(*s.cond);
-        branch(c, body, end);
+        WhileFusionPlan plan;
+        bool fused = plan_while_fusion(s, plan);
 
-        start_block(body);
-        loops_.push_back(LoopCtx{end, cond, defer_scopes_.size()});
-        gen_block_stmt(*s.block);
-        loops_.pop_back();
-        if (!terminated())
-            jump(cond);
+        auto emit_loop_copy = [&](WhileFusionPlan* fp, Value limit) {
+            std::string cond = new_label("while.cond");
+            std::string body = new_label("while.body");
+            std::string end = new_label("while.end");
 
-        start_block(end);
+            start_block(cond);
+            if (loop_needs_gc_poll(s))
+                gen_gc_poll();
+            gen_invariants(s);
+            Value c;
+            if (fp) {
+                Value iv = load_slot(fp->slot, fp->ty);
+                std::string t = new_temp();
+                emit(t + " =w " + (is_unsigned_int(fp->ty) ? "cultw " : "csltw") + iv.s + ", " +
+                     limit.s);
+                c = Value{t_bool(), t, true};
+            } else {
+                c = gen_expr(*s.cond);
+            }
+            branch(c, body, end);
+
+            start_block(body);
+            loops_.push_back(LoopCtx{end, cond, defer_scopes_.size()});
+            gen_block_stmt(*s.block);
+            loops_.pop_back();
+            if (!terminated())
+                jump(cond);
+
+            start_block(end);
+        };
+
+        if (!fused) {
+            emit_loop_copy(nullptr, Value{});
+            list_meta_cache_ = std::move(saved_list_cache);
+            return;
+        }
+
+        // Preheader: prove the induction variable starts non-negative, that
+        // every participating list is exactly long enough for the comparison
+        // to double as an in-bounds check, and derive the loop limit from the
+        // runtime length so it stays in a register across the loop.
+        std::string ok;
+        Value v0 = load_slot(plan.slot, plan.ty);
+        if (!is_unsigned_int(plan.ty)) {
+            std::string g = new_temp();
+            emit(g + " =w csgew " + v0.s + ", 0");
+            ok = g;
+        }
+        for (size_t i = 0; i < plan.list_keys.size(); i++) {
+            ListMetaCacheEntry* meta = list_meta_by_key(plan.list_keys[i]);
+            if (!meta)
+                fused = false;
+            if (!meta)
+                break;
+            long long expected = plan.upper + plan.list_offsets[i] + 1;
+            std::string eq = new_temp();
+            emit(eq + " =w ceqw " + meta->len.s + ", " + std::to_string(expected));
+            if (ok.empty()) {
+                ok = eq;
+            } else {
+                std::string both = new_temp();
+                emit(both + " =w and " + ok + ", " + eq);
+                ok = both;
+            }
+        }
+        if (!fused || ok.empty()) {
+            emit_loop_copy(nullptr, Value{});
+            list_meta_cache_ = std::move(saved_list_cache);
+            return;
+        }
+
+        // Induction-variable and strength-reduced pointer setup.  The fused
+        // loop already proved the list is long enough, so the fast path can
+        // walk an element pointer instead of rebuilding the address from the
+        // index on every iteration.
+        Value incv;
+        Value inc64;
+        if (plan.inc) {
+            if (plan.inc_const) {
+                incv = Value{t_i32(), std::to_string(plan.inc_value), true};
+            } else {
+                Local* il = lookup_local(plan.inc->text);
+                incv = load_slot(il->slot, il->ty);
+            }
+            std::string w = new_temp();
+            emit(w + " =l " + (is_unsigned_int(incv.ty) ? "extuw " : "extsw ") + incv.s);
+            inc64 = Value{t_i64(), w, true};
+        }
+        std::string v64;
+        if (plan.inc)
+            v64 = new_temp();
+        if (plan.inc)
+            emit(v64 + " =l " + (is_unsigned_int(plan.ty) ? "extuw " : "extsw ") + v0.s);
+
+        struct PtrRuntime {
+            const Expr* node;
+            std::string temp;
+            std::string advance;
+        };
+        std::vector<PtrRuntime> ptrs;
+        for (auto& pp : plan.pointers) {
+            ListMetaCacheEntry* meta = list_meta_by_key(pp.list_key);
+            if (!meta) {
+                fused = false;
+                break;
+            }
+            std::string off = v64;
+            if (pp.stride != 1) {
+                std::string t = new_temp();
+                emit(t + " =l mul " + v64 + ", " + std::to_string(pp.stride));
+                off = t;
+            }
+            if (pp.offset != 0) {
+                std::string t = new_temp();
+                emit(t + " =l add " + off + ", " + std::to_string(pp.offset * pp.stride));
+                off = t;
+            }
+            std::string p = new_temp();
+            emit(p + " =l add " + meta->data.s + ", " + off);
+            std::string adv;
+            if (plan.inc) {
+                if (pp.stride == 1) {
+                    adv = inc64.s;
+                } else {
+                    adv = new_temp();
+                    emit(adv + " =l mul " + inc64.s + ", " + std::to_string(pp.stride));
+                }
+            }
+            ptrs.push_back(PtrRuntime{pp.node, p, adv});
+        }
+        if (!fused) {
+            emit_loop_copy(nullptr, Value{});
+            list_meta_cache_ = std::move(saved_list_cache);
+            return;
+        }
+
+        // Comparing element pointers avoids rebuilding the induction value
+        // and constant loop bound in every condition block.
+        const WhilePtrPlan& first_ptr = plan.pointers.front();
+        ListMetaCacheEntry* first_meta = list_meta_by_key(first_ptr.list_key);
+        long long first_count = plan.upper + 1 + first_ptr.offset;
+        Value ptr_limit;
+        {
+            std::string bytes = std::to_string(first_count * static_cast<long long>(first_ptr.stride));
+            std::string t = new_temp();
+            emit(t + " =l add " + first_meta->data.s + ", " + bytes);
+            ptr_limit = Value{t_ptr(), t, true};
+        }
+        Value ptr_limit_k;
+        constexpr long long kUnrollBy = 8;
+        if (plan.can_unroll) {
+            Value back;
+            long long back_const =
+                (kUnrollBy - 1) * plan.inc_value * static_cast<long long>(first_ptr.stride);
+            if (plan.inc_const) {
+                back = Value{t_i64(), std::to_string(back_const), true};
+            } else {
+                std::string t = new_temp();
+                emit(t + " =l mul " + inc64.s + ", " +
+                     std::to_string((kUnrollBy - 1) * static_cast<long long>(first_ptr.stride)));
+                back = Value{t_i64(), t, true};
+            }
+            std::string t = new_temp();
+            emit(t + " =l sub " + ptr_limit.s + ", " + back.s);
+            ptr_limit_k = Value{t_ptr(), t, true};
+        }
+
+        std::string fast_entry = new_label("while.fast");
+        std::string checked_entry = new_label("while.checked");
+        std::string join = new_label("while.join");
+        branch(Value{t_bool(), ok, true}, fast_entry, checked_entry);
+
+        auto saved_prechecked = bounds_prechecked_;
+        auto saved_addr_cache = index_addr_cache_;
+        for (const Expr* idx : plan.prechecked)
+            bounds_prechecked_.insert(idx);
+        for (auto& ptr : ptrs)
+            index_addr_cache_[ptr.node] = Value{t_ptr(), ptr.temp, true};
+
+        start_block(fast_entry);
+        {
+            std::string tail_cond = new_label("while.tail.cond");
+            std::string tail_body = new_label("while.tail.body");
+            std::string end = new_label("while.fast.end");
+
+            auto advance_ptrs = [&]() {
+                if (terminated())
+                    return;
+                for (auto& ptr : ptrs)
+                    if (!ptr.advance.empty())
+                        emit(ptr.temp + " =l add " + ptr.temp + ", " + ptr.advance);
+            };
+
+            if (plan.can_unroll) {
+                std::string ucond = new_label("while.unroll.cond");
+                std::string ubody = new_label("while.unroll.body");
+                start_block(ucond);
+                std::string c1 = new_temp();
+                emit(c1 + " =w cultl " + ptrs.front().temp + ", " + ptr_limit_k.s);
+                branch(Value{t_bool(), c1, true}, ubody, tail_cond);
+
+                start_block(ubody);
+                suppress_advance_stmt_ = plan.bulk_advance ? plan.advance_stmt : nullptr;
+                for (int k = 0; k < kUnrollBy; k++) {
+                    gen_block_stmt(*s.block);
+                    if (terminated())
+                        break;
+                    advance_ptrs();
+                }
+                suppress_advance_stmt_ = nullptr;
+                if (!terminated()) {
+                    if (plan.bulk_advance) {
+                        Value bulk;
+                        if (plan.inc_const) {
+                            bulk = Value{t_i32(),
+                                         std::to_string(kUnrollBy * plan.inc_value), true};
+                        } else {
+                            std::string t = new_temp();
+                            emit(t + " =w mul " + incv.s + ", " +
+                                 std::to_string(kUnrollBy));
+                            bulk = Value{t_i32(), t, true};
+                        }
+                        Value vv = load_slot(plan.slot, plan.ty);
+                        std::string t = new_temp();
+                        emit(t + " =w add " + vv.s + ", " + bulk.s);
+                        emit("store" + store_suffix(plan.ty) + " " + t + ", " + plan.slot);
+                    }
+                    jump(ucond);
+                }
+            }
+
+            start_block(tail_cond);
+            std::string c = new_temp();
+            emit(c + " =w cultl " + ptrs.front().temp + ", " + ptr_limit.s);
+            branch(Value{t_bool(), c, true}, tail_body, end);
+
+            start_block(tail_body);
+            loops_.push_back(LoopCtx{end, tail_cond, defer_scopes_.size()});
+            gen_block_stmt(*s.block);
+            loops_.pop_back();
+            advance_ptrs();
+            if (!terminated())
+                jump(tail_cond);
+
+            start_block(end);
+        }
+        bounds_prechecked_ = std::move(saved_prechecked);
+        index_addr_cache_ = std::move(saved_addr_cache);
+        jump(join);
+
+        start_block(checked_entry);
+        emit_loop_copy(nullptr, Value{});
+        jump(join);
+
+        start_block(join);
+        list_meta_cache_ = std::move(saved_list_cache);
     }
 };
 
