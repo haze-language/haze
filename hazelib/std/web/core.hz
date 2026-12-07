@@ -1,4 +1,4 @@
-//! A small HTTP/1.1 server and REST router driven by `std/net/events`.
+//! A straightforward HTTP/1.1 server and REST router driven by `std/net/events`.
 //!
 //! Routes are matched in registration order. A route pattern is a sequence of
 //! literal segments, `:name` parameters, or a trailing `*` wildcard. Requests
