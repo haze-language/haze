@@ -208,7 +208,7 @@ fn read_token(reader MimeReader) str {
 /// Read a quoted parameter value.
 fn read_quoted(reader MimeReader) Result[str, MimeError] {
     if peek(reader) != 34 {
-        return Error(error_at(reader.index, MimeInvalidParameter))
+        return Error(error_at(reader.index, MimeErrorKind.MimeInvalidParameter))
     }
     reader.index += 1
     var out = ""
@@ -223,7 +223,7 @@ fn read_quoted(reader MimeReader) Result[str, MimeError] {
         if ch == 92 {
             reader.index += 1
             if reader.index >= reader.text.len {
-                return Error(error_at(reader.index, MimeUnexpectedEnd))
+                return Error(error_at(reader.index, MimeErrorKind.MimeUnexpectedEnd))
             }
             out += str::slice(reader.text, reader.index, reader.index + 1)
             reader.index += 1
@@ -232,7 +232,7 @@ fn read_quoted(reader MimeReader) Result[str, MimeError] {
         out += str::slice(reader.text, reader.index, reader.index + 1)
         reader.index += 1
     }
-    return Error(error_at(reader.index, MimeUnexpectedEnd))
+    return Error(error_at(reader.index, MimeErrorKind.MimeUnexpectedEnd))
 }
 
 /// Normalize a media type by trimming parameters and lowercasing it.
@@ -360,21 +360,21 @@ pub fn parse(text str) Result[Mime, MimeError]
     var reader = MimeReader { text = text, index = 0 }
     skip_ows(reader)
     if reader.index >= text.len {
-        return Error(error_at(reader.index, MimeEmpty))
+        return Error(error_at(reader.index, MimeErrorKind.MimeEmpty))
     }
     const start = reader.index
     const kind = read_token(reader)
     if kind.len == 0 {
-        return Error(error_at(start, MimeInvalidToken))
+        return Error(error_at(start, MimeErrorKind.MimeInvalidToken))
     }
     if peek(reader) != 47 {
-        return Error(error_at(reader.index, MimeMissingSlash))
+        return Error(error_at(reader.index, MimeErrorKind.MimeMissingSlash))
     }
     reader.index += 1
     const subtype_start = reader.index
     const subtype = read_token(reader)
     if subtype.len == 0 {
-        return Error(error_at(subtype_start, MimeInvalidToken))
+        return Error(error_at(subtype_start, MimeErrorKind.MimeInvalidToken))
     }
     var parameters Map[str, str] = [:]
     skip_ows(reader)
@@ -382,7 +382,7 @@ pub fn parse(text str) Result[Mime, MimeError]
         : invariant reader.index <= text.len
     {
         if peek(reader) != 59 {
-            return Error(error_at(reader.index, MimeUnexpectedByte(peek(reader))))
+            return Error(error_at(reader.index, MimeErrorKind.MimeUnexpectedByte(peek(reader))))
         }
         reader.index += 1
         skip_ows(reader)
@@ -392,16 +392,16 @@ pub fn parse(text str) Result[Mime, MimeError]
         const name_start = reader.index
         const name = read_token(reader)
         if name.len == 0 {
-            return Error(error_at(name_start, MimeInvalidParameter))
+            return Error(error_at(name_start, MimeErrorKind.MimeInvalidParameter))
         }
         skip_ows(reader)
         if peek(reader) != 61 {
-            return Error(error_at(reader.index, MimeInvalidParameter))
+            return Error(error_at(reader.index, MimeErrorKind.MimeInvalidParameter))
         }
         reader.index += 1
         skip_ows(reader)
         if reader.index >= text.len {
-            return Error(error_at(reader.index, MimeUnexpectedEnd))
+            return Error(error_at(reader.index, MimeErrorKind.MimeUnexpectedEnd))
         }
         var content = ""
         if peek(reader) == 34 {
@@ -409,7 +409,7 @@ pub fn parse(text str) Result[Mime, MimeError]
         } else {
             content = read_token(reader)
             if content.len == 0 {
-                return Error(error_at(reader.index, MimeInvalidParameter))
+                return Error(error_at(reader.index, MimeErrorKind.MimeInvalidParameter))
             }
         }
         parameters[to_lower(name)] = content
@@ -575,12 +575,12 @@ pub fn is_valid(text str) bool => parse(text) is Success(_)
 /// Format an error as a human-readable message.
 pub fn message(reason MimeError) str => "MIME error at byte " + $"{reason.position}" + ": " +
 match reason.kind {
-    MimeEmpty              => "empty media type"
-    MimeMissingSlash       => "missing '/' between type and subtype"
-    MimeInvalidToken       => "invalid token"
-    MimeInvalidParameter   => "invalid parameter"
-    MimeUnexpectedByte(ch) => "unexpected byte " + $"{ch}"
-    MimeUnexpectedEnd      => "unexpected end of input"
+    MimeErrorKind.MimeEmpty              => "empty media type"
+    MimeErrorKind.MimeMissingSlash       => "missing '/' between type and subtype"
+    MimeErrorKind.MimeInvalidToken       => "invalid token"
+    MimeErrorKind.MimeInvalidParameter   => "invalid parameter"
+    MimeErrorKind.MimeUnexpectedByte(ch) => "unexpected byte " + $"{ch}"
+    MimeErrorKind.MimeUnexpectedEnd      => "unexpected end of input"
 }
 
 fn must_parse(text str) Mime => match parse(text) {
@@ -650,7 +650,7 @@ test "rejects malformed types" {
     assert parse("text/plain; charset=") is Error(_)
     assert parse("text/plain; charset=\"unterminated") is Error(_)
     const reason = match parse("text") {
-        Success(_) => MimeError { kind = MimeEmpty, position = 0 }
+        Success(_) => MimeError { kind = MimeErrorKind.MimeEmpty, position = 0 }
         Error(err) => err
     }
     assert message(reason).len > 0

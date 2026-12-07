@@ -1,0 +1,10 @@
+type Shape =
+    | Circle(radius f64)
+    | Dot
+
+fn main() {
+    const shape Shape = .Dot
+    const other = .Dot
+    print(shape is Shape.Dot)
+    print(other)
+}

@@ -55,21 +55,21 @@ fn write_raw(fd i32, buffer ptr, count u64) Result[u64, IoError] {
         for offset < count {
             const written = write(fd, ptr::add(buffer, offset), count - offset)
             if written <= 0
-                return Error(IoFailed("write"))
+                return Error(IoError.IoFailed("write"))
             offset = offset + cast[u64](written)
         }
         return Success(offset)
     }
     @cfg(family == windows) {
         if count > cast[u64](0xffffffff) {
-            return Error(IoFailed("write"))
+            return Error(IoError.IoFailed("write"))
         }
         const written = _write(fd, buffer, trunc[u32](count))
         if written < 0
-            return Error(IoFailed("write"))
+            return Error(IoError.IoFailed("write"))
         return Success(cast[u64](written))
     }
-    return Error(IoFailed("write"))
+    return Error(IoError.IoFailed("write"))
 }
 
 /// Write a byte buffer to a file descriptor, returning the number of bytes written.
@@ -131,7 +131,7 @@ pub fn read_stdin_all() Result[str, IoError] {
 pub fn open(path str, mode str) Result[File, IoError] {
     const handle = fopen(cstr::from_str(path), cstr::from_str(mode))
     if handle == ptr::null()
-        return Error(IoFailed("open"))
+        return Error(IoError.IoFailed("open"))
     return Success(File { handle = handle })
 }
 
@@ -182,7 +182,7 @@ pub fn file_write_bytes(file File, data bytes) Result[u64, IoError] {
         return Success(cast[u64](0))
     const written = fwrite(bytes::ptr(data), 1, data.len, file.handle)
     if written != data.len
-        return Error(IoFailed("fwrite"))
+        return Error(IoError.IoFailed("fwrite"))
     return Success(written)
 }
 

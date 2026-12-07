@@ -71,6 +71,7 @@ use ./fold {
     eval_expr,
     eval_function,
     resolve_constants,
+    EvalError,
 }
 
 fn no_env() List[EnvEntry] {
@@ -94,7 +95,7 @@ fn build_eval_state(checked CheckedProgram) Result[EvalState, Diagnostic] {
         checked.variants,
     )
     if constants is Error(error) {
-        if error is UnresolvedConstant(name, span) {
+        if error is EvalError.UnresolvedConstant(name, span) {
             return Error(diagnostic(
                     DiagnosticKind.Contract,
                     "cannot evaluate constant '" + name + "'",
@@ -137,18 +138,18 @@ fn find_type_decl(types List[TypeDecl], name str) Option[TypeDecl] {
 
 fn constant_type_name(constant ConstDecl) str => match constant.annotation {
     Some(annotation) => match annotation.kind {
-        TypeName(name) => name
+        TypeExprKind.TypeName(name) => name
         _              => ""
     }
     None             => match constant.value.kind {
-        ERecord(name, _) => name
+        ExprKind.ERecord(name, _) => name
         _                => ""
     }
 }
 
 fn invariant_env(value Value, refinement bool) List[EnvEntry] {
     if refinement {
-        if value is VRecord(_, fields) {
+        if value is Value.VRecord(_, fields) {
             for field in fields {
                 if field.name == "__value" {
                     return [EnvEntry { name = "self", value = field.value }]
@@ -157,7 +158,7 @@ fn invariant_env(value Value, refinement bool) List[EnvEntry] {
         }
         return [EnvEntry { name = "self", value = value }]
     }
-    if value is VRecord(_, fields) {
+    if value is Value.VRecord(_, fields) {
         var env List[EnvEntry] = []
         for field in fields {
             env = env + [EnvEntry { name = field.name, value = field.value }]
@@ -181,11 +182,11 @@ fn verify_value_invariants(
         var invariants List[Expr] = []
         var refinement = false
         match declaration.kind {
-            RefinementDecl(_, values) => {
+            TypeDeclKind.RefinementDecl(_, values) => {
                 invariants = values
                 refinement = true
             }
-            RecordInvariantDecl(_, values) => {
+            TypeDeclKind.RecordInvariantDecl(_, values) => {
                 invariants = values
             }
             _ => {
@@ -200,13 +201,13 @@ fn verify_value_invariants(
         }
         const actual = match value {
             Success(found) => found
-            Error(_)       => VUnknown
+            Error(_)       => Value.VUnknown
         }
         const invariant_values = invariant_env(actual, refinement)
         for invariant in invariants {
             const result = eval_expr(state, invariant, invariant_values)
             if result is Success(value) {
-                if value is VBool(flag) {
+                if value is Value.VBool(flag) {
                     if !flag {
                         return Error(contract_error(
                                 "type invariant of '" + name + "' fails at compile time",
@@ -236,11 +237,11 @@ fn verify_constant_invariants(
 
 fn local_type_name(annotation Option[TypeExpr], value Expr) str {
     if annotation is Some(type_expr) {
-        if type_expr.kind is TypeName(name) {
+        if type_expr.kind is TypeExprKind.TypeName(name) {
             return name
         }
     }
-    if value.kind is ERecord(name, _) {
+    if value.kind is ExprKind.ERecord(name, _) {
         return name
     }
     return ""
@@ -249,7 +250,7 @@ fn local_type_name(annotation Option[TypeExpr], value Expr) str {
 fn eval_false(state EvalState, expr Expr, env List[EnvEntry]) bool {
     const result = eval_expr(state, expr, env)
     if result is Success(value) {
-        if value is VBool(flag) {
+        if value is Value.VBool(flag) {
             return !flag
         }
     }
@@ -266,15 +267,15 @@ fn list_has(values List[str], name str) bool {
 }
 
 fn mentions_name(value Expr, names List[str]) bool => match value.kind {
-    EInt(_) => false
-    EUInt(_) => false
-    EFloat(_) => false
-    EString(_) => false
-    EBool(_) => false
-    EName(name) => list_has(names, name)
-    EUnary(_, operand) => mentions_name(operand, names)
-    EBinary(_, left, right) => mentions_name(left, names) || mentions_name(right, names)
-    ECall(callee, args) => {
+    ExprKind.EInt(_) => false
+    ExprKind.EUInt(_) => false
+    ExprKind.EFloat(_) => false
+    ExprKind.EString(_) => false
+    ExprKind.EBool(_) => false
+    ExprKind.EName(name) => list_has(names, name)
+    ExprKind.EUnary(_, operand) => mentions_name(operand, names)
+    ExprKind.EBinary(_, left, right) => mentions_name(left, names) || mentions_name(right, names)
+    ExprKind.ECall(callee, args) => {
         var found = mentions_name(callee, names)
         for arg in args {
             if mentions_name(arg, names) {
@@ -283,9 +284,9 @@ fn mentions_name(value Expr, names List[str]) bool => match value.kind {
         }
         found
     }
-    EField(object, _) => mentions_name(object, names)
-    EIndex(object, index) => mentions_name(object, names) || mentions_name(index, names)
-    EList(items) => {
+    ExprKind.EField(object, _) => mentions_name(object, names)
+    ExprKind.EIndex(object, index) => mentions_name(object, names) || mentions_name(index, names)
+    ExprKind.EList(items) => {
         var found = false
         for item in items {
             if mentions_name(item, names) {
@@ -294,7 +295,7 @@ fn mentions_name(value Expr, names List[str]) bool => match value.kind {
         }
         found
     }
-    ERecord(_, fields) => {
+    ExprKind.ERecord(_, fields) => {
         var found = false
         for field in fields {
             if mentions_name(field.value, names) {
@@ -303,7 +304,7 @@ fn mentions_name(value Expr, names List[str]) bool => match value.kind {
         }
         found
     }
-    EGenericRecord(_, _, fields) => {
+    ExprKind.EGenericRecord(_, _, fields) => {
         var found = false
         for field in fields {
             if mentions_name(field.value, names) {
@@ -312,10 +313,10 @@ fn mentions_name(value Expr, names List[str]) bool => match value.kind {
         }
         found
     }
-    ECast(_, _, inner) => mentions_name(inner, names)
-    EIs(subject, _) => mentions_name(subject, names)
-    ETry(inner) => mentions_name(inner, names)
-    EIf(condition, then_block, else_block) => {
+    ExprKind.ECast(_, _, inner) => mentions_name(inner, names)
+    ExprKind.EIs(subject, _) => mentions_name(subject, names)
+    ExprKind.ETry(inner) => mentions_name(inner, names)
+    ExprKind.EIf(condition, then_block, else_block) => {
         var found = mentions_name(condition, names) || block_mentions(then_block, names)
         if else_block is Some(other) {
             if block_mentions(other, names) {
@@ -324,7 +325,7 @@ fn mentions_name(value Expr, names List[str]) bool => match value.kind {
         }
         found
     }
-    EMatch(subject, arms) => {
+    ExprKind.EMatch(subject, arms) => {
         var found = mentions_name(subject, names)
         for arm in arms {
             if mentions_name(arm.body, names) {
@@ -333,12 +334,12 @@ fn mentions_name(value Expr, names List[str]) bool => match value.kind {
         }
         found
     }
-    EBlock(block) => block_mentions(block, names)
-    ELambda(_, _, body) => match body {
-        ExprBody(expr)   => mentions_name(expr, names)
-        BlockBody(block) => block_mentions(block, names)
+    ExprKind.EBlock(block) => block_mentions(block, names)
+    ExprKind.ELambda(_, _, body) => match body {
+        FunctionBody.ExprBody(expr)   => mentions_name(expr, names)
+        FunctionBody.BlockBody(block) => block_mentions(block, names)
     }
-    EClosure(_, captures) => {
+    ExprKind.EClosure(_, captures) => {
         var found = false
         for capture in captures {
             if mentions_name(capture, names) {
@@ -359,10 +360,10 @@ fn block_mentions(value Block, names List[str]) bool {
 }
 
 fn statement_mentions(value Stmt, names List[str]) bool => match value.kind {
-    SLet(_, name, _, initial)    => list_has(names, name) || mentions_name(initial, names)
-    SAssign(target, _, operand)  => mentions_name(target, names) || mentions_name(operand, names)
-    SExpr(expr)                  => mentions_name(expr, names)
-    SFor(kind, invariants, body) => {
+    StmtKind.SLet(_, name, _, initial)    => list_has(names, name) || mentions_name(initial, names)
+    StmtKind.SAssign(target, _, operand)  => mentions_name(target, names) || mentions_name(operand, names)
+    StmtKind.SExpr(expr)                  => mentions_name(expr, names)
+    StmtKind.SFor(kind, invariants, body) => {
         var found = block_mentions(body, names)
         for invariant in invariants {
             if mentions_name(invariant, names) {
@@ -370,22 +371,22 @@ fn statement_mentions(value Stmt, names List[str]) bool => match value.kind {
             }
         }
         const kind_found = match kind {
-            ForRange(_, lower, upper) => mentions_name(lower, names) || mentions_name(upper, names)
-            ForEach(_, iterable)      => mentions_name(iterable, names)
-            ForWhile(condition)       => mentions_name(condition, names)
-            ForEver                   => false
+            ForKind.ForRange(_, lower, upper) => mentions_name(lower, names) || mentions_name(upper, names)
+            ForKind.ForEach(_, iterable)      => mentions_name(iterable, names)
+            ForKind.ForWhile(condition)       => mentions_name(condition, names)
+            ForKind.ForEver                   => false
         }
         found || kind_found
     }
-    SReturn(inner)               => match inner {
+    StmtKind.SReturn(inner)               => match inner {
         Some(expr) => mentions_name(expr, names)
         None       => false
     }
-    SBreak                       => false
-    SContinue                    => false
-    SDefer(inner)                => mentions_name(inner, names)
-    SBlock(inner)                => block_mentions(inner, names)
-    SBulk(declarations)          => {
+    StmtKind.SBreak                       => false
+    StmtKind.SContinue                    => false
+    StmtKind.SDefer(inner)                => mentions_name(inner, names)
+    StmtKind.SBlock(inner)                => block_mentions(inner, names)
+    StmtKind.SBulk(declarations)          => {
         var found = false
         for declaration in declarations {
             if statement_mentions(declaration, names) {
@@ -407,7 +408,7 @@ fn parameter_names(function FunctionDecl) List[str] {
 fn parameter_env(function FunctionDecl) List[EnvEntry] {
     var entries List[EnvEntry] = []
     for param in function.params {
-        entries = entries + [EnvEntry { name = param.name, value = VUnknown }]
+        entries = entries + [EnvEntry { name = param.name, value = Value.VUnknown }]
     }
     return entries
 }
@@ -415,14 +416,14 @@ fn parameter_env(function FunctionDecl) List[EnvEntry] {
 fn check_static_clauses(state EvalState, function FunctionDecl) Result[bool, Diagnostic] {
     const params = parameter_names(function)
     for clause in function.clauses {
-        if clause is PreClause(expr) {
+        if clause is ContractClause.PreClause(expr) {
             if !mentions_name(expr, params) && eval_false(state, expr, no_env()) {
                 return Error(contract_error(
                         "precondition of '" + function.name + "' is always false",
                         expr.span,
                 ))
             }
-        } else if clause is PostClause(result_name, expr) {
+        } else if clause is ContractClause.PostClause(result_name, expr) {
             if result_name is None {
                 if !mentions_name(expr, params) && eval_false(state, expr, no_env()) {
                     return Error(contract_error(
@@ -452,7 +453,7 @@ fn env_remove(entries List[EnvEntry], name str) List[EnvEntry] {
 fn eval_int(state EvalState, expr Expr, env List[EnvEntry]) Option[i64] {
     const result = eval_expr(state, expr, env)
     if result is Success(value) {
-        if value is VInt(number) {
+        if value is Value.VInt(number) {
             return Some(number)
         }
     }
@@ -467,7 +468,7 @@ fn check_loop_invariants(
     for invariant in invariants {
         const result = eval_expr(state, invariant, env)
         if result is Success(value) {
-            if value is VBool(flag) {
+            if value is Value.VBool(flag) {
                 if !flag {
                     return Error(contract_error(
                             "loop invariant failed at compile time",
@@ -489,9 +490,9 @@ fn check_call_site(
 ) Result[bool, Diagnostic] {
     var name = ""
     var call_args = args
-    if callee.kind is EName(value) {
+    if callee.kind is ExprKind.EName(value) {
         name = value
-    } else if callee.kind is EField(object, method) {
+    } else if callee.kind is ExprKind.EField(object, method) {
         if state.call_targets.get(callee.id) is Some(target) {
             name = target
             var expanded List[Expr] = [object]
@@ -529,17 +530,17 @@ fn check_call_site(
                 }]
         }
         for clause in found.clauses {
-            if clause is PreClause(expr) {
+            if clause is ContractClause.PreClause(expr) {
                 const evaluated = eval_expr(state, expr, call_env)
                 if evaluated is Error(err) {
-                    if err is DivisionByZero {
+                    if err is EvalError.DivisionByZero {
                         return Error(contract_error(
                                 "division by zero in precondition",
                                 expr.span,
                         ))
                     }
                 } else if evaluated is Success(value) {
-                    if value is VBool(flag) {
+                    if value is Value.VBool(flag) {
                         if !flag {
                             return Error(contract_error(
                                     "precondition of '" + found.name + "' is not satisfied at this call",
@@ -552,19 +553,19 @@ fn check_call_site(
         }
         const result = eval_function(state, found, values)
         if result is Error(err) {
-            if err is PreconditionFailed(_) {
+            if err is EvalError.PreconditionFailed(_) {
                 return Error(contract_error(
                         "precondition of '" + found.name + "' is not satisfied at this call",
                         at,
                 ))
             }
-            if err is PostconditionFailed(span) {
+            if err is EvalError.PostconditionFailed(span) {
                 return Error(contract_error(
                         "postcondition of '" + found.name + "' failed at compile time",
                         span,
                 ))
             }
-            if err is LoopInvariantFailed(span) {
+            if err is EvalError.LoopInvariantFailed(span) {
                 return Error(contract_error(
                         "loop invariant failed at compile time",
                         span,
@@ -594,7 +595,7 @@ fn walk_stmt(
     statement Stmt,
     env       List[EnvEntry],
 ) Result[List[EnvEntry], Diagnostic] {
-    if statement.kind is SLet(_, name, annotation, initial) {
+    if statement.kind is StmtKind.SLet(_, name, annotation, initial) {
         const invariant_check = verify_value_invariants(
             state,
             types,
@@ -611,7 +612,7 @@ fn walk_stmt(
             return Success(env_set(env, name, found))
         }
         return Success(env_remove(env, name))
-    } else if statement.kind is SAssign(target, _, operand) {
+    } else if statement.kind is StmtKind.SAssign(target, _, operand) {
         const w1 = walk_expr(state, types, target, env)?
         if !w1 {
             return Success(env)
@@ -620,18 +621,18 @@ fn walk_stmt(
         if !w2 {
             return Success(env)
         }
-        if target.kind is EName(name) {
+        if target.kind is ExprKind.EName(name) {
             return Success(env_remove(env, name))
         }
         return Success(env)
-    } else if statement.kind is SExpr(expr) {
+    } else if statement.kind is StmtKind.SExpr(expr) {
         const w1 = walk_expr(state, types, expr, env)?
         if !w1 {
             return Success(env)
         }
         return Success(env)
-    } else if statement.kind is SFor(kind, invariants, body) {
-        if kind is ForRange(name, lower, upper) {
+    } else if statement.kind is StmtKind.SFor(kind, invariants, body) {
+        if kind is ForKind.ForRange(name, lower, upper) {
             const w1 = walk_expr(state, types, lower, env)?
             if !w1 {
                 return Success(env)
@@ -655,7 +656,7 @@ fn walk_stmt(
             if known_bounds && last > first && last - first <= 4096 {
                 var index = first
                 for index < last {
-                    const loop_env = env_set(env, name, VInt(index))
+                    const loop_env = env_set(env, name, Value.VInt(index))
                     const checked = check_loop_invariants(state, invariants, loop_env)?
                     if !checked {
                         return Success(env)
@@ -666,7 +667,7 @@ fn walk_stmt(
                     }
                     index += 1
                 }
-                const exit_env = env_set(env, name, VInt(last))
+                const exit_env = env_set(env, name, Value.VInt(last))
                 const exit_checked = check_loop_invariants(state, invariants, exit_env)?
                 if !exit_checked {
                     return Success(env)
@@ -681,7 +682,7 @@ fn walk_stmt(
                     return Success(env)
                 }
             }
-        } else if kind is ForEach(name, iterable) {
+        } else if kind is ForKind.ForEach(name, iterable) {
             const w1 = walk_expr(state, types, iterable, env)?
             if !w1 {
                 return Success(env)
@@ -690,7 +691,7 @@ fn walk_stmt(
             var known_items = false
             var items List[Value] = []
             if iterable_value is Success(value) {
-                if value is VList(found) {
+                if value is Value.VList(found) {
                     items = found
                     known_items = true
                 }
@@ -717,7 +718,7 @@ fn walk_stmt(
                     return Success(env)
                 }
             }
-        } else if kind is ForWhile(condition) {
+        } else if kind is ForKind.ForWhile(condition) {
             const w1 = walk_expr(state, types, condition, env)?
             if !w1 {
                 return Success(env)
@@ -741,7 +742,7 @@ fn walk_stmt(
             }
         }
         return Success(env)
-    } else if statement.kind is SReturn(value) {
+    } else if statement.kind is StmtKind.SReturn(value) {
         if value is Some(expr) {
             const w1 = walk_expr(state, types, expr, env)?
             if !w1 {
@@ -749,7 +750,7 @@ fn walk_stmt(
             }
         }
         return Success(env)
-    } else if statement.kind is SBlock(inner) {
+    } else if statement.kind is StmtKind.SBlock(inner) {
         const w1 = walk_block(state, types, inner, env)?
         if !w1 {
             return Success(env)
@@ -765,12 +766,12 @@ fn walk_expr(
     value Expr,
     env   List[EnvEntry],
 ) Result[bool, Diagnostic] {
-    if value.kind is EUnary(_, operand) {
+    if value.kind is ExprKind.EUnary(_, operand) {
         const w1 = walk_expr(state, types, operand, env)?
         if !w1 {
             return Success(false)
         }
-    } else if value.kind is EBinary(op, left, right) {
+    } else if value.kind is ExprKind.EBinary(op, left, right) {
         const w1 = walk_expr(state, types, left, env)?
         if !w1 {
             return Success(false)
@@ -779,7 +780,7 @@ fn walk_expr(
         if op == BinaryOp.And || op == BinaryOp.Or {
             const left_value = eval_expr(state, left, env)
             if left_value is Success(found) {
-                if found is VBool(flag) {
+                if found is Value.VBool(flag) {
                     if op == BinaryOp.And && !flag {
                         walk_right = false
                     }
@@ -805,7 +806,7 @@ fn walk_expr(
                 ))
             }
         }
-    } else if value.kind is ECall(callee, args) {
+    } else if value.kind is ExprKind.ECall(callee, args) {
         for arg in args {
             const w1 = walk_expr(state, types, arg, env)?
             if !w1 {
@@ -816,12 +817,12 @@ fn walk_expr(
         if !checked {
             return Success(false)
         }
-    } else if value.kind is EField(object, _) {
+    } else if value.kind is ExprKind.EField(object, _) {
         const w1 = walk_expr(state, types, object, env)?
         if !w1 {
             return Success(false)
         }
-    } else if value.kind is EIndex(object, index) {
+    } else if value.kind is ExprKind.EIndex(object, index) {
         const w1 = walk_expr(state, types, object, env)?
         if !w1 {
             return Success(false)
@@ -830,21 +831,21 @@ fn walk_expr(
         if !w2 {
             return Success(false)
         }
-    } else if value.kind is EList(items) {
+    } else if value.kind is ExprKind.EList(items) {
         for item in items {
             const w1 = walk_expr(state, types, item, env)?
             if !w1 {
                 return Success(false)
             }
         }
-    } else if value.kind is ERecord(_, fields) {
+    } else if value.kind is ExprKind.ERecord(_, fields) {
         for field in fields {
             const w1 = walk_expr(state, types, field.value, env)?
             if !w1 {
                 return Success(false)
             }
         }
-    } else if value.kind is EIf(condition, then_block, else_block) {
+    } else if value.kind is ExprKind.EIf(condition, then_block, else_block) {
         const w1 = walk_expr(state, types, condition, env)?
         if !w1 {
             return Success(false)
@@ -853,7 +854,7 @@ fn walk_expr(
         var take_then = false
         const condition_value = eval_expr(state, condition, env)
         if condition_value is Success(found) {
-            if found is VBool(flag) {
+            if found is Value.VBool(flag) {
                 known = true
                 take_then = flag
             }
@@ -882,7 +883,7 @@ fn walk_expr(
                 }
             }
         }
-    } else if value.kind is EMatch(subject, arms) {
+    } else if value.kind is ExprKind.EMatch(subject, arms) {
         const w1 = walk_expr(state, types, subject, env)?
         if !w1 {
             return Success(false)
@@ -893,7 +894,7 @@ fn walk_expr(
                 return Success(false)
             }
         }
-    } else if value.kind is EBlock(block) {
+    } else if value.kind is ExprKind.EBlock(block) {
         const w1 = walk_block(state, types, block, env)?
         if !w1 {
             return Success(false)
@@ -910,12 +911,12 @@ pub fn verify(checked CheckedProgram) Result[bool, Diagnostic] {
     for function in checked.program.functions {
         check_static_clauses(state, function)?
         const env = parameter_env(function)
-        if function.body is ExprBody(expr) {
+        if function.body is FunctionBody.ExprBody(expr) {
             const w1 = walk_expr(state, checked.program.types, expr, env)?
             if !w1 {
                 return Success(false)
             }
-        } else if function.body is BlockBody(block) {
+        } else if function.body is FunctionBody.BlockBody(block) {
             const w1 = walk_block(state, checked.program.types, block, env)?
             if !w1 {
                 return Success(false)

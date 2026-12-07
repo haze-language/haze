@@ -312,7 +312,7 @@ fn ipv4_octets(host str) Option[List[u64]] {
 /// - Returns `ServerInvalidPort` or `ServerInvalidAddress` for bad input.
 fn build_address(host str, port i32) Result[bytes, ServerError] {
     if port < 0 || port > 65535
-        return Error(ServerInvalidPort(port))
+        return Error(ServerError.ServerInvalidPort(port))
     var address = bytes::new(SOCKADDR_IN_SIZE)
     for i in 0..SOCKADDR_IN_SIZE
         address[i] = 0
@@ -336,7 +336,7 @@ fn build_address(host str, port i32) Result[bytes, ServerError] {
                 octets = values
             }
             None         => {
-                return Error(ServerInvalidAddress(host))
+                return Error(ServerError.ServerInvalidAddress(host))
             }
         }
     }
@@ -355,14 +355,14 @@ pub fn bind(host str, port i32) Result[Listener, ServerError] {
     const address = build_address(host, port)?
     const handle = create_socket()
     if invalid_handle(handle)
-        return Error(ServerSocketFailed("socket"))
+        return Error(ServerError.ServerSocketFailed("socket"))
     if bind_handle(handle, address) != 0 {
         close_handle(handle)
-        return Error(ServerBindFailed(address_text(host, port)))
+        return Error(ServerError.ServerBindFailed(address_text(host, port)))
     }
     if listen_handle(handle, 128) != 0 {
         close_handle(handle)
-        return Error(ServerListenFailed(address_text(host, port)))
+        return Error(ServerError.ServerListenFailed(address_text(host, port)))
     }
     return Success(Listener { handle = handle })
 }
@@ -375,7 +375,7 @@ pub fn listen(host str, port i32) Result[Listener, ServerError] =>
 pub fn accept(listener Listener) Result[Connection, ServerError] {
     const handle = accept_handle(listener.handle)
     if invalid_handle(handle)
-        return Error(ServerAcceptFailed)
+        return Error(ServerError.ServerAcceptFailed)
     return Success(Connection { handle = handle })
 }
 
@@ -384,10 +384,10 @@ pub fn connect(host str, port i32) Result[Connection, ServerError] {
     const address = build_address(host, port)?
     const handle = create_socket()
     if invalid_handle(handle)
-        return Error(ServerSocketFailed("socket"))
+        return Error(ServerError.ServerSocketFailed("socket"))
     if connect_handle(handle, address) != 0 {
         close_handle(handle)
-        return Error(ServerConnectFailed(address_text(host, port)))
+        return Error(ServerError.ServerConnectFailed(address_text(host, port)))
     }
     return Success(Connection { handle = handle })
 }
@@ -405,28 +405,28 @@ pub fn local_port(listener Listener) Result[i32, ServerError] {
     length[2] = 0
     length[3] = 0
     if getsockname_handle(listener.handle, bytes::ptr(address), bytes::ptr(length)) != 0
-        return Error(ServerSocketFailed("getsockname"))
+        return Error(ServerError.ServerSocketFailed("getsockname"))
     return Success(cast[i32](address[2]) * 256 + cast[i32](address[3]))
 }
 
 /// Close the listening socket and release its handle.
 pub fn close(listener Listener) Result[bool, ServerError] {
     if close_handle(listener.handle) != 0
-        return Error(ServerSocketFailed("close"))
+        return Error(ServerError.ServerSocketFailed("close"))
     return Success(true)
 }
 
 /// Close an established connection and release its handle.
 pub fn close_connection(connection Connection) Result[bool, ServerError] {
     if close_handle(connection.handle) != 0
-        return Error(ServerSocketFailed("close"))
+        return Error(ServerError.ServerSocketFailed("close"))
     return Success(true)
 }
 
 /// Shut down both directions of `connection` without closing the descriptor.
 pub fn shutdown(connection Connection) Result[bool, ServerError] {
     if shutdown_handle(connection.handle) != 0
-        return Error(ServerShutdownFailed)
+        return Error(ServerError.ServerShutdownFailed)
     return Success(true)
 }
 
@@ -438,7 +438,7 @@ pub fn read_some(connection Connection, max_bytes u64) Result[bytes, ServerError
     const buffer = bytes::new(max_bytes)
     const received = recv_handle(connection.handle, bytes::ptr(buffer), max_bytes)
     if received < 0
-        return Error(ServerReadFailed)
+        return Error(ServerError.ServerReadFailed)
     return Success(bytes::slice(buffer, 0, cast[u64](received)))
 }
 
@@ -506,7 +506,7 @@ pub fn write_bytes(connection Connection, data bytes) Result[u64, ServerError] {
         const piece = bytes::slice(data, offset, data.len)
         const sent = send_handle(connection.handle, bytes::ptr(piece), piece.len)
         if sent <= 0
-            return Error(ServerWriteFailed)
+            return Error(ServerError.ServerWriteFailed)
         offset += cast[u64](sent)
     }
     return Success(offset)
@@ -545,17 +545,17 @@ pub fn serve(listener Listener,
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason ServerError) str => match reason {
-    ServerInvalidAddress(address) => "invalid address " + address
-    ServerInvalidPort(port)       => "invalid port " + $"{port}"
-    ServerSocketFailed(operation) => "socket operation failed: " + operation
-    ServerBindFailed(address)     => "failed to bind " + address
-    ServerListenFailed(address)   => "failed to listen on " + address
-    ServerConnectFailed(address)  => "failed to connect to " + address
-    ServerAcceptFailed            => "accept failed"
-    ServerReadFailed              => "read failed"
-    ServerWriteFailed             => "write failed"
-    ServerShutdownFailed          => "shutdown failed"
-    ServerUnsupported(feature)    => "unsupported: " + feature
+    ServerError.ServerInvalidAddress(address) => "invalid address " + address
+    ServerError.ServerInvalidPort(port)       => "invalid port " + $"{port}"
+    ServerError.ServerSocketFailed(operation) => "socket operation failed: " + operation
+    ServerError.ServerBindFailed(address)     => "failed to bind " + address
+    ServerError.ServerListenFailed(address)   => "failed to listen on " + address
+    ServerError.ServerConnectFailed(address)  => "failed to connect to " + address
+    ServerError.ServerAcceptFailed            => "accept failed"
+    ServerError.ServerReadFailed              => "read failed"
+    ServerError.ServerWriteFailed             => "write failed"
+    ServerError.ServerShutdownFailed          => "shutdown failed"
+    ServerError.ServerUnsupported(feature)    => "unsupported: " + feature
 }
 
 @cfg(family == unix)

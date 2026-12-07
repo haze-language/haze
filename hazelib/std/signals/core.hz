@@ -76,21 +76,21 @@ pub const SIGALRM i32 = 14
 /// signal is unsupported.
 pub fn watch(signum i32) Result[bool, SignalError] {
     if haze_signal_watch(signum) != 0
-        return Error(SignalUnsupported(signum))
+        return Error(SignalError.SignalUnsupported(signum))
     return Success(true)
 }
 
 /// Ignore `signum`, returning an error when the signal is unsupported.
 pub fn ignore(signum i32) Result[bool, SignalError] {
     if haze_signal_ignore(signum) != 0
-        return Error(SignalUnsupported(signum))
+        return Error(SignalError.SignalUnsupported(signum))
     return Success(true)
 }
 
 /// Restore the default disposition for `signum`.
 pub fn reset(signum i32) Result[bool, SignalError] {
     if haze_signal_reset(signum) != 0
-        return Error(SignalUnsupported(signum))
+        return Error(SignalError.SignalUnsupported(signum))
     return Success(true)
 }
 
@@ -98,7 +98,7 @@ pub fn reset(signum i32) Result[bool, SignalError] {
 /// runtime as an error.
 pub fn raise(signum i32) Result[bool, SignalError] {
     if haze_signal_raise(signum) != 0
-        return Error(SignalFailed(signum))
+        return Error(SignalError.SignalFailed(signum))
     return Success(true)
 }
 
@@ -158,8 +158,8 @@ pub fn wait_for(signum i32, timeout_ms i64) Option[i32] =>
 
 /// Format a human-readable description of a `SignalError`.
 pub fn message(reason SignalError) str => match reason {
-    SignalUnsupported(signum) => "signal " + $"{signum}" + " is not supported"
-    SignalFailed(signum)      => "signal operation failed for " + $"{signum}"
+    SignalError.SignalUnsupported(signum) => "signal " + $"{signum}" + " is not supported"
+    SignalError.SignalFailed(signum)      => "signal operation failed for " + $"{signum}"
 }
 
 test "watch take and raise" {

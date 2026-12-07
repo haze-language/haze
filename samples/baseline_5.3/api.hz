@@ -41,17 +41,17 @@ type AppState {
 /// Serialize one todo as a JSON object.
 fn todo_value(todo Todo) Json {
     var fields Map[str, Json] = [:]
-    fields["id"] = JsonInteger(todo.id)
-    fields["title"] = JsonString(todo.title)
-    fields["done"] = JsonBool(todo.done)
-    return JsonObject(fields)
+    fields["id"] = Json.JsonInteger(todo.id)
+    fields["title"] = Json.JsonString(todo.title)
+    fields["done"] = Json.JsonBool(todo.done)
+    return Json.JsonObject(fields)
 }
 
 /// Build a JSON error object.
 fn error_value(reason str) Json {
     var fields Map[str, Json] = [:]
-    fields["error"] = JsonString(reason)
-    return JsonObject(fields)
+    fields["error"] = Json.JsonString(reason)
+    return Json.JsonObject(fields)
 }
 
 /// Build a JSON error response.
@@ -78,7 +78,7 @@ fn read_done(body Json, fallback bool) bool =>
 
 /// Validate and decode a create/replace request body.
 fn read_input(request Request, fallback_done bool) Result[TodoInput, str] {
-    var body Json = JsonNull
+    var body Json = Json.JsonNull
     match web::body_json(request) {
         Success(value) => {
             body = value
@@ -116,13 +116,13 @@ fn main() {
     const app = web::new()
 
     web::get(app, "/health", fn(request Request) Response =>
-            web::json(200, JsonObject(["status": JsonString("ok")])))
+            web::json(200, Json.JsonObject(["status": Json.JsonString("ok")])))
 
     web::get(app, "/todos", fn(request Request) Response {
             var items List[Json] = []
             for id in state.todos
                 items += [todo_value(state.todos[id])]
-                return web::json(200, JsonObject(["todos": JsonArray(items)]))
+                return web::json(200, Json.JsonObject(["todos": Json.JsonArray(items)]))
             })
 
     web::post(app, "/todos", fn(request Request) Response {
@@ -217,14 +217,14 @@ test "todo json shape" {
 }
 
 test "todo input fields" {
-    const body = JsonObject([
-            "title": JsonString("write tests"),
-            "done": JsonBool(true)
+    const body = Json.JsonObject([
+            "title": Json.JsonString("write tests"),
+            "done": Json.JsonBool(true)
     ])
     assert match read_title(body) {
         Some(value) => value == "write tests"
         None        => false
     }
     assert read_done(body, false)
-    assert read_done(JsonObject(["title": JsonString("x")]), true)
+    assert read_done(Json.JsonObject(["title": Json.JsonString("x")]), true)
 }

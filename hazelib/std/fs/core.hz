@@ -103,7 +103,7 @@ const DIRENT_NAME_OFFSET i64 = @cfg {
 }
 
 /// Convert a failed file open into `FsNotFound` for `path`.
-fn open_failed(path str) FsError => FsNotFound(path)
+fn open_failed(path str) FsError => FsError.FsNotFound(path)
 
 /// Read an entire file into a new byte buffer.
 ///
@@ -115,12 +115,12 @@ pub fn read_bytes(path str) Result[bytes, FsError] {
         return Error(open_failed(path))
     if fseek(file, 0, SEEKDIR_END) != 0 {
         fclose(file)
-        return Error(FsIo("seek", path))
+        return Error(FsError.FsIo("seek", path))
     }
     const size = ftell(file)
     if size < 0 {
         fclose(file)
-        return Error(FsIo("tell", path))
+        return Error(FsError.FsIo("tell", path))
     }
     fseek(file, 0, SEEKDIR_SET)
     var data = bytes::new(cast[u64](size))
@@ -128,7 +128,7 @@ pub fn read_bytes(path str) Result[bytes, FsError] {
         const read = fread(bytes::ptr(data), 1, cast[u64](size), file)
         if read != cast[u64](size) {
             fclose(file)
-            return Error(FsIo("read", path))
+            return Error(FsError.FsIo("read", path))
         }
     }
     fclose(file)
@@ -150,7 +150,7 @@ pub fn write_bytes(path str, data bytes) Result[bool, FsError] {
         const written = fwrite(bytes::ptr(data), 1, data.len, file)
         if written != data.len {
             fclose(file)
-            return Error(FsIo("write", path))
+            return Error(FsError.FsIo("write", path))
         }
     }
     fclose(file)
@@ -166,7 +166,7 @@ pub fn append_bytes(path str, data bytes) Result[bool, FsError] {
         const written = fwrite(bytes::ptr(data), 1, data.len, file)
         if written != data.len {
             fclose(file)
-            return Error(FsIo("write", path))
+            return Error(FsError.FsIo("write", path))
         }
     }
     fclose(file)
@@ -195,14 +195,14 @@ pub fn exists(path str) bool {
 /// Delete a file, returning `FsNotFound` when removal fails.
 pub fn remove_file(path str) Result[bool, FsError] {
     if remove(cstr::from_str(path)) != 0
-        return Error(FsNotFound(path))
+        return Error(FsError.FsNotFound(path))
     return Success(true)
 }
 
 /// Rename or move a path, reporting `FsIo("rename")` on failure.
 pub fn rename_path(from str, to str) Result[bool, FsError] {
     if rename(cstr::from_str(from), cstr::from_str(to)) != 0
-        return Error(FsIo("rename", from))
+        return Error(FsError.FsIo("rename", from))
     return Success(true)
 }
 
@@ -210,30 +210,30 @@ pub fn rename_path(from str, to str) Result[bool, FsError] {
 pub fn make_dir(path str) Result[bool, FsError] {
     @cfg(family == unix) {
         if mkdir(cstr::from_str(path), 511) != 0
-            return Error(FsIo("mkdir", path))
+            return Error(FsError.FsIo("mkdir", path))
         return Success(true)
     }
     @cfg(family == windows) {
         if _mkdir(cstr::from_str(path)) != 0
-            return Error(FsIo("mkdir", path))
+            return Error(FsError.FsIo("mkdir", path))
         return Success(true)
     }
-    return Error(FsUnsupported(path))
+    return Error(FsError.FsUnsupported(path))
 }
 
 /// Remove an empty directory.
 pub fn remove_dir(path str) Result[bool, FsError] {
     @cfg(family == unix) {
         if rmdir(cstr::from_str(path)) != 0
-            return Error(FsIo("rmdir", path))
+            return Error(FsError.FsIo("rmdir", path))
         return Success(true)
     }
     @cfg(family == windows) {
         if _rmdir(cstr::from_str(path)) != 0
-            return Error(FsIo("rmdir", path))
+            return Error(FsError.FsIo("rmdir", path))
         return Success(true)
     }
-    return Error(FsUnsupported(path))
+    return Error(FsError.FsUnsupported(path))
 }
 
 /// Return the current working directory as text.
@@ -242,38 +242,38 @@ pub fn cwd() Result[str, FsError] {
         const buffer = bytes::new(4096)
         const result = getcwd(bytes::ptr(buffer), buffer.len)
         if result == ptr::null()
-            return Error(FsIo("getcwd", "."))
+            return Error(FsError.FsIo("getcwd", "."))
         return match cstr::to_str(cstr::from_ptr(result)) {
             Success(path) => Success(path)
-            Error(err)    => Error(FsIo("getcwd", "."))
+            Error(err)    => Error(FsError.FsIo("getcwd", "."))
         }
     }
     @cfg(family == windows) {
         const buffer = bytes::new(4096)
         const result = _getcwd(bytes::ptr(buffer), buffer.len)
         if result == ptr::null()
-            return Error(FsIo("getcwd", "."))
+            return Error(FsError.FsIo("getcwd", "."))
         return match cstr::to_str(cstr::from_ptr(result)) {
             Success(path) => Success(path)
-            Error(err)    => Error(FsIo("getcwd", "."))
+            Error(err)    => Error(FsError.FsIo("getcwd", "."))
         }
     }
-    return Error(FsUnsupported("."))
+    return Error(FsError.FsUnsupported("."))
 }
 
 /// Change the current working directory, reporting `FsPermissionDenied` on failure.
 pub fn chdir_to(path str) Result[bool, FsError] {
     @cfg(family == unix) {
         if chdir(cstr::from_str(path)) != 0
-            return Error(FsPermissionDenied(path))
+            return Error(FsError.FsPermissionDenied(path))
         return Success(true)
     }
     @cfg(family == windows) {
         if _chdir(cstr::from_str(path)) != 0
-            return Error(FsPermissionDenied(path))
+            return Error(FsError.FsPermissionDenied(path))
         return Success(true)
     }
-    return Error(FsUnsupported(path))
+    return Error(FsError.FsUnsupported(path))
 }
 
 /// List entry names in a directory, skipping `.` and `..`.
@@ -284,7 +284,7 @@ pub fn list_dir(path str) Result[List[str], FsError] {
     @cfg(family == unix) {
         const directory = opendir(cstr::from_str(path))
         if directory == ptr::null()
-            return Error(FsNotFound(path))
+            return Error(FsError.FsNotFound(path))
         var names List[str] = []
         for {
             const entry = readdir(directory)
@@ -300,9 +300,9 @@ pub fn list_dir(path str) Result[List[str], FsError] {
         return Success(names)
     }
     @cfg(family == windows) {
-        return Error(FsUnsupported(path))
+        return Error(FsError.FsUnsupported(path))
     }
-    return Error(FsUnsupported(path))
+    return Error(FsError.FsUnsupported(path))
 }
 
 /// Return the size of a file in bytes, forwarding any error from `read_bytes`.

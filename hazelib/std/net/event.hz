@@ -190,10 +190,10 @@ pub fn modify(loop EventLoop, id u64, interest i32) Result[bool, EventError]
             return Success(true)
         }
         None        => {
-            return Error(EventInvalidInterest(interest))
+            return Error(EventError.EventInvalidInterest(interest))
         }
     }
-    return Error(EventInvalidInterest(interest))
+    return Error(EventError.EventInvalidInterest(interest))
 }
 
 /// Remove a watcher by identifier. Removing an already inactive watcher is a
@@ -329,7 +329,7 @@ pub fn tick(loop EventLoop, timeout_ms i32) Result[i32, EventError] {
     if ready < 0 {
         if interrupted()
             return Success(handled)
-        return Error(EventPollFailed)
+        return Error(EventError.EventPollFailed)
     }
     handled += dispatch(plan)
     handled += run_timers(loop)
@@ -367,7 +367,7 @@ pub fn set_nonblocking(handle i64) Result[bool, EventError]
 {
     @cfg(family == unix) {
         if rt_set_nonblocking(handle) == 0
-            return Error(EventNonBlockingFailed(handle))
+            return Error(EventError.EventNonBlockingFailed(handle))
         return Success(true)
     }
     @cfg(family == windows) {
@@ -377,10 +377,10 @@ pub fn set_nonblocking(handle i64) Result[bool, EventError]
         value[2] = 0
         value[3] = 0
         if os_ioctlsocket(cast[u64](handle), FIONBIO, bytes::ptr(value)) != 0
-            return Error(EventNonBlockingFailed(handle))
+            return Error(EventError.EventNonBlockingFailed(handle))
         return Success(true)
     }
-    return Error(EventNonBlockingFailed(handle))
+    return Error(EventError.EventNonBlockingFailed(handle))
 }
 
 /// Return the last socket or system error code for the calling thread.
@@ -422,10 +422,10 @@ pub fn interrupted() bool {
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason EventError) str => match reason {
-    EventInvalidHandle(handle)     => "invalid handle " + $"{handle}"
-    EventInvalidInterest(interest) => "invalid interest mask " + $"{interest}"
-    EventPollFailed                => "poll failed"
-    EventNonBlockingFailed(handle) => "could not make handle " + $"{handle}" +
+    EventError.EventInvalidHandle(handle)     => "invalid handle " + $"{handle}"
+    EventError.EventInvalidInterest(interest) => "invalid interest mask " + $"{interest}"
+    EventError.EventPollFailed                => "poll failed"
+    EventError.EventNonBlockingFailed(handle) => "could not make handle " + $"{handle}" +
     " non-blocking"
 }
 

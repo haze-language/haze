@@ -2206,6 +2206,15 @@ private:
         Pos p = cur().pos;
         if (at(Tok::At))
             return parse_cfg_value();
+        if (at(Tok::Dot) && at(1).kind == Tok::Ident) {
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::Kind::Var;
+            e->pos = p;
+            e->variant_literal = true;
+            advance();
+            e->text = expect_ident("variant name after '.'");
+            return e;
+        }
         if (at(Tok::Int)) {
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Kind::Int;
@@ -2331,15 +2340,29 @@ private:
                 call->kind = Expr::Kind::Call;
                 call->pos = e->pos;
                 if (e->kind == Expr::Kind::Field) {
-                    auto recv = std::move(e->lhs);
-                    auto callee = std::make_unique<Expr>();
-                    callee->kind = Expr::Kind::Var;
-                    callee->pos = e->pos;
-                    callee->text = e->text;
-                    call->lhs = std::move(callee);
-                    call->method_call = true;
-                    call->args = parse_args();
-                    call->args.insert(call->args.begin(), std::move(recv));
+                    auto is_pascal = [](const std::string& s) {
+                        return !s.empty() &&
+                               std::isupper(static_cast<unsigned char>(s[0]));
+                    };
+                    bool qualified_type =
+                        e->lhs && e->lhs->kind == Expr::Kind::Var &&
+                        (is_pascal(e->lhs->text) || named_types_.count(e->lhs->text) ||
+                         imported_names_.count(e->lhs->text)) &&
+                        is_pascal(e->text);
+                    if (!qualified_type) {
+                        auto recv = std::move(e->lhs);
+                        auto callee = std::make_unique<Expr>();
+                        callee->kind = Expr::Kind::Var;
+                        callee->pos = e->pos;
+                        callee->text = e->text;
+                        call->lhs = std::move(callee);
+                        call->method_call = true;
+                        call->args = parse_args();
+                        call->args.insert(call->args.begin(), std::move(recv));
+                    } else {
+                        call->lhs = std::move(e);
+                        call->args = parse_args();
+                    }
                 } else {
                     call->lhs = std::move(e);
                     call->args = parse_args();

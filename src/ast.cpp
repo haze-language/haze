@@ -267,6 +267,8 @@ Node expr_node(const Expr& e) {
         node.detail = "\"" + escape_string(e.text) + "\"";
         break;
     case Expr::Kind::Var:
+        node.detail = e.variant_literal ? "." + e.text : e.text;
+        break;
     case Expr::Kind::Field:
     case Expr::Kind::RecordLit:
         node.detail = e.text;

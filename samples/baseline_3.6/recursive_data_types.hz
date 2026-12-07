@@ -6,17 +6,17 @@ type Expr =
     | Neg(value Expr)
 
 fn evaluate(expr Expr) i64 => match expr {
-    Number(value)    => value
-    Add(left, right) => evaluate(left) + evaluate(right)
-    Sub(left, right) => evaluate(left) - evaluate(right)
-    Mul(left, right) => evaluate(left) * evaluate(right)
-    Neg(value)       => -evaluate(value)
+    Expr.Number(value)    => value
+    Expr.Add(left, right) => evaluate(left) + evaluate(right)
+    Expr.Sub(left, right) => evaluate(left) - evaluate(right)
+    Expr.Mul(left, right) => evaluate(left) * evaluate(right)
+    Expr.Neg(value)       => -evaluate(value)
 }
 
 fn main() {
-    const expression = Mul(
-        Add(Number(10), Number(20)),
-        Sub(Number(100), Neg(Number(5)))
+    const expression = Expr.Mul(
+        Expr.Add(Expr.Number(10), Expr.Number(20)),
+        Expr.Sub(Expr.Number(100), Expr.Neg(Expr.Number(5)))
     )
 
     print(evaluate(expression))

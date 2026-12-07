@@ -64,6 +64,8 @@ use ../syntax/ast {
     SFor,
     SLet,
     SReturn,
+    ExprKind,
+    TypeDeclKind,
 }
 use ../sema/types {
     FieldInfo,
@@ -212,15 +214,15 @@ fn alloc_stack(state CgState, directive str) str {
 }
 
 fn slot_size(ty Type) i32 => match ty {
-    TI8      => 4
-    TI16     => 4
-    TI32     => 4
-    TU8      => 4
-    TU16     => 4
-    TU32     => 4
-    TBool    => 4
-    TEnum(_) => 4
-    TRune    => 4
+    Type.TI8      => 4
+    Type.TI16     => 4
+    Type.TI32     => 4
+    Type.TU8      => 4
+    Type.TU16     => 4
+    Type.TU32     => 4
+    Type.TBool    => 4
+    Type.TEnum(_) => 4
+    Type.TRune    => 4
     _        => 8
 }
 
@@ -232,23 +234,23 @@ fn alloc_slot(state CgState, ty Type) str {
 }
 
 fn qbe_type(ty Type) str => match ty {
-    TVoid    => ""
-    TI8      => "w"
-    TI16     => "w"
-    TI32     => "w"
-    TU8      => "w"
-    TU16     => "w"
-    TU32     => "w"
-    TBool    => "w"
-    TEnum(_) => "w"
-    TRune    => "w"
-    TF64     => "d"
+    Type.TVoid    => ""
+    Type.TI8      => "w"
+    Type.TI16     => "w"
+    Type.TI32     => "w"
+    Type.TU8      => "w"
+    Type.TU16     => "w"
+    Type.TU32     => "w"
+    Type.TBool    => "w"
+    Type.TEnum(_) => "w"
+    Type.TRune    => "w"
+    Type.TF64     => "d"
     _        => "l"
 }
 
 fn type_at(checked CheckedProgram, id i32) Type => match checked.expr_types.entries.get(id) {
     Some(found) => found
-    None        => TUnknown
+    None        => Type.TUnknown
 }
 
 fn expr_type(state CgState, value Expr) Type => type_at(state.checked, value.id)
@@ -316,7 +318,7 @@ fn find_variant(state CgState, name str) Option[VariantInfo] {
 fn first_field_type(state CgState, sum_name str, variant_name str) Type {
     const info = find_type_info(state, sum_name)
     if info is Some(definition) {
-        if definition is SumInfo(_, variants) {
+        if definition is TypeInfo.SumInfo(_, variants) {
             for variant in variants {
                 if variant.name == variant_name {
                     if variant.fields.len > 0 {
@@ -326,12 +328,12 @@ fn first_field_type(state CgState, sum_name str, variant_name str) Type {
             }
         }
     }
-    return TUnknown
+    return Type.TUnknown
 }
 
 fn normalize_void_result(state CgState, value QVal, sum_name str) QVal {
-    if first_field_type(state, sum_name, "Success") is TVoid {
-        return qval(value.text, TSum(sum_name))
+    if first_field_type(state, sum_name, "Success") is Type.TVoid {
+        return qval(value.text, Type.TSum(sum_name))
     }
     return value
 }
@@ -343,7 +345,7 @@ fn find_variant_in_sum_type(
 ) Option[VariantInfo] {
     const info = find_type_info(state, sum_name)
     if info is Some(definition) {
-        if definition is SumInfo(_, variants) {
+        if definition is TypeInfo.SumInfo(_, variants) {
             for variant in variants {
                 if variant.name == variant_name {
                     return Some(variant)
@@ -389,7 +391,7 @@ fn find_function_decl(state CgState, name str) Option[FunctionDecl] {
 fn variant_index(state CgState, sum_name str, variant_name str) i32 {
     const info = find_type_info(state, sum_name)
     if info is Some(definition) {
-        if definition is SumInfo(_, variants) {
+        if definition is TypeInfo.SumInfo(_, variants) {
             for i in 0..variants.len {
                 if variants[i].name == variant_name {
                     return i
@@ -491,12 +493,12 @@ fn store_local(state CgState, local Local, value QVal) {
 fn qval(text str, ty Type) QVal => QVal { text = text, ty = ty }
 
 fn is_true(value Expr) bool => match value.kind {
-    EBool(flag) => flag
+    ExprKind.EBool(flag) => flag
     _           => false
 }
 
 fn is_false(value Expr) bool => match value.kind {
-    EBool(flag) => !flag
+    ExprKind.EBool(flag) => !flag
     _           => false
 }
 
@@ -561,7 +563,7 @@ fn param_setup(state CgState, function FunctionDecl, signature FunctionSignature
 
 fn prepare_post_slots(state CgState, function FunctionDecl) {
     for clause in function.clauses {
-        if clause is PostClause(result_name, _) {
+        if clause is ContractClause.PostClause(result_name, _) {
             if result_name is Some(name) {
                 const local = new_local(state, state.current_return, true)
                 declare(state, name, local)
@@ -575,7 +577,7 @@ fn emit_preconditions(state CgState, function FunctionDecl) Result[bool, Diagnos
         return Success(true)
     }
     for clause in function.clauses {
-        if clause is PreClause(expr) {
+        if clause is ContractClause.PreClause(expr) {
             emit_check(state, expr, "precondition failed")?
         }
     }
@@ -591,7 +593,7 @@ fn emit_postconditions(
         return Success(true)
     }
     for clause in function.clauses {
-        if clause is PostClause(result_name, expr) {
+        if clause is ContractClause.PostClause(result_name, expr) {
             if result_name is Some(name) {
                 if lookup(state, name) is Some(local) {
                     store_local(state, local, result)
@@ -619,7 +621,7 @@ fn emit_return(state CgState, value Option[QVal]) Result[bool, Diagnostic] {
     state.defer_values = []
     match value {
         Some(inner) => {
-            if inner.ty is TVoid {
+            if inner.ty is Type.TVoid {
                 emit(state, "call $haze_root_leave(l " + state.frame_var + ")")
                 if state.current_function == "main" {
                     emit(state, "ret 0")
@@ -653,22 +655,22 @@ fn block_terminates(value Block) bool {
 }
 
 fn stmt_terminates(value Stmt) bool => match value.kind {
-    SReturn(_)    => true
-    SBreak        => true
-    SContinue     => true
-    SBlock(block) => block_terminates(block)
-    SExpr(expr)   => expr_terminates(expr)
-    SBulk(_)      => false
+    StmtKind.SReturn(_)    => true
+    StmtKind.SBreak        => true
+    StmtKind.SContinue     => true
+    StmtKind.SBlock(block) => block_terminates(block)
+    StmtKind.SExpr(expr)   => expr_terminates(expr)
+    StmtKind.SBulk(_)      => false
     _             => false
 }
 
 fn expr_terminates(value Expr) bool => match value.kind {
-    EIf(_, then_block, else_block) => match else_block {
+    ExprKind.EIf(_, then_block, else_block) => match else_block {
         Some(other) => block_terminates(then_block) && block_terminates(other)
         None        => false
     }
-    EBlock(block) => block_terminates(block)
-    EMatch(_, arms) => {
+    ExprKind.EBlock(block) => block_terminates(block)
+    ExprKind.EMatch(_, arms) => {
         var all = true
         for arm in arms {
             if !expr_terminates(arm.body) {
@@ -778,7 +780,7 @@ fn emit_block(state CgState, block Block) Result[Option[QVal], Diagnostic] {
         }
         const statement = block.statements[i]
         if i == block.statements.len - 1 {
-            if statement.kind is SExpr(expr) {
+            if statement.kind is StmtKind.SExpr(expr) {
                 last = Some(emit_expr(state, expr)?)
                 terminated = expr_terminates(expr)
             } else {
@@ -806,7 +808,7 @@ fn emit_block(state CgState, block Block) Result[Option[QVal], Diagnostic] {
 fn field_offset(state CgState, record_name str, field_name str) Option[i32] {
     const info = find_type_info(state, record_name)
     if info is Some(definition) {
-        if definition is RecordInfo(fields) {
+        if definition is TypeInfo.RecordInfo(fields) {
             const layout = record_layout(fields)
             for i in 0..fields.len {
                 if fields[i].name == field_name {
@@ -829,7 +831,7 @@ fn store_at_address(
     var right = emit_expr(state, operand)?
     right = cast_qval(state, right, ty, at)?
     if op != AssignOp.Assign {
-        if op == AssignOp.Add && ty is TStr {
+        if op == AssignOp.Add && ty is Type.TStr {
             const current = fresh_temp(state)
             emit(state, current + " =l loadl " + address)
             const joined = fresh_temp(state)
@@ -837,10 +839,10 @@ fn store_at_address(
             emit(state, "storel " + joined + ", " + address)
             return Success(true)
         }
-        if op == AssignOp.Add && ty is TList(_) {
+        if op == AssignOp.Add && ty is Type.TList(_) {
             const element = match ty {
-                TList(inner) => inner
-                _            => TUnknown
+                Type.TList(inner) => inner
+                _            => Type.TUnknown
             }
             const current = fresh_temp(state)
             emit(state, current + " =l loadl " + address)
@@ -865,7 +867,7 @@ fn store_at_address(
             const current = fresh_temp(state)
             emit(state, current + " =" + qbe_type(ty) + " load" + qbe_type(ty) + " " + address)
             const value = fresh_temp(state)
-            if ty is TF64 {
+            if ty is Type.TF64 {
                 const ins = if op == AssignOp.Add {
                     "add"
                 } else if op == AssignOp.Sub {
@@ -914,7 +916,7 @@ fn store_byte_at_address(
     at      Span,
 ) Result[bool, Diagnostic] {
     var right = emit_expr(state, operand)?
-    right = cast_qval(state, right, TU8, at)?
+    right = cast_qval(state, right, Type.TU8, at)?
     if op != AssignOp.Assign {
         const current = fresh_temp(state)
         emit(state, current + " =w loadub " + address)
@@ -931,7 +933,7 @@ fn store_byte_at_address(
             "urem"
         }
         emit(state, value + " =w " + ins + " " + current + ", " + right.text)
-        right = normalize_int(state, qval(value, TU8), TU8)
+        right = normalize_int(state, qval(value, Type.TU8), Type.TU8)
     }
     emit(state, "storeb " + right.text + ", " + address)
     return Success(true)
@@ -944,15 +946,15 @@ fn emit_assign(
     operand Expr,
     at      Span,
 ) Result[bool, Diagnostic] {
-    if target.kind is EName(name) {
+    if target.kind is ExprKind.EName(name) {
         if lookup(state, name) is Some(local) {
             const right = emit_expr(state, operand)?
             if op == AssignOp.Assign {
                 store_local(state, local, right)
-            } else if op == AssignOp.Add && local.ty is TList(_) {
+            } else if op == AssignOp.Add && local.ty is Type.TList(_) {
                 const element = match local.ty {
-                    TList(inner) => inner
-                    _            => TUnknown
+                    Type.TList(inner) => inner
+                    _            => Type.TUnknown
                 }
                 const current = load_local(state, local)
                 const extended = fresh_temp(state)
@@ -972,11 +974,11 @@ fn emit_assign(
                     ", l " + right.text + ", w " + $"{stride}" + ", w " + $"{scan}" + ")",
                 )
                 store_local(state, local, root_value(state, qval(extended, local.ty)))
-            } else if op == AssignOp.Add && local.ty is TStr {
+            } else if op == AssignOp.Add && local.ty is Type.TStr {
                 const current = load_local(state, local)
                 const joined = fresh_temp(state)
                 emit(state, joined + " =l call $haze_str_concat(l " + current.text + ", l " + right.text + ")")
-                store_local(state, local, qval(joined, TStr))
+                store_local(state, local, qval(joined, Type.TStr))
             } else {
                 const current = load_local(state, local)
                 const temp = fresh_temp(state)
@@ -987,9 +989,9 @@ fn emit_assign(
         return Success(true)
     }
     const target_ty = expr_type(state, target)
-    if target.kind is EField(object, field_name) {
+    if target.kind is ExprKind.EField(object, field_name) {
         const base = emit_expr(state, object)?
-        if base.ty is TRecord(record_name) {
+        if base.ty is Type.TRecord(record_name) {
             if field_offset(state, record_name, field_name) is Some(offset) {
                 const address = fresh_temp(state)
                 emit(state, address + " =l add " + base.text + ", " + $"{8 + offset}")
@@ -998,10 +1000,10 @@ fn emit_assign(
         }
         return Error(cg_error("record has no field '" + field_name + "'", at))
     }
-    if target.kind is EIndex(object, index) {
+    if target.kind is ExprKind.EIndex(object, index) {
         const base = emit_expr(state, object)?
         const offset = emit_expr(state, index)?
-        if base.ty is TList(element) {
+        if base.ty is Type.TList(element) {
             const length_address = fresh_temp(state)
             emit(state, length_address + " =l add " + base.text + ", 8")
             const length = fresh_temp(state)
@@ -1014,7 +1016,7 @@ fn emit_assign(
             emit(state, bad)
             panic_block(state, "index out of bounds")
             emit(state, ok)
-            const offset64 = cast_qval(state, offset, TU64, at)?
+            const offset64 = cast_qval(state, offset, Type.TU64, at)?
             const stride = if slot_size(element) == 4 {
                 4
             } else {
@@ -1028,12 +1030,12 @@ fn emit_assign(
             emit(state, address + " =l add " + base_address + ", " + scaled)
             return store_at_address(state, address, target_ty, op, operand, at)
         }
-        if base.ty is TBytes {
+        if base.ty is Type.TBytes {
             const length_address = fresh_temp(state)
             emit(state, length_address + " =l add " + base.text + ", 8")
             const length = fresh_temp(state)
             emit(state, length + " =l loadl " + length_address)
-            const offset64 = cast_qval(state, offset, TU64, at)?
+            const offset64 = cast_qval(state, offset, Type.TU64, at)?
             const valid = fresh_temp(state)
             emit(state, valid + " =w cultl " + offset64.text + ", " + length)
             const ok = fresh_label(state)
@@ -1054,7 +1056,7 @@ fn emit_assign(
 
 fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
     match value.kind {
-        SLet(is_const, name, _, initial) => {
+        StmtKind.SLet(is_const, name, _, initial) => {
             const ty = type_at(state.checked, value.id)
             const local = new_local(state, ty, is_const)
             declare(state, name, local)
@@ -1062,19 +1064,19 @@ fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
             store_local(state, local, evaluated)
             Success(false)
         }
-        SAssign(target, op, operand) => {
+        StmtKind.SAssign(target, op, operand) => {
             const ignored = emit_assign(state, target, op, operand, value.span)?
             Success(false)
         }
-        SExpr(expr) => {
+        StmtKind.SExpr(expr) => {
             const ignored = emit_expr(state, expr)?
             Success(expr_terminates(expr))
         }
-        SFor(kind, invariants, body) => {
+        StmtKind.SFor(kind, invariants, body) => {
             emit_for(state, value.id, kind, invariants, body)?
             Success(false)
         }
-        SReturn(inner) => {
+        StmtKind.SReturn(inner) => {
             match inner {
                 Some(expr) => {
                     const evaluated = emit_expr(state, expr)?
@@ -1084,7 +1086,7 @@ fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
             }
             Success(true)
         }
-        SBreak => {
+        StmtKind.SBreak => {
             if state.break_labels.len > 0 {
                 if state.loop_defer_depths.len > 0 {
                     const ignored = emit_defers_from(state, state.loop_defer_depths[state.loop_defer_depths.len - 1])?
@@ -1093,7 +1095,7 @@ fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
             }
             Success(true)
         }
-        SContinue => {
+        StmtKind.SContinue => {
             if state.continue_labels.len > 0 {
                 if state.loop_defer_depths.len > 0 {
                     const ignored = emit_defers_from(state, state.loop_defer_depths[state.loop_defer_depths.len - 1])?
@@ -1102,7 +1104,7 @@ fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
             }
             Success(true)
         }
-        SDefer(inner) => {
+        StmtKind.SDefer(inner) => {
             const entry = DeferEntry { expr = inner, locals = capture_locals(state) }
             if state.defer_scopes.len > 0 {
                 const last = state.defer_scopes.len - 1
@@ -1112,11 +1114,11 @@ fn emit_stmt(state CgState, value Stmt) Result[bool, Diagnostic] {
             }
             Success(false)
         }
-        SBlock(inner) => {
+        StmtKind.SBlock(inner) => {
             const ignored = emit_block(state, inner)?
             Success(block_terminates(inner))
         }
-        SBulk(declarations) => {
+        StmtKind.SBulk(declarations) => {
             for decl in declarations {
                 const ignored = emit_stmt(state, decl)?
             }
@@ -1146,9 +1148,9 @@ fn emit_for(
     const continue_label = fresh_label(state)
     const end_label = fresh_label(state)
     match kind {
-        ForRange(name, lower, upper) => {
-            const index_slot = alloc_slot(state, TI32)
-            const limit_slot = alloc_slot(state, TI32)
+        ForKind.ForRange(name, lower, upper) => {
+            const index_slot = alloc_slot(state, Type.TI32)
+            const limit_slot = alloc_slot(state, Type.TI32)
             const lower_value = emit_expr(state, lower)?
             const upper_value = emit_expr(state, upper)?
             emit(state, "storew " + lower_value.text + ", " + index_slot)
@@ -1188,10 +1190,10 @@ fn emit_for(
             state.loop_defer_depths = drop_last_i32(state.loop_defer_depths)
             pop_scope(state)
         }
-        ForEach(name, iterable)      => {
+        ForKind.ForEach(name, iterable)      => {
             const iterable_ty = expr_type(state, iterable)
             const list_slot = alloc_slot(state, iterable_ty)
-            const index_slot = alloc_slot(state, TI32)
+            const index_slot = alloc_slot(state, Type.TI32)
             const iterable_value = emit_expr(state, iterable)?
             emit(state, "storel " + iterable_value.text + ", " + list_slot)
             emit(state, "storew 0, " + index_slot)
@@ -1248,7 +1250,7 @@ fn emit_for(
             state.loop_defer_depths = drop_last_i32(state.loop_defer_depths)
             pop_scope(state)
         }
-        ForWhile(condition)          => {
+        ForKind.ForWhile(condition)          => {
             state.break_labels = state.break_labels + [end_label]
             state.continue_labels = state.continue_labels + [continue_label]
             state.loop_defer_depths = state.loop_defer_depths + [state.defer_scopes.len]
@@ -1269,7 +1271,7 @@ fn emit_for(
             state.continue_labels = drop_last(state.continue_labels)
             state.loop_defer_depths = drop_last_i32(state.loop_defer_depths)
         }
-        ForEver                      => {
+        ForKind.ForEver                      => {
             state.break_labels = state.break_labels + [end_label]
             state.continue_labels = state.continue_labels + [continue_label]
             state.loop_defer_depths = state.loop_defer_depths + [state.defer_scopes.len]
@@ -1354,61 +1356,61 @@ fn emit_closure(
 
 fn emit_expr(state CgState, value Expr) Result[QVal, Diagnostic] {
     match value.kind {
-        EInt(number) => {
+        ExprKind.EInt(number) => {
             var ty = expr_type(state, value)
-            if ty is TUnknown {
+            if ty is Type.TUnknown {
                 if number >= -2147483648 && number <= 2147483647 {
-                    ty = TI32
+                    ty = Type.TI32
                 } else {
-                    ty = TI64
+                    ty = Type.TI64
                 }
             }
             Success(qval($"{number}", ty))
         }
-        EUInt(number) => {
+        ExprKind.EUInt(number) => {
             var ty = expr_type(state, value)
-            if ty is TUnknown {
-                ty = TU64
+            if ty is Type.TUnknown {
+                ty = Type.TU64
             }
             Success(qval($"{number}", ty))
         }
-        EFloat(number) => {
+        ExprKind.EFloat(number) => {
             var text = $"{number}"
             if !contains_text(text, ".") && !contains_text(text, "e") && !contains_text(text, "E") {
                 text += ".0"
             }
-            Success(qval("d_" + text, TF64))
+            Success(qval("d_" + text, Type.TF64))
         }
-        EString(text) => {
+        ExprKind.EString(text) => {
             const symbol = add_string(state, text)
-            Success(qval(symbol, TStr))
+            Success(qval(symbol, Type.TStr))
         }
-        EBool(flag) => Success(qval(if flag { "1" } else { "0" }, TBool))
-        EName(name) => emit_name(state, name, value)
-        EUnary(op, operand) => emit_unary(state, op, operand, value)
-        EBinary(op, left, right) => emit_binary(state, op, left, right, value)
-        ECall(callee, args) => emit_call(state, callee, args, value)
-        EField(object, field_name) => emit_field(state, object, field_name, value)
-        EIndex(object, index) => emit_index(state, object, index, value)
-        EList(items) => emit_list(state, items, value)
-        ERecord(type_name_value, fields) => emit_record(state, type_name_value, fields, value)
-        EGenericRecord(type_name_value, _, fields) =>
+        ExprKind.EBool(flag) => Success(qval(if flag { "1" } else { "0" }, Type.TBool))
+        ExprKind.EName(name) => emit_name(state, name, value)
+        ExprKind.EUnary(op, operand) => emit_unary(state, op, operand, value)
+        ExprKind.EBinary(op, left, right) => emit_binary(state, op, left, right, value)
+        ExprKind.ECall(callee, args) => emit_call(state, callee, args, value)
+        ExprKind.EField(object, field_name) => emit_field(state, object, field_name, value)
+        ExprKind.EIndex(object, index) => emit_index(state, object, index, value)
+        ExprKind.EList(items) => emit_list(state, items, value)
+        ExprKind.ERecord(type_name_value, fields) => emit_record(state, type_name_value, fields, value)
+        ExprKind.EGenericRecord(type_name_value, _, fields) =>
             emit_record(state, type_name_value, fields, value)
-        ECast(target, truncate, inner) => emit_cast(state, target, truncate, inner, value)
-        EIs(subject, pattern) => emit_is(state, subject, pattern, value)
-        ETry(inner) => emit_try(state, inner, value)
-        EIf(condition, then_block, else_block) =>
+        ExprKind.ECast(target, truncate, inner) => emit_cast(state, target, truncate, inner, value)
+        ExprKind.EIs(subject, pattern) => emit_is(state, subject, pattern, value)
+        ExprKind.ETry(inner) => emit_try(state, inner, value)
+        ExprKind.EIf(condition, then_block, else_block) =>
             emit_if(state, condition, then_block, else_block, value)
-        EMatch(subject, arms) => emit_match(state, subject, arms, value)
-        EBlock(block) => {
+        ExprKind.EMatch(subject, arms) => emit_match(state, subject, arms, value)
+        ExprKind.EBlock(block) => {
             const inner = emit_block(state, block)?
             match inner {
                 Some(result) => Success(result)
-                None         => Success(qval("", TVoid))
+                None         => Success(qval("", Type.TVoid))
             }
         }
-        ELambda(_, _, _) => Error(cg_error("lambda was not lowered", value.span))
-        EClosure(name, captures) => emit_closure(state, name, captures, value)
+        ExprKind.ELambda(_, _, _) => Error(cg_error("lambda was not lowered", value.span))
+        ExprKind.EClosure(name, captures) => emit_closure(state, name, captures, value)
     }
 }
 
@@ -1424,7 +1426,7 @@ fn emit_name(state CgState, name str, whole Expr) Result[QVal, Diagnostic] {
         }
     }
     const ty = expr_type(state, whole)
-    if ty is TSum(sum_name) {
+    if ty is Type.TSum(sum_name) {
         if find_variant_in_sum_type(state, sum_name, name) is Some(variant) {
             if variant.fields.len == 0 {
                 return emit_sum(state, variant, [], whole.span)
@@ -1444,7 +1446,7 @@ fn emit_unary(state CgState, op UnaryOp, operand Expr, whole Expr) Result[QVal, 
     const ty = expr_type(state, whole)
     const temp = fresh_temp(state)
     if op == UnaryOp.Neg {
-        if ty is TF64 {
+        if ty is Type.TF64 {
             emit(state, temp + " =d neg " + value.text)
         } else {
             emit(state, temp + " =" + qbe_type(ty) + " sub 0, " + value.text)
@@ -1453,7 +1455,7 @@ fn emit_unary(state CgState, op UnaryOp, operand Expr, whole Expr) Result[QVal, 
     }
     if op == UnaryOp.Not {
         emit(state, temp + " =w ceqw " + value.text + ", 0")
-        return Success(qval(temp, TBool))
+        return Success(qval(temp, Type.TBool))
     }
     emit(state, temp + " =" + qbe_type(ty) + " xor " + value.text + ", -1")
     return Success(normalize_int(state, qval(temp, ty), ty))
@@ -1467,13 +1469,13 @@ fn normalize_int(state CgState, value QVal, ty Type) QVal {
         source = narrow
     }
     var op = ""
-    if ty is TI8 {
+    if ty is Type.TI8 {
         op = "extsb"
-    } else if ty is TI16 {
+    } else if ty is Type.TI16 {
         op = "extsh"
-    } else if ty is TU8 {
+    } else if ty is Type.TU8 {
         op = "extub"
-    } else if ty is TU16 {
+    } else if ty is Type.TU16 {
         op = "extuh"
     }
     if op.len == 0 {
@@ -1488,8 +1490,8 @@ fn cast_qval(state CgState, value QVal, target Type, at Span) Result[QVal, Diagn
     if same_type(value.ty, target) {
         return Success(qval(value.text, target))
     }
-    if target is TF64 {
-        if value.ty is TF64 {
+    if target is Type.TF64 {
+        if value.ty is Type.TF64 {
             return Success(qval(value.text, target))
         }
         if !is_integer(value.ty) {
@@ -1506,7 +1508,7 @@ fn cast_qval(state CgState, value QVal, target Type, at Span) Result[QVal, Diagn
         emit(state, temp + " =d " + op + " " + value.text)
         return Success(qval(temp, target))
     }
-    if value.ty is TF64 && is_integer(target) {
+    if value.ty is Type.TF64 && is_integer(target) {
         const op = if is_unsigned(target) {
             "dtoui"
         } else {
@@ -1563,14 +1565,14 @@ fn pattern_leaf(name str) str {
 fn variant_index_in_sum(state CgState, sum_name str, variant_name str) i32 {
     const info = find_type_info(state, sum_name)
     if info is Some(definition) {
-        if definition is SumInfo(_, variants) {
+        if definition is TypeInfo.SumInfo(_, variants) {
             for i in 0..variants.len {
                 if variants[i].name == variant_name {
                     return i
                 }
             }
         }
-        if definition is EnumInfo(_, variants) {
+        if definition is TypeInfo.EnumInfo(_, variants) {
             for i in 0..variants.len {
                 if variants[i] == variant_name {
                     return i
@@ -1587,17 +1589,17 @@ fn emit_is(
     pattern Pattern,
     whole   Expr,
 ) Result[QVal, Diagnostic] {
-    if pattern.kind is PatternWild {
-        return Success(qval("1", TBool))
+    if pattern.kind is PatternKind.PatternWild {
+        return Success(qval("1", Type.TBool))
     }
     const name = match pattern.kind {
-        PatternCtor(value, _) => pattern_leaf(value)
-        PatternWild           => ""
+        PatternKind.PatternCtor(value, _) => pattern_leaf(value)
+        PatternKind.PatternWild           => ""
     }
     const value = emit_expr(state, subject)?
     const subject_ty = expr_type(state, subject)
     if source_type_decl(state, name) is Some(declaration) {
-        if declaration.kind is RefinementDecl(_, invariants) {
+        if declaration.kind is TypeDeclKind.RefinementDecl(_, invariants) {
             push_scope(state)
             bind_invariant_values(state, name, value, whole.span)?
             var result = "1"
@@ -1608,18 +1610,18 @@ fn emit_is(
                 result = combined
             }
             pop_scope(state)
-            if pattern.kind is PatternCtor(_, binders) {
+            if pattern.kind is PatternKind.PatternCtor(_, binders) {
                 if binders.len == 1 && binders[0] != "_" {
                     const local = new_local(state, value.ty, true)
                     declare(state, binders[0], local)
                     store_local(state, local, value)
                 }
             }
-            return Success(qval(result, TBool))
+            return Success(qval(result, Type.TBool))
         }
     }
     var tag = value.text
-    if subject_ty is TSum(sum_name) {
+    if subject_ty is Type.TSum(sum_name) {
         const address = fresh_temp(state)
         emit(state, address + " =l add " + value.text + ", 8")
         const loaded = fresh_temp(state)
@@ -1629,14 +1631,14 @@ fn emit_is(
     const expected = variant_tag(state, subject_ty, name)
     const result = fresh_temp(state)
     emit(state, result + " =w ceqw " + tag + ", " + $"{expected}")
-    if subject_ty is TSum(sum_name) {
-        if pattern.kind is PatternCtor(ctor, binders) {
+    if subject_ty is Type.TSum(sum_name) {
+        if pattern.kind is PatternKind.PatternCtor(ctor, binders) {
             if find_variant_in_sum_type(state, sum_name, pattern_leaf(ctor)) is Some(found) {
                 const ignored = bind_variant_fields(state, value, found, binders)?
             }
         }
     }
-    return Success(qval(result, TBool))
+    return Success(qval(result, Type.TBool))
 }
 
 fn source_type_decl(state CgState, name str) Option[TypeDecl] {
@@ -1651,8 +1653,8 @@ fn source_type_decl(state CgState, name str) Option[TypeDecl] {
 fn checked_construction_invariants(state CgState, name str) List[Expr] {
     if source_type_decl(state, name) is Some(declaration) {
         return match declaration.kind {
-            RefinementDecl(_, invariants) => invariants
-            RecordInvariantDecl(_, invariants) => invariants
+            TypeDeclKind.RefinementDecl(_, invariants) => invariants
+            TypeDeclKind.RecordInvariantDecl(_, invariants) => invariants
             _ => {
                 const empty List[Expr] = []
                 empty
@@ -1671,15 +1673,15 @@ fn bind_invariant_values(
 ) Result[bool, Diagnostic] {
     if source_type_decl(state, name) is Some(declaration) {
         match declaration.kind {
-            RefinementDecl(_, _)      => {
+            TypeDeclKind.RefinementDecl(_, _)      => {
                 const local = new_local(state, value.ty, true)
                 declare(state, "self", local)
                 store_local(state, local, value)
             }
-            RecordInvariantDecl(_, _) => {
-                if value.ty is TRecord(record_name) {
+            TypeDeclKind.RecordInvariantDecl(_, _) => {
+                if value.ty is Type.TRecord(record_name) {
                     if find_type_info(state, record_name) is Some(info) {
-                        if info is RecordInfo(fields) {
+                        if info is TypeInfo.RecordInfo(fields) {
                             const layout = record_layout(fields)
                             for i in 0..fields.len {
                                 const address = fresh_temp(state)
@@ -1709,11 +1711,11 @@ fn emit_checked_construction(
 ) Result[QVal, Diagnostic] {
     const value = emit_expr(state, inner)?
     const invariants = checked_construction_invariants(state, name)
-    if invariants.len == 0 || !(state.current_return is TSum(_)) {
+    if invariants.len == 0 || !(state.current_return is Type.TSum(_)) {
         return Success(value)
     }
     const return_name = match state.current_return {
-        TSum(found) => found
+        Type.TSum(found) => found
         _           => ""
     }
     if find_variant_in_sum_type(state, return_name, "Error") is None {
@@ -1762,25 +1764,25 @@ fn emit_format_value(
     spec    QVal,
     at      Span,
 ) Result[bool, Diagnostic] {
-    if value.ty is TBool {
+    if value.ty is Type.TBool {
         emit(state, "call $haze_fmt_bool(l " + builder + ", w " + value.text + ", l " + spec.text + ")")
         return Success(true)
     }
-    if value.ty is TF64 {
+    if value.ty is Type.TF64 {
         emit(state, "call $haze_fmt_f64(l " + builder + ", d " + value.text + ", l " + spec.text + ")")
         return Success(true)
     }
-    if value.ty is TStr {
+    if value.ty is Type.TStr {
         emit(state, "call $haze_fmt_str(l " + builder + ", l " + value.text + ", l " + spec.text + ")")
         return Success(true)
     }
-    if value.ty is TRune {
+    if value.ty is Type.TRune {
         emit(state, "call $haze_fmt_rune(l " + builder + ", w " + value.text + ", l " + spec.text + ")")
         return Success(true)
     }
-    if value.ty is TEnum(enum_name) {
+    if value.ty is Type.TEnum(enum_name) {
         if find_type_info(state, enum_name) is Some(info) {
-            if info is EnumInfo(_, variants) {
+            if info is TypeInfo.EnumInfo(_, variants) {
                 var names List[str] = []
                 for variant in variants {
                     names = names + ["l " + add_string(state, variant)]
@@ -1796,9 +1798,9 @@ fn emit_format_value(
             }
         }
     }
-    if value.ty is TSum(sum_name) {
+    if value.ty is Type.TSum(sum_name) {
         if find_type_info(state, sum_name) is Some(info) {
-            if info is SumInfo(_, variants) {
+            if info is TypeInfo.SumInfo(_, variants) {
                 const address = fresh_temp(state)
                 emit(state, address + " =l add " + value.text + ", 8")
                 const tag = fresh_temp(state)
@@ -1840,7 +1842,7 @@ fn emit_format_value(
                                 state,
                                 builder,
                                 qval(field_value, variant.fields[i].ty),
-                                qval(empty_spec, TStr),
+                                qval(empty_spec, Type.TStr),
                                 at,
                             )?
                         }
@@ -1856,12 +1858,12 @@ fn emit_format_value(
         }
     }
     if is_unsigned(value.ty) {
-        const converted = cast_qval(state, value, TU64, at)?
+        const converted = cast_qval(state, value, Type.TU64, at)?
         emit(state, "call $haze_fmt_u64(l " + builder + ", l " + converted.text + ", l " + spec.text + ")")
         return Success(true)
     }
     if is_integer(value.ty) {
-        const converted = cast_qval(state, value, TI64, at)?
+        const converted = cast_qval(state, value, Type.TI64, at)?
         emit(state, "call $haze_fmt_i64(l " + builder + ", l " + converted.text + ", l " + spec.text + ")")
         return Success(true)
     }
@@ -1896,17 +1898,17 @@ fn emit_interpolation(
     }
     const result = fresh_temp(state)
     emit(state, result + " =l call $haze_fmt_finish(l " + builder + ")")
-    return Success(qval(result, TStr))
+    return Success(qval(result, Type.TStr))
 }
 
 fn emit_try(state CgState, inner Expr, whole Expr) Result[QVal, Diagnostic] {
-    if inner.kind is ERecord(type_name_value, _) {
+    if inner.kind is ExprKind.ERecord(type_name_value, _) {
         return emit_checked_construction(state, type_name_value, inner, whole)
     }
     const value = emit_expr(state, inner)?
     const value_ty = expr_type(state, inner)
     var sum_name = ""
-    if value_ty is TSum(found_sum) {
+    if value_ty is Type.TSum(found_sum) {
         sum_name = found_sum
     } else {
         return Error(cg_error("'?' requires a Result value", whole.span))
@@ -1925,8 +1927,8 @@ fn emit_try(state CgState, inner Expr, whole Expr) Result[QVal, Diagnostic] {
     const ignored = emit_return(state, Some(value))?
     emit(state, ok_label)
     const ok_ty = first_field_type(state, sum_name, "Success")
-    if ok_ty is TVoid {
-        return Success(qval(value.text, TSum(sum_name)))
+    if ok_ty is Type.TVoid {
+        return Success(qval(value.text, Type.TSum(sum_name)))
     }
     const address = fresh_temp(state)
     emit(state, address + " =l add " + value.text + ", 16")
@@ -1943,7 +1945,7 @@ fn emit_binary(
     whole Expr,
 ) Result[QVal, Diagnostic] {
     if op == BinaryOp.And || op == BinaryOp.Or {
-        const result_slot = alloc_slot(state, TBool)
+        const result_slot = alloc_slot(state, Type.TBool)
         const left_value = emit_expr(state, left)?
         const right_label = fresh_label(state)
         const true_label = fresh_label(state)
@@ -1966,20 +1968,20 @@ fn emit_binary(
         emit(state, end_label)
         const result = fresh_temp(state)
         emit(state, result + " =w loadw " + result_slot)
-        return Success(qval(result, TBool))
+        return Success(qval(result, Type.TBool))
     }
     const ty = expr_type(state, whole)
     var left_value = emit_expr(state, left)?
     var right_value = emit_expr(state, right)?
     const temp = fresh_temp(state)
-    if op == BinaryOp.Add && ty is TStr {
+    if op == BinaryOp.Add && ty is Type.TStr {
         emit(state, temp + " =l call $haze_str_concat(l " + left_value.text + ", l " + right_value.text + ")")
-        return Success(qval(temp, TStr))
+        return Success(qval(temp, Type.TStr))
     }
-    if op == BinaryOp.Add && ty is TList(_) {
+    if op == BinaryOp.Add && ty is Type.TList(_) {
         const element = match ty {
-            TList(inner) => inner
-            _            => TUnknown
+            Type.TList(inner) => inner
+            _            => Type.TUnknown
         }
         const stride = if slot_size(element) == 4 {
             4
@@ -2004,23 +2006,23 @@ fn emit_binary(
         if is_integer(right_ty) && int_rank(right_ty) > int_rank(operand_ty) {
             operand_ty = right_ty
         }
-        if operand_ty is TF64 {
-            const a = cast_qval(state, left_value, TF64, whole.span)?
-            const b = cast_qval(state, right_value, TF64, whole.span)?
+        if operand_ty is Type.TF64 {
+            const a = cast_qval(state, left_value, Type.TF64, whole.span)?
+            const b = cast_qval(state, right_value, Type.TF64, whole.span)?
             emit(state, temp + " =w " + (if op == BinaryOp.Eq { "ceqd" } else { "cned" }) + " " + a.text + ", " + b.text)
-            return Success(qval(temp, TBool))
+            return Success(qval(temp, Type.TBool))
         }
-        if operand_ty is TStr {
+        if operand_ty is Type.TStr {
             const cmp = fresh_temp(state)
             emit(state, cmp + " =w call $strcmp(l " + left_value.text + ", l " + right_value.text + ")")
             emit(state, temp + " =w " + (if op == BinaryOp.Eq { "ceqw" } else { "cnew" }) + " " + cmp + ", 0")
-            return Success(qval(temp, TBool))
+            return Success(qval(temp, Type.TBool))
         }
         left_value = cast_qval(state, left_value, operand_ty, whole.span)?
         right_value = cast_qval(state, right_value, operand_ty, whole.span)?
         const suffix = qbe_type(operand_ty)
         emit(state, temp + " =w " + (if op == BinaryOp.Eq { "ceq" } else { "cne" }) + suffix + " " + left_value.text + ", " + right_value.text)
-        return Success(qval(temp, TBool))
+        return Success(qval(temp, Type.TBool))
     }
     if op == BinaryOp.Lt || op == BinaryOp.Le || op == BinaryOp.Gt || op == BinaryOp.Ge {
         var operand_ty = expr_type(state, left)
@@ -2028,9 +2030,9 @@ fn emit_binary(
         if is_integer(right_ty) && int_rank(right_ty) > int_rank(operand_ty) {
             operand_ty = right_ty
         }
-        if operand_ty is TF64 {
-            const a = cast_qval(state, left_value, TF64, whole.span)?
-            const b = cast_qval(state, right_value, TF64, whole.span)?
+        if operand_ty is Type.TF64 {
+            const a = cast_qval(state, left_value, Type.TF64, whole.span)?
+            const b = cast_qval(state, right_value, Type.TF64, whole.span)?
             const ins = if op == BinaryOp.Lt {
                 "cltd"
             } else if op == BinaryOp.Le {
@@ -2041,7 +2043,7 @@ fn emit_binary(
                 "cged"
             }
             emit(state, temp + " =w " + ins + " " + a.text + ", " + b.text)
-            return Success(qval(temp, TBool))
+            return Success(qval(temp, Type.TBool))
         }
         const prefix = if is_unsigned(operand_ty) {
             "cu"
@@ -2060,13 +2062,13 @@ fn emit_binary(
         left_value = cast_qval(state, left_value, operand_ty, whole.span)?
         right_value = cast_qval(state, right_value, operand_ty, whole.span)?
         emit(state, temp + " =w " + ins + qbe_type(operand_ty) + " " + left_value.text + ", " + right_value.text)
-        return Success(qval(temp, TBool))
+        return Success(qval(temp, Type.TBool))
     }
     if op == BinaryOp.Add || op == BinaryOp.Sub || op == BinaryOp.Mul ||
         op == BinaryOp.Div || op == BinaryOp.Rem {
             left_value = cast_qval(state, left_value, ty, whole.span)?
         right_value = cast_qval(state, right_value, ty, whole.span)?
-        if ty is TF64 {
+        if ty is Type.TF64 {
             const ins = if op == BinaryOp.Add {
                 "add"
             } else if op == BinaryOp.Sub {
@@ -2129,7 +2131,7 @@ fn emit_binary(
 
 fn emit_as_uint64(state CgState, value Expr, at Span) Result[QVal, Diagnostic] {
     const emitted = emit_expr(state, value)?
-    return cast_qval(state, emitted, TU64, at)
+    return cast_qval(state, emitted, Type.TU64, at)
 }
 
 fn emit_result_variant(
@@ -2156,16 +2158,16 @@ fn store_target_qval(
     value  QVal,
     at     Span,
 ) Result[bool, Diagnostic] {
-    if target.kind is EName(name) {
+    if target.kind is ExprKind.EName(name) {
         if lookup(state, name) is Some(local) {
             store_local(state, local, value)
             return Success(true)
         }
     }
     const target_ty = expr_type(state, target)
-    if target.kind is EField(object, field_name) {
+    if target.kind is ExprKind.EField(object, field_name) {
         const base = emit_expr(state, object)?
-        if base.ty is TRecord(record_name) {
+        if base.ty is Type.TRecord(record_name) {
             if field_offset(state, record_name, field_name) is Some(offset) {
                 const address = fresh_temp(state)
                 emit(state, address + " =l add " + base.text + ", " + $"{8 + offset}")
@@ -2174,11 +2176,11 @@ fn store_target_qval(
             }
         }
     }
-    if target.kind is EIndex(object, index) {
+    if target.kind is ExprKind.EIndex(object, index) {
         const base = emit_expr(state, object)?
         const offset = emit_expr(state, index)?
-        if base.ty is TList(element) {
-            const offset64 = cast_qval(state, offset, TU64, at)?
+        if base.ty is Type.TList(element) {
+            const offset64 = cast_qval(state, offset, Type.TU64, at)?
             const stride = slot_size(element)
             const scaled = fresh_temp(state)
             emit(state, scaled + " =l mul " + offset64.text + ", " + $"{stride}")
@@ -2201,10 +2203,10 @@ fn emit_closure_call(
 ) Result[QVal, Diagnostic] {
     const fn_ty = expr_type(state, callee)
     var params List[Type] = []
-    var ret = TVoid
+    var ret = Type.TVoid
     var captures List[Type] = []
     match fn_ty {
-        TFunction(found_params, found_ret, found_captures) => {
+        Type.TFunction(found_params, found_ret, found_captures) => {
             params = found_params
             ret = found_ret
             captures = found_captures
@@ -2250,7 +2252,7 @@ fn emit_closure_call(
     call_text += ")"
     if qbe_type(ret) == "" {
         emit(state, call_text)
-        return Success(qval("", TVoid))
+        return Success(qval("", Type.TVoid))
     }
     const temp = fresh_temp(state)
     emit(state, temp + " =" + qbe_type(ret) + " " + call_text)
@@ -2258,7 +2260,7 @@ fn emit_closure_call(
 }
 
 fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVal, Diagnostic] {
-    if callee.kind is EField(object, method) {
+    if callee.kind is ExprKind.EField(object, method) {
         const receiver = emit_expr(state, object)?
         if state.checked.call_targets.entries.get(callee.id) is Some(target_name) {
             if find_signature(state, target_name) is Some(sig) {
@@ -2276,7 +2278,7 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
                 call_text += ")"
                 if qbe_type(sig.ret) == "" {
                     emit(state, call_text)
-                    return Success(qval("", TVoid))
+                    return Success(qval("", Type.TVoid))
                 }
                 const temp = fresh_temp(state)
                 emit(state, temp + " =" + qbe_type(sig.ret) + " " + call_text)
@@ -2285,13 +2287,13 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         }
         const sum_ty = expr_type(state, whole)
         const sum_name = match sum_ty {
-            TSum(found) => found
+            Type.TSum(found) => found
             _           => ""
         }
-        if receiver.ty is TList(_) {
+        if receiver.ty is Type.TList(_) {
             const element = match receiver.ty {
-                TList(inner) => inner
-                _            => TUnknown
+                Type.TList(inner) => inner
+                _            => Type.TUnknown
             }
             if sum_name.len > 0 {
                 const stride = if slot_size(element) == 4 {
@@ -2310,7 +2312,7 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
                     if method == "resize" {
                         const fill = emit_expr(state, args[1])?
                         fill_bits = if qbe_type(fill.ty) == "d" {
-                            const slot = alloc_slot(state, TF64)
+                            const slot = alloc_slot(state, Type.TF64)
                             emit(state, "stored " + fill.text + ", " + slot)
                             const casted = fresh_temp(state)
                             emit(state, casted + " =l loadl " + slot)
@@ -2347,12 +2349,12 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
                         } else {
                             "list resize failed"
                         })
-                    const error_value = emit_result_variant(state, sum_name, "Error", [qval(message, TStr)], whole.span)?
+                    const error_value = emit_result_variant(state, sum_name, "Error", [qval(message, Type.TStr)], whole.span)?
                     emit(state, "storel " + error_value.text + ", " + result_slot)
                     emit(state, done)
                     const result = fresh_temp(state)
                     emit(state, result + " =l loadl " + result_slot)
-                    return Success(qval(result, TSum(sum_name)))
+                    return Success(qval(result, Type.TSum(sum_name)))
                 }
             }
         }
@@ -2371,18 +2373,18 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
             call_text += ")"
             if qbe_type(sig.ret) == "" {
                 emit(state, call_text)
-                return Success(qval("", TVoid))
+                return Success(qval("", Type.TVoid))
             }
             const temp = fresh_temp(state)
             emit(state, temp + " =" + qbe_type(sig.ret) + " " + call_text)
             return Success(root_value(state, qval(temp, sig.ret)))
         }
     }
-    if expr_type(state, callee) is TFunction(_, _, _) {
+    if expr_type(state, callee) is Type.TFunction(_, _, _) {
         return emit_closure_call(state, callee, args, whole)
     }
     var name = ""
-    if callee.kind is EName(value) {
+    if callee.kind is ExprKind.EName(value) {
         name = value
     } else {
         return Error(cg_error("callee must be a function name", callee.span))
@@ -2402,12 +2404,12 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         message += " (" + base_name(state.file_name) + ":" + $"{whole.span.start.line}" + ")"
         panic_block(state, message)
         emit(state, ok)
-        return Success(qval("", TVoid))
+        return Success(qval("", Type.TVoid))
     }
     if name == "__haze_test_ok" {
         const test_name = emit_expr(state, args[0])?
         emit(state, "call $haze_test_ok(l " + test_name.text + ")")
-        return Success(qval("", TVoid))
+        return Success(qval("", Type.TVoid))
     }
     if name == "__interpolate" {
         return emit_interpolation(state, args, whole.span)
@@ -2416,10 +2418,10 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         const rune_value = emit_expr(state, args[0])?
         const temp = fresh_temp(state)
         emit(state, temp + " =w call $haze_rune_to_u32(w " + rune_value.text + ")")
-        return Success(qval(temp, TU32))
+        return Success(qval(temp, Type.TU32))
     }
     if name == "rune::from_u32" {
-        const number = cast_qval(state, emit_expr(state, args[0])?, TU32, whole.span)?
+        const number = cast_qval(state, emit_expr(state, args[0])?, Type.TU32, whole.span)?
         const temp = fresh_temp(state)
         emit(state, temp + " =l call $haze_rune_from_u32(w " + number.text + ")")
         return Success(root_value(state, qval(temp, expr_type(state, whole))))
@@ -2434,7 +2436,7 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         const text = emit_expr(state, args[0])?
         const temp = fresh_temp(state)
         emit(state, temp + " =l call $haze_str_rune_count_lossy(l " + text.text + ")")
-        return Success(qval(temp, TU64))
+        return Success(qval(temp, Type.TU64))
     }
     if name == "str::rune_at" {
         const text = emit_expr(state, args[0])?
@@ -2472,9 +2474,9 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         const ty = if name == "str::slice_runes" {
             expr_type(state, whole)
         } else {
-            TStr
+            Type.TStr
         }
-        if ty is TSum(_) {
+        if ty is Type.TSum(_) {
             return Success(root_value(state, qval(temp, ty)))
         }
         return Success(qval(temp, ty))
@@ -2484,50 +2486,50 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
             return Error(cg_error("print expects one argument", whole.span))
         }
         const arg = emit_expr(state, args[0])?
-        if arg.ty is TBool {
+        if arg.ty is Type.TBool {
             emit(state, "call $haze_print_bool(w " + arg.text + ")")
-        } else if arg.ty is TF64 {
+        } else if arg.ty is Type.TF64 {
             emit(state, "call $haze_print_f64(d " + arg.text + ")")
-        } else if arg.ty is TStr {
+        } else if arg.ty is Type.TStr {
             emit(state, "call $haze_print_str(l " + arg.text + ")")
-        } else if arg.ty is TI64 {
+        } else if arg.ty is Type.TI64 {
             emit(state, "call $haze_print_i64(l " + arg.text + ")")
-        } else if arg.ty is TU64 {
+        } else if arg.ty is Type.TU64 {
             emit(state, "call $haze_print_u64(l " + arg.text + ")")
-        } else if arg.ty is TU32 {
+        } else if arg.ty is Type.TU32 {
             emit(state, "call $haze_print_u32(w " + arg.text + ")")
         } else if qbe_type(arg.ty) == "w" {
             emit(state, "call $haze_print_i32(w " + arg.text + ")")
         } else {
             return Error(cg_error("cannot print value of type " + type_name(arg.ty), whole.span))
         }
-        return Success(qval("", TVoid))
+        return Success(qval("", Type.TVoid))
     }
     if name == "bytes::new" {
         const length = emit_as_uint64(state, args[0], whole.span)?
         const temp = fresh_temp(state)
         emit(state, temp + " =l call $haze_bytes_new(l " + length.text + ")")
-        return Success(root_value(state, qval(temp, TBytes)))
+        return Success(root_value(state, qval(temp, Type.TBytes)))
     }
     if name == "bytes::from_str" {
         const text = emit_expr(state, args[0])?
         const temp = fresh_temp(state)
         emit(state, temp + " =l call $haze_bytes_from_str(l " + text.text + ")")
-        return Success(root_value(state, qval(temp, TBytes)))
+        return Success(root_value(state, qval(temp, Type.TBytes)))
     }
     if name == "bytes::to_str" {
         const data = emit_expr(state, args[0])?
         const temp = fresh_temp(state)
         emit(state, temp + " =l call $haze_bytes_to_str(l " + data.text + ")")
-        return Success(qval(temp, TStr))
+        return Success(qval(temp, Type.TStr))
     }
     if name == "bytes::append" {
         const data = emit_expr(state, args[0])?
         const byte = emit_expr(state, args[1])?
-        const normalized = normalize_int(state, byte, TU8)
+        const normalized = normalize_int(state, byte, Type.TU8)
         const temp = fresh_temp(state)
         emit(state, temp + " =l call $haze_bytes_append(l " + data.text + ", w " + normalized.text + ")")
-        return Success(root_value(state, qval(temp, TBytes)))
+        return Success(root_value(state, qval(temp, Type.TBytes)))
     }
     if name == "bytes::slice" {
         const data = emit_expr(state, args[0])?
@@ -2535,7 +2537,7 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         const end = emit_as_uint64(state, args[2], whole.span)?
         const temp = fresh_temp(state)
         emit(state, temp + " =l call $haze_bytes_slice(l " + data.text + ", l " + start.text + ", l " + end.text + ")")
-        return Success(root_value(state, qval(temp, TBytes)))
+        return Success(root_value(state, qval(temp, Type.TBytes)))
     }
     if name == "str::slice" {
         const text = emit_expr(state, args[0])?
@@ -2543,10 +2545,10 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         const end = emit_as_uint64(state, args[2], whole.span)?
         const temp = fresh_temp(state)
         emit(state, temp + " =l call $haze_str_slice(l " + text.text + ", l " + start.text + ", l " + end.text + ")")
-        return Success(qval(temp, TStr))
+        return Success(qval(temp, Type.TStr))
     }
     const result_ty = expr_type(state, whole)
-    if result_ty is TSum(sum_name) {
+    if result_ty is Type.TSum(sum_name) {
         if find_variant_in_sum_type(state, sum_name, pattern_leaf(name)) is Some(variant) {
             var values List[QVal] = []
             for arg in args {
@@ -2578,7 +2580,7 @@ fn emit_call(state CgState, callee Expr, args List[Expr], whole Expr) Result[QVa
         call_text += ")"
         if qbe_type(sig.ret) == "" {
             emit(state, call_text)
-            return Success(qval("", TVoid))
+            return Success(qval("", Type.TVoid))
         }
         const temp = fresh_temp(state)
         emit(state, temp + " =" + qbe_type(sig.ret) + " " + call_text)
@@ -2596,7 +2598,7 @@ fn emit_sum(
     const layout = sum_layout(variant.fields)
     const object = fresh_temp(state)
     emit(state, object + " =l call $haze_alloc_slow(w " + $"{layout.size}" + ", w 0)")
-    const rooted = root_value(state, qval(object, TSum(variant.sum_name)))
+    const rooted = root_value(state, qval(object, Type.TSum(variant.sum_name)))
     const tag_address = fresh_temp(state)
     emit(state, tag_address + " =l add " + object + ", 8")
     emit(state, "storew " + $"{variant_index(state, variant.sum_name, variant.name)}" + ", " + tag_address)
@@ -2610,17 +2612,17 @@ fn emit_sum(
 
 fn emit_field(state CgState, object Expr, field_name str, whole Expr) Result[QVal, Diagnostic] {
     const declared = expr_type(state, whole)
-    if declared is TEnum(enum_name) {
-        if object.kind is EName(_) {
+    if declared is Type.TEnum(enum_name) {
+        if object.kind is ExprKind.EName(_) {
             const index = variant_index_in_sum(state, enum_name, field_name)
-            return Success(qval($"{index}", TEnum(enum_name)))
+            return Success(qval($"{index}", Type.TEnum(enum_name)))
         }
     }
     const base = emit_expr(state, object)?
-    if base.ty is TRecord(record_name) {
+    if base.ty is Type.TRecord(record_name) {
         const info = find_type_info(state, record_name)
         if info is Some(definition) {
-            if definition is RecordInfo(fields) {
+            if definition is TypeInfo.RecordInfo(fields) {
                 const layout = record_layout(fields)
                 for i in 0..fields.len {
                     if fields[i].name == field_name {
@@ -2635,36 +2637,36 @@ fn emit_field(state CgState, object Expr, field_name str, whole Expr) Result[QVa
         }
         return Error(cg_error("record has no field '" + field_name + "'", whole.span))
     }
-    if base.ty is TList(_) {
+    if base.ty is Type.TList(_) {
         if field_name == "len" {
             const address = fresh_temp(state)
             emit(state, address + " =l add " + base.text + ", 8")
             const temp = fresh_temp(state)
             emit(state, temp + " =w loadw " + address)
-            return Success(qval(temp, TI32))
+            return Success(qval(temp, Type.TI32))
         }
         if field_name == "capacity" {
             const address = fresh_temp(state)
             emit(state, address + " =l add " + base.text + ", 12")
             const temp = fresh_temp(state)
             emit(state, temp + " =w loadw " + address)
-            return Success(qval(temp, TI32))
+            return Success(qval(temp, Type.TI32))
         }
     }
-    if base.ty is TStr {
+    if base.ty is Type.TStr {
         if field_name == "len" {
             const temp = fresh_temp(state)
             emit(state, temp + " =l call $haze_str_len(l " + base.text + ")")
-            return Success(qval(temp, TU64))
+            return Success(qval(temp, Type.TU64))
         }
     }
-    if base.ty is TBytes {
+    if base.ty is Type.TBytes {
         if field_name == "len" {
             const address = fresh_temp(state)
             emit(state, address + " =l add " + base.text + ", 8")
             const temp = fresh_temp(state)
             emit(state, temp + " =l loadl " + address)
-            return Success(qval(temp, TU64))
+            return Success(qval(temp, Type.TU64))
         }
     }
     return Error(cg_error("cannot access field '" + field_name + "'", whole.span))
@@ -2673,7 +2675,7 @@ fn emit_field(state CgState, object Expr, field_name str, whole Expr) Result[QVa
 fn emit_index(state CgState, object Expr, index Expr, whole Expr) Result[QVal, Diagnostic] {
     const base = emit_expr(state, object)?
     const offset = emit_expr(state, index)?
-    if base.ty is TList(element) {
+    if base.ty is Type.TList(element) {
         const length_address = fresh_temp(state)
         emit(state, length_address + " =l add " + base.text + ", 8")
         const length = fresh_temp(state)
@@ -2703,12 +2705,12 @@ fn emit_index(state CgState, object Expr, index Expr, whole Expr) Result[QVal, D
         emit(state, temp + " =" + qbe_type(element) + " load" + qbe_type(element) + " " + address)
         return Success(qval(temp, element))
     }
-    if base.ty is TBytes {
+    if base.ty is Type.TBytes {
         const length_address = fresh_temp(state)
         emit(state, length_address + " =l add " + base.text + ", 8")
         const length = fresh_temp(state)
         emit(state, length + " =l loadl " + length_address)
-        const index32 = cast_qval(state, offset, TU64, whole.span)?
+        const index32 = cast_qval(state, offset, Type.TU64, whole.span)?
         const valid = fresh_temp(state)
         emit(state, valid + " =w cultl " + index32.text + ", " + length)
         const ok = fresh_label(state)
@@ -2723,12 +2725,12 @@ fn emit_index(state CgState, object Expr, index Expr, whole Expr) Result[QVal, D
         emit(state, address + " =l add " + base_address + ", " + index32.text)
         const temp = fresh_temp(state)
         emit(state, temp + " =w loadub " + address)
-        return Success(qval(temp, TU8))
+        return Success(qval(temp, Type.TU8))
     }
-    if base.ty is TStr {
+    if base.ty is Type.TStr {
         const length = fresh_temp(state)
         emit(state, length + " =l call $haze_str_len(l " + base.text + ")")
-        const index64 = cast_qval(state, offset, TU64, whole.span)?
+        const index64 = cast_qval(state, offset, Type.TU64, whole.span)?
         const valid = fresh_temp(state)
         emit(state, valid + " =w cultl " + index64.text + ", " + length)
         const ok = fresh_label(state)
@@ -2741,7 +2743,7 @@ fn emit_index(state CgState, object Expr, index Expr, whole Expr) Result[QVal, D
         emit(state, address + " =l add " + base.text + ", " + index64.text)
         const temp = fresh_temp(state)
         emit(state, temp + " =w loadub " + address)
-        return Success(qval(temp, TU8))
+        return Success(qval(temp, Type.TU8))
     }
     return Error(cg_error("cannot index a value of type " + type_name(base.ty), whole.span))
 }
@@ -2752,8 +2754,8 @@ fn emit_list(state CgState, items List[Expr], whole Expr) Result[QVal, Diagnosti
         values = values + [emit_expr(state, item)?]
     }
     const ty = expr_type(state, whole)
-    var element = TUnknown
-    if ty is TList(inner) {
+    var element = Type.TUnknown
+    if ty is Type.TList(inner) {
         element = inner
     }
     const stride = if slot_size(element) == 4 {
@@ -2790,27 +2792,27 @@ fn emit_record(
 ) Result[QVal, Diagnostic] {
     var info_name = type_name_value
     const inferred = expr_type(state, whole)
-    if inferred is TRecord(concrete) {
+    if inferred is Type.TRecord(concrete) {
         info_name = concrete
     }
     const definition = require_type_info(find_type_info(state, info_name), whole.span)?
-    if definition is RefinementInfo(_, _) {
+    if definition is TypeInfo.RefinementInfo(_, _) {
         if fields.len != 1 {
             return Error(cg_error("refinement construction expects one value", whole.span))
         }
         return emit_expr(state, fields[0].value)
     }
-    if !(definition is RecordInfo(_)) {
+    if !(definition is TypeInfo.RecordInfo(_)) {
         return Error(cg_error("'" + info_name + "' is not a record", whole.span))
     }
     const declared = match definition {
-        RecordInfo(values) => values
+        TypeInfo.RecordInfo(values) => values
         _                  => no_fields()
     }
     const layout = record_layout(declared)
     const object = fresh_temp(state)
     emit(state, object + " =l call $haze_alloc_slow(w " + $"{layout.size}" + ", w 0)")
-    const rooted = root_value(state, qval(object, TRecord(type_name_value)))
+    const rooted = root_value(state, qval(object, Type.TRecord(type_name_value)))
     for field in fields {
         for i in 0..declared.len {
             if declared[i].name == field.name {
@@ -2832,7 +2834,7 @@ fn emit_if(
     whole      Expr,
 ) Result[QVal, Diagnostic] {
     const ty = expr_type(state, whole)
-    const wants_value = !(ty is TVoid)
+    const wants_value = !(ty is Type.TVoid)
     var result_slot = ""
     if wants_value {
         result_slot = alloc_slot(state, ty)
@@ -2870,7 +2872,7 @@ fn emit_if(
         emit(state, result + " =" + qbe_type(ty) + " load" + qbe_type(ty) + " " + result_slot)
         return Success(qval(result, ty))
     }
-    return Success(qval("", TVoid))
+    return Success(qval("", Type.TVoid))
 }
 
 fn emit_match(
@@ -2880,14 +2882,14 @@ fn emit_match(
     whole   Expr,
 ) Result[QVal, Diagnostic] {
     const ty = expr_type(state, whole)
-    const wants_value = !(ty is TVoid)
+    const wants_value = !(ty is Type.TVoid)
     var result_slot = ""
     if wants_value {
         result_slot = alloc_slot(state, ty)
     }
     const subject_value = emit_expr(state, subject)?
     var tag = subject_value.text
-    if !(subject_value.ty is TEnum(_)) {
+    if !(subject_value.ty is Type.TEnum(_)) {
         const tag_address = fresh_temp(state)
         emit(state, tag_address + " =l add " + subject_value.text + ", 8")
         const loaded = fresh_temp(state)
@@ -2900,7 +2902,7 @@ fn emit_match(
     for arm in arms {
         const body_label = fresh_label(state)
         body_labels = body_labels + [body_label]
-        if arm.pattern.kind is PatternCtor(variant_name, _) {
+        if arm.pattern.kind is PatternKind.PatternCtor(variant_name, _) {
             const compare = fresh_temp(state)
             emit(state, compare + " =w ceqw " + tag + ", " + $"{variant_tag(state, subject_value.ty, variant_name)}")
             const matched = fresh_label(state)
@@ -2937,14 +2939,14 @@ fn emit_match(
         emit(state, result + " =" + qbe_type(ty) + " load" + qbe_type(ty) + " " + result_slot)
         return Success(qval(result, ty))
     }
-    return Success(qval("", TVoid))
+    return Success(qval("", Type.TVoid))
 }
 
 fn variant_tag(state CgState, subject Type, variant_name str) i32 {
-    if subject is TSum(sum_name) {
+    if subject is Type.TSum(sum_name) {
         return variant_index_in_sum(state, sum_name, pattern_leaf(variant_name))
     }
-    if subject is TEnum(enum_name) {
+    if subject is Type.TEnum(enum_name) {
         return variant_index_in_sum(state, enum_name, pattern_leaf(variant_name))
     }
     return 0
@@ -2973,12 +2975,12 @@ fn bind_variant_fields(
 }
 
 fn bind_arm(state CgState, subject QVal, pattern Pattern) Result[bool, Diagnostic] {
-    if pattern.kind is PatternCtor(variant_name, binders) {
-        if subject.ty is TSum(sum_name) {
+    if pattern.kind is PatternKind.PatternCtor(variant_name, binders) {
+        if subject.ty is Type.TSum(sum_name) {
             if find_variant_in_sum_type(state, sum_name, pattern_leaf(variant_name)) is Some(found) {
                 return bind_variant_fields(state, subject, found, binders)
             }
-        } else if subject.ty is TEnum(_) {
+        } else if subject.ty is Type.TEnum(_) {
             return Success(true)
         }
         if find_variant(state, pattern_leaf(variant_name)) is Some(found) {
@@ -3007,7 +3009,7 @@ fn reset_function(state CgState, function FunctionDecl) {
     state.current_function = function.name
     state.current_is_test = function.is_test
     state.current_test_name = function.test_name
-    state.current_return = TVoid
+    state.current_return = Type.TVoid
     state.defer_values = []
     state.defer_scopes = []
     state.loop_defer_depths = []
@@ -3047,13 +3049,13 @@ fn gen_function(state CgState, function FunctionDecl) Result[bool, Diagnostic] {
     prepare_post_slots(state, function)
     emit_preconditions(state, function)?
     match function.body {
-        ExprBody(expr)   => {
+        FunctionBody.ExprBody(expr)   => {
             const result = emit_expr(state, expr)?
             const ignored = emit_return(state, Some(result))?
         }
-        BlockBody(block) => {
+        FunctionBody.BlockBody(block) => {
             const result = emit_block(state, block)?
-            if is_main && same_type(signature.ret, TVoid) {
+            if is_main && same_type(signature.ret, Type.TVoid) {
                 if !block_terminates(block) {
                     const ignored = emit_return(state, None)?
                 }
@@ -3159,7 +3161,7 @@ pub fn generate(
         frame_var = "",
         rootmap_sym = "",
         rootoffs_sym = "",
-        current_return = TVoid,
+        current_return = Type.TVoid,
         defer_values = [],
         defer_scopes = [],
         loop_defer_depths = [],

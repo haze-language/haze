@@ -56,6 +56,11 @@ use ../syntax/ast {
     SFor,
     SLet,
     SReturn,
+    ExprKind,
+    ForKind,
+    PatternKind,
+    StmtKind,
+    TypeDeclKind,
 }
 
 type ExpandState {
@@ -109,44 +114,44 @@ fn clone_block(state ExpandState, value Block) Block {
 
 fn subst_expr(state ExpandState, value Expr, mapping List[Substitution]) Expr {
     const kind = match value.kind {
-        EInt(number) => EInt(number)
-        EUInt(number) => EUInt(number)
-        EFloat(number) => EFloat(number)
-        EString(text) => EString(text)
-        EBool(flag) => EBool(flag)
-        EName(name) => {
+        ExprKind.EInt(number) => ExprKind.EInt(number)
+        ExprKind.EUInt(number) => ExprKind.EUInt(number)
+        ExprKind.EFloat(number) => ExprKind.EFloat(number)
+        ExprKind.EString(text) => ExprKind.EString(text)
+        ExprKind.EBool(flag) => ExprKind.EBool(flag)
+        ExprKind.EName(name) => {
             if subst_get(mapping, name) is Some(replacement) {
                 return clone_expr(state, replacement)
             }
-            EName(name)
+            ExprKind.EName(name)
         }
 
-        EUnary(op, operand) => EUnary(op, subst_expr(state, operand, mapping))
-        EBinary(op, left, right) => EBinary(
+        ExprKind.EUnary(op, operand) => ExprKind.EUnary(op, subst_expr(state, operand, mapping))
+        ExprKind.EBinary(op, left, right) => ExprKind.EBinary(
             op,
             subst_expr(state, left, mapping),
             subst_expr(state, right, mapping),
         )
-        ECall(callee, args) => {
+        ExprKind.ECall(callee, args) => {
             var new_args List[Expr] = []
             for arg in args {
                 new_args = new_args + [subst_expr(state, arg, mapping)]
             }
-            ECall(subst_expr(state, callee, mapping), new_args)
+            ExprKind.ECall(subst_expr(state, callee, mapping), new_args)
         }
-        EField(object, field) => EField(subst_expr(state, object, mapping), field)
-        EIndex(object, index) => EIndex(
+        ExprKind.EField(object, field) => ExprKind.EField(subst_expr(state, object, mapping), field)
+        ExprKind.EIndex(object, index) => ExprKind.EIndex(
             subst_expr(state, object, mapping),
             subst_expr(state, index, mapping),
         )
-        EList(items) => {
+        ExprKind.EList(items) => {
             var new_items List[Expr] = []
             for item in items {
                 new_items = new_items + [subst_expr(state, item, mapping)]
             }
-            EList(new_items)
+            ExprKind.EList(new_items)
         }
-        ERecord(type_name, fields) => {
+        ExprKind.ERecord(type_name, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -155,9 +160,9 @@ fn subst_expr(state ExpandState, value Expr, mapping List[Substitution]) Expr {
                         span = field.span,
                     }]
             }
-            ERecord(type_name, new_fields)
+            ExprKind.ERecord(type_name, new_fields)
         }
-        EGenericRecord(type_name, args, fields) => {
+        ExprKind.EGenericRecord(type_name, args, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -166,12 +171,12 @@ fn subst_expr(state ExpandState, value Expr, mapping List[Substitution]) Expr {
                         span = field.span,
                     }]
             }
-            EGenericRecord(type_name, args, new_fields)
+            ExprKind.EGenericRecord(type_name, args, new_fields)
         }
-        ECast(target, truncate, inner) => ECast(target, truncate, subst_expr(state, inner, mapping))
-        EIs(subject, pattern) => EIs(subst_expr(state, subject, mapping), pattern)
-        ETry(inner) => ETry(subst_expr(state, inner, mapping))
-        EIf(condition, then_block, else_block) => EIf(
+        ExprKind.ECast(target, truncate, inner) => ExprKind.ECast(target, truncate, subst_expr(state, inner, mapping))
+        ExprKind.EIs(subject, pattern) => ExprKind.EIs(subst_expr(state, subject, mapping), pattern)
+        ExprKind.ETry(inner) => ExprKind.ETry(subst_expr(state, inner, mapping))
+        ExprKind.EIf(condition, then_block, else_block) => ExprKind.EIf(
             subst_expr(state, condition, mapping),
             subst_block_with(state, then_block, mapping),
             match else_block {
@@ -179,7 +184,7 @@ fn subst_expr(state ExpandState, value Expr, mapping List[Substitution]) Expr {
                 None        => None
             },
         )
-        EMatch(subject, arms) => {
+        ExprKind.EMatch(subject, arms) => {
             var new_arms List[MatchArm] = []
             for arm in arms {
                 const binders = pattern_binders(arm.pattern)
@@ -190,27 +195,27 @@ fn subst_expr(state ExpandState, value Expr, mapping List[Substitution]) Expr {
                         body = subst_expr(state, arm.body, arm_mapping),
                     }]
             }
-            EMatch(subst_expr(state, subject, mapping), new_arms)
+            ExprKind.EMatch(subst_expr(state, subject, mapping), new_arms)
         }
-        EBlock(block) => EBlock(subst_block_with(state, block, mapping))
-        ELambda(params, ret, body) => {
+        ExprKind.EBlock(block) => ExprKind.EBlock(subst_block_with(state, block, mapping))
+        ExprKind.ELambda(params, ret, body) => {
             var binders List[str] = []
             for param in params {
                 binders = binders + [param.name]
             }
             const inner_mapping = without_keys(mapping, binders)
             const new_body = match body {
-                ExprBody(expr)   => ExprBody(subst_expr(state, expr, inner_mapping))
-                BlockBody(block) => BlockBody(subst_block_with(state, block, inner_mapping))
+                FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(subst_expr(state, expr, inner_mapping))
+                FunctionBody.BlockBody(block) => FunctionBody.BlockBody(subst_block_with(state, block, inner_mapping))
             }
-            ELambda(params, ret, new_body)
+            ExprKind.ELambda(params, ret, new_body)
         }
-        EClosure(name, captures) => {
+        ExprKind.EClosure(name, captures) => {
             var new_captures List[Expr] = []
             for capture in captures {
                 new_captures = new_captures + [subst_expr(state, capture, mapping)]
             }
-            EClosure(name, new_captures)
+            ExprKind.EClosure(name, new_captures)
         }
     }
     return Expr { id = fresh(state), span = value.span, kind = kind }
@@ -222,8 +227,8 @@ fn no_binders() List[str] {
 }
 
 fn pattern_binders(value Pattern) List[str] => match value.kind {
-    PatternWild           => no_binders()
-    PatternCtor(_, names) => names
+    PatternKind.PatternWild           => no_binders()
+    PatternKind.PatternCtor(_, names) => names
 }
 
 fn subst_block_with(state ExpandState, value Block, mapping List[Substitution]) Block {
@@ -241,7 +246,7 @@ fn subst_statements(
     for value in values {
         const new_stmt = subst_stmt(state, value, current)
         out = out + [new_stmt]
-        if new_stmt.kind is SLet(_, declared, _, _) {
+        if new_stmt.kind is StmtKind.SLet(_, declared, _, _) {
             current = without_keys(current, [declared])
         }
     }
@@ -250,59 +255,59 @@ fn subst_statements(
 
 fn subst_stmt(state ExpandState, value Stmt, mapping List[Substitution]) Stmt {
     const kind = match value.kind {
-        SLet(is_const, name, annotation, initial) => SLet(
+        StmtKind.SLet(is_const, name, annotation, initial) => StmtKind.SLet(
             is_const,
             name,
             annotation,
             subst_expr(state, initial, mapping),
         )
-        SAssign(target, op, operand) => SAssign(
+        StmtKind.SAssign(target, op, operand) => StmtKind.SAssign(
             subst_expr(state, target, mapping),
             op,
             subst_expr(state, operand, mapping),
         )
-        SExpr(expr) => SExpr(subst_expr(state, expr, mapping))
-        SFor(kind, invariants, body) => {
+        StmtKind.SExpr(expr) => StmtKind.SExpr(subst_expr(state, expr, mapping))
+        StmtKind.SFor(kind, invariants, body) => {
             const for_kind = match kind {
-                ForRange(name, lower, upper) => ForRange(
+                ForKind.ForRange(name, lower, upper) => ForKind.ForRange(
                     name,
                     subst_expr(state, lower, mapping),
                     subst_expr(state, upper, mapping),
                 )
-                ForEach(name, iterable)      => ForEach(name, subst_expr(state, iterable, mapping))
-                ForWhile(condition)          => ForWhile(subst_expr(state, condition, mapping))
-                ForEver                      => ForEver
+                ForKind.ForEach(name, iterable)      => ForKind.ForEach(name, subst_expr(state, iterable, mapping))
+                ForKind.ForWhile(condition)          => ForKind.ForWhile(subst_expr(state, condition, mapping))
+                ForKind.ForEver                      => ForKind.ForEver
             }
             const binders List[str] = match kind {
-                ForRange(name, _, _) => [name]
-                ForEach(name, _)     => [name]
-                ForWhile(_)          => no_binders()
-                ForEver              => no_binders()
+                ForKind.ForRange(name, _, _) => [name]
+                ForKind.ForEach(name, _)     => [name]
+                ForKind.ForWhile(_)          => no_binders()
+                ForKind.ForEver              => no_binders()
             }
             var new_invariants List[Expr] = []
             for invariant in invariants {
                 new_invariants = new_invariants + [subst_expr(state, invariant, without_keys(mapping, binders))]
             }
-            SFor(
+            StmtKind.SFor(
                 for_kind,
                 new_invariants,
                 subst_block_with(state, body, without_keys(mapping, binders)),
             )
         }
-        SReturn(value) => SReturn(match value {
+        StmtKind.SReturn(value) => StmtKind.SReturn(match value {
                 Some(expr) => Some(subst_expr(state, expr, mapping))
                 None       => None
             })
-        SBreak => SBreak
-        SContinue => SContinue
-        SDefer(inner) => SDefer(subst_expr(state, inner, mapping))
-        SBlock(block) => SBlock(subst_block_with(state, block, mapping))
-        SBulk(declarations) => {
+        StmtKind.SBreak => StmtKind.SBreak
+        StmtKind.SContinue => StmtKind.SContinue
+        StmtKind.SDefer(inner) => StmtKind.SDefer(subst_expr(state, inner, mapping))
+        StmtKind.SBlock(block) => StmtKind.SBlock(subst_block_with(state, block, mapping))
+        StmtKind.SBulk(declarations) => {
             var new_declarations List[Stmt] = []
             for declaration in declarations {
                 new_declarations = new_declarations + [subst_stmt(state, declaration, mapping)]
             }
-            SBulk(new_declarations)
+            StmtKind.SBulk(new_declarations)
         }
     }
     return Stmt { id = fresh(state), span = value.span, kind = kind }
@@ -314,12 +319,12 @@ fn subst_clause(
     mapping List[Substitution],
 ) ContractClause =>
     match value {
-        PreClause(expr)               => PreClause(subst_expr(state, expr, mapping))
-        PostClause(result_name, expr) => PostClause(
+        ContractClause.PreClause(expr)               => ContractClause.PreClause(subst_expr(state, expr, mapping))
+        ContractClause.PostClause(result_name, expr) => ContractClause.PostClause(
             result_name,
             subst_expr(state, expr, mapping),
         )
-        NamedClause(name, args, span) => NamedClause(name, args, span)
+        ContractClause.NamedClause(name, args, span) => ContractClause.NamedClause(name, args, span)
     }
 
 fn max_expr_id(program Program) i32 {
@@ -329,8 +334,8 @@ fn max_expr_id(program Program) i32 {
             highest = highest_expr_in_clause(clause, highest)
         }
         highest = match function.body {
-            ExprBody(expr)   => highest_expr(expr, highest)
-            BlockBody(block) => highest_block(block, highest)
+            FunctionBody.ExprBody(expr)   => highest_expr(expr, highest)
+            FunctionBody.BlockBody(block) => highest_block(block, highest)
         }
     }
     for value in program.constants {
@@ -338,7 +343,7 @@ fn max_expr_id(program Program) i32 {
     }
     for value in program.types {
         match value.kind {
-            RefinementDecl(_, invariants) => {
+            TypeDeclKind.RefinementDecl(_, invariants) => {
                 for invariant in invariants {
                     highest = highest_expr(invariant, highest)
                 }
@@ -351,9 +356,9 @@ fn max_expr_id(program Program) i32 {
 }
 
 fn highest_expr_in_clause(value ContractClause, highest i32) i32 => match value {
-    PreClause(expr)         => highest_expr(expr, highest)
-    PostClause(_, expr)     => highest_expr(expr, highest)
-    NamedClause(_, args, _) => highest_exprs(args, highest)
+    ContractClause.PreClause(expr)         => highest_expr(expr, highest)
+    ContractClause.PostClause(_, expr)     => highest_expr(expr, highest)
+    ContractClause.NamedClause(_, args, _) => highest_exprs(args, highest)
 }
 
 fn highest_exprs(values List[Expr], highest i32) i32 {
@@ -378,28 +383,28 @@ fn highest_stmt(value Stmt, highest i32) i32 {
         result = value.id
     }
     return match value.kind {
-        SLet(_, _, _, initial)       => highest_expr(initial, result)
-        SAssign(target, _, operand)  => highest_expr(operand, highest_expr(target, result))
-        SExpr(expr)                  => highest_expr(expr, result)
-        SFor(kind, invariants, body) => {
+        StmtKind.SLet(_, _, _, initial)       => highest_expr(initial, result)
+        StmtKind.SAssign(target, _, operand)  => highest_expr(operand, highest_expr(target, result))
+        StmtKind.SExpr(expr)                  => highest_expr(expr, result)
+        StmtKind.SFor(kind, invariants, body) => {
             const after_kind = match kind {
-                ForRange(_, lower, upper) => highest_expr(upper, highest_expr(lower, result))
-                ForEach(_, iterable)      => highest_expr(iterable, result)
-                ForWhile(condition)       => highest_expr(condition, result)
-                ForEver                   => result
+                ForKind.ForRange(_, lower, upper) => highest_expr(upper, highest_expr(lower, result))
+                ForKind.ForEach(_, iterable)      => highest_expr(iterable, result)
+                ForKind.ForWhile(condition)       => highest_expr(condition, result)
+                ForKind.ForEver                   => result
             }
             const after_invariants = highest_exprs(invariants, after_kind)
             highest_block(body, after_invariants)
         }
-        SReturn(value)               => match value {
+        StmtKind.SReturn(value)               => match value {
             Some(expr) => highest_expr(expr, result)
             None       => result
         }
-        SBreak                       => result
-        SContinue                    => result
-        SDefer(inner)                => highest_expr(inner, result)
-        SBlock(block)                => highest_block(block, result)
-        SBulk(declarations)          =>
+        StmtKind.SBreak                       => result
+        StmtKind.SContinue                    => result
+        StmtKind.SDefer(inner)                => highest_expr(inner, result)
+        StmtKind.SBlock(block)                => highest_block(block, result)
+        StmtKind.SBulk(declarations)          =>
             highest_block(Block { span = value.span, statements = declarations }, result)
     }
 }
@@ -410,36 +415,36 @@ fn highest_expr(value Expr, highest i32) i32 {
         result = value.id
     }
     return match value.kind {
-        EInt(_) => result
-        EUInt(_) => result
-        EFloat(_) => result
-        EString(_) => result
-        EBool(_) => result
-        EName(_) => result
-        EUnary(_, operand) => highest_expr(operand, result)
-        EBinary(_, left, right) => highest_expr(right, highest_expr(left, result))
-        ECall(callee, args) => highest_exprs(args, highest_expr(callee, result))
-        EField(object, _) => highest_expr(object, result)
-        EIndex(object, index) => highest_expr(index, highest_expr(object, result))
-        EList(items) => highest_exprs(items, result)
-        ERecord(_, fields) => {
+        ExprKind.EInt(_) => result
+        ExprKind.EUInt(_) => result
+        ExprKind.EFloat(_) => result
+        ExprKind.EString(_) => result
+        ExprKind.EBool(_) => result
+        ExprKind.EName(_) => result
+        ExprKind.EUnary(_, operand) => highest_expr(operand, result)
+        ExprKind.EBinary(_, left, right) => highest_expr(right, highest_expr(left, result))
+        ExprKind.ECall(callee, args) => highest_exprs(args, highest_expr(callee, result))
+        ExprKind.EField(object, _) => highest_expr(object, result)
+        ExprKind.EIndex(object, index) => highest_expr(index, highest_expr(object, result))
+        ExprKind.EList(items) => highest_exprs(items, result)
+        ExprKind.ERecord(_, fields) => {
             var current = result
             for field in fields {
                 current = highest_expr(field.value, current)
             }
             current
         }
-        EGenericRecord(_, _, fields) => {
+        ExprKind.EGenericRecord(_, _, fields) => {
             var current = result
             for field in fields {
                 current = highest_expr(field.value, current)
             }
             current
         }
-        ECast(_, _, inner) => highest_expr(inner, result)
-        EIs(subject, _) => highest_expr(subject, result)
-        ETry(inner) => highest_expr(inner, result)
-        EIf(condition, then_block, else_block) => {
+        ExprKind.ECast(_, _, inner) => highest_expr(inner, result)
+        ExprKind.EIs(subject, _) => highest_expr(subject, result)
+        ExprKind.ETry(inner) => highest_expr(inner, result)
+        ExprKind.EIf(condition, then_block, else_block) => {
             const after_condition = highest_expr(condition, result)
             const after_then = highest_block(then_block, after_condition)
             match else_block {
@@ -447,7 +452,7 @@ fn highest_expr(value Expr, highest i32) i32 {
                 None        => after_then
             }
         }
-        EMatch(subject, arms) => {
+        ExprKind.EMatch(subject, arms) => {
             var current = highest_expr(subject, result)
             for arm in arms {
                 if arm.id > current {
@@ -457,12 +462,12 @@ fn highest_expr(value Expr, highest i32) i32 {
             }
             current
         }
-        EBlock(block) => highest_block(block, result)
-        ELambda(_, _, body) => match body {
-            ExprBody(expr)   => highest_expr(expr, result)
-            BlockBody(block) => highest_block(block, result)
+        ExprKind.EBlock(block) => highest_block(block, result)
+        ExprKind.ELambda(_, _, body) => match body {
+            FunctionBody.ExprBody(expr)   => highest_expr(expr, result)
+            FunctionBody.BlockBody(block) => highest_block(block, result)
         }
-        EClosure(_, captures) => highest_exprs(captures, result)
+        ExprKind.EClosure(_, captures) => highest_exprs(captures, result)
     }
 }
 
@@ -498,7 +503,7 @@ fn expand_clause_list(
     var clauses List[ContractClause] = []
     for clause in values {
         match clause {
-            NamedClause(name, args, span) => {
+            ContractClause.NamedClause(name, args, span) => {
                 if contains_name(stack, name) {
                     return Error(diagnostic(
                             DiagnosticKind.Contract,
@@ -534,11 +539,11 @@ fn expand_clause_list(
                 )?
                 clauses = clauses + inner
             }
-            PreClause(expr)               => {
-                clauses = clauses + [PreClause(subst_expr(state, expr, mapping))]
+            ContractClause.PreClause(expr)               => {
+                clauses = clauses + [ContractClause.PreClause(subst_expr(state, expr, mapping))]
             }
-            PostClause(result_name, expr) => {
-                clauses = clauses + [PostClause(result_name, subst_expr(state, expr, mapping))]
+            ContractClause.PostClause(result_name, expr) => {
+                clauses = clauses + [ContractClause.PostClause(result_name, subst_expr(state, expr, mapping))]
             }
         }
     }

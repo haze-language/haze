@@ -149,14 +149,14 @@ fn parse_name(text str) List[str] {
 fn parse_nodes(reader TemplateReader, expected Option[str], depth i32)
 Result[List[TemplateNode], TemplateError] {
     if depth > MAX_DEPTH
-        return Error(error_at(reader, TemplateDepthExceeded))
+        return Error(error_at(reader, TemplateErrorKind.TemplateDepthExceeded))
     var nodes List[TemplateNode] = []
     for reader.index < reader.text.len {
         if !starts_with_at(reader, "{{") {
             const start = reader.index
             for reader.index < reader.text.len && !starts_with_at(reader, "{{")
                 reader.index += 1
-            nodes += [TemplateText(str::slice(reader.text, start, reader.index))]
+            nodes += [TemplateNode.TemplateText(str::slice(reader.text, start, reader.index))]
             continue
         }
 
@@ -164,7 +164,7 @@ Result[List[TemplateNode], TemplateError] {
             reader.index += 3
             const close = find_literal(reader.text, "}}}", reader.index)
             if close is None
-                return Error(error_at(reader, TemplateUnclosedTag))
+                return Error(error_at(reader, TemplateErrorKind.TemplateUnclosedTag))
             const close_at = match close {
                 Some(value) => value
                 None        => cast[u64](0)
@@ -172,16 +172,16 @@ Result[List[TemplateNode], TemplateError] {
             const name = trim(str::slice(reader.text, reader.index, close_at))
             const parts = parse_name(name)
             if parts.len == 0
-                return Error(error_at(reader, TemplateInvalidName(name)))
+                return Error(error_at(reader, TemplateErrorKind.TemplateInvalidName(name)))
             reader.index = close_at + 3
-            nodes += [TemplateVariable(parts, true)]
+            nodes += [TemplateNode.TemplateVariable(parts, true)]
             continue
         }
 
         reader.index += 2
         const close = find_literal(reader.text, "}}", reader.index)
         if close is None
-            return Error(error_at(reader, TemplateUnclosedTag))
+            return Error(error_at(reader, TemplateErrorKind.TemplateUnclosedTag))
         const close_at = match close {
             Some(value) => value
             None        => cast[u64](0)
@@ -189,7 +189,7 @@ Result[List[TemplateNode], TemplateError] {
         const tag = trim(str::slice(reader.text, reader.index, close_at))
         reader.index = close_at + 2
         if tag.len == 0
-            return Error(error_at(reader, TemplateInvalidTag(tag)))
+            return Error(error_at(reader, TemplateErrorKind.TemplateInvalidTag(tag)))
 
         const marker = tag[0]
         if marker == 33
@@ -199,46 +199,46 @@ Result[List[TemplateNode], TemplateError] {
             const name = trim(str::slice(tag, 1, tag.len))
             const parts = parse_name(name)
             if parts.len == 0
-                return Error(error_at(reader, TemplateInvalidName(name)))
+                return Error(error_at(reader, TemplateErrorKind.TemplateInvalidName(name)))
             const body = parse_nodes(reader, Some(name), depth + 1)?
-            nodes += [TemplateSection(parts, marker == 94, body)]
+            nodes += [TemplateNode.TemplateSection(parts, marker == 94, body)]
             continue
         }
 
         if marker == 47 {
             const name = trim(str::slice(tag, 1, tag.len))
             if expected is None
-                return Error(error_at(reader, TemplateUnexpectedSection(name)))
+                return Error(error_at(reader, TemplateErrorKind.TemplateUnexpectedSection(name)))
             const wanted = match expected {
                 Some(value) => value
                 None        => name
             }
             if name != wanted
                 return Error(error_at(
-                        reader, TemplateMismatchedSection(wanted, name)))
+                        reader, TemplateErrorKind.TemplateMismatchedSection(wanted, name)))
             return Success(nodes)
         }
 
         if marker == 62 || marker == 61
-            return Error(error_at(reader, TemplateInvalidTag(tag)))
+            return Error(error_at(reader, TemplateErrorKind.TemplateInvalidTag(tag)))
 
         if marker == 38 {
             const name = trim(str::slice(tag, 1, tag.len))
             const parts = parse_name(name)
             if parts.len == 0
-                return Error(error_at(reader, TemplateInvalidName(name)))
-            nodes += [TemplateVariable(parts, true)]
+                return Error(error_at(reader, TemplateErrorKind.TemplateInvalidName(name)))
+            nodes += [TemplateNode.TemplateVariable(parts, true)]
             continue
         }
 
         const parts = parse_name(tag)
         if parts.len == 0
-            return Error(error_at(reader, TemplateInvalidName(tag)))
-        nodes += [TemplateVariable(parts, false)]
+            return Error(error_at(reader, TemplateErrorKind.TemplateInvalidName(tag)))
+        nodes += [TemplateNode.TemplateVariable(parts, false)]
     }
 
     if expected is Some(name)
-        return Error(error_at(reader, TemplateUnclosedSection(name)))
+        return Error(error_at(reader, TemplateErrorKind.TemplateUnclosedSection(name)))
     return Success(nodes)
 }
 
@@ -273,8 +273,8 @@ fn resolve(value Json, path List[str]) Option[Json] {
         if part == "."
             return None
         const next = match current {
-            JsonObject(fields) => fields.get(part)
-            JsonArray(items)   => {
+            Json.JsonObject(fields) => fields.get(part)
+            Json.JsonArray(items)   => {
                 const index = array_index(part)
                 match index {
                     Some(position) => if position >= 0 && position < items.len {
@@ -303,27 +303,27 @@ fn resolve(value Json, path List[str]) Option[Json] {
 fn resolve_or_null(context Json, path List[str]) Json => match resolve(
     context, path) {
     Some(value) => value
-    None => JsonNull
+    None => Json.JsonNull
 }
 
 /// Report whether a section value is rendered.
 fn is_truthy(value Json) bool => match value {
-    JsonNull         => false
-    JsonBool(flag)   => flag
-    JsonArray(items) => items.len > 0
-    JsonString(text) => text.len > 0
+    Json.JsonNull         => false
+    Json.JsonBool(flag)   => flag
+    Json.JsonArray(items) => items.len > 0
+    Json.JsonString(text) => text.len > 0
     _                => true
 }
 
 /// Render one interpolated value, escaping strings unless `raw` is set.
 fn scalar_text(value Json, raw bool) str => match value {
-    JsonNull          => ""
-    JsonBool(flag)    => if flag { "true" } else { "false" }
-    JsonInteger(text) => $"{text}"
-    JsonFloat(text)   => $"{text}"
-    JsonString(text)  => if raw { text } else { escape(text) }
-    JsonArray(_)      => ""
-    JsonObject(_)     => ""
+    Json.JsonNull          => ""
+    Json.JsonBool(flag)    => if flag { "true" } else { "false" }
+    Json.JsonInteger(text) => $"{text}"
+    Json.JsonFloat(text)   => $"{text}"
+    Json.JsonString(text)  => if raw { text } else { escape(text) }
+    Json.JsonArray(_)      => ""
+    Json.JsonObject(_)     => ""
 }
 
 /// Render a section body for a value.
@@ -334,7 +334,7 @@ fn section_text(body List[TemplateNode], value Json, inverted bool,
             return Success("")
         return render_nodes(body, context, depth + 1)
     }
-    if value is JsonArray(items) {
+    if value is Json.JsonArray(items) {
         var out = ""
         for item in items
             out += render_nodes(body, item, depth + 1)?
@@ -348,10 +348,10 @@ fn section_text(body List[TemplateNode], value Json, inverted bool,
 /// Render one parsed node against a JSON context.
 fn render_node(node TemplateNode, context Json, depth i32)
 Result[str, TemplateError] => match node {
-    TemplateText(text)                    => Success(text)
-    TemplateVariable(path, raw)           =>
+    TemplateNode.TemplateText(text)                    => Success(text)
+    TemplateNode.TemplateVariable(path, raw)           =>
         Success(scalar_text(resolve_or_null(context, path), raw))
-    TemplateSection(path, inverted, body) =>
+    TemplateNode.TemplateSection(path, inverted, body) =>
         section_text(body, resolve_or_null(context, path), inverted, context,
             depth)
 }
@@ -361,7 +361,7 @@ fn render_nodes(nodes List[TemplateNode], context Json, depth i32)
 Result[str, TemplateError] {
     if depth > MAX_DEPTH
         return Error(TemplateError {
-                kind = TemplateDepthExceeded,
+                kind = TemplateErrorKind.TemplateDepthExceeded,
                 position = 0,
                 line = 1,
                 column = 1
@@ -388,23 +388,23 @@ pub fn render_source(source str, data Json) Result[str, TemplateError] {
 pub fn message(reason TemplateError) str => "template error at line " +
 $"{reason.line}" + ", column " + $"{reason.column}" + ": " +
 match reason.kind {
-    TemplateUnexpectedEnd                      => "unexpected end of input"
-    TemplateUnclosedTag                        => "unclosed tag"
-    TemplateUnclosedSection(name)              => "unclosed section '" + name + "'"
-    TemplateUnexpectedSection(name)            => "unexpected closing section '" + name + "'"
-    TemplateMismatchedSection(expected, found) =>
+    TemplateErrorKind.TemplateUnexpectedEnd                      => "unexpected end of input"
+    TemplateErrorKind.TemplateUnclosedTag                        => "unclosed tag"
+    TemplateErrorKind.TemplateUnclosedSection(name)              => "unclosed section '" + name + "'"
+    TemplateErrorKind.TemplateUnexpectedSection(name)            => "unexpected closing section '" + name + "'"
+    TemplateErrorKind.TemplateMismatchedSection(expected, found) =>
         "closing section '" + found + "' does not match '" + expected + "'"
-    TemplateInvalidName(name)                  => "invalid name '" + name + "'"
-    TemplateInvalidTag(tag)                    => "invalid tag '" + tag + "'"
-    TemplateDepthExceeded                      => "nesting depth exceeded"
+    TemplateErrorKind.TemplateInvalidName(name)                  => "invalid name '" + name + "'"
+    TemplateErrorKind.TemplateInvalidTag(tag)                    => "invalid tag '" + tag + "'"
+    TemplateErrorKind.TemplateDepthExceeded                      => "nesting depth exceeded"
 }
 
 fn empty_list() List[Json] => []
 
 test "variables are escaped by default" {
-    const data Json = JsonObject([
-            "name": JsonString("<Ada & Grace>"),
-            "html": JsonString("<b>bold</b>")
+    const data Json = Json.JsonObject([
+            "name": Json.JsonString("<Ada & Grace>"),
+            "html": Json.JsonString("<b>bold</b>")
     ])
     assert match render_source("Hello {{name}}!", data) {
         Success(value) => value == "Hello &lt;Ada &amp; Grace&gt;!"
@@ -425,10 +425,10 @@ test "variables are escaped by default" {
 }
 
 test "dotted names and missing values" {
-    const data Json = JsonObject([
-            "user": JsonObject(["name": JsonString("Ada")]),
-            "items": JsonArray([JsonString("a"), JsonString("b")]),
-            "empty": JsonArray(empty_list())
+    const data Json = Json.JsonObject([
+            "user": Json.JsonObject(["name": Json.JsonString("Ada")]),
+            "items": Json.JsonArray([Json.JsonString("a"), Json.JsonString("b")]),
+            "empty": Json.JsonArray(empty_list())
     ])
     assert match render_source("{{user.name}}", data) {
         Success(value) => value == "Ada"
@@ -445,11 +445,11 @@ test "dotted names and missing values" {
 }
 
 test "sections iterate and test truthiness" {
-    const data Json = JsonObject([
-            "items": JsonArray([JsonString("a"), JsonString("b")]),
-            "empty": JsonArray(empty_list()),
-            "visible": JsonBool(true),
-            "hidden": JsonBool(false)
+    const data Json = Json.JsonObject([
+            "items": Json.JsonArray([Json.JsonString("a"), Json.JsonString("b")]),
+            "empty": Json.JsonArray(empty_list()),
+            "visible": Json.JsonBool(true),
+            "hidden": Json.JsonBool(false)
     ])
     assert match render_source(
         "{{#items}}[{{.}}]{{/items}}", data) {
@@ -474,7 +474,7 @@ test "sections iterate and test truthiness" {
 }
 
 test "comments and whitespace are handled" {
-    const data Json = JsonObject(["name": JsonString("Ada")])
+    const data Json = Json.JsonObject(["name": Json.JsonString("Ada")])
     assert match render_source("a{{! ignored }}b", data) {
         Success(value) => value == "ab"
         Error(_)       => false
@@ -497,7 +497,7 @@ test "compile errors are reported" {
 }
 
 test "compiled templates can be rendered repeatedly" {
-    const data Json = JsonObject(["name": JsonString("Ada")])
+    const data Json = Json.JsonObject(["name": Json.JsonString("Ada")])
     const template = match compile("Hi {{name}}") {
         Success(value) => value
         Error(_)       => Template { nodes = [] }
@@ -506,7 +506,7 @@ test "compiled templates can be rendered repeatedly" {
         Success(value) => value == "Hi Ada"
         Error(_)       => false
     }
-    assert match render(template, JsonObject(["name": JsonString("Grace")])) {
+    assert match render(template, Json.JsonObject(["name": Json.JsonString("Grace")])) {
         Success(value) => value == "Hi Grace"
         Error(_)       => false
     }

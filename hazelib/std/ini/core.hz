@@ -214,7 +214,7 @@ fn ensure_section(document IniDocument, name str) IniSection => match find_secti
 /// syntax error.
 pub fn parse_with(text str, options IniOptions) Result[IniDocument, IniError] {
     if !valid_options(options)
-        return Error(error_at(1, 1, "", IniInvalidOptions))
+        return Error(error_at(1, 1, "", IniErrorKind.IniInvalidOptions))
     var document = IniDocument {
         sections = [],
         case_sensitive = options.case_sensitive
@@ -233,14 +233,14 @@ pub fn parse_with(text str, options IniOptions) Result[IniDocument, IniError] {
         if raw[0] == 91 {
             const close = index_of_byte(raw, 93)
             if close is None
-                return Error(error_at(line_number, 1, current, IniInvalidSection))
+                return Error(error_at(line_number, 1, current, IniErrorKind.IniInvalidSection))
             const end = cast[u64](match close {
                     Some(value) => value
                     None        => 0
                 })
             var name = trim(str::slice(raw, 1, end))
             if name.len == 0
-                return Error(error_at(line_number, 1, current, IniEmptyName))
+                return Error(error_at(line_number, 1, current, IniErrorKind.IniEmptyName))
             name = normalize(name, options)
             ensure_section(document, name)
             current = name
@@ -249,14 +249,14 @@ pub fn parse_with(text str, options IniOptions) Result[IniDocument, IniError] {
         }
         const separator = separator_at(raw, options.separator_chars)
         if separator is None
-            return Error(error_at(line_number, 1, current, IniInvalidEntry))
+            return Error(error_at(line_number, 1, current, IniErrorKind.IniInvalidEntry))
         const split_at = cast[u64](match separator {
                 Some(value) => value
                 None        => 0
             })
         var key = trim(str::slice(raw, 0, split_at))
         if key.len == 0
-            return Error(error_at(line_number, 1, current, IniEmptyName))
+            return Error(error_at(line_number, 1, current, IniErrorKind.IniEmptyName))
         var value = str::slice(raw, split_at + 1, raw.len)
         value = strip_comment(value, options)
         if options.allow_multiline {
@@ -426,10 +426,10 @@ pub fn write(document IniDocument) str =>
 /// Format an error as a human-readable line and column message.
 pub fn message(reason IniError) str => "INI error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
-    IniInvalidSection => "invalid section header"
-    IniInvalidEntry   => "invalid key/value entry"
-    IniInvalidOptions => "invalid parser options"
-    IniEmptyName      => "empty key or section name"
+    IniErrorKind.IniInvalidSection => "invalid section header"
+    IniErrorKind.IniInvalidEntry   => "invalid key/value entry"
+    IniErrorKind.IniInvalidOptions => "invalid parser options"
+    IniErrorKind.IniEmptyName      => "empty key or section name"
 }
 
 /// Parse `text`, falling back to an empty document on failure.

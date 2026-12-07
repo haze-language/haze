@@ -377,8 +377,8 @@ type Shape =
     | Rect(width f64, height f64)
 
 fn area(shape Shape) f64 => match shape {
-    Circle(radius) => 3.14159 * radius * radius
-    Rect(width, height) => width * height
+    Shape.Circle(radius) => 3.14159 * radius * radius
+    Shape.Rect(width, height) => width * height
 }
 ----
 
@@ -543,7 +543,7 @@ An identifier begins with an ASCII letter or an underscore and continues with AS
 |Type |`Account`, `Positive`, `Result` |`PascalCase`
 |Type parameter |`T`, `K`, `V`, `A` |Short and upper-case
 |Module path segment |`std/seq`, `orders`, `a/b/c` |`snake_case`
-|Enum or sum variant |`Color.Red`, `Some`, `Cons` |`PascalCase`
+|Enum or sum variant |`Color.Red`, `Shape.Circle`, `.Some` |`PascalCase`
 |===
 
 Names beginning with two underscores are reserved for the compiler and runtime. The built-in namespaces `str`, `bytes`, `rune`, `cstr`, and `ptr` should not be shadowed.
@@ -1217,12 +1217,12 @@ type Shape =
     | Rect(width f64, height f64)
 
 fn area(shape Shape) f64 => match shape {
-    Circle(radius) => 3.14159 * radius * radius
-    Rect(width, height) => width * height
+    Shape.Circle(radius) => 3.14159 * radius * radius
+    Shape.Rect(width, height) => width * height
 }
 ----
 
-An enum pattern is qualified with the enum type, as in `Color.Red`. A sum type pattern uses the variant name directly. Bindings in an arm are immutable.
+An enum pattern is qualified with the enum type, as in `Color.Red`. A sum type pattern is qualified with the sum type, as in `Shape.Circle`. Bindings in an arm are immutable.
 
 [source,haze]
 ----
@@ -1509,8 +1509,8 @@ type Shape =
     | Rect(width f64, height f64)
 
 fn area(shape Shape) f64 => match shape {
-    Circle(radius) => 3.14159 * radius * radius
-    Rect(width, height) => width * height
+    Shape.Circle(radius) => 3.14159 * radius * radius
+    Shape.Rect(width, height) => width * height
 }
 ----
 
@@ -1528,7 +1528,7 @@ fn describe(value Option[i32]) {
 
 ==== Constructors and Bindings
 
-A sum pattern names a variant and binds each field to a name. The number of bindings must match the number of fields. Bindings are immutable and scoped to the arm.
+A sum pattern names a variant and binds each field to a name. The variant is qualified with the sum type. The number of bindings must match the number of fields. Bindings are immutable and scoped to the arm.
 
 [source,haze]
 ----
@@ -1537,8 +1537,8 @@ type Tree =
     | Node(left Tree, value i32, right Tree)
 
 fn sum(tree Tree) i32 => match tree {
-    Leaf => 0
-    Node(left, value, right) => sum(left) + value + sum(right)
+    Tree.Leaf => 0
+    Tree.Node(left, value, right) => sum(left) + value + sum(right)
 }
 ----
 
@@ -1547,7 +1547,7 @@ An underscore in a binding position discards that field. A bare underscore is th
 [source,haze]
 ----
 fn first_or(tree Tree, fallback i32) i32 => match tree {
-    Node(_, value, _) => value
+    Tree.Node(_, value, _) => value
     _ => fallback
 }
 ----
@@ -1679,8 +1679,8 @@ Patterns bind names; they do not nest. Bind the outer field and match it in a se
 ----
 fn depth(value Option[Tree]) i32 => match value {
     Some(tree) => match tree {
-        Leaf => 0
-        Node(left, _, right) => 1 + depth(Some(left)) + depth(Some(right))
+        Tree.Leaf => 0
+        Tree.Node(left, _, right) => 1 + depth(Some(left)) + depth(Some(right))
     }
     None => 0
 }
@@ -3178,21 +3178,41 @@ Sum types are managed values. Enums are scalar values.
 
 ==== Constructing a Sum Value
 
-A variant with fields uses call syntax. A variant without fields is a bare expression. Type arguments are inferred from the fields when possible.
+A variant is always qualified. Write `Type.Variant` when the variant name is enough to identify the constructor. When the surrounding declaration, parameter, field, or assignment supplies the sum type, write `.Variant` instead and let the compiler infer the type.
+
+A variant with fields uses call syntax. A variant without fields is a value expression. Type arguments are inferred from the fields when possible.
 
 [source,haze]
 ----
-const circle = Circle(2.0)
-const tree = Node(Leaf, 2, Node(Leaf, 3, Leaf))
-const maybe = Just(7)
+const circle = Shape.Circle(2.0)
+const dot = Shape.Dot
+const tree = Tree.Node(Tree.Leaf, 2, Tree.Node(Tree.Leaf, 3, Tree.Leaf))
+const maybe = Maybe.Just(7)
+----
+
+A leading dot is accepted only when the expected type is known. It is rejected when the sum type is ambiguous or absent.
+
+[source,haze]
+----
+const nothing Maybe[i32] = .Nothing
+const text Maybe[str] = .Just("hello")
+const empty Json = .JsonNull
+----
+
+If the expected type cannot be determined, qualify the variant explicitly.
+
+[source,haze]
+----
+const dot = Shape.Dot
+const empty = Json.JsonNull
 ----
 
 Annotate the binding when the type argument cannot be inferred.
 
 [source,haze]
 ----
-const nothing Maybe[i32] = Nothing
-const text Maybe[str] = Just("hello")
+const nothing Maybe[i32] = .Nothing
+const text Maybe[str] = .Just("hello")
 ----
 
 A sum type cannot declare invariants. Enforce constraints in constructor functions or wrap the sum in a record with an invariant.
@@ -3202,9 +3222,9 @@ A sum type cannot declare invariants. Enforce constraints in constructor functio
 [source,haze]
 ----
 fn area(shape Shape) f64 => match shape {
-    Circle(radius) => 3.14159 * radius * radius
-    Rect(width, height) => width * height
-    Dot => 0.0
+    Shape.Circle(radius) => 3.14159 * radius * radius
+    Shape.Rect(width, height) => width * height
+    Shape.Dot => 0.0
 }
 ----
 
@@ -3213,7 +3233,7 @@ The number of bindings must match the number of fields. `_` in a binding positio
 [source,haze]
 ----
 fn radius_or_zero(shape Shape) f64 => match shape {
-    Circle(radius) => radius
+    Shape.Circle(radius) => radius
     _ => 0.0
 }
 ----
@@ -3224,11 +3244,11 @@ A match without a wildcard must list every variant.
 
 [source,haze]
 ----
-if shape is Circle(radius) {
+if shape is Shape.Circle(radius) {
     print(radius)
 }
 
-if value is Just(v) {
+if value is Maybe.Just(v) {
     print(v)
 }
 ----
@@ -3674,9 +3694,9 @@ type Tree[T] =
     | Leaf
     | Node(left Tree[T], value T, right Tree[T])
 
-const number = Just(7)                    // Maybe[i32]
-const text Maybe[str] = Just("hello")
-const nothing Maybe[i32] = Nothing
+const number = Maybe.Just(7)              // Maybe[i32]
+const text Maybe[str] = .Just("hello")
+const nothing Maybe[i32] = .Nothing
 ----
 
 A recursive field is instantiated recursively: every node in a `Tree[i32]` is a `Tree[i32]`.
@@ -3686,8 +3706,8 @@ A recursive field is instantiated recursively: every node in a `Tree[i32]` is a 
 [source,haze]
 ----
 fn length[T](tree Tree[T]) i32 => match tree {
-    Leaf => 0
-    Node(left, _, right) => 1 + length(left) + length(right)
+    Tree.Leaf => 0
+    Tree.Node(left, _, right) => 1 + length(left) + length(right)
 }
 ----
 

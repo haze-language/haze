@@ -443,7 +443,7 @@ pub fn absolute(path str) Result[str, PathError] {
         return Success(clean(path))
     return match cwd() {
         Success(directory) => Success(clean(join(directory, path)))
-        Error(_)           => Error(PathCwdFailed)
+        Error(_)           => Error(PathError.PathCwdFailed)
     }
 }
 
@@ -458,7 +458,7 @@ pub fn split_extension(path str) List[str] {
 
 /// Return a human-readable description of a `PathError`.
 pub fn message(reason PathError) str => match reason {
-    PathCwdFailed => "could not read the current working directory"
+    PathError.PathCwdFailed => "could not read the current working directory"
 }
 
 test "absolute and relative" {

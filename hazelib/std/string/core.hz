@@ -987,7 +987,7 @@ pub fn unescape(text str) Result[str, ParseError] {
             continue
         }
         if i + 1 >= text.len
-            return Error(ParseInvalid(trunc[i32](i)))
+            return Error(ParseError.ParseInvalid(trunc[i32](i)))
         const next = text[i + 1]
         if next == 110
             out += "\n"
@@ -1006,7 +1006,7 @@ pub fn unescape(text str) Result[str, ParseError] {
         else if next == 39
             out += "'"
         else
-            return Error(ParseInvalid(trunc[i32](i + 1)))
+            return Error(ParseError.ParseInvalid(trunc[i32](i + 1)))
         i += 2
     }
     return Success(out)
@@ -1067,15 +1067,15 @@ fn digit_value(ch u8) i32 {
 /// failing on a non-digit or when `limit` is exceeded.
 fn parse_digits(text str, start u64, limit u64) Result[u64, ParseError] {
     if start >= text.len
-        return Error(ParseEmpty)
+        return Error(ParseError.ParseEmpty)
     var value u64 = 0
     for i in start..text.len {
         const ch = text[i]
         if !is_digit_byte(ch)
-            return Error(ParseInvalid(trunc[i32](i)))
+            return Error(ParseError.ParseInvalid(trunc[i32](i)))
         const digit = cast[u64](ch - 48)
         if value > (limit - digit) / 10
-            return Error(ParseOverflow)
+            return Error(ParseError.ParseOverflow)
         value = value * 10 + digit
     }
     return Success(value)
@@ -1084,14 +1084,14 @@ fn parse_digits(text str, start u64, limit u64) Result[u64, ParseError] {
 /// Parse `text` as an unsigned 64-bit integer, accepting a leading `+`.
 pub fn parse_u64(text str) Result[u64, ParseError] {
     if text.len == 0
-        return Error(ParseEmpty)
+        return Error(ParseError.ParseEmpty)
     var start u64 = 0
     if text[0] == 43
         start = 1
     if start >= text.len
-        return Error(ParseEmpty)
+        return Error(ParseError.ParseEmpty)
     if text[start] == 45
-        return Error(ParseInvalid(trunc[i32](start)))
+        return Error(ParseError.ParseInvalid(trunc[i32](start)))
     return parse_digits(text, start, 18446744073709551615)
 }
 
@@ -1099,14 +1099,14 @@ pub fn parse_u64(text str) Result[u64, ParseError] {
 pub fn parse_u32(text str) Result[u32, ParseError] {
     const value = parse_u64(text)?
     if value > 4294967295
-        return Error(ParseOverflow)
+        return Error(ParseError.ParseOverflow)
     return Success(trunc[u32](value))
 }
 
 /// Parse `text` as a signed 64-bit integer with an optional `-` or `+` sign.
 pub fn parse_i64(text str) Result[i64, ParseError] {
     if text.len == 0
-        return Error(ParseEmpty)
+        return Error(ParseError.ParseEmpty)
     var start u64 = 0
     var negative = false
     if text[0] == 45 {
@@ -1116,7 +1116,7 @@ pub fn parse_i64(text str) Result[i64, ParseError] {
         start = 1
     }
     if start >= text.len
-        return Error(ParseEmpty)
+        return Error(ParseError.ParseEmpty)
     const limit = if negative {
         9223372036854775808
     } else {
@@ -1135,7 +1135,7 @@ pub fn parse_i64(text str) Result[i64, ParseError] {
 pub fn parse_i32(text str) Result[i32, ParseError] {
     const value = parse_i64(text)?
     if value < -2147483648 || value > 2147483647
-        return Error(ParseOverflow)
+        return Error(ParseError.ParseOverflow)
     return Success(trunc[i32](value))
 }
 
@@ -1143,7 +1143,7 @@ pub fn parse_i32(text str) Result[i32, ParseError] {
 /// `inf`/`infinity`, and `nan` case-insensitively.
 pub fn parse_f64(text str) Result[f64, ParseError] {
     if text.len == 0
-        return Error(ParseEmpty)
+        return Error(ParseError.ParseEmpty)
     var index u64 = 0
     var negative = false
     if text[index] == 45 {
@@ -1153,7 +1153,7 @@ pub fn parse_f64(text str) Result[f64, ParseError] {
         index += 1
     }
     if index >= text.len
-        return Error(ParseEmpty)
+        return Error(ParseError.ParseEmpty)
     const rest = str::slice(text, index, text.len)
     if eq_ignore_case(rest, "inf") || eq_ignore_case(rest, "infinity") {
         var huge f64 = 1.0
@@ -1182,7 +1182,7 @@ pub fn parse_f64(text str) Result[f64, ParseError] {
         }
     }
     if digits == 0
-        return Error(ParseInvalid(trunc[i32](index)))
+        return Error(ParseError.ParseInvalid(trunc[i32](index)))
     for i in 0..fraction
         value = value / 10.0
     var exponent i32 = 0
@@ -1194,7 +1194,7 @@ pub fn parse_f64(text str) Result[f64, ParseError] {
             index += 1
         }
         if index >= text.len || !is_digit_byte(text[index])
-            return Error(ParseInvalid(trunc[i32](index)))
+            return Error(ParseError.ParseInvalid(trunc[i32](index)))
         var exp_value i64 = 0
         for index < text.len && is_digit_byte(text[index]) {
             if exp_value < 100000
@@ -1207,7 +1207,7 @@ pub fn parse_f64(text str) Result[f64, ParseError] {
             exponent = trunc[i32](exp_value)
     }
     if index != text.len
-        return Error(ParseInvalid(trunc[i32](index)))
+        return Error(ParseError.ParseInvalid(trunc[i32](index)))
     var count = if exponent < 0 {
             -exponent
     } else {
@@ -1228,12 +1228,12 @@ pub fn parse_f64(text str) Result[f64, ParseError] {
 /// Parse `true` or `false` case-insensitively.
 pub fn parse_bool(text str) Result[bool, ParseError] {
     if text.len == 0
-        return Error(ParseEmpty)
+        return Error(ParseError.ParseEmpty)
     if text == "true" || eq_ignore_case(text, "true")
         return Success(true)
     if text == "false" || eq_ignore_case(text, "false")
         return Success(false)
-    return Error(ParseInvalid(0))
+    return Error(ParseError.ParseInvalid(0))
 }
 
 /// Parse `text` as `i32`, returning `None` on failure.

@@ -266,13 +266,13 @@ pub fn block(span Span, statements List[Stmt]) Block =>
 pub fn empty_block(span Span) Block => Block { span = span, statements = [] }
 
 pub fn type_name(span Span, name str) TypeExpr =>
-    TypeExpr { span = span, kind = TypeName(name) }
+    TypeExpr { span = span, kind = TypeExprKind.TypeName(name) }
 
 pub fn type_apply(span Span, name str, args List[TypeExpr]) TypeExpr =>
-    TypeExpr { span = span, kind = TypeApply(name, args) }
+    TypeExpr { span = span, kind = TypeExprKind.TypeApply(name, args) }
 
 pub fn type_function(span Span, params List[TypeExpr], ret TypeExpr) TypeExpr =>
-    TypeExpr { span = span, kind = TypeFunction(params, ret) }
+    TypeExpr { span = span, kind = TypeExprKind.TypeFunction(params, ret) }
 
 pub fn pattern(span Span, kind PatternKind) Pattern => Pattern { span = span, kind = kind }
 
@@ -300,44 +300,44 @@ pub fn program(
     }
 
 pub fn binary(op BinaryOp, left Expr, right Expr, id i32, span Span) Expr =>
-    expr(id, span, EBinary(op, left, right))
+    expr(id, span, ExprKind.EBinary(op, left, right))
 
 pub fn unary(op UnaryOp, operand Expr, id i32, span Span) Expr =>
-    expr(id, span, EUnary(op, operand))
+    expr(id, span, ExprKind.EUnary(op, operand))
 
-pub fn int_literal(value i64, id i32, span Span) Expr => expr(id, span, EInt(value))
+pub fn int_literal(value i64, id i32, span Span) Expr => expr(id, span, ExprKind.EInt(value))
 
-pub fn uint_literal(value u64, id i32, span Span) Expr => expr(id, span, EUInt(value))
+pub fn uint_literal(value u64, id i32, span Span) Expr => expr(id, span, ExprKind.EUInt(value))
 
-pub fn float_literal(value f64, id i32, span Span) Expr => expr(id, span, EFloat(value))
+pub fn float_literal(value f64, id i32, span Span) Expr => expr(id, span, ExprKind.EFloat(value))
 
 pub fn cast_expr(target TypeExpr, truncate bool, value Expr, id i32, span Span) Expr =>
-    expr(id, span, ECast(target, truncate, value))
+    expr(id, span, ExprKind.ECast(target, truncate, value))
 
 pub fn is_expr(subject Expr, value Pattern, id i32, span Span) Expr =>
-    expr(id, span, EIs(subject, value))
+    expr(id, span, ExprKind.EIs(subject, value))
 
-pub fn try_expr(value Expr, id i32, span Span) Expr => expr(id, span, ETry(value))
+pub fn try_expr(value Expr, id i32, span Span) Expr => expr(id, span, ExprKind.ETry(value))
 
-pub fn bool_literal(value bool, id i32, span Span) Expr => expr(id, span, EBool(value))
+pub fn bool_literal(value bool, id i32, span Span) Expr => expr(id, span, ExprKind.EBool(value))
 
-pub fn string_literal(value str, id i32, span Span) Expr => expr(id, span, EString(value))
+pub fn string_literal(value str, id i32, span Span) Expr => expr(id, span, ExprKind.EString(value))
 
-pub fn name(name str, id i32, span Span) Expr => expr(id, span, EName(name))
+pub fn name(name str, id i32, span Span) Expr => expr(id, span, ExprKind.EName(name))
 
 pub fn call(callee Expr, args List[Expr], id i32, span Span) Expr =>
-    expr(id, span, ECall(callee, args))
+    expr(id, span, ExprKind.ECall(callee, args))
 
 pub fn field(object Expr, field str, id i32, span Span) Expr =>
-    expr(id, span, EField(object, field))
+    expr(id, span, ExprKind.EField(object, field))
 
 pub fn index(object Expr, index Expr, id i32, span Span) Expr =>
-    expr(id, span, EIndex(object, index))
+    expr(id, span, ExprKind.EIndex(object, index))
 
-pub fn list(items List[Expr], id i32, span Span) Expr => expr(id, span, EList(items))
+pub fn list(items List[Expr], id i32, span Span) Expr => expr(id, span, ExprKind.EList(items))
 
 pub fn record(type_name str, fields List[FieldInit], id i32, span Span) Expr =>
-    expr(id, span, ERecord(type_name, fields))
+    expr(id, span, ExprKind.ERecord(type_name, fields))
 
 pub fn generic_record(
     type_name str,
@@ -346,7 +346,7 @@ pub fn generic_record(
     id        i32,
     span      Span,
 ) Expr =>
-    expr(id, span, EGenericRecord(type_name, args, fields))
+    expr(id, span, ExprKind.EGenericRecord(type_name, args, fields))
 
 pub fn if_expr(
     condition  Expr,
@@ -355,9 +355,9 @@ pub fn if_expr(
     id         i32,
     span       Span,
 ) Expr =>
-    expr(id, span, EIf(condition, then_block, else_block))
+    expr(id, span, ExprKind.EIf(condition, then_block, else_block))
 
 pub fn match_expr(subject Expr, arms List[MatchArm], id i32, span Span) Expr =>
-    expr(id, span, EMatch(subject, arms))
+    expr(id, span, ExprKind.EMatch(subject, arms))
 
-pub fn block_expr(value Block, id i32, span Span) Expr => expr(id, span, EBlock(value))
+pub fn block_expr(value Block, id i32, span Span) Expr => expr(id, span, ExprKind.EBlock(value))

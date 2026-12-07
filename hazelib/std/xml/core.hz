@@ -156,7 +156,7 @@ fn expect_literal(reader XmlReader, literal str, kind XmlErrorKind) Result[bool,
 /// Consume `expected`, or report `kind`.
 fn expect_byte(reader XmlReader, expected u8, kind XmlErrorKind) Result[bool, XmlError] {
     if reader.index >= reader.text.len {
-        return Error(error_at(reader, XmlUnexpectedEnd))
+        return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
     }
     if reader.text[reader.index] != expected {
         return Error(error_at(reader, kind))
@@ -177,10 +177,10 @@ fn is_name_char(ch u8) bool =>
 /// Read an XML name.
 fn parse_name(reader XmlReader) Result[str, XmlError] {
     if reader.index >= reader.text.len {
-        return Error(error_at(reader, XmlUnexpectedEnd))
+        return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
     }
     if !is_name_start(reader.text[reader.index]) {
-        return Error(error_at(reader, XmlInvalidName))
+        return Error(error_at(reader, XmlErrorKind.XmlInvalidName))
     }
     const start = reader.index
     reader.index += 1
@@ -231,11 +231,11 @@ fn append_utf8(data bytes, code u32) bytes {
 /// Read an entity reference at the current `&` and return its replacement.
 fn read_entity(reader XmlReader) Result[str, XmlError] {
     if peek(reader) != 38 {
-        return Error(error_at(reader, XmlInvalidEntity))
+        return Error(error_at(reader, XmlErrorKind.XmlInvalidEntity))
     }
     reader.index += 1
     if reader.index >= reader.text.len {
-        return Error(error_at(reader, XmlUnexpectedEnd))
+        return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
     }
     if reader.text[reader.index] == 35 {
         reader.index += 1
@@ -259,7 +259,7 @@ fn read_entity(reader XmlReader) Result[str, XmlError] {
                     -1
             }
             if value < 0 {
-                return Error(error_at(reader, XmlInvalidEntity))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidEntity))
             }
             if hexadecimal {
                 code = (code << 4) + cast[u64](value)
@@ -267,19 +267,19 @@ fn read_entity(reader XmlReader) Result[str, XmlError] {
                 code = code * cast[u64](10) + cast[u64](value)
             }
             if code > 1114111 {
-                return Error(error_at(reader, XmlInvalidCharacter))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidCharacter))
             }
             reader.index += 1
             digits += 1
         }
         if digits == 0 || reader.index >= reader.text.len {
-            return Error(error_at(reader, XmlInvalidEntity))
+            return Error(error_at(reader, XmlErrorKind.XmlInvalidEntity))
         }
         reader.index += 1
         const invalid = code == 0 || (code >= 55296 && code <= 57343) ||
         (code < 32 && code != 9 && code != 10 && code != 13)
         if invalid {
-            return Error(error_at(reader, XmlInvalidCharacter))
+            return Error(error_at(reader, XmlErrorKind.XmlInvalidCharacter))
         }
         return Success(bytes::to_str(append_utf8(bytes::new(0), trunc[u32](code))))
     }
@@ -289,12 +289,12 @@ fn read_entity(reader XmlReader) Result[str, XmlError] {
         : invariant reader.index <= reader.text.len
     {
         if !is_name_char(reader.text[reader.index]) {
-            return Error(error_at(reader, XmlInvalidEntity))
+            return Error(error_at(reader, XmlErrorKind.XmlInvalidEntity))
         }
         reader.index += 1
     }
     if reader.index >= reader.text.len || reader.index == start {
-        return Error(error_at(reader, XmlInvalidEntity))
+        return Error(error_at(reader, XmlErrorKind.XmlInvalidEntity))
     }
     const name = str::slice(reader.text, start, reader.index)
     reader.index += 1
@@ -313,7 +313,7 @@ fn read_entity(reader XmlReader) Result[str, XmlError] {
     if name == "apos" {
         return Success("'")
     }
-    return Error(error_at(reader, XmlUnknownEntity(name)))
+    return Error(error_at(reader, XmlErrorKind.XmlUnknownEntity(name)))
 }
 
 /// Append every byte of `text` to `data`.
@@ -341,7 +341,7 @@ fn parse_text(reader XmlReader) Result[str, XmlError] {
         }
         if ch == 62 && reader.index >= 2 &&
             reader.text[reader.index - 1] == 93 && reader.text[reader.index - 2] == 93 {
-                return Error(error_at(reader, XmlInvalidCharacter))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidCharacter))
         }
         data = bytes::append(data, ch)
         reader.index += 1
@@ -352,11 +352,11 @@ fn parse_text(reader XmlReader) Result[str, XmlError] {
 /// Read one quoted attribute value, decoding entities.
 fn parse_quoted_value(reader XmlReader) Result[str, XmlError] {
     if reader.index >= reader.text.len {
-        return Error(error_at(reader, XmlUnexpectedEnd))
+        return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
     }
     const quote = reader.text[reader.index]
     if quote != 34 && quote != 39 {
-        return Error(error_at(reader, XmlInvalidAttribute))
+        return Error(error_at(reader, XmlErrorKind.XmlInvalidAttribute))
     }
     reader.index += 1
     var out = ""
@@ -369,7 +369,7 @@ fn parse_quoted_value(reader XmlReader) Result[str, XmlError] {
             return Success(out)
         }
         if ch == 60 {
-            return Error(error_at(reader, XmlInvalidAttribute))
+            return Error(error_at(reader, XmlErrorKind.XmlInvalidAttribute))
         }
         if ch == 38 {
             const replacement = read_entity(reader)?
@@ -379,7 +379,7 @@ fn parse_quoted_value(reader XmlReader) Result[str, XmlError] {
         out += str::slice(reader.text, reader.index, reader.index + 1)
         reader.index += 1
     }
-    return Error(error_at(reader, XmlUnexpectedEnd))
+    return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
 }
 
 /// Read one attribute.
@@ -387,7 +387,7 @@ fn parse_attribute(reader XmlReader) Result[XmlAttribute, XmlError] {
     skip_space(reader)
     const name = parse_name(reader)?
     skip_space(reader)
-    expect_byte(reader, 61, XmlInvalidAttribute)?
+    expect_byte(reader, 61, XmlErrorKind.XmlInvalidAttribute)?
     skip_space(reader)
     const value = parse_quoted_value(reader)?
     return Success(XmlAttribute { name = name, value = value })
@@ -408,20 +408,20 @@ fn map_has(entries Map[str, str], key str) bool {
 /// Parse a start tag and its content, returning the completed element.
 fn parse_element(reader XmlReader, depth i32) Result[XmlElement, XmlError] {
     if (depth > MAX_DEPTH) {
-        return Error(error_at(reader, XmlDepthExceeded))
+        return Error(error_at(reader, XmlErrorKind.XmlDepthExceeded))
     }
-    expect_byte(reader, 60, XmlInvalidName)?
+    expect_byte(reader, 60, XmlErrorKind.XmlInvalidName)?
     const name = parse_name(reader)?
     var attributes Map[str, str] = [:]
     for {
         skip_space(reader)
         if reader.index >= reader.text.len {
-            return Error(error_at(reader, XmlUnexpectedEnd))
+            return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
         }
         const ch = reader.text[reader.index]
         if ch == 47 {
             reader.index += 1
-            expect_byte(reader, 62, XmlInvalidAttribute)?
+            expect_byte(reader, 62, XmlErrorKind.XmlInvalidAttribute)?
             return Success(XmlElement { name = name, attributes = attributes, children = [] })
         }
         if ch == 62 {
@@ -430,7 +430,7 @@ fn parse_element(reader XmlReader, depth i32) Result[XmlElement, XmlError] {
         }
         const attribute = parse_attribute(reader)?
         if map_has(attributes, attribute.name) {
-            return Error(error_at(reader, XmlDuplicateAttribute(attribute.name)))
+            return Error(error_at(reader, XmlErrorKind.XmlDuplicateAttribute(attribute.name)))
         }
         attributes[attribute.name] = attribute.value
     }
@@ -440,12 +440,12 @@ fn parse_element(reader XmlReader, depth i32) Result[XmlElement, XmlError] {
     {
         if reader.text[reader.index] == 60 {
             if reader.index + 1 < reader.text.len && reader.text[reader.index + 1] == 47 {
-                expect_literal(reader, "</", XmlInvalidName)?
+                expect_literal(reader, "</", XmlErrorKind.XmlInvalidName)?
                 const found = parse_name(reader)?
                 skip_space(reader)
-                expect_byte(reader, 62, XmlInvalidAttribute)?
+                expect_byte(reader, 62, XmlErrorKind.XmlInvalidAttribute)?
                 if found != name {
-                    return Error(error_at(reader, XmlMismatchedTag(name, found)))
+                    return Error(error_at(reader, XmlErrorKind.XmlMismatchedTag(name, found)))
                 }
                 return Success(XmlElement {
                         name = name,
@@ -466,23 +466,23 @@ fn parse_element(reader XmlReader, depth i32) Result[XmlElement, XmlError] {
                 continue
             }
             if reader.index + 1 < reader.text.len && reader.text[reader.index + 1] == 33 {
-                return Error(error_at(reader, XmlInvalidDeclaration))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidDeclaration))
             }
             const child = parse_element(reader, depth + 1)?
-            children += [XmlElementNode(child)]
+            children += [XmlNode.XmlElementNode(child)]
         } else {
             const text = parse_text(reader)?
             if text.len > 0 {
-                children += [XmlText(text)]
+                children += [XmlNode.XmlText(text)]
             }
         }
     }
-    return Error(error_at(reader, XmlUnexpectedEnd))
+    return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
 }
 
 /// Parse a comment node.
 fn parse_comment_node(reader XmlReader) Result[XmlNode, XmlError] {
-    expect_literal(reader, "<!--", XmlInvalidComment)?
+    expect_literal(reader, "<!--", XmlErrorKind.XmlInvalidComment)?
     const start = reader.index
     for reader.index < reader.text.len
         : invariant reader.index <= reader.text.len
@@ -493,21 +493,21 @@ fn parse_comment_node(reader XmlReader) Result[XmlNode, XmlError] {
             reader.text[reader.index + 2] == 62 {
                 const content = str::slice(reader.text, start, reader.index)
             reader.index += 3
-            return Success(XmlComment(content))
+            return Success(XmlNode.XmlComment(content))
         }
         if reader.index + 1 < reader.text.len &&
             reader.text[reader.index] == 45 &&
             reader.text[reader.index + 1] == 45 {
-                return Error(error_at(reader, XmlInvalidComment))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidComment))
         }
         reader.index += 1
     }
-    return Error(error_at(reader, XmlUnexpectedEnd))
+    return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
 }
 
 /// Parse a CDATA node.
 fn parse_cdata_node(reader XmlReader) Result[XmlNode, XmlError] {
-    expect_literal(reader, "<![CDATA[", XmlInvalidCdata)?
+    expect_literal(reader, "<![CDATA[", XmlErrorKind.XmlInvalidCdata)?
     const start = reader.index
     for reader.index + 2 < reader.text.len
         : invariant reader.index <= reader.text.len
@@ -517,19 +517,19 @@ fn parse_cdata_node(reader XmlReader) Result[XmlNode, XmlError] {
             reader.text[reader.index + 2] == 62 {
                 const content = str::slice(reader.text, start, reader.index)
             reader.index += 3
-            return Success(XmlCdata(content))
+            return Success(XmlNode.XmlCdata(content))
         }
         reader.index += 1
     }
-    return Error(error_at(reader, XmlUnexpectedEnd))
+    return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
 }
 
 /// Parse a processing instruction.
 fn parse_pi_node(reader XmlReader) Result[XmlNode, XmlError] {
-    expect_literal(reader, "<?", XmlInvalidDeclaration)?
+    expect_literal(reader, "<?", XmlErrorKind.XmlInvalidDeclaration)?
     const target = parse_name(reader)?
     if target == "xml" {
-        return Error(error_at(reader, XmlReservedTarget(target)))
+        return Error(error_at(reader, XmlErrorKind.XmlReservedTarget(target)))
     }
     const start = reader.index
     for reader.index + 1 < reader.text.len
@@ -538,18 +538,18 @@ fn parse_pi_node(reader XmlReader) Result[XmlNode, XmlError] {
         if reader.text[reader.index] == 63 && reader.text[reader.index + 1] == 62 {
             const content = trim_text(str::slice(reader.text, start, reader.index))
             reader.index += 2
-            return Success(XmlProcessingInstruction(target, content))
+            return Success(XmlNode.XmlProcessingInstruction(target, content))
         }
         reader.index += 1
     }
-    return Error(error_at(reader, XmlUnexpectedEnd))
+    return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
 }
 
 /// Parse a DOCTYPE declaration.
 fn parse_doctype_node(reader XmlReader) Result[XmlNode, XmlError] {
-    expect_literal(reader, "<!DOCTYPE", XmlInvalidDoctype)?
+    expect_literal(reader, "<!DOCTYPE", XmlErrorKind.XmlInvalidDoctype)?
     if reader.index >= reader.text.len || !is_space(reader.text[reader.index]) {
-        return Error(error_at(reader, XmlInvalidDoctype))
+        return Error(error_at(reader, XmlErrorKind.XmlInvalidDoctype))
     }
     skip_space(reader)
     const start = reader.index
@@ -580,18 +580,18 @@ fn parse_doctype_node(reader XmlReader) Result[XmlNode, XmlError] {
         } else if ch == 62 && brackets == 0 {
             const content = trim_text(str::slice(reader.text, start, reader.index))
             reader.index += 1
-            return Success(XmlDoctype(content))
+            return Success(XmlNode.XmlDoctype(content))
         }
         reader.index += 1
     }
-    return Error(error_at(reader, XmlUnexpectedEnd))
+    return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
 }
 
 /// Parse the XML declaration.
 fn parse_declaration(reader XmlReader) Result[XmlDeclaration, XmlError] {
-    expect_literal(reader, "<?xml", XmlInvalidDeclaration)?
+    expect_literal(reader, "<?xml", XmlErrorKind.XmlInvalidDeclaration)?
     if reader.index >= reader.text.len || !is_space(reader.text[reader.index]) {
-        return Error(error_at(reader, XmlInvalidDeclaration))
+        return Error(error_at(reader, XmlErrorKind.XmlInvalidDeclaration))
     }
     var version = ""
     var encoding Option[str] = None
@@ -606,39 +606,39 @@ fn parse_declaration(reader XmlReader) Result[XmlDeclaration, XmlError] {
             break
         }
         if reader.index >= reader.text.len {
-            return Error(error_at(reader, XmlUnexpectedEnd))
+            return Error(error_at(reader, XmlErrorKind.XmlUnexpectedEnd))
         }
         const attribute = parse_attribute(reader)?
         if attribute.name == "version" {
             if seen_version {
-                return Error(error_at(reader, XmlInvalidDeclaration))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidDeclaration))
             }
             version = attribute.value
             seen_version = true
         } else if attribute.name == "encoding" {
             if seen_encoding {
-                return Error(error_at(reader, XmlInvalidDeclaration))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidDeclaration))
             }
             encoding = Some(attribute.value)
             seen_encoding = true
         } else if attribute.name == "standalone" {
             if seen_standalone {
-                return Error(error_at(reader, XmlInvalidDeclaration))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidDeclaration))
             }
             if attribute.value == "yes" {
                 standalone = Some(true)
             } else if attribute.value == "no" {
                 standalone = Some(false)
             } else {
-                return Error(error_at(reader, XmlInvalidDeclaration))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidDeclaration))
             }
             seen_standalone = true
         } else {
-            return Error(error_at(reader, XmlInvalidDeclaration))
+            return Error(error_at(reader, XmlErrorKind.XmlInvalidDeclaration))
         }
     }
     if version.len == 0 {
-        return Error(error_at(reader, XmlInvalidDeclaration))
+        return Error(error_at(reader, XmlErrorKind.XmlInvalidDeclaration))
     }
     return Success(XmlDeclaration {
             version = version,
@@ -666,7 +666,7 @@ fn parse_prolog(reader XmlReader) Result[List[XmlNode], XmlError] {
         }
         if starts_with_at(reader, "<!DOCTYPE") {
             if seen_doctype {
-                return Error(error_at(reader, XmlInvalidDoctype))
+                return Error(error_at(reader, XmlErrorKind.XmlInvalidDoctype))
             }
             nodes += [parse_doctype_node(reader)?]
             seen_doctype = true
@@ -677,11 +677,11 @@ fn parse_prolog(reader XmlReader) Result[List[XmlNode], XmlError] {
                 (reader.text[reader.index + 1] == 47 ||
                 reader.text[reader.index + 1] == 33 ||
                 reader.text[reader.index + 1] == 63) {
-                    return Error(error_at(reader, XmlUnexpectedByte(reader.text[reader.index + 1])))
+                    return Error(error_at(reader, XmlErrorKind.XmlUnexpectedByte(reader.text[reader.index + 1])))
             }
             break
         }
-        return Error(error_at(reader, XmlUnexpectedByte(peek(reader))))
+        return Error(error_at(reader, XmlErrorKind.XmlUnexpectedByte(peek(reader))))
     }
     return Success(nodes)
 }
@@ -704,9 +704,9 @@ fn parse_epilog(reader XmlReader) Result[List[XmlNode], XmlError] {
         }
         if peek(reader) == 60 && reader.index + 1 < reader.text.len &&
             is_name_start(reader.text[reader.index + 1]) {
-                return Error(error_at(reader, XmlMultipleRoots))
+                return Error(error_at(reader, XmlErrorKind.XmlMultipleRoots))
         }
-        return Error(error_at(reader, XmlTrailingData))
+        return Error(error_at(reader, XmlErrorKind.XmlTrailingData))
     }
     return Success(nodes)
 }
@@ -729,15 +729,15 @@ pub fn parse(text str) Result[XmlDocument, XmlError] {
     const prolog = parse_prolog(reader)?
     skip_space(reader)
     if reader.index >= reader.text.len {
-        return Error(error_at(reader, XmlNoRoot))
+        return Error(error_at(reader, XmlErrorKind.XmlNoRoot))
     }
     if peek(reader) != 60 {
-        return Error(error_at(reader, XmlUnexpectedByte(peek(reader))))
+        return Error(error_at(reader, XmlErrorKind.XmlUnexpectedByte(peek(reader))))
     }
     const root = parse_element(reader, 0)?
     const epilog = parse_epilog(reader)?
     if reader.index < reader.text.len {
-        return Error(error_at(reader, XmlTrailingData))
+        return Error(error_at(reader, XmlErrorKind.XmlTrailingData))
     }
     return Success(XmlDocument {
             declaration = declaration,
@@ -775,7 +775,7 @@ pub fn child_elements(element XmlElement) List[XmlElement] {
         : invariant out.len >= 0
     {
         match child {
-            XmlElementNode(inner) => {
+            XmlNode.XmlElementNode(inner) => {
                 out += [inner]
             }
             _                     => {
@@ -789,7 +789,7 @@ pub fn child_elements(element XmlElement) List[XmlElement] {
 pub fn child(element XmlElement, name str) Option[XmlElement] {
     for child in element.children {
         match child {
-            XmlElementNode(inner) => {
+            XmlNode.XmlElementNode(inner) => {
                 if inner.name == name {
                     return Some(inner)
                 }
@@ -808,7 +808,7 @@ pub fn elements_named(element XmlElement, name str) List[XmlElement] {
         : invariant out.len >= 0
     {
         match child {
-            XmlElementNode(inner) => {
+            XmlNode.XmlElementNode(inner) => {
                 if inner.name == name {
                     out += [inner]
                 }
@@ -827,7 +827,7 @@ pub fn descendants(element XmlElement) List[XmlElement] {
         : invariant out.len >= 0
     {
         match child {
-            XmlElementNode(inner) => {
+            XmlNode.XmlElementNode(inner) => {
                 out += [inner]
                 for nested in descendants(inner) {
                     out += [nested]
@@ -847,10 +847,10 @@ pub fn text(element XmlElement) str {
         : invariant out.len >= 0
     {
         match child {
-            XmlText(value)  => {
+            XmlNode.XmlText(value)  => {
                 out += value
             }
-            XmlCdata(value) => {
+            XmlNode.XmlCdata(value) => {
                 out += value
             }
             _               => {
@@ -867,13 +867,13 @@ pub fn text_content(element XmlElement) str {
         : invariant out.len >= 0
     {
         match child {
-            XmlText(value)        => {
+            XmlNode.XmlText(value)        => {
                 out += value
             }
-            XmlCdata(value)       => {
+            XmlNode.XmlCdata(value)       => {
                 out += value
             }
-            XmlElementNode(inner) => {
+            XmlNode.XmlElementNode(inner) => {
                 out += text_content(inner)
             }
             _                     => {
@@ -947,29 +947,29 @@ pub pure fn with_child(value XmlElement, child XmlNode) XmlElement
 pub pure fn with_text(value XmlElement, content str) XmlElement
     : post r => r.children.len == value.children.len + 1
     =>
-    with_child(value, XmlText(content))
+    with_child(value, XmlNode.XmlText(content))
 
 /// Create a text node.
-pub pure fn text_node(content str) XmlNode => XmlText(content)
+pub pure fn text_node(content str) XmlNode => XmlNode.XmlText(content)
 
 /// Create a comment node. Comments may not contain `--` or end with `-`.
 pub pure fn comment(content str) XmlNode
     : pre !contains_text(content, "--")
     : pre !ends_with(content, "-")
     =>
-    XmlComment(content)
+    XmlNode.XmlComment(content)
 
 /// Create a CDATA node.
-pub pure fn cdata(content str) XmlNode => XmlCdata(content)
+pub pure fn cdata(content str) XmlNode => XmlNode.XmlCdata(content)
 
 /// Create a processing-instruction node.
 pub pure fn processing_instruction(target str, content str) XmlNode
     : pre target.len > 0
     =>
-    XmlProcessingInstruction(target, content)
+    XmlNode.XmlProcessingInstruction(target, content)
 
 /// Create a DOCTYPE node.
-pub pure fn doctype(content str) XmlNode => XmlDoctype(content)
+pub pure fn doctype(content str) XmlNode => XmlNode.XmlDoctype(content)
 
 /// Create a document with `root` and no declaration or surrounding markup.
 pub pure fn document(root XmlElement) XmlDocument =>
@@ -1094,18 +1094,18 @@ fn cdata_markup(text str) str =>
 
 /// Render a node without added whitespace.
 fn node_markup(node XmlNode) str => match node {
-    XmlElementNode(value) => element_markup(value)
-    XmlText(value) => escape_text(value)
-    XmlComment(value) => "<!--" + value + "-->"
-    XmlCdata(value) => cdata_markup(value)
-    XmlProcessingInstruction(target, content) => {
+    XmlNode.XmlElementNode(value) => element_markup(value)
+    XmlNode.XmlText(value) => escape_text(value)
+    XmlNode.XmlComment(value) => "<!--" + value + "-->"
+    XmlNode.XmlCdata(value) => cdata_markup(value)
+    XmlNode.XmlProcessingInstruction(target, content) => {
         if content.len == 0 {
             "<?" + target + "?>"
         } else {
             "<?" + target + " " + content + "?>"
         }
     }
-    XmlDoctype(value) => {
+    XmlNode.XmlDoctype(value) => {
         if value.len == 0 {
             "<!DOCTYPE>"
         } else {
@@ -1182,10 +1182,10 @@ fn indent_text(count i32) str {
 fn has_text_children(value XmlElement) bool {
     for child in value.children {
         match child {
-            XmlText(_)  => {
+            XmlNode.XmlText(_)  => {
                 return true
             }
-            XmlCdata(_) => {
+            XmlNode.XmlCdata(_) => {
                 return true
             }
             _           => {
@@ -1197,7 +1197,7 @@ fn has_text_children(value XmlElement) bool {
 
 /// Render a node with indentation.
 fn pretty_node(node XmlNode, depth i32, spaces i32) str => match node {
-    XmlElementNode(value) => pretty_element(value, depth, spaces)
+    XmlNode.XmlElementNode(value) => pretty_element(value, depth, spaces)
     _                     => indent_text(depth * spaces) + node_markup(node)
 }
 
@@ -1253,25 +1253,25 @@ pub fn write(document XmlDocument) str => stringify(document)
 /// Format an error as a human-readable line and column message.
 pub fn message(reason XmlError) str => "XML error at line " + $"{reason.line}" +
 ", column " + $"{reason.column}" + ": " + match reason.kind {
-    XmlUnexpectedEnd                  => "unexpected end of input"
-    XmlUnexpectedByte(ch)             => "unexpected byte " + $"{ch}"
-    XmlInvalidName                    => "invalid name"
-    XmlInvalidAttribute               => "invalid attribute"
-    XmlDuplicateAttribute(name)       => "duplicate attribute '" + name + "'"
-    XmlMismatchedTag(expected, found) => "mismatched tag: expected </" + expected +
+    XmlErrorKind.XmlUnexpectedEnd                  => "unexpected end of input"
+    XmlErrorKind.XmlUnexpectedByte(ch)             => "unexpected byte " + $"{ch}"
+    XmlErrorKind.XmlInvalidName                    => "invalid name"
+    XmlErrorKind.XmlInvalidAttribute               => "invalid attribute"
+    XmlErrorKind.XmlDuplicateAttribute(name)       => "duplicate attribute '" + name + "'"
+    XmlErrorKind.XmlMismatchedTag(expected, found) => "mismatched tag: expected </" + expected +
     "> but found </" + found + ">"
-    XmlUnknownEntity(name)            => "unknown entity '&" + name + ";'"
-    XmlInvalidEntity                  => "invalid entity reference"
-    XmlInvalidCharacter               => "invalid character"
-    XmlInvalidComment                 => "invalid comment"
-    XmlInvalidCdata                   => "invalid CDATA section"
-    XmlInvalidDeclaration             => "invalid declaration"
-    XmlInvalidDoctype                 => "invalid DOCTYPE"
-    XmlMultipleRoots                  => "multiple root elements"
-    XmlNoRoot                         => "no root element"
-    XmlTrailingData                   => "trailing data"
-    XmlDepthExceeded                  => "nesting depth exceeded"
-    XmlReservedTarget(target)         => "reserved processing-instruction target '" + target + "'"
+    XmlErrorKind.XmlUnknownEntity(name)            => "unknown entity '&" + name + ";'"
+    XmlErrorKind.XmlInvalidEntity                  => "invalid entity reference"
+    XmlErrorKind.XmlInvalidCharacter               => "invalid character"
+    XmlErrorKind.XmlInvalidComment                 => "invalid comment"
+    XmlErrorKind.XmlInvalidCdata                   => "invalid CDATA section"
+    XmlErrorKind.XmlInvalidDeclaration             => "invalid declaration"
+    XmlErrorKind.XmlInvalidDoctype                 => "invalid DOCTYPE"
+    XmlErrorKind.XmlMultipleRoots                  => "multiple root elements"
+    XmlErrorKind.XmlNoRoot                         => "no root element"
+    XmlErrorKind.XmlTrailingData                   => "trailing data"
+    XmlErrorKind.XmlDepthExceeded                  => "nesting depth exceeded"
+    XmlErrorKind.XmlReservedTarget(target)         => "reserved processing-instruction target '" + target + "'"
 }
 
 fn must_parse(text str) XmlDocument => match parse(text) {
@@ -1319,10 +1319,10 @@ test "parses mixed content, CDATA, comments, and instructions" {
     var kinds = 0
     for node in children(document.root) {
         match node {
-            XmlComment(_) => {
+            XmlNode.XmlComment(_) => {
                 kinds += 1
             }
-            XmlProcessingInstruction(target, content) => {
+            XmlNode.XmlProcessingInstruction(target, content) => {
                 if target == "pi" && content == "value" {
                     kinds += 10
                 }
@@ -1384,14 +1384,14 @@ test "builds and round trips" {
 
 test "pretty printing preserves mixed content" {
     const root = with_child(
-        with_child(element("root"), XmlElementNode(element("a"))),
-        XmlElementNode(element("b")))
+        with_child(element("root"), XmlNode.XmlElementNode(element("a"))),
+        XmlNode.XmlElementNode(element("b")))
     const value = document(root)
     const pretty = stringify_pretty(value, 2)
     assert contains_text(pretty, "\n  <a/>")
     assert contains_text(pretty, "\n  <b/>")
     const mixed_root = with_text(
-        with_child(element("root"), XmlElementNode(element("b"))), "text")
+        with_child(element("root"), XmlNode.XmlElementNode(element("b"))), "text")
     const mixed = stringify_pretty(document(mixed_root), 2)
     assert mixed == "<root><b/>text</root>"
 }

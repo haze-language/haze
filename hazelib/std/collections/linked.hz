@@ -20,36 +20,36 @@ pub type LinkedListPop[T] {
 }
 
 pub pure fn linked_list_is_empty[T](values LinkedList[T]) bool => match values {
-    LinkedListNil        => true
-    LinkedListCons(_, _) => false
+    LinkedList.LinkedListNil        => true
+    LinkedList.LinkedListCons(_, _) => false
 }
 
 pub pure fn linked_list_len[T](values LinkedList[T]) i32 => match values {
-    LinkedListNil           => 0
-    LinkedListCons(_, tail) => 1 + linked_list_len(tail)
+    LinkedList.LinkedListNil           => 0
+    LinkedList.LinkedListCons(_, tail) => 1 + linked_list_len(tail)
 }
 
 pub pure fn linked_list_head[T](values LinkedList[T]) Option[T] => match values {
-    LinkedListNil           => None
-    LinkedListCons(head, _) => Some(head)
+    LinkedList.LinkedListNil           => None
+    LinkedList.LinkedListCons(head, _) => Some(head)
 }
 
 pub pure fn linked_list_tail[T](values LinkedList[T]) Option[LinkedList[T]] => match values {
-    LinkedListNil           => None
-    LinkedListCons(_, tail) => Some(tail)
+    LinkedList.LinkedListNil           => None
+    LinkedList.LinkedListCons(_, tail) => Some(tail)
 }
 
 pub pure fn linked_list_last[T](values LinkedList[T]) Option[T] => match values {
-    LinkedListNil              => None
-    LinkedListCons(head, tail) => match tail {
-        LinkedListNil        => Some(head)
-        LinkedListCons(_, _) => linked_list_last(tail)
+    LinkedList.LinkedListNil              => None
+    LinkedList.LinkedListCons(head, tail) => match tail {
+        LinkedList.LinkedListNil        => Some(head)
+        LinkedList.LinkedListCons(_, _) => linked_list_last(tail)
     }
 }
 
 pub pure fn linked_list_contains[T](values LinkedList[T], value T) bool => match values {
-    LinkedListNil              => false
-    LinkedListCons(head, tail) =>
+    LinkedList.LinkedListNil              => false
+    LinkedList.LinkedListCons(head, tail) =>
         if head == value {
             true
         } else {
@@ -57,13 +57,13 @@ pub pure fn linked_list_contains[T](values LinkedList[T], value T) bool => match
         }
 }
 
-pub fn linked_list_of[T](value T) LinkedList[T] => LinkedListCons(value, LinkedListNil)
+pub fn linked_list_of[T](value T) LinkedList[T] => LinkedList.LinkedListCons(value, LinkedList.LinkedListNil)
 
 fn from_list_impl[T](values List[T], index i32) LinkedList[T] =>
     if index >= values.len {
-        LinkedListNil
+        LinkedList.LinkedListNil
     } else {
-        LinkedListCons(values[index], from_list_impl(values, index + 1))
+        LinkedList.LinkedListCons(values[index], from_list_impl(values, index + 1))
     }
 
 pub fn linked_list_from_list[T](values List[T]) LinkedList[T]
@@ -72,10 +72,10 @@ pub fn linked_list_from_list[T](values List[T]) LinkedList[T]
 
 fn to_list_impl[T](values LinkedList[T], out List[T]) List[T] {
     match values {
-        LinkedListNil              => {
+        LinkedList.LinkedListNil              => {
             return out
         }
-        LinkedListCons(head, tail) => {
+        LinkedList.LinkedListCons(head, tail) => {
             var acc = out
             acc += [head]
             return to_list_impl(tail, acc)
@@ -94,11 +94,11 @@ pub fn linked_list_to_list[T](values LinkedList[T]) List[T]
 pub fn linked_list_push_front[T](values LinkedList[T], value T) LinkedList[T]
     : post r => linked_list_len(r) == linked_list_len(values) + 1
     : post r => linked_list_head(r) is Some(_)
-    => LinkedListCons(value, values)
+    => LinkedList.LinkedListCons(value, values)
 
 fn push_back_impl[T](values LinkedList[T], value T) LinkedList[T] => match values {
-    LinkedListNil              => LinkedListCons(value, LinkedListNil)
-    LinkedListCons(head, tail) => LinkedListCons(head, push_back_impl(tail, value))
+    LinkedList.LinkedListNil              => LinkedList.LinkedListCons(value, LinkedList.LinkedListNil)
+    LinkedList.LinkedListCons(head, tail) => LinkedList.LinkedListCons(head, push_back_impl(tail, value))
 }
 
 pub fn linked_list_push_back[T](values LinkedList[T], value T) LinkedList[T]
@@ -109,8 +109,8 @@ fn pop_record[T](value T, rest LinkedList[T]) Option[LinkedListPop[T]] =>
     Some(LinkedListPop[T] { value = value, rest = rest })
 
 fn pop_front_impl[T](values LinkedList[T]) Option[LinkedListPop[T]] => match values {
-    LinkedListNil              => None
-    LinkedListCons(head, tail) => pop_record(head, tail)
+    LinkedList.LinkedListNil              => None
+    LinkedList.LinkedListCons(head, tail) => pop_record(head, tail)
 }
 
 pub fn linked_list_pop_front[T](values LinkedList[T]) Option[LinkedListPop[T]]
@@ -119,19 +119,19 @@ pub fn linked_list_pop_front[T](values LinkedList[T]) Option[LinkedListPop[T]]
 
 fn pop_back_impl[T](values LinkedList[T]) Option[LinkedListPop[T]] {
     match values {
-        LinkedListNil              => {
+        LinkedList.LinkedListNil              => {
             return None
         }
-        LinkedListCons(head, tail) => {
+        LinkedList.LinkedListCons(head, tail) => {
             match tail {
-                LinkedListNil        => {
-                    return pop_record(head, LinkedListNil)
+                LinkedList.LinkedListNil        => {
+                    return pop_record(head, LinkedList.LinkedListNil)
                 }
-                LinkedListCons(_, _) => {
+                LinkedList.LinkedListCons(_, _) => {
                     const popped = pop_back_impl(tail)
                     match popped {
                         Some(item) => {
-                            return pop_record(item.value, LinkedListCons(head, item.rest))
+                            return pop_record(item.value, LinkedList.LinkedListCons(head, item.rest))
                         }
                         None       => {
                             return None
@@ -150,11 +150,11 @@ pub fn linked_list_pop_back[T](values LinkedList[T]) Option[LinkedListPop[T]]
 
 fn reverse_impl[T](values LinkedList[T], acc LinkedList[T]) LinkedList[T] {
     match values {
-        LinkedListNil              => {
+        LinkedList.LinkedListNil              => {
             return acc
         }
-        LinkedListCons(head, tail) => {
-            return reverse_impl(tail, LinkedListCons(head, acc))
+        LinkedList.LinkedListCons(head, tail) => {
+            return reverse_impl(tail, LinkedList.LinkedListCons(head, acc))
         }
     }
     return acc
@@ -163,17 +163,17 @@ fn reverse_impl[T](values LinkedList[T], acc LinkedList[T]) LinkedList[T] {
 pub fn linked_list_reverse[T](values LinkedList[T]) LinkedList[T]
     : post r => linked_list_len(r) == linked_list_len(values)
 {
-    var empty LinkedList[T] = LinkedListNil
+    var empty LinkedList[T] = LinkedList.LinkedListNil
     return reverse_impl(values, empty)
 }
 
 fn concat_impl[T](first LinkedList[T], second LinkedList[T]) LinkedList[T] {
     match first {
-        LinkedListNil              => {
+        LinkedList.LinkedListNil              => {
             return second
         }
-        LinkedListCons(head, tail) => {
-            return LinkedListCons(head, concat_impl(tail, second))
+        LinkedList.LinkedListCons(head, tail) => {
+            return LinkedList.LinkedListCons(head, concat_impl(tail, second))
         }
     }
     return second
@@ -185,14 +185,14 @@ pub fn linked_list_concat[T](first LinkedList[T], second LinkedList[T]) LinkedLi
 
 fn map_impl[T, U](values LinkedList[T], f fn(T) U) LinkedList[U] {
     match values {
-        LinkedListNil              => {
-            return LinkedListNil
+        LinkedList.LinkedListNil              => {
+            return LinkedList.LinkedListNil
         }
-        LinkedListCons(head, tail) => {
-            return LinkedListCons(f(head), map_impl(tail, f))
+        LinkedList.LinkedListCons(head, tail) => {
+            return LinkedList.LinkedListCons(f(head), map_impl(tail, f))
         }
     }
-    return LinkedListNil
+    return LinkedList.LinkedListNil
 }
 
 pub fn linked_list_map[T, U](values LinkedList[T], f fn(T) U) LinkedList[U]
@@ -201,17 +201,17 @@ pub fn linked_list_map[T, U](values LinkedList[T], f fn(T) U) LinkedList[U]
 
 fn filter_impl[T](values LinkedList[T], keep fn(T) bool) LinkedList[T] {
     match values {
-        LinkedListNil              => {
-            return LinkedListNil
+        LinkedList.LinkedListNil              => {
+            return LinkedList.LinkedListNil
         }
-        LinkedListCons(head, tail) => {
+        LinkedList.LinkedListCons(head, tail) => {
             if keep(head) {
-                return LinkedListCons(head, filter_impl(tail, keep))
+                return LinkedList.LinkedListCons(head, filter_impl(tail, keep))
             }
             return filter_impl(tail, keep)
         }
     }
-    return LinkedListNil
+    return LinkedList.LinkedListNil
 }
 
 pub fn linked_list_filter[T](values LinkedList[T], keep fn(T) bool) LinkedList[T]
@@ -223,10 +223,10 @@ pub fn linked_list_fold[T, A](values LinkedList[T], init A, f fn(A, T) A) A {
     var current = values
     for !linked_list_is_empty(current) {
         match current {
-            LinkedListNil              => {
+            LinkedList.LinkedListNil              => {
                 return acc
             }
-            LinkedListCons(head, tail) => {
+            LinkedList.LinkedListCons(head, tail) => {
                 acc = f(acc, head)
                 current = tail
             }
@@ -242,10 +242,10 @@ pub pure fn linked_list_get[T](values LinkedList[T], index i32) Option[T]
         return linked_list_head(values)
     }
     match values {
-        LinkedListNil           => {
+        LinkedList.LinkedListNil           => {
             return None
         }
-        LinkedListCons(_, tail) => {
+        LinkedList.LinkedListCons(_, tail) => {
             return linked_list_get(tail, index - 1)
         }
     }
@@ -259,10 +259,10 @@ pub pure fn linked_list_index_of[T](values LinkedList[T], value T) Option[i32] {
         : invariant index >= 0
     {
         match current {
-            LinkedListNil              => {
+            LinkedList.LinkedListNil              => {
                 return None
             }
-            LinkedListCons(head, tail) => {
+            LinkedList.LinkedListCons(head, tail) => {
                 if head == value {
                     return Some(index)
                 }
@@ -276,14 +276,14 @@ pub pure fn linked_list_index_of[T](values LinkedList[T], value T) Option[i32] {
 
 fn insert_at_impl[T](values LinkedList[T], index i32, value T) LinkedList[T] {
     if index == 0 {
-        return LinkedListCons(value, values)
+        return LinkedList.LinkedListCons(value, values)
     }
     match values {
-        LinkedListNil              => {
-            return LinkedListCons(value, LinkedListNil)
+        LinkedList.LinkedListNil              => {
+            return LinkedList.LinkedListCons(value, LinkedList.LinkedListNil)
         }
-        LinkedListCons(head, tail) => {
-            return LinkedListCons(head, insert_at_impl(tail, index - 1, value))
+        LinkedList.LinkedListCons(head, tail) => {
+            return LinkedList.LinkedListCons(head, insert_at_impl(tail, index - 1, value))
         }
     }
     return values
@@ -297,17 +297,17 @@ pub fn linked_list_insert_at[T](values LinkedList[T], index i32, value T) Linked
 
 fn remove_at_impl[T](values LinkedList[T], index i32) Option[LinkedList[T]] {
     match values {
-        LinkedListNil              => {
+        LinkedList.LinkedListNil              => {
             return None
         }
-        LinkedListCons(head, tail) => {
+        LinkedList.LinkedListCons(head, tail) => {
             if index == 0 {
                 return Some(tail)
             }
             const rest = remove_at_impl(tail, index - 1)
             match rest {
                 Some(remaining) => {
-                    return Some(LinkedListCons(head, remaining))
+                    return Some(LinkedList.LinkedListCons(head, remaining))
                 }
                 None            => {
                     return None
@@ -324,10 +324,10 @@ pub fn linked_list_remove_at[T](values LinkedList[T], index i32) Option[LinkedLi
 {
     if index == 0 {
         match values {
-            LinkedListNil           => {
+            LinkedList.LinkedListNil           => {
                 return None
             }
-            LinkedListCons(_, tail) => {
+            LinkedList.LinkedListCons(_, tail) => {
                 return Some(tail)
             }
         }
@@ -339,7 +339,7 @@ fn main() {
 }
 
 test "linked list basics" {
-    var values LinkedList[i32] = LinkedListNil
+    var values LinkedList[i32] = LinkedList.LinkedListNil
     assert linked_list_is_empty(values)
     values = linked_list_push_front(values, 2)
     values = linked_list_push_front(values, 1)
@@ -404,7 +404,7 @@ test "linked list indexing and insertion" {
 }
 
 test "empty and out of range behavior" {
-    const empty LinkedList[i32] = LinkedListNil
+    const empty LinkedList[i32] = LinkedList.LinkedListNil
     assert linked_list_pop_front(empty) is None
     assert linked_list_pop_back(empty) is None
     assert linked_list_head(empty) is None

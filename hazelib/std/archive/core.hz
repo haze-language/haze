@@ -229,14 +229,14 @@ fn tar_header(name str, size i64, mode u32, modified i64, typeflag u8) bytes {
 /// Parse a tar numeric field, accepting both octal and GNU base-256 encoding.
 fn tar_number(data bytes, offset u64, width u64) Result[i64, ArchiveError] {
     if offset + width > data.len
-        return Error(ArchiveTruncated)
+        return Error(ArchiveError.ArchiveTruncated)
     if (data[offset] & 128) != 0 {
         var value u64 = cast[u64](data[offset] & 127)
         for i in offset + 1..offset + width {
             value = (value << 8) | cast[u64](data[i])
         }
         if value > 9223372036854775807
-            return Error(ArchiveTooLarge)
+            return Error(ArchiveError.ArchiveTooLarge)
         return Success(cast[i64](value))
     }
     var index = offset
@@ -251,7 +251,7 @@ fn tar_number(data bytes, offset u64, width u64) Result[i64, ArchiveError] {
         if ch == 0 || ch == 32
             break
         if ch < 48 || ch > 55
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         value = value * 8 + cast[i64](ch - 48)
         index += 1
     }
@@ -277,7 +277,7 @@ pub fn tar_create(entries List[Entry]) Result[bytes, ArchiveError] {
         var size i64 = 0
         if (!value.is_dir) {
             if value.data.len > cast[u64](TAR_MAX_SIZE)
-                return Error(ArchiveTooLarge)
+                return Error(ArchiveError.ArchiveTooLarge)
             size = cast[i64](value.data.len)
         }
         const mode = if value.mode == 0 {
@@ -385,7 +385,7 @@ pub fn tar_entries(data bytes) Result[List[Entry], ArchiveError] {
         const expected = tar_number(data, offset + 148, 8)?
         const actual = cast[i64](byte_sum(check_block))
         if expected != actual
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         var name = field_text(header, 0, 100)
         const prefix = field_text(header, 345, 155)
         if prefix.len > 0
@@ -396,7 +396,7 @@ pub fn tar_entries(data bytes) Result[List[Entry], ArchiveError] {
         const modified = tar_number(data, offset + 136, 12)?
         const data_start = offset + TAR_BLOCK_SIZE
         if size < 0 || data_start + cast[u64](size) > data.len
-            return Error(ArchiveTruncated)
+            return Error(ArchiveError.ArchiveTruncated)
         if typeflag == 76 {
             const raw = bytes::slice(data, data_start, data_start + cast[u64](size))
             pending_long = Some(trim_nul(raw))
@@ -428,7 +428,7 @@ pub fn tar_entries(data bytes) Result[List[Entry], ArchiveError] {
         pending_path = None
         pending_size = -1
         if data_start + cast[u64](final_size) > data.len
-            return Error(ArchiveTruncated)
+            return Error(ArchiveError.ArchiveTruncated)
         const is_directory = typeflag == 53 || ends_with_slash(final_name)
         if typeflag == 49 || typeflag == 50 {
             offset = data_start + cast[u64](final_size) +
@@ -458,7 +458,7 @@ pub fn tar_entries(data bytes) Result[List[Entry], ArchiveError] {
         offset = data_start + cast[u64](final_size) + cast[u64](tar_padding(final_size))
     }
     if offset < data.len && !all_zero(bytes::slice(data, offset, data.len))
-        return Error(ArchiveTruncated)
+        return Error(ArchiveError.ArchiveTruncated)
     return Success(out)
 }
 
@@ -513,7 +513,7 @@ fn bits_remaining(value BitReader) u64 {
 /// Read one bit in stream order (least-significant bit of each byte first).
 fn read_bit(value BitReader) Result[u32, ArchiveError] {
     if value.byte >= value.data.len
-        return Error(ArchiveTruncated)
+        return Error(ArchiveError.ArchiveTruncated)
     const bit = (cast[u32](value.data[value.byte]) >> value.bit) & cast[u32](1)
     value.bit += 1
     if value.bit == 8 {
@@ -560,7 +560,7 @@ fn build_huffman(lengths List[u32]) Result[Huffman, ArchiveError] {
     for symbol in 0..lengths.len {
         const length = lengths[symbol]
         if length > 15
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         if length > 0
             counts[cast[u64](length)] = counts[cast[u64](length)] + cast[u32](1)
     }
@@ -594,7 +594,7 @@ fn build_huffman(lengths List[u32]) Result[Huffman, ArchiveError] {
         }
     }
     if !found
-        return Error(ArchiveInvalidFormat)
+        return Error(ArchiveError.ArchiveInvalidFormat)
     return Success(Huffman {
             counts = counts,
             first_code = first_code,
@@ -617,12 +617,12 @@ fn decode_symbol(value BitReader, tree Huffman) Result[u32, ArchiveError] {
                 const offset = code - tree.first_code[slot]
             const at = tree.first_index[slot] + offset
             if cast[u64](at) >= tree.symbols.len
-                return Error(ArchiveInvalidFormat)
+                return Error(ArchiveError.ArchiveInvalidFormat)
             return Success(tree.symbols[cast[u64](at)])
         }
         length += 1
     }
-    return Error(ArchiveInvalidFormat)
+    return Error(ArchiveError.ArchiveInvalidFormat)
 }
 
 /// Build the fixed literal/length Huffman tree from RFC 1951.
@@ -706,12 +706,12 @@ fn dynamic_trees(value BitReader) Result[List[Huffman], ArchiveError] {
             index += 1
         } else if symbol == 16 {
             if index == 0
-                return Error(ArchiveInvalidFormat)
+                return Error(ArchiveError.ArchiveInvalidFormat)
             const repeat = read_bits(value, 2)? + cast[u32](3)
             var count u32 = 0
             for count < repeat {
                 if index >= total
-                    return Error(ArchiveInvalidFormat)
+                    return Error(ArchiveError.ArchiveInvalidFormat)
                 lengths[cast[u64](index)] = previous
                 index += 1
                 count += 1
@@ -721,7 +721,7 @@ fn dynamic_trees(value BitReader) Result[List[Huffman], ArchiveError] {
             var count u32 = 0
             for count < repeat {
                 if index >= total
-                    return Error(ArchiveInvalidFormat)
+                    return Error(ArchiveError.ArchiveInvalidFormat)
                 lengths[cast[u64](index)] = cast[u32](0)
                 previous = cast[u32](0)
                 index += 1
@@ -732,14 +732,14 @@ fn dynamic_trees(value BitReader) Result[List[Huffman], ArchiveError] {
             var count u32 = 0
             for count < repeat {
                 if index >= total
-                    return Error(ArchiveInvalidFormat)
+                    return Error(ArchiveError.ArchiveInvalidFormat)
                 lengths[cast[u64](index)] = cast[u32](0)
                 previous = cast[u32](0)
                 index += 1
                 count += 1
             }
         } else {
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         }
     }
     var literal_lengths List[u32] = []
@@ -765,16 +765,16 @@ pub fn inflate(data bytes, limit u64) Result[bytes, ArchiveError] {
             const length = read_bits(reader, 16)?
             const complement = read_bits(reader, 16)?
             if (length ^ complement) != 65535
-                return Error(ArchiveInvalidFormat)
+                return Error(ArchiveError.ArchiveInvalidFormat)
             var count u32 = 0
             for count < length {
                 if reader.byte >= reader.data.len
-                    return Error(ArchiveTruncated)
+                    return Error(ArchiveError.ArchiveTruncated)
                 output = bytes::append(output, reader.data[reader.byte])
                 reader.byte += 1
                 count += 1
                 if output.len > limit
-                    return Error(ArchiveTooLarge)
+                    return Error(ArchiveError.ArchiveTooLarge)
             }
         } else if kind == 1 || kind == 2 {
             var literal_tree = fixed_literal_tree()?
@@ -789,7 +789,7 @@ pub fn inflate(data bytes, limit u64) Result[bytes, ArchiveError] {
                 if symbol < 256 {
                     output = bytes::append(output, trunc[u8](symbol))
                     if output.len > limit
-                        return Error(ArchiveTooLarge)
+                        return Error(ArchiveError.ArchiveTooLarge)
                 } else if symbol == 256 {
                     break
                 } else if symbol <= 285 {
@@ -800,27 +800,27 @@ pub fn inflate(data bytes, limit u64) Result[bytes, ArchiveError] {
                         length = length + read_bits(reader, extra)?
                     const distance_symbol = decode_symbol(reader, distance_tree)?
                     if distance_symbol > 29
-                        return Error(ArchiveInvalidFormat)
+                        return Error(ArchiveError.ArchiveInvalidFormat)
                     var distance = cast[u32](DISTANCE_BASE[cast[u64](distance_symbol)])
                     const distance_extra = cast[u32](DISTANCE_EXTRA[cast[u64](distance_symbol)])
                     if distance_extra > 0
                         distance = distance + read_bits(reader, distance_extra)?
                     if cast[u64](distance) > output.len
-                        return Error(ArchiveInvalidFormat)
+                        return Error(ArchiveError.ArchiveInvalidFormat)
                     var copied u32 = 0
                     for copied < length {
                         const at = output.len - cast[u64](distance)
                         output = bytes::append(output, output[at])
                         if output.len > limit
-                            return Error(ArchiveTooLarge)
+                            return Error(ArchiveError.ArchiveTooLarge)
                         copied += 1
                     }
                 } else {
-                    return Error(ArchiveInvalidFormat)
+                    return Error(ArchiveError.ArchiveInvalidFormat)
                 }
             }
         } else {
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         }
         if final == 1
             break
@@ -898,7 +898,7 @@ fn zip_external(value Entry) u32 {
 /// Create a ZIP archive using stored (uncompressed) entries.
 pub fn zip_create(entries List[Entry]) Result[bytes, ArchiveError] {
     if entries.len > 65535
-        return Error(ArchiveTooLarge)
+        return Error(ArchiveError.ArchiveTooLarge)
     var out = zeroed(0)
     var central = zeroed(0)
     for value in entries {
@@ -906,18 +906,18 @@ pub fn zip_create(entries List[Entry]) Result[bytes, ArchiveError] {
         if value.is_dir && !ends_with_slash(name)
             name = name + "/"
         if name.len > 65535
-            return Error(ArchiveNameTooLong)
+            return Error(ArchiveError.ArchiveNameTooLong)
         var data = value.data
         if (value.is_dir) {
             data = bytes::new(0)
         } else if data.len > cast[u64](u32_max()) {
-            return Error(ArchiveTooLarge)
+            return Error(ArchiveError.ArchiveTooLarge)
         }
         const checksum = crc32(data)
         const stamp = dos_stamp(value.modified)
         const local_offset = out.len
         if local_offset > cast[u64](u32_max())
-            return Error(ArchiveTooLarge)
+            return Error(ArchiveError.ArchiveTooLarge)
         var local = zeroed(30)
         local = write_u32_le(local, 0, u32c(67324752))
         local = write_u16_le(local, 4, trunc[u16](20))
@@ -957,7 +957,7 @@ pub fn zip_create(entries List[Entry]) Result[bytes, ArchiveError] {
     }
     const central_offset = out.len
     if central_offset > cast[u64](u32_max()) || central.len > cast[u64](u32_max())
-        return Error(ArchiveTooLarge)
+        return Error(ArchiveError.ArchiveTooLarge)
     out = append_bytes(out, central)
     var end = zeroed(22)
     end = write_u32_le(end, 0, u32c(101010256))
@@ -975,7 +975,7 @@ pub fn zip_create(entries List[Entry]) Result[bytes, ArchiveError] {
 /// Find the ZIP end-of-central-directory record and return its offset.
 fn find_eocd(data bytes) Result[i64, ArchiveError] {
     if data.len < 22
-        return Error(ArchiveTruncated)
+        return Error(ArchiveError.ArchiveTruncated)
     var index i64 = cast[i64](data.len - 22)
     var minimum i64 = 0
     if data.len > 22 + 65535
@@ -985,7 +985,7 @@ fn find_eocd(data bytes) Result[i64, ArchiveError] {
             return Success(index)
         index -= 1
     }
-    return Error(ArchiveInvalidFormat)
+    return Error(ArchiveError.ArchiveInvalidFormat)
 }
 
 /// Read a ZIP64 extended-information field.
@@ -997,7 +997,7 @@ fn zip64_extra(extra bytes, need_uncompressed bool, need_compressed bool,
         const length = cast[u64](read_u16_le(extra, index + 2))
         index += 4
         if index + length > extra.len
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         if kind == 1 {
             var values List[u64] = []
             var at = index
@@ -1018,7 +1018,7 @@ fn zip64_extra(extra bytes, need_uncompressed bool, need_compressed bool,
         }
         index += length
     }
-    return Error(ArchiveInvalidFormat)
+    return Error(ArchiveError.ArchiveInvalidFormat)
 }
 
 /// Read the ZIP entries, decompressing stored and DEFLATE members.
@@ -1026,39 +1026,39 @@ pub fn zip_entries(data bytes) Result[List[Entry], ArchiveError] {
     const eocd_offset = find_eocd(data)?
     const eocd = cast[u64](eocd_offset)
     if eocd + 22 > data.len
-        return Error(ArchiveTruncated)
+        return Error(ArchiveError.ArchiveTruncated)
     var count u64 = cast[u64](read_u16_le(data, eocd + 10))
     var directory_size u64 = cast[u64](read_u32_le(data, eocd + 12))
     var directory_offset u64 = cast[u64](read_u32_le(data, eocd + 16))
     if count == 65535 || directory_size == cast[u64](u32_max()) ||
         directory_offset == cast[u64](u32_max()) {
             if eocd < 20
-                return Error(ArchiveTruncated)
+                return Error(ArchiveError.ArchiveTruncated)
         const locator = eocd - 20
         if read_u32_le(data, locator) != u32c(117853008)
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         const zip64_offset = read_u64_le(data, locator + 8)
         if zip64_offset + 56 > data.len
-            return Error(ArchiveTruncated)
+            return Error(ArchiveError.ArchiveTruncated)
         if read_u32_le(data, zip64_offset) != u32c(101075792)
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         count = read_u64_le(data, zip64_offset + 32)
         directory_size = read_u64_le(data, zip64_offset + 40)
         directory_offset = read_u64_le(data, zip64_offset + 48)
     }
     if directory_offset + directory_size > data.len
-        return Error(ArchiveTruncated)
+        return Error(ArchiveError.ArchiveTruncated)
     var out List[Entry] = []
     var index u64 = 0
     var offset = directory_offset
     for index < count {
         if offset + 46 > data.len
-            return Error(ArchiveTruncated)
+            return Error(ArchiveError.ArchiveTruncated)
         if read_u32_le(data, offset) != u32c(33639248)
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         const flags = read_u16_le(data, offset + 8)
         if (flags & 1) != 0
-            return Error(ArchiveUnsupportedCompression(0))
+            return Error(ArchiveError.ArchiveUnsupportedCompression(0))
         const method = read_u16_le(data, offset + 10)
         const stamp = DosStamp {
             time = read_u16_le(data, offset + 12),
@@ -1074,9 +1074,9 @@ pub fn zip_entries(data bytes) Result[List[Entry], ArchiveError] {
         var local_offset u64 = cast[u64](read_u32_le(data, offset + 42))
         const record_end = offset + 46 + name_length + extra_length + comment_length
         if record_end > data.len
-            return Error(ArchiveTruncated)
+            return Error(ArchiveError.ArchiveTruncated)
         if name_length > 65535
-            return Error(ArchiveNameTooLong)
+            return Error(ArchiveError.ArchiveNameTooLong)
         const name_start = offset + 46
         const name = bytes::to_str(bytes::slice(data, name_start, name_start + name_length))
         if compressed_size == cast[u64](u32_max()) ||
@@ -1091,31 +1091,31 @@ pub fn zip_entries(data bytes) Result[List[Entry], ArchiveError] {
             var at = 0
             if uncompressed_size == cast[u64](u32_max()) {
                 if at >= values.len
-                    return Error(ArchiveInvalidFormat)
+                    return Error(ArchiveError.ArchiveInvalidFormat)
                 uncompressed_size = values[at]
                 at += 1
             }
             if compressed_size == cast[u64](u32_max()) {
                 if at >= values.len
-                    return Error(ArchiveInvalidFormat)
+                    return Error(ArchiveError.ArchiveInvalidFormat)
                 compressed_size = values[at]
                 at += 1
             }
             if local_offset == cast[u64](u32_max()) {
                 if at >= values.len
-                    return Error(ArchiveInvalidFormat)
+                    return Error(ArchiveError.ArchiveInvalidFormat)
                 local_offset = values[at]
             }
         }
         if local_offset + 30 > data.len
-            return Error(ArchiveTruncated)
+            return Error(ArchiveError.ArchiveTruncated)
         if read_u32_le(data, local_offset) != u32c(67324752)
-            return Error(ArchiveInvalidFormat)
+            return Error(ArchiveError.ArchiveInvalidFormat)
         const local_name = cast[u64](read_u16_le(data, local_offset + 26))
         const local_extra = cast[u64](read_u16_le(data, local_offset + 28))
         const data_start = local_offset + 30 + local_name + local_extra
         if data_start + compressed_size > data.len
-            return Error(ArchiveTruncated)
+            return Error(ArchiveError.ArchiveTruncated)
         const compressed = bytes::slice(data, data_start, data_start + compressed_size)
         var content = bytes::new(0)
         if method == 0 {
@@ -1123,12 +1123,12 @@ pub fn zip_entries(data bytes) Result[List[Entry], ArchiveError] {
         } else if method == 8 {
             content = inflate(compressed, uncompressed_size)?
         } else {
-            return Error(ArchiveUnsupportedCompression(method))
+            return Error(ArchiveError.ArchiveUnsupportedCompression(method))
         }
         if content.len != uncompressed_size
-            return Error(ArchiveTruncated)
+            return Error(ArchiveError.ArchiveTruncated)
         if crc32(content) != checksum
-            return Error(ArchiveCrcMismatch)
+            return Error(ArchiveError.ArchiveCrcMismatch)
         const is_directory = ends_with_slash(name) || (external & cast[u32](16)) != 0
         const stored_name = if is_directory {
             strip_slash(name)
@@ -1197,9 +1197,9 @@ fn ensure_directory(path str) Result[bool, ArchiveError] {
             built = join(built, part)
         if !is_dir(built) {
             if exists(built)
-                return Error(ArchiveIo(built))
+                return Error(ArchiveError.ArchiveIo(built))
             if make_dir(built) is Error(_)
-                return Error(ArchiveIo(built))
+                return Error(ArchiveError.ArchiveIo(built))
         }
     }
     return Success(true)
@@ -1210,7 +1210,7 @@ fn ensure_directory(path str) Result[bool, ArchiveError] {
 pub fn extract(entries List[Entry], directory str) Result[bool, ArchiveError] {
     for value in entries {
         if !safe_name(value.name)
-            return Error(ArchiveUnsafePath(value.name))
+            return Error(ArchiveError.ArchiveUnsafePath(value.name))
     }
     if directory.len > 0 {
         ensure_directory(directory)?
@@ -1228,7 +1228,7 @@ pub fn extract(entries List[Entry], directory str) Result[bool, ArchiveError] {
             const parent = dirname(target)
             const ignored = ensure_directory(parent)?
             if write_bytes(target, value.data) is Error(_)
-                return Error(ArchiveIo(target))
+                return Error(ArchiveError.ArchiveIo(target))
         }
     }
     return Success(true)
@@ -1250,14 +1250,14 @@ pub fn zip_extract(data bytes, directory str) Result[bool, ArchiveError] =>
 
 /// Return a human-readable description of an `ArchiveError`.
 pub fn message(reason ArchiveError) str => match reason {
-    ArchiveInvalidFormat                  => "invalid archive format"
-    ArchiveTruncated                      => "archive is truncated"
-    ArchiveUnsupportedCompression(method) => "unsupported compression method " + $"{method}"
-    ArchiveCrcMismatch                    => "checksum mismatch"
-    ArchiveNameTooLong                    => "archive member name is too long"
-    ArchiveTooLarge                       => "archive member is too large"
-    ArchiveUnsafePath(path)               => "unsafe archive path: " + path
-    ArchiveIo(path)                       => "archive I/O failed for " + path
+    ArchiveError.ArchiveInvalidFormat                  => "invalid archive format"
+    ArchiveError.ArchiveTruncated                      => "archive is truncated"
+    ArchiveError.ArchiveUnsupportedCompression(method) => "unsupported compression method " + $"{method}"
+    ArchiveError.ArchiveCrcMismatch                    => "checksum mismatch"
+    ArchiveError.ArchiveNameTooLong                    => "archive member name is too long"
+    ArchiveError.ArchiveTooLarge                       => "archive member is too large"
+    ArchiveError.ArchiveUnsafePath(path)               => "unsafe archive path: " + path
+    ArchiveError.ArchiveIo(path)                       => "archive I/O failed for " + path
 }
 
 test "crc32 vectors" {

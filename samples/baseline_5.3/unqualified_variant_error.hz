@@ -1,0 +1,8 @@
+type Shape =
+    | Circle(radius f64)
+    | Dot
+
+fn main() {
+    const shape = Dot
+    print(shape is Dot)
+}

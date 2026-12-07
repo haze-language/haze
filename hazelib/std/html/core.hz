@@ -642,7 +642,7 @@ fn decode(text str, strict bool) Result[str, HtmlError] {
         const body = str::slice(text, i + 1, end)
         if body.len == 0 {
             if strict
-                return Error(HtmlInvalidEntity(trunc[i32](start)))
+                return Error(HtmlError.HtmlInvalidEntity(trunc[i32](start)))
             out += "&"
             i += 1
             continue
@@ -655,7 +655,7 @@ fn decode(text str, strict bool) Result[str, HtmlError] {
                 continue
             }
             if strict
-                return Error(HtmlInvalidEntity(trunc[i32](start)))
+                return Error(HtmlError.HtmlInvalidEntity(trunc[i32](start)))
             out += "&"
             i += 1
             continue
@@ -667,7 +667,7 @@ fn decode(text str, strict bool) Result[str, HtmlError] {
             continue
         }
         if strict
-            return Error(HtmlUnknownEntity(body, trunc[i32](start)))
+            return Error(HtmlError.HtmlUnknownEntity(body, trunc[i32](start)))
         out += "&"
         i += 1
     }
@@ -685,9 +685,9 @@ pub fn unescape_strict(text str) Result[str, HtmlError] => decode(text, true)
 
 /// Format an entity error as a human-readable message.
 pub fn message(reason HtmlError) str => match reason {
-    HtmlUnknownEntity(name, position) =>
+    HtmlError.HtmlUnknownEntity(name, position) =>
         "unknown HTML entity '&" + name + ";' at byte " + $"{position}"
-    HtmlInvalidEntity(position)       =>
+    HtmlError.HtmlInvalidEntity(position)       =>
         "invalid HTML entity at byte " + $"{position}"
 }
 

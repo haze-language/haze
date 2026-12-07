@@ -13,8 +13,8 @@ type Choice =
 
 fn choose(choice Choice) Result[i32, Payload] {
     const result = match choice {
-        First  => Success(1)
-        Second => Error(Payload { label = "match-bad" })
+        Choice.First  => Success(1)
+        Choice.Second => Error(Payload { label = "match-bad" })
     }
     return match result {
         Success(value) => Success(value)
@@ -35,7 +35,7 @@ fn choose_if(flag bool) Result[i32, Payload] {
 }
 
 fn main() {
-    print(match choose(Second) {
+    print(match choose(Choice.Second) {
         Success(value) => value
         Error(reason)  => trunc[i32](reason.label.len)
     })
@@ -46,11 +46,11 @@ fn main() {
 }
 
 test "match arms merge partial Result types" {
-    assert match choose(First) {
+    assert match choose(Choice.First) {
         Success(value) => value == 1
         Error(_)       => false
     }
-    assert match choose(Second) {
+    assert match choose(Choice.Second) {
         Success(_) => false
         Error(reason) => reason.label == "match-bad"
     }

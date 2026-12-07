@@ -119,7 +119,7 @@ fn is_blank_text(text str) bool {
 pub fn parse_with(text str, options CsvOptions) Result[List[List[str]], CsvError] {
     var reader = CsvReader { text = text, index = 0 }
     if !valid_options(options)
-        return Error(error_at(reader, 0, CsvInvalidOptions))
+        return Error(error_at(reader, 0, CsvErrorKind.CsvInvalidOptions))
     var rows List[List[str]] = []
     var record List[str] = []
     var field = ""
@@ -154,7 +154,7 @@ pub fn parse_with(text str, options CsvOptions) Result[List[List[str]], CsvError
                 reader.index += 1
                 continue
             } else {
-                return Error(error_at(reader, record_index, CsvInvalidQuote))
+                return Error(error_at(reader, record_index, CsvErrorKind.CsvInvalidQuote))
             }
         }
         if ch == options.quote {
@@ -165,7 +165,7 @@ pub fn parse_with(text str, options CsvOptions) Result[List[List[str]], CsvError
                 quote_start = reader.index
                 reader.index += 1
             } else {
-                return Error(error_at(reader, record_index, CsvInvalidQuote))
+                return Error(error_at(reader, record_index, CsvErrorKind.CsvInvalidQuote))
             }
         } else if ch == options.delimiter {
             record += [finish_field(field, field_quoted, options)]
@@ -192,7 +192,7 @@ pub fn parse_with(text str, options CsvOptions) Result[List[List[str]], CsvError
     }
     if in_quotes {
         reader.index = quote_start
-        return Error(error_at(reader, record_index, CsvUnterminatedQuote))
+        return Error(error_at(reader, record_index, CsvErrorKind.CsvUnterminatedQuote))
     }
     if field.len > 0 || field_quoted || record.len > 0 {
         record += [finish_field(field, field_quoted, options)]
@@ -325,10 +325,10 @@ pub fn value(table CsvTable, row_index i32, name str) Option[str] =>
 /// Format an error as a human-readable string with line and column.
 pub fn message(reason CsvError) str => "CSV error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
-    CsvInvalidOptions    => "invalid delimiter or quote"
-    CsvUnterminatedQuote => "unterminated quoted field"
-    CsvInvalidQuote      => "invalid quote in unquoted field"
-    CsvUnexpectedEnd     => "unexpected end of input"
+    CsvErrorKind.CsvInvalidOptions    => "invalid delimiter or quote"
+    CsvErrorKind.CsvUnterminatedQuote => "unterminated quoted field"
+    CsvErrorKind.CsvInvalidQuote      => "invalid quote in unquoted field"
+    CsvErrorKind.CsvUnexpectedEnd     => "unexpected end of input"
 }
 
 /// Return whether two string lists have equal length and contents.

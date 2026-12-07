@@ -189,7 +189,7 @@ pub fn accept_key(client_key str) str =>
 fn generate_key() Result[str, WebSocketError] {
     const data = bytes::new(16)
     if fill(data) is Error(_)
-        return Error(WebSocketRandomFailed)
+        return Error(WebSocketError.WebSocketRandomFailed)
     return Success(base64_encode(data))
 }
 
@@ -218,7 +218,7 @@ pub fn handshake_request(host str, path str, origin str,
         path
     }
     if target[0] != 47
-        return Error(WebSocketProtocol("request path must begin with '/'"))
+        return Error(WebSocketError.WebSocketProtocol("request path must begin with '/'"))
     const key = generate_key()?
     var request = bytes::new(0)
     request = append_line(request, "GET " + target + " HTTP/1.1")
@@ -242,7 +242,7 @@ pub fn handshake_request(host str, path str, origin str,
 fn parse_headers(head str) Result[HeaderBlock, WebSocketError] {
     const lines = split(head, "\r\n")
     if lines.len == 0
-        return Error(WebSocketProtocol("empty handshake"))
+        return Error(WebSocketError.WebSocketProtocol("empty handshake"))
     var headers List[HeaderLine] = []
     for i in 1..lines.len {
         const line = lines[i]
@@ -256,7 +256,7 @@ fn parse_headers(head str) Result[HeaderBlock, WebSocketError] {
                     value = trim(str::slice(line, index + 1, line.len))
                 }]
         } else {
-            return Error(WebSocketProtocol("malformed header line"))
+            return Error(WebSocketError.WebSocketProtocol("malformed header line"))
         }
     }
     return Success(HeaderBlock { start_line = lines[0], headers = headers })
@@ -301,21 +301,21 @@ fn request_parts(line str) Option[List[str]] {
 fn require_parts(line str) Result[List[str], WebSocketError] =>
     match request_parts(line) {
         Some(values) => Success(values)
-        None         => Error(WebSocketProtocol("malformed request line"))
+        None         => Error(WebSocketError.WebSocketProtocol("malformed request line"))
     }
 
 /// Require a header, reporting `missing` when it is absent.
 fn require_header(block HeaderBlock, name str,
     missing str) Result[str, WebSocketError] => match header_value(block, name) {
     Some(value) => Success(value)
-    None        => Error(WebSocketProtocol(missing))
+    None        => Error(WebSocketError.WebSocketProtocol(missing))
 }
 
 /// Require a known frame opcode.
 fn require_opcode(value u8) Result[Opcode, WebSocketError] =>
     match opcode_from(value) {
         Some(opcode) => Success(opcode)
-        None         => Error(WebSocketProtocol("reserved opcode"))
+        None         => Error(WebSocketError.WebSocketProtocol("reserved opcode"))
     }
 
 /// Read one transport chunk, mapping the transport error.
@@ -323,7 +323,7 @@ fn read_transport(connection Connection,
     max_bytes u64) Result[bytes, WebSocketError] =>
     match read_some(connection, max_bytes) {
         Success(value) => Success(value)
-        Error(_)       => Error(WebSocketIo("read"))
+        Error(_)       => Error(WebSocketError.WebSocketIo("read"))
     }
 
 /// Write a transport buffer, mapping the transport error.
@@ -331,7 +331,7 @@ fn write_transport(connection Connection,
     data bytes) Result[bool, WebSocketError] =>
     match write_bytes(connection, data) {
         Success(_) => Success(true)
-        Error(_)   => Error(WebSocketIo("write"))
+        Error(_)   => Error(WebSocketError.WebSocketIo("write"))
     }
 
 /// Validate and parse an opening handshake request, returning the derived
@@ -346,19 +346,19 @@ pub fn handshake_response_with(request_text str,
     const block = parse_headers(request_text)?
     const parts = require_parts(block.start_line)?
     if parts[0] != "GET"
-        return Error(WebSocketProtocol("handshake method must be GET"))
+        return Error(WebSocketError.WebSocketProtocol("handshake method must be GET"))
     if !starts_with(parts[2], "HTTP/1.1")
-        return Error(WebSocketProtocol("handshake requires HTTP/1.1"))
+        return Error(WebSocketError.WebSocketProtocol("handshake requires HTTP/1.1"))
     if !header_contains(block, "Upgrade", "websocket")
-        return Error(WebSocketProtocol("missing Upgrade: websocket"))
+        return Error(WebSocketError.WebSocketProtocol("missing Upgrade: websocket"))
     if !header_contains(block, "Connection", "Upgrade")
-        return Error(WebSocketProtocol("missing Connection: Upgrade"))
+        return Error(WebSocketError.WebSocketProtocol("missing Connection: Upgrade"))
     const key = require_header(block, "Sec-WebSocket-Key",
         "missing Sec-WebSocket-Key")?
     const version = require_header(block, "Sec-WebSocket-Version",
         "missing Sec-WebSocket-Version")?
     if version != "13"
-        return Error(WebSocketProtocol("unsupported WebSocket version"))
+        return Error(WebSocketError.WebSocketProtocol("unsupported WebSocket version"))
     const origin = match header_value(block, "Origin") {
         Some(value) => value
         None        => ""
@@ -413,11 +413,11 @@ pub fn verify_handshake_response(response str,
     key str) Result[bool, WebSocketError] {
     const block = parse_headers(response)?
     if !starts_with(block.start_line, "HTTP/1.1 101")
-        return Error(WebSocketProtocol("expected HTTP 101 response"))
+        return Error(WebSocketError.WebSocketProtocol("expected HTTP 101 response"))
     const accept = require_header(block, "Sec-WebSocket-Accept",
         "missing Sec-WebSocket-Accept")?
     if accept != accept_key(key)
-        return Error(WebSocketProtocol("Sec-WebSocket-Accept mismatch"))
+        return Error(WebSocketError.WebSocketProtocol("Sec-WebSocket-Accept mismatch"))
     return Success(true)
 }
 
@@ -449,7 +449,7 @@ fn read_head(connection Connection, max_bytes u64) Result[ReadHead, WebSocketErr
     for data.len < max_bytes {
         const chunk = read_transport(connection, 4096)?
         if chunk.len == 0
-            return Error(WebSocketClosed(trunc[u16](1006), ""))
+            return Error(WebSocketError.WebSocketClosed(trunc[u16](1006), ""))
         for i in 0..chunk.len {
             data = bytes::append(data, chunk[i])
             if header_end(data) is Some(end) {
@@ -460,7 +460,7 @@ fn read_head(connection Connection, max_bytes u64) Result[ReadHead, WebSocketErr
             }
         }
     }
-    return Error(WebSocketTooLarge(max_bytes))
+    return Error(WebSocketError.WebSocketTooLarge(max_bytes))
 }
 
 /// Open a client WebSocket over an established connection.
@@ -507,9 +507,9 @@ pub fn accept_with(connection Connection,
 /// Encode `frame` as wire bytes, applying a random mask when `mask` is true.
 pub fn encode_frame(frame Frame, mask bool) Result[bytes, WebSocketError] {
     if is_control(frame.opcode) && !frame.fin
-        return Error(WebSocketProtocol("control frames cannot be fragmented"))
+        return Error(WebSocketError.WebSocketProtocol("control frames cannot be fragmented"))
     if is_control(frame.opcode) && frame.payload.len > CONTROL_PAYLOAD_MAX
-        return Error(WebSocketProtocol("control frame payload is too large"))
+        return Error(WebSocketError.WebSocketProtocol("control frame payload is too large"))
     var header_size u64 = 2
     const length = frame.payload.len
     if length > 65535
@@ -540,7 +540,7 @@ pub fn encode_frame(frame Frame, mask bool) Result[bytes, WebSocketError] {
         out[1] = trunc[u8](out[1] | trunc[u8](128))
         const key = bytes::new(4)
         if fill(key) is Error(_)
-            return Error(WebSocketRandomFailed)
+            return Error(WebSocketError.WebSocketRandomFailed)
         for i in 0..4
             out[offset + i] = key[i]
         for i in 0..length
@@ -559,11 +559,11 @@ pub fn encode_frame(frame Frame, mask bool) Result[bytes, WebSocketError] {
 pub fn decode_frame(data bytes, offset u64,
     max_payload u64) Result[DecodedFrame, WebSocketError] {
     if data.len < offset + 2
-        return Error(WebSocketIncomplete)
+        return Error(WebSocketError.WebSocketIncomplete)
     const first = data[offset]
     const second = data[offset + 1]
     if (first & trunc[u8](112)) != 0
-        return Error(WebSocketProtocol("reserved frame bits are set"))
+        return Error(WebSocketError.WebSocketProtocol("reserved frame bits are set"))
     const opcode = require_opcode(trunc[u8](first & trunc[u8](15)))?
     const fin = (first & trunc[u8](128)) != 0
     const masked = (second & trunc[u8](128)) != 0
@@ -571,14 +571,14 @@ pub fn decode_frame(data bytes, offset u64,
     var header u64 = 2
     if length == 126 {
         if data.len < offset + 4
-            return Error(WebSocketIncomplete)
+            return Error(WebSocketError.WebSocketIncomplete)
         length = cast[u64](read_u16_be(data, offset + 2))
         header = 4
     } else if length == 127 {
         if data.len < offset + 10
-            return Error(WebSocketIncomplete)
+            return Error(WebSocketError.WebSocketIncomplete)
         if (data[offset + 2] & trunc[u8](128)) != 0
-            return Error(WebSocketProtocol("payload length is negative"))
+            return Error(WebSocketError.WebSocketProtocol("payload length is negative"))
         length = 0
         for i in 0..8 {
             length = (length << 8) | cast[u64](data[offset + 2 + i])
@@ -586,17 +586,17 @@ pub fn decode_frame(data bytes, offset u64,
         header = 10
     }
     if length > max_payload
-        return Error(WebSocketTooLarge(max_payload))
+        return Error(WebSocketError.WebSocketTooLarge(max_payload))
     if is_control(opcode) {
         if !fin
-            return Error(WebSocketProtocol("control frames cannot be fragmented"))
+            return Error(WebSocketError.WebSocketProtocol("control frames cannot be fragmented"))
         if length > CONTROL_PAYLOAD_MAX
-            return Error(WebSocketProtocol("control frame payload is too large"))
+            return Error(WebSocketError.WebSocketProtocol("control frame payload is too large"))
     }
     if masked
         header += 4
     if data.len < offset + header + length
-        return Error(WebSocketIncomplete)
+        return Error(WebSocketError.WebSocketIncomplete)
     var payload = bytes::new(length)
     if masked {
         const key_offset = offset + header - 4
@@ -643,19 +643,19 @@ pub fn receive_frame(socket WebSocket) Result[Frame, WebSocketError] {
                 return Success(decoded.frame)
             }
             Error(reason)    => {
-                if reason is WebSocketIncomplete {
+                if reason is WebSocketError.WebSocketIncomplete {
                     if socket.closed
-                        return Error(WebSocketClosed(trunc[u16](1006), ""))
+                        return Error(WebSocketError.WebSocketClosed(trunc[u16](1006), ""))
                     const more = fill_buffer(socket)?
                     if !more
-                        return Error(WebSocketClosed(trunc[u16](1006), ""))
+                        return Error(WebSocketError.WebSocketClosed(trunc[u16](1006), ""))
                 } else {
                     return Error(reason)
                 }
             }
         }
     }
-    return Error(WebSocketIo("read"))
+    return Error(WebSocketError.WebSocketIo("read"))
 }
 
 /// Write a frame without consulting the closed flag.
@@ -712,11 +712,11 @@ pure fn valid_close_code(code u16) bool {
 /// Build a close payload from `code` and `reason`.
 fn close_payload(code u16, reason str) Result[bytes, WebSocketError] {
     if !valid_close_code(code)
-        return Error(WebSocketProtocol("invalid close code"))
+        return Error(WebSocketError.WebSocketProtocol("invalid close code"))
     if reason.len > CLOSE_REASON_MAX
-        return Error(WebSocketProtocol("close reason is too long"))
+        return Error(WebSocketError.WebSocketProtocol("close reason is too long"))
     if !is_valid_utf8(reason)
-        return Error(WebSocketInvalidUtf8)
+        return Error(WebSocketError.WebSocketInvalidUtf8)
     var data = bytes::new(2 + reason.len)
     data = write_u16_be(data, 0, code)
     const text = bytes::from_str(reason)
@@ -742,13 +742,13 @@ fn parse_close(payload bytes) Result[CloseInfo, WebSocketError] {
     if payload.len == 0
         return Success(CloseInfo { code = trunc[u16](1005), reason = "" })
     if payload.len == 1
-        return Error(WebSocketProtocol("truncated close payload"))
+        return Error(WebSocketError.WebSocketProtocol("truncated close payload"))
     const code = read_u16_be(payload, 0)
     if !valid_close_code(code)
-        return Error(WebSocketProtocol("invalid close code"))
+        return Error(WebSocketError.WebSocketProtocol("invalid close code"))
     const reason = bytes::slice(payload, 2, payload.len)
     if !is_valid_utf8(bytes::to_str(reason))
-        return Error(WebSocketInvalidUtf8)
+        return Error(WebSocketError.WebSocketInvalidUtf8)
     return Success(CloseInfo { code = code, reason = bytes::to_str(reason) })
 }
 
@@ -790,11 +790,11 @@ pub fn receive_message(socket WebSocket) Result[Message, WebSocketError] {
         if frame.opcode == Opcode.Close {
             const closed = parse_close(frame.payload)?
             handle_close(socket, frame.payload)?
-            return Error(WebSocketClosed(closed.code, closed.reason))
+            return Error(WebSocketError.WebSocketClosed(closed.code, closed.reason))
         }
         if frame.opcode == Opcode.Continuation {
             if !started
-                return Error(WebSocketProtocol("unexpected continuation frame"))
+                return Error(WebSocketError.WebSocketProtocol("unexpected continuation frame"))
             var next = bytes::new(data.len + frame.payload.len)
             for i in 0..data.len
                 next[i] = data[i]
@@ -803,28 +803,28 @@ pub fn receive_message(socket WebSocket) Result[Message, WebSocketError] {
             data = next
             if frame.fin {
                 if first == Opcode.Text && !is_valid_utf8(bytes::to_str(data))
-                    return Error(WebSocketInvalidUtf8)
+                    return Error(WebSocketError.WebSocketInvalidUtf8)
                 return Success(Message { opcode = first, data = data })
             }
         } else if frame.opcode == Opcode.Text || frame.opcode == Opcode.Binary {
             if started
-                return Error(WebSocketProtocol("new data frame during fragmentation"))
+                return Error(WebSocketError.WebSocketProtocol("new data frame during fragmentation"))
             if frame.fin {
                 if frame.opcode == Opcode.Text &&
                     !is_valid_utf8(bytes::to_str(frame.payload))
-                    return Error(WebSocketInvalidUtf8)
+                    return Error(WebSocketError.WebSocketInvalidUtf8)
                 return Success(Message { opcode = frame.opcode, data = frame.payload })
             }
             started = true
             first = frame.opcode
             data = copy_range(frame.payload, 0, frame.payload.len)
         } else {
-            return Error(WebSocketProtocol("unexpected opcode"))
+            return Error(WebSocketError.WebSocketProtocol("unexpected opcode"))
         }
         if data.len > socket.max_payload
-            return Error(WebSocketTooLarge(socket.max_payload))
+            return Error(WebSocketError.WebSocketTooLarge(socket.max_payload))
     }
-    return Error(WebSocketIo("read"))
+    return Error(WebSocketError.WebSocketIo("read"))
 }
 
 /// Close the WebSocket transport without a closing handshake.
@@ -833,19 +833,19 @@ pub fn close(socket WebSocket) Result[bool, WebSocketError] {
     shutdown(socket.connection)
     return match close_connection(socket.connection) {
         Success(_) => Success(true)
-        Error(_)   => Error(WebSocketIo("close"))
+        Error(_)   => Error(WebSocketError.WebSocketIo("close"))
     }
 }
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason WebSocketError) str => match reason {
-    WebSocketClosed(code, text) => "closed (" + $"{code}" + ") " + text
-    WebSocketIo(operation)      => "websocket i/o failed: " + operation
-    WebSocketProtocol(text)     => "websocket protocol error: " + text
-    WebSocketIncomplete         => "incomplete websocket frame"
-    WebSocketTooLarge(limit)    => "websocket payload exceeds " + $"{limit}"
-    WebSocketInvalidUtf8        => "invalid UTF-8 in websocket message"
-    WebSocketRandomFailed       => "could not obtain a masking key"
+    WebSocketError.WebSocketClosed(code, text) => "closed (" + $"{code}" + ") " + text
+    WebSocketError.WebSocketIo(operation)      => "websocket i/o failed: " + operation
+    WebSocketError.WebSocketProtocol(text)     => "websocket protocol error: " + text
+    WebSocketError.WebSocketIncomplete         => "incomplete websocket frame"
+    WebSocketError.WebSocketTooLarge(limit)    => "websocket payload exceeds " + $"{limit}"
+    WebSocketError.WebSocketInvalidUtf8        => "invalid UTF-8 in websocket message"
+    WebSocketError.WebSocketRandomFailed       => "could not obtain a masking key"
 }
 
 test "accept key vector" {

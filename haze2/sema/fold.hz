@@ -59,6 +59,8 @@ use ../syntax/ast {
     SFor,
     SLet,
     SReturn,
+    ExprKind,
+    PatternKind,
 }
 use ./types {
     Type,
@@ -189,23 +191,23 @@ fn find_function(values List[FunctionDecl], name str) Option[FunctionDecl] {
 }
 
 fn as_int(value Value) Result[i64, EvalError] => match value {
-    VInt(number) => Success(number)
-    _            => Error(NotConstant)
+    Value.VInt(number) => Success(number)
+    _            => Error(EvalError.NotConstant)
 }
 
 fn as_float(value Value) Result[f64, EvalError] => match value {
-    VFloat(number) => Success(number)
-    _              => Error(NotConstant)
+    Value.VFloat(number) => Success(number)
+    _              => Error(EvalError.NotConstant)
 }
 
 fn as_bool(value Value) Result[bool, EvalError] => match value {
-    VBool(flag) => Success(flag)
-    _           => Error(NotConstant)
+    Value.VBool(flag) => Success(flag)
+    _           => Error(EvalError.NotConstant)
 }
 
 fn as_str(value Value) Result[str, EvalError] => match value {
-    VStr(text) => Success(text)
-    _          => Error(NotConstant)
+    Value.VStr(text) => Success(text)
+    _          => Error(EvalError.NotConstant)
 }
 
 fn eval_unary(
@@ -216,18 +218,18 @@ fn eval_unary(
 ) Result[Value, EvalError] {
     const value = eval_expr(state, operand, env)?
     if op == UnaryOp.Not {
-        return Success(VBool(!as_bool(value)?))
+        return Success(Value.VBool(!as_bool(value)?))
     }
     if op == UnaryOp.Neg {
-        if value is VFloat(number) {
-            return Success(VFloat(0.0 - number))
+        if value is Value.VFloat(number) {
+            return Success(Value.VFloat(0.0 - number))
         }
     }
     const number = as_int(value)?
     if op == UnaryOp.Neg {
-        return Success(VInt(0 - number))
+        return Success(Value.VInt(0 - number))
     }
-    return Success(VInt(~number))
+    return Success(Value.VInt(~number))
 }
 
 fn eval_compare(op BinaryOp, left Value, right Value) Result[Value, EvalError] {
@@ -255,7 +257,7 @@ fn eval_compare(op BinaryOp, left Value, right Value) Result[Value, EvalError] {
         } else {
             a >= b
         }
-        return Success(VBool(result))
+        return Success(Value.VBool(result))
     }
     const left_int = as_int(left)
     const right_int = as_int(right)
@@ -281,7 +283,7 @@ fn eval_compare(op BinaryOp, left Value, right Value) Result[Value, EvalError] {
         } else {
             a >= b
         }
-        return Success(VBool(result))
+        return Success(Value.VBool(result))
     }
     const left_str = as_str(left)
     const right_str = as_str(right)
@@ -295,12 +297,12 @@ fn eval_compare(op BinaryOp, left Value, right Value) Result[Value, EvalError] {
             Error(_)       => ""
         }
         if op == BinaryOp.Eq {
-            return Success(VBool(a == b))
+            return Success(Value.VBool(a == b))
         }
         if op == BinaryOp.Ne {
-            return Success(VBool(a != b))
+            return Success(Value.VBool(a != b))
         }
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
     const left_bool = as_bool(left)
     const right_bool = as_bool(right)
@@ -314,14 +316,14 @@ fn eval_compare(op BinaryOp, left Value, right Value) Result[Value, EvalError] {
             Error(_)       => false
         }
         if op == BinaryOp.Eq {
-            return Success(VBool(a == b))
+            return Success(Value.VBool(a == b))
         }
         if op == BinaryOp.Ne {
-            return Success(VBool(a != b))
+            return Success(Value.VBool(a != b))
         }
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
-    return Error(NotConstant)
+    return Error(EvalError.NotConstant)
 }
 
 fn eval_arithmetic(op BinaryOp, left Value, right Value) Result[Value, EvalError] {
@@ -337,18 +339,18 @@ fn eval_arithmetic(op BinaryOp, left Value, right Value) Result[Value, EvalError
             Error(_)       => 0.0
         }
         if op == BinaryOp.Add {
-            return Success(VFloat(a + b))
+            return Success(Value.VFloat(a + b))
         }
         if op == BinaryOp.Sub {
-            return Success(VFloat(a - b))
+            return Success(Value.VFloat(a - b))
         }
         if op == BinaryOp.Mul {
-            return Success(VFloat(a * b))
+            return Success(Value.VFloat(a * b))
         }
         if op == BinaryOp.Div {
-            return Success(VFloat(a / b))
+            return Success(Value.VFloat(a / b))
         }
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
     const left_int = as_int(left)
     const right_int = as_int(right)
@@ -362,42 +364,42 @@ fn eval_arithmetic(op BinaryOp, left Value, right Value) Result[Value, EvalError
             Error(_)       => 0
         }
         if op == BinaryOp.Add {
-            return Success(VInt(a + b))
+            return Success(Value.VInt(a + b))
         }
         if op == BinaryOp.Sub {
-            return Success(VInt(a - b))
+            return Success(Value.VInt(a - b))
         }
         if op == BinaryOp.Mul {
-            return Success(VInt(a * b))
+            return Success(Value.VInt(a * b))
         }
         if op == BinaryOp.Div {
             if b == 0 {
-                return Error(DivisionByZero)
+                return Error(EvalError.DivisionByZero)
             }
-            return Success(VInt(a / b))
+            return Success(Value.VInt(a / b))
         }
         if op == BinaryOp.Rem {
             if b == 0 {
-                return Error(DivisionByZero)
+                return Error(EvalError.DivisionByZero)
             }
-            return Success(VInt(a % b))
+            return Success(Value.VInt(a % b))
         }
         if op == BinaryOp.BitAnd {
-            return Success(VInt(a & b))
+            return Success(Value.VInt(a & b))
         }
         if op == BinaryOp.BitOr {
-            return Success(VInt(a | b))
+            return Success(Value.VInt(a | b))
         }
         if op == BinaryOp.BitXor {
-            return Success(VInt(a ^ b))
+            return Success(Value.VInt(a ^ b))
         }
         if op == BinaryOp.Shl {
-            return Success(VInt(a << b))
+            return Success(Value.VInt(a << b))
         }
         if op == BinaryOp.Shr {
-            return Success(VInt(a >> b))
+            return Success(Value.VInt(a >> b))
         }
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
     const left_str = as_str(left)
     const right_str = as_str(right)
@@ -410,20 +412,20 @@ fn eval_arithmetic(op BinaryOp, left Value, right Value) Result[Value, EvalError
             Success(value) => value
             Error(_)       => ""
         }
-        return Success(VStr(a + b))
+        return Success(Value.VStr(a + b))
     }
     match left {
-        VList(left_items) => match right {
-            VList(right_items) => {
+        Value.VList(left_items) => match right {
+            Value.VList(right_items) => {
                 if op == BinaryOp.Add {
-                    Success(VList(left_items + right_items))
+                    Success(Value.VList(left_items + right_items))
                 } else {
-                    Error(NotConstant)
+                    Error(EvalError.NotConstant)
                 }
             }
-            _                  => Error(NotConstant)
+            _                  => Error(EvalError.NotConstant)
         }
-        _                 => Error(NotConstant)
+        _                 => Error(EvalError.NotConstant)
     }
 }
 
@@ -438,12 +440,12 @@ fn eval_binary(
         const left_value = eval_expr(state, left, env)?
         const left_bool = as_bool(left_value)?
         if op == BinaryOp.And && !left_bool {
-            return Success(VBool(false))
+            return Success(Value.VBool(false))
         }
         if op == BinaryOp.Or && left_bool {
-            return Success(VBool(true))
+            return Success(Value.VBool(true))
         }
-        return Success(VBool(as_bool(eval_expr(state, right, env)?)?))
+        return Success(Value.VBool(as_bool(eval_expr(state, right, env)?)?))
     }
     const left_value = eval_expr(state, left, env)?
     const right_value = eval_expr(state, right, env)?
@@ -472,9 +474,9 @@ fn eval_preconditions(
 ) Result[bool, EvalError] {
     for clause in function.clauses {
         match clause {
-            PreClause(expr) => {
+            ContractClause.PreClause(expr) => {
                 if !as_bool(eval_expr(state, expr, env)?)? {
-                    return Error(PreconditionFailed(expr.span))
+                    return Error(EvalError.PreconditionFailed(expr.span))
                 }
             }
             _               => {
@@ -493,12 +495,12 @@ fn eval_postconditions(
     var post_env = env
     for clause in function.clauses {
         match clause {
-            PostClause(result_name, expr) => {
+            ContractClause.PostClause(result_name, expr) => {
                 if result_name is Some(name) {
                     post_env = post_env + [EnvEntry { name = name, value = result }]
                 }
                 if !as_bool(eval_expr(state, expr, post_env)?)? {
-                    return Error(PostconditionFailed(expr.span))
+                    return Error(EvalError.PostconditionFailed(expr.span))
                 }
             }
             _ => {
@@ -514,20 +516,20 @@ fn eval_function_inner(
     args     List[Value],
 ) Result[Value, EvalError] {
     if args.len != function.params.len {
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
     var env List[EnvEntry] = []
     for i in 0..args.len {
         env = env + [EnvEntry { name = function.params[i].name, value = args[i] }]
     }
     const _preconditions = eval_preconditions(state, function, env)?
-    var body = VUnknown
+    var body = Value.VUnknown
     var post_env = env
     match function.body {
-        ExprBody(expr)   => {
+        FunctionBody.ExprBody(expr)   => {
             body = eval_expr(state, expr, env)?
         }
-        BlockBody(block) => {
+        FunctionBody.BlockBody(block) => {
             const evaluated = eval_block_flow(state, block, env)?
             if evaluated.value is Some(value) {
                 body = value
@@ -549,10 +551,10 @@ pub fn eval_function(
     args     List[Value],
 ) Result[Value, EvalError] {
     if has_name(state.stack, function.name) {
-        return Error(RecursionLimit)
+        return Error(EvalError.RecursionLimit)
     }
     if state.depth > 64 {
-        return Error(RecursionLimit)
+        return Error(EvalError.RecursionLimit)
     }
     state.stack = state.stack + [function.name]
     state.depth += 1
@@ -569,25 +571,25 @@ fn eval_call(
     env    List[EnvEntry],
 ) Result[Value, EvalError] {
     var name = ""
-    if callee.kind is EName(value) {
+    if callee.kind is ExprKind.EName(value) {
         name = value
     } else {
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
     if name == "print" {
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
     const values = eval_args(state, args, env)?
     if find_variant(state.variants, name) is Some(variant) {
-        return Success(VSum(variant.name, variant.sum_name, values))
+        return Success(Value.VSum(variant.name, variant.sum_name, values))
     }
     if find_function(state.functions, name) is Some(function) {
-        if !function.is_pure && function.body is BlockBody(_) {
-            return Error(NotConstant)
+        if !function.is_pure && function.body is FunctionBody.BlockBody(_) {
+            return Error(EvalError.NotConstant)
         }
         return eval_function(state, function, values)
     }
-    return Error(NotConstant)
+    return Error(EvalError.NotConstant)
 }
 
 type Flow {
@@ -659,7 +661,7 @@ fn check_loop_invariants(
 ) Result[bool, EvalError] {
     for invariant in invariants {
         if !as_bool(eval_expr(state, invariant, env)?)? {
-            return Error(LoopInvariantFailed(invariant.span))
+            return Error(EvalError.LoopInvariantFailed(invariant.span))
         }
     }
     return Success(true)
@@ -672,11 +674,11 @@ fn eval_for(
     body       Block,
     env        List[EnvEntry],
 ) Result[Flow, EvalError] => match kind {
-    ForRange(name, lower, upper) => {
+    ForKind.ForRange(name, lower, upper) => {
         const low = as_int(eval_expr(state, lower, env)?)?
         const high = as_int(eval_expr(state, upper, env)?)?
         if high < low || high - low > 4096 {
-            return Error(NotConstant)
+            return Error(EvalError.NotConstant)
         }
         const previous = env_get(env, name)
         var current = env
@@ -684,7 +686,7 @@ fn eval_for(
         var last Option[Value] = None
         var exited = false
         for index < high {
-            current = env_set(current, name, VInt(index))
+            current = env_set(current, name, Value.VInt(index))
             const _checked = check_loop_invariants(state, invariants, current)?
             const inner = eval_block_flow(state, body, current)?
             current = inner.env
@@ -701,15 +703,15 @@ fn eval_for(
             index += 1
         }
         if !exited {
-            current = env_set(current, name, VInt(high))
+            current = env_set(current, name, Value.VInt(high))
             const _exit_checked = check_loop_invariants(state, invariants, current)?
         }
         current = restore_env(current, name, previous)
         Success(flow(last, current, false, false, false))
     }
-    ForEach(name, iterable)      => {
+    ForKind.ForEach(name, iterable)      => {
         const iterable_value = eval_expr(state, iterable, env)?
-        if iterable_value is VList(items) {
+        if iterable_value is Value.VList(items) {
             const previous = env_get(env, name)
             var current = env
             var last Option[Value] = None
@@ -731,10 +733,10 @@ fn eval_for(
             current = restore_env(current, name, previous)
             Success(flow(last, current, false, false, false))
         } else {
-            Error(NotConstant)
+            Error(EvalError.NotConstant)
         }
     }
-    ForWhile(condition)          => {
+    ForKind.ForWhile(condition)          => {
         var current = env
         var last Option[Value] = None
         var iterations = 0
@@ -760,11 +762,11 @@ fn eval_for(
             iterations += 1
         }
         if !exited {
-            return Error(NotConstant)
+            return Error(EvalError.NotConstant)
         }
         Success(flow(last, current, false, false, false))
     }
-    ForEver                      => {
+    ForKind.ForEver                      => {
         var current = env
         var last Option[Value] = None
         var iterations = 0
@@ -786,7 +788,7 @@ fn eval_for(
             iterations += 1
         }
         if !exited {
-            return Error(NotConstant)
+            return Error(EvalError.NotConstant)
         }
         Success(flow(last, current, false, false, false))
     }
@@ -795,7 +797,7 @@ fn eval_for(
 fn block_declared_names(block Block) List[str] {
     var names List[str] = []
     for statement in block.statements {
-        if statement.kind is SLet(_, name, _, _) {
+        if statement.kind is StmtKind.SLet(_, name, _, _) {
             names = names + [name]
         }
     }
@@ -846,24 +848,24 @@ fn eval_block_flow(
         const statement = block.statements[i]
         const is_last = i == block.statements.len - 1
         const kind = statement.kind
-        if kind is SLet(_, name, _, initial) {
+        if kind is StmtKind.SLet(_, name, _, initial) {
             const value = eval_expr(state, initial, current)?
             current = env_set(current, name, value)
-        } else if kind is SAssign(target, op, operand) {
-            if target.kind is EName(name) {
+        } else if kind is StmtKind.SAssign(target, op, operand) {
+            if target.kind is ExprKind.EName(name) {
                 const previous = env_get(current, name)
                 if previous is Some(old) {
                     const right = eval_expr(state, operand, current)?
                     const updated = update_value(op, old, right)?
                     current = env_set(current, name, updated)
                 } else {
-                    return Error(NotConstant)
+                    return Error(EvalError.NotConstant)
                 }
             } else {
-                return Error(NotConstant)
+                return Error(EvalError.NotConstant)
             }
-        } else if kind is SExpr(expr) {
-            if expr.kind is EIf(condition, then_block, else_block) {
+        } else if kind is StmtKind.SExpr(expr) {
+            if expr.kind is ExprKind.EIf(condition, then_block, else_block) {
                 const inner = eval_if_flow(state, condition, then_block, else_block, current)?
                 current = inner.env
                 if is_last {
@@ -876,17 +878,17 @@ fn eval_block_flow(
                 }
             } else {
                 if !is_last {
-                    return Error(NotConstant)
+                    return Error(EvalError.NotConstant)
                 }
                 last = Some(eval_expr(state, expr, current)?)
             }
-        } else if kind is SReturn(value) {
+        } else if kind is StmtKind.SReturn(value) {
             const result = match value {
                 Some(expr) => Some(eval_expr(state, expr, current)?)
                 None       => None
             }
             return Success(flow(result, current, true, false, false))
-        } else if kind is SFor(for_kind, invariants, body) {
+        } else if kind is StmtKind.SFor(for_kind, invariants, body) {
             const inner = eval_for(state, for_kind, invariants, body, current)?
             current = inner.env
             if inner.value is Some(value) {
@@ -895,13 +897,13 @@ fn eval_block_flow(
             if inner.returned || inner.broke || inner.continued {
                 return Success(inner)
             }
-        } else if kind is SBreak {
+        } else if kind is StmtKind.SBreak {
             return Success(flow(None, current, false, true, false))
-        } else if kind is SContinue {
+        } else if kind is StmtKind.SContinue {
             return Success(flow(None, current, false, false, true))
-        } else if kind is SDefer(_) {
+        } else if kind is StmtKind.SDefer(_) {
             // Deferred expressions are registered by code generation.
-        } else if kind is SBlock(inner_block) {
+        } else if kind is StmtKind.SBlock(inner_block) {
             const inner = eval_block_flow(state, inner_block, current)?
             current = restore_declared(inner.env, current, block_declared_names(inner_block))
             if inner.value is Some(value) {
@@ -911,7 +913,7 @@ fn eval_block_flow(
                 return Success(inner)
             }
         } else {
-            return Error(NotConstant)
+            return Error(EvalError.NotConstant)
         }
     }
     return Success(flow(last, current, false, false, false))
@@ -922,7 +924,7 @@ fn eval_block(state EvalState, block Block, env List[EnvEntry]) Result[Value, Ev
     if result.value is Some(value) {
         return Success(value)
     }
-    return Error(NotConstant)
+    return Error(EvalError.NotConstant)
 }
 
 fn eval_pattern(
@@ -931,10 +933,10 @@ fn eval_pattern(
     fields List[Value],
     env    List[EnvEntry],
 ) Result[Value, EvalError] => match arm.pattern.kind {
-    PatternWild             => eval_expr(state, arm.body, env)
-    PatternCtor(_, binders) => {
+    PatternKind.PatternWild             => eval_expr(state, arm.body, env)
+    PatternKind.PatternCtor(_, binders) => {
         if binders.len != fields.len {
-            return Error(NotConstant)
+            return Error(EvalError.NotConstant)
         }
         var current = env
         for i in 0..binders.len {
@@ -953,18 +955,18 @@ fn eval_match(
     env     List[EnvEntry],
 ) Result[Value, EvalError] {
     const subject_value = eval_expr(state, subject, env)?
-    if subject_value is VSum(variant, _, fields) {
+    if subject_value is Value.VSum(variant, _, fields) {
         for arm in arms {
-            if arm.pattern.kind is PatternWild {
+            if arm.pattern.kind is PatternKind.PatternWild {
                 return eval_expr(state, arm.body, env)
-            } else if arm.pattern.kind is PatternCtor(name, _) {
+            } else if arm.pattern.kind is PatternKind.PatternCtor(name, _) {
                 if name == variant {
                     return eval_pattern(state, arm, fields, env)
                 }
             }
         }
     }
-    return Error(NotConstant)
+    return Error(EvalError.NotConstant)
 }
 
 fn eval_field(
@@ -974,27 +976,27 @@ fn eval_field(
     env        List[EnvEntry],
 ) Result[Value, EvalError] {
     const value = eval_expr(state, object, env)?
-    if value is VRecord(_, fields) {
+    if value is Value.VRecord(_, fields) {
         for field in fields {
             if field.name == field_name {
                 return Success(field.value)
             }
         }
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
-    if value is VList(items) {
+    if value is Value.VList(items) {
         if field_name == "len" {
-            return Success(VInt(cast[i64](items.len)))
+            return Success(Value.VInt(cast[i64](items.len)))
         }
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
-    if value is VStr(text) {
+    if value is Value.VStr(text) {
         if field_name == "len" {
-            return Success(VInt(cast[i64](text.len)))
+            return Success(Value.VInt(cast[i64](text.len)))
         }
-        return Error(NotConstant)
+        return Error(EvalError.NotConstant)
     }
-    return Error(NotConstant)
+    return Error(EvalError.NotConstant)
 }
 
 fn eval_index(
@@ -1005,19 +1007,19 @@ fn eval_index(
 ) Result[Value, EvalError] {
     const container = eval_expr(state, object, env)?
     const position = as_int(eval_expr(state, index, env)?)?
-    if container is VList(items) {
+    if container is Value.VList(items) {
         if position < 0 || position >= items.len {
-            return Error(NotConstant)
+            return Error(EvalError.NotConstant)
         }
         return Success(items[position])
     }
-    if container is VStr(text) {
+    if container is Value.VStr(text) {
         if position < 0 || position >= text.len {
-            return Error(NotConstant)
+            return Error(EvalError.NotConstant)
         }
-        return Success(VU8(text[position]))
+        return Success(Value.VU8(text[position]))
     }
-    return Error(NotConstant)
+    return Error(EvalError.NotConstant)
 }
 
 fn eval_if(
@@ -1032,19 +1034,19 @@ fn eval_if(
     }
     match else_block {
         Some(other) => eval_block(state, other, env)
-        None        => Error(NotConstant)
+        None        => Error(EvalError.NotConstant)
     }
 }
 
 fn integer_width(ty Type) i32 => match ty {
-    TI8  => 8
-    TU8  => 8
-    TI16 => 16
-    TU16 => 16
-    TI32 => 32
-    TU32 => 32
-    TI64 => 64
-    TU64 => 64
+    Type.TI8  => 8
+    Type.TU8  => 8
+    Type.TI16 => 16
+    Type.TU16 => 16
+    Type.TI32 => 32
+    Type.TU32 => 32
+    Type.TI64 => 64
+    Type.TU64 => 64
     _    => 0
 }
 
@@ -1054,9 +1056,9 @@ fn normalize_integer(value Value, ty Type) Value {
         return value
     }
     var number i64 = 0
-    if value is VInt(found) {
+    if value is Value.VInt(found) {
         number = found
-    } else if value is VInt64(found) {
+    } else if value is Value.VInt64(found) {
         number = found
     } else {
         return value
@@ -1069,43 +1071,43 @@ fn normalize_integer(value Value, ty Type) Value {
     if reduced < 0 {
         reduced += modulus
     }
-    if ty is TI8 || ty is TI16 || ty is TI32 {
+    if ty is Type.TI8 || ty is Type.TI16 || ty is Type.TI32 {
         const sign = modulus / 2
         if reduced >= sign {
             reduced -= modulus
         }
     }
-    return VInt(reduced)
+    return Value.VInt(reduced)
 }
 
 fn cast_type(value TypeExpr) Type {
-    if value.kind is TypeName(name) {
+    if value.kind is TypeExprKind.TypeName(name) {
         if name == "i8" {
-            return TI8
+            return Type.TI8
         }
         if name == "i16" {
-            return TI16
+            return Type.TI16
         }
         if name == "i32" {
-            return TI32
+            return Type.TI32
         }
         if name == "i64" {
-            return TI64
+            return Type.TI64
         }
         if name == "u8" {
-            return TU8
+            return Type.TU8
         }
         if name == "u16" {
-            return TU16
+            return Type.TU16
         }
         if name == "u32" {
-            return TU32
+            return Type.TU32
         }
         if name == "u64" {
-            return TU64
+            return Type.TU64
         }
     }
-    return TI64
+    return Type.TI64
 }
 
 fn eval_cast(
@@ -1115,23 +1117,23 @@ fn eval_cast(
     env    List[EnvEntry],
 ) Result[Value, EvalError] {
     const value = eval_expr(state, inner, env)?
-    if value is VInt(_) || value is VInt64(_) {
+    if value is Value.VInt(_) || value is Value.VInt64(_) {
         return Success(normalize_integer(value, cast_type(target)))
     }
-    return Error(NotConstant)
+    return Error(EvalError.NotConstant)
 }
 
 pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, EvalError] {
     const result = match value.kind {
-        EInt(number) => Success(VInt(number))
-        EUInt(number) => Success(VInt64(cast[i64](number)))
-        EFloat(number) => Success(VFloat(number))
-        EString(text) => Success(VStr(text))
-        EBool(flag) => Success(VBool(flag))
-        EName(name) => {
+        ExprKind.EInt(number) => Success(Value.VInt(number))
+        ExprKind.EUInt(number) => Success(Value.VInt64(cast[i64](number)))
+        ExprKind.EFloat(number) => Success(Value.VFloat(number))
+        ExprKind.EString(text) => Success(Value.VStr(text))
+        ExprKind.EBool(flag) => Success(Value.VBool(flag))
+        ExprKind.EName(name) => {
             if env_get(env, name) is Some(found) {
-                if found is VUnknown {
-                    Error(NotConstant)
+                if found is Value.VUnknown {
+                    Error(EvalError.NotConstant)
                 } else {
                     Success(found)
                 }
@@ -1139,24 +1141,24 @@ pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, 
                 Success(found)
             } else if find_variant(state.variants, name) is Some(variant) {
                 if variant.fields.len == 0 {
-                    Success(VSum(variant.name, variant.sum_name, no_values()))
+                    Success(Value.VSum(variant.name, variant.sum_name, no_values()))
                 } else {
-                    Error(NotConstant)
+                    Error(EvalError.NotConstant)
                 }
             } else {
-                Error(NotConstant)
+                Error(EvalError.NotConstant)
             }
         }
-        EUnary(op, operand) => eval_unary(state, op, operand, env)
-        EBinary(op, left, right) => eval_binary(state, op, left, right, env)
-        ECall(callee, args) => eval_call(state, callee, args, env)
-        EField(object, field_name) => eval_field(state, object, field_name, env)
-        EIndex(object, index) => eval_index(state, object, index, env)
-        EList(items) => {
+        ExprKind.EUnary(op, operand) => eval_unary(state, op, operand, env)
+        ExprKind.EBinary(op, left, right) => eval_binary(state, op, left, right, env)
+        ExprKind.ECall(callee, args) => eval_call(state, callee, args, env)
+        ExprKind.EField(object, field_name) => eval_field(state, object, field_name, env)
+        ExprKind.EIndex(object, index) => eval_index(state, object, index, env)
+        ExprKind.EList(items) => {
             const values = eval_args(state, items, env)?
-            Success(VList(values))
+            Success(Value.VList(values))
         }
-        ERecord(type_name, fields) => {
+        ExprKind.ERecord(type_name, fields) => {
             var values List[NamedValue] = []
             for field in fields {
                 values = values + [NamedValue {
@@ -1164,18 +1166,18 @@ pub fn eval_expr(state EvalState, value Expr, env List[EnvEntry]) Result[Value, 
                         value = eval_expr(state, field.value, env)?,
                     }]
             }
-            Success(VRecord(type_name, values))
+            Success(Value.VRecord(type_name, values))
         }
-        EGenericRecord(_, _, _) => Error(NotConstant)
-        ECast(target, _, inner) => eval_cast(state, target, inner, env)
-        EIs(_, _) => Error(NotConstant)
-        ETry(_) => Error(NotConstant)
-        EIf(condition, then_block, else_block) =>
+        ExprKind.EGenericRecord(_, _, _) => Error(EvalError.NotConstant)
+        ExprKind.ECast(target, _, inner) => eval_cast(state, target, inner, env)
+        ExprKind.EIs(_, _) => Error(EvalError.NotConstant)
+        ExprKind.ETry(_) => Error(EvalError.NotConstant)
+        ExprKind.EIf(condition, then_block, else_block) =>
             eval_if(state, condition, then_block, else_block, env)
-        EMatch(subject, arms) => eval_match(state, subject, arms, env)
-        EBlock(block) => eval_block(state, block, env)
-        ELambda(_, _, _) => Error(NotConstant)
-        EClosure(_, _) => Error(NotConstant)
+        ExprKind.EMatch(subject, arms) => eval_match(state, subject, arms, env)
+        ExprKind.EBlock(block) => eval_block(state, block, env)
+        ExprKind.ELambda(_, _, _) => Error(EvalError.NotConstant)
+        ExprKind.EClosure(_, _) => Error(EvalError.NotConstant)
     }
     if result is Success(found) {
         if state.expr_types.entries.get(value.id) is Some(ty) {
@@ -1227,7 +1229,7 @@ pub fn resolve_constants(
         pass += 1
     }
     if remaining.len > 0 {
-        return Error(UnresolvedConstant(remaining[0].name, remaining[0].span))
+        return Error(EvalError.UnresolvedConstant(remaining[0].name, remaining[0].span))
     }
     return Success(values)
 }
@@ -1244,25 +1246,25 @@ fn fresh(state ConvertState) i32 {
 pub fn value_to_expr(state ConvertState, value Value) Expr {
     const span = zero_span()
     return match value {
-        VInt(number)               => Expr { id = fresh(state), span = span, kind = EInt(number) }
-        VInt64(number)             =>
+        Value.VInt(number)               => Expr { id = fresh(state), span = span, kind = ExprKind.EInt(number) }
+        Value.VInt64(number)             =>
             if number < 0 {
-                Expr { id = fresh(state), span = span, kind = EUInt(cast[u64](number)) }
+                Expr { id = fresh(state), span = span, kind = ExprKind.EUInt(cast[u64](number)) }
             } else {
-                Expr { id = fresh(state), span = span, kind = EInt(number) }
+                Expr { id = fresh(state), span = span, kind = ExprKind.EInt(number) }
             }
-        VFloat(number)             => Expr { id = fresh(state), span = span, kind = EFloat(number) }
-        VU8(byte)                  => Expr { id = fresh(state), span = span, kind = EInt(cast[i64](byte)) }
-        VBool(flag)                => Expr { id = fresh(state), span = span, kind = EBool(flag) }
-        VStr(text)                 => Expr { id = fresh(state), span = span, kind = EString(text) }
-        VList(items)               => {
+        Value.VFloat(number)             => Expr { id = fresh(state), span = span, kind = ExprKind.EFloat(number) }
+        Value.VU8(byte)                  => Expr { id = fresh(state), span = span, kind = ExprKind.EInt(cast[i64](byte)) }
+        Value.VBool(flag)                => Expr { id = fresh(state), span = span, kind = ExprKind.EBool(flag) }
+        Value.VStr(text)                 => Expr { id = fresh(state), span = span, kind = ExprKind.EString(text) }
+        Value.VList(items)               => {
             var out List[Expr] = []
             for item in items {
                 out = out + [value_to_expr(state, item)]
             }
-            Expr { id = fresh(state), span = span, kind = EList(out) }
+            Expr { id = fresh(state), span = span, kind = ExprKind.EList(out) }
         }
-        VRecord(type_name, fields) => {
+        Value.VRecord(type_name, fields) => {
             var out List[FieldInit] = []
             for field in fields {
                 out = out + [FieldInit {
@@ -1271,21 +1273,21 @@ pub fn value_to_expr(state ConvertState, value Value) Expr {
                         span = span,
                     }]
             }
-            Expr { id = fresh(state), span = span, kind = ERecord(type_name, out) }
+            Expr { id = fresh(state), span = span, kind = ExprKind.ERecord(type_name, out) }
         }
-        VSum(variant, _, fields)   => {
+        Value.VSum(variant, _, fields)   => {
             if fields.len == 0 {
-                Expr { id = fresh(state), span = span, kind = EName(variant) }
+                Expr { id = fresh(state), span = span, kind = ExprKind.EName(variant) }
             } else {
                 var args List[Expr] = []
                 for field in fields {
                     args = args + [value_to_expr(state, field)]
                 }
-                const callee = Expr { id = fresh(state), span = span, kind = EName(variant) }
-                Expr { id = fresh(state), span = span, kind = ECall(callee, args) }
+                const callee = Expr { id = fresh(state), span = span, kind = ExprKind.EName(variant) }
+                Expr { id = fresh(state), span = span, kind = ExprKind.ECall(callee, args) }
             }
         }
-        VUnknown                   => Expr { id = fresh(state), span = span, kind = EBool(false) }
+        Value.VUnknown                   => Expr { id = fresh(state), span = span, kind = ExprKind.EBool(false) }
     }
 }
 

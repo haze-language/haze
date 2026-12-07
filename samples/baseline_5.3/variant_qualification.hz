@@ -1,0 +1,43 @@
+// Sum variants are always qualified. A leading dot infers the sum type from
+// the expected type; the type name is required when no expected type exists.
+
+use std/json {Json}
+
+type Shape =
+    | Circle(radius f64)
+    | Rect(width f64, height f64)
+    | Dot
+
+type Maybe[T] = | Nothing | Just(value T)
+
+fn area(shape Shape) f64 => match shape {
+    Shape.Circle(radius) => 3.14159 * radius * radius
+    Shape.Rect(width, height) => width * height
+    Shape.Dot => 0.0
+}
+
+fn unwrap(value Maybe[i32]) i32 => match value {
+    Maybe.Nothing => -1
+    Maybe.Just(v) => v
+}
+
+fn main() {
+    const empty Json = .JsonNull
+    const text Json = .JsonString("hello")
+    const fields Map[str, Json] = ["text": text, "empty": empty]
+    print(json::stringify(Json.JsonObject(fields)))
+
+    const inferred Shape = .Dot
+    const explicit = Shape.Circle(2.0)
+    print(area(inferred))
+    print(area(explicit))
+
+    const nothing Maybe[i32] = .Nothing
+    const just = Maybe.Just(7)
+    print(unwrap(nothing))
+    print(unwrap(just))
+
+    if explicit is Shape.Circle(radius) {
+        print(radius)
+    }
+}

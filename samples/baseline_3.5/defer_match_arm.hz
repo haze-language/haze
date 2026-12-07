@@ -8,13 +8,13 @@ fn note(tag str) {
 }
 
 fn main() {
-    match Full(7) {
-        Full(v) => {
+    match Maybe.Full(7) {
+        Maybe.Full(v) => {
             defer note("arm cleanup")
             note("arm body")
             print(v)
         }
-        Empty => note("empty")
+        Maybe.Empty => note("empty")
     }
     note("after")
 }

@@ -666,8 +666,18 @@ bool need_space(const std::vector<FmtToken>& tokens, size_t i, int initial_brack
     const std::string& cur = tokens[i].text;
     const std::string& prev = tokens[i - 1].text;
 
-    if (cur == "," || cur == ")" || cur == "]" || cur == "." || cur == "::")
+    if (cur == "," || cur == ")" || cur == "]" || cur == "::")
         return false;
+    if (cur == ".") {
+        // Member access binds directly to its receiver, but a leading-dot
+        // variant literal needs separation from the preceding operator.
+        if (prev == "(" || prev == "[" || prev == "," || prev == ":" ||
+            prev == "{" || prev == "." || prev == "::")
+            return false;
+        bool member = is_wordlike(tokens[i - 1]) || prev == ")" || prev == "]" ||
+                      prev == "?";
+        return !member;
+    }
     if (prev == "@")
         return false;
     if (prev == "(" || prev == "[" || prev == "." || prev == "::")

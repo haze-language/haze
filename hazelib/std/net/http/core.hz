@@ -268,107 +268,107 @@ fn parse_response(raw bytes, include_headers bool) ParsedResponse {
 /// - Bodies above 4 GiB fail with `HttpTooLarge`.
 pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
     if request.url.len == 0
-        return Error(HttpInvalidUrl(request.url))
+        return Error(HttpError.HttpInvalidUrl(request.url))
     if request.body.len > 2147483647
-        return Error(HttpTooLarge)
+        return Error(HttpError.HttpTooLarge)
     if curl_global_init(CURL_GLOBAL_ALL) != 0
-        return Error(HttpInitFailed)
+        return Error(HttpError.HttpInitFailed)
     const handle = curl_easy_init()
     if handle == ptr::null()
-        return Error(HttpInitFailed)
+        return Error(HttpError.HttpInitFailed)
     const buffer = haze_buf_new()
     if buffer == ptr::null() {
         curl_easy_cleanup(handle)
-        return Error(HttpInitFailed)
+        return Error(HttpError.HttpInitFailed)
     }
     var list = ptr::null()
     const url = ptr::from_cstr(cstr::from_str(request.url))
     if curl_setopt_ptr(handle, CURLOPT_URL, url) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if curl_setopt_ptr(handle, CURLOPT_WRITEDATA, buffer) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if curl_setopt_ptr(handle, CURLOPT_WRITEFUNCTION, curl_write_callback) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if curl_setopt_long(handle, CURLOPT_NOSIGNAL, 1) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if curl_setopt_long(handle, CURLOPT_FOLLOWLOCATION,
         if request.follow_redirects {
         1
         } else {
         0
         }) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if request.follow_redirects &&
         curl_setopt_long(handle, CURLOPT_MAXREDIRS, 10) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if curl_setopt_long(handle, CURLOPT_SSL_VERIFYPEER,
         if request.verify_tls {
         1
         } else {
         0
         }) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if curl_setopt_long(handle, CURLOPT_SSL_VERIFYHOST,
         if request.verify_tls {
         2
         } else {
         0
         }) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if curl_setopt_long(handle, CURLOPT_HEADER,
         if request.include_headers {
         1
         } else {
         0
         }) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if request.timeout_ms > 0 &&
         curl_setopt_long(handle, CURLOPT_TIMEOUT_MS, request.timeout_ms) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if request.connect_timeout_ms > 0 &&
         curl_setopt_long(handle, CURLOPT_CONNECTTIMEOUT_MS,
         request.connect_timeout_ms) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if request.user_agent.len > 0 &&
         curl_setopt_ptr(handle, CURLOPT_USERAGENT,
         ptr::from_cstr(cstr::from_str(request.user_agent))) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if curl_setopt_ptr(handle, CURLOPT_ACCEPT_ENCODING,
         ptr::from_cstr(cstr::from_str(""))) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     for header in request.headers {
         const next = curl_slist_append(list, cstr::from_str(header))
         if next == ptr::null()
-            return Error(fail(handle, buffer, list, HttpInitFailed))
+            return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
         list = next
     }
     if list != ptr::null() &&
         curl_setopt_ptr(handle, CURLOPT_HTTPHEADER, list) != 0
-        return Error(fail(handle, buffer, list, HttpInitFailed))
+        return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     if request.method == HttpMethod.HEAD {
         if curl_setopt_long(handle, CURLOPT_NOBODY, 1) != 0
-            return Error(fail(handle, buffer, list, HttpInitFailed))
+            return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
     } else if request.method == HttpMethod.POST {
         if curl_setopt_long(handle, CURLOPT_POST, 1) != 0
-            return Error(fail(handle, buffer, list, HttpInitFailed))
+            return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
         if request.body.len > 0 {
             if curl_setopt_ptr(handle, CURLOPT_POSTFIELDS, bytes::ptr(request.body)) != 0
-                return Error(fail(handle, buffer, list, HttpInitFailed))
+                return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
             if curl_setopt_long(handle, CURLOPT_POSTFIELDSIZE,
                 cast[i64](request.body.len)) != 0
-                return Error(fail(handle, buffer, list, HttpInitFailed))
+                return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
         }
     } else if request.method != HttpMethod.GET {
         const method = method_text(request.method)
         if curl_setopt_ptr(handle, CURLOPT_CUSTOMREQUEST,
             ptr::from_cstr(cstr::from_str(method))) != 0
-            return Error(fail(handle, buffer, list, HttpInitFailed))
+            return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
         if request.body.len > 0 {
             if curl_setopt_ptr(handle, CURLOPT_POSTFIELDS, bytes::ptr(request.body)) != 0
-                return Error(fail(handle, buffer, list, HttpInitFailed))
+                return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
             if curl_setopt_long(handle, CURLOPT_POSTFIELDSIZE,
                 cast[i64](request.body.len)) != 0
-                return Error(fail(handle, buffer, list, HttpInitFailed))
+                return Error(fail(handle, buffer, list, HttpError.HttpInitFailed))
         }
     }
     const code = curl_easy_perform(handle)
@@ -377,7 +377,7 @@ pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
             Success(text) => text
             Error(_)      => "request failed"
         }
-        return Error(fail(handle, buffer, list, HttpRequestFailed(code, message)))
+        return Error(fail(handle, buffer, list, HttpError.HttpRequestFailed(code, message)))
     }
     var status_buffer = bytes::new(8)
     for i in 0..8
@@ -389,7 +389,7 @@ pub fn execute(request HttpRequest) Result[HttpResponse, HttpError] {
     const size = haze_buf_len(buffer)
     if size > 4294967295 {
         cleanup(handle, buffer, list)
-        return Error(HttpTooLarge)
+        return Error(HttpError.HttpTooLarge)
     }
     const raw = bytes::from_ptr(haze_buf_data(buffer), size)
     const parsed = parse_response(raw, request.include_headers)
@@ -494,11 +494,11 @@ pub fn url_decode(text str) Result[str, HttpError] {
         const ch = text[i]
         if ch == 37 {
             if i + 2 >= text.len
-                return Error(HttpInvalidUrl(text))
+                return Error(HttpError.HttpInvalidUrl(text))
             const high = hex_value(text[i + 1])
             const low = hex_value(text[i + 2])
             if high < 0 || low < 0
-                return Error(HttpInvalidUrl(text))
+                return Error(HttpError.HttpInvalidUrl(text))
             out = bytes::append(out, trunc[u8](high * 16 + low))
             i += 3
         } else if ch == 43 {
@@ -514,9 +514,9 @@ pub fn url_decode(text str) Result[str, HttpError] {
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason HttpError) str => match reason {
-    HttpInitFailed                  => "could not initialize HTTP client"
-    HttpInvalidUrl(url)             => "invalid URL: " + url
-    HttpRequestFailed(code, detail) => "request failed (" + $"{code}" + "): " + detail
-    HttpIo(operation)               => "HTTP I/O failed: " + operation
-    HttpTooLarge                    => "HTTP response is too large"
+    HttpError.HttpInitFailed                  => "could not initialize HTTP client"
+    HttpError.HttpInvalidUrl(url)             => "invalid URL: " + url
+    HttpError.HttpRequestFailed(code, detail) => "request failed (" + $"{code}" + "): " + detail
+    HttpError.HttpIo(operation)               => "HTTP I/O failed: " + operation
+    HttpError.HttpTooLarge                    => "HTTP response is too large"
 }

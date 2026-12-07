@@ -607,7 +607,7 @@ pub pure fn to_i64(value BigInt) Option[i64] {
 /// Parse a decimal string with an optional leading `+` or `-`.
 pub pure fn from_str(text str) Result[BigInt, BigParseError] {
     if text.len == 0
-        return Error(BigEmpty)
+        return Error(BigParseError.BigEmpty)
     var start u64 = 0
     var negative = false
     if text[0] == 45 {
@@ -617,7 +617,7 @@ pub pure fn from_str(text str) Result[BigInt, BigParseError] {
         start = 1
     }
     if start >= text.len
-        return Error(BigEmpty)
+        return Error(BigParseError.BigEmpty)
     return from_str_from(text, start, negative, cast[u32](10))
 }
 
@@ -625,9 +625,9 @@ pub pure fn from_str(text str) Result[BigInt, BigParseError] {
 pub pure fn from_str_radix(text str,
     radix u32) Result[BigInt, BigParseError] {
     if radix < 2 || radix > 36
-        return Error(BigRadix(radix))
+        return Error(BigParseError.BigRadix(radix))
     if text.len == 0
-        return Error(BigEmpty)
+        return Error(BigParseError.BigEmpty)
     var start u64 = 0
     var negative = false
     if text[0] == 45 {
@@ -637,7 +637,7 @@ pub pure fn from_str_radix(text str,
         start = 1
     }
     if start >= text.len
-        return Error(BigEmpty)
+        return Error(BigParseError.BigEmpty)
     return from_str_from(text, start, negative, radix)
 }
 
@@ -650,7 +650,7 @@ pure fn from_str_from(text str, start u64, negative bool,
     for i in start..text.len {
         const value = radix_value(text[i], radix)
         if value < 0
-            return Error(BigInvalid(i))
+            return Error(BigParseError.BigInvalid(i))
         if radix == cast[u32](10) {
             chunk = chunk * cast[u32](10) + cast[u32](value)
             digits += 1
@@ -852,7 +852,7 @@ test "radix parsing" {
     assert from_str("12x") is Error(_)
     assert match from_str("12x") {
         Error(reason) => match reason {
-            BigInvalid(offset) => offset == 2
+            BigParseError.BigInvalid(offset) => offset == 2
             _                  => false
         }
         _             => false

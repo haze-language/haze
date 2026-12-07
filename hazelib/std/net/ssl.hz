@@ -202,7 +202,7 @@ fn openssl_error() str {
 pub fn init() Result[bool, SslError] {
     if OPENSSL_init_ssl(0, ptr::null()) == 1
         return Success(true)
-    return Error(SslInitializationFailed(openssl_error()))
+    return Error(SslError.SslInitializationFailed(openssl_error()))
 }
 
 /// Create a client context with peer verification and the platform CA store.
@@ -210,14 +210,14 @@ pub fn client_context() Result[Context, SslError] {
     init()?
     const method = TLS_client_method()
     if method == ptr::null()
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     const handle = SSL_CTX_new(method)
     if handle == ptr::null()
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     SSL_CTX_set_verify(handle, VERIFY_PEER, ptr::null())
     if SSL_CTX_set_default_verify_paths(handle) != 1 {
         SSL_CTX_free(handle)
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     }
     return Success(Context { handle = handle })
 }
@@ -230,10 +230,10 @@ pub fn insecure_client_context() Result[Context, SslError] {
     init()?
     const method = TLS_client_method()
     if method == ptr::null()
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     const handle = SSL_CTX_new(method)
     if handle == ptr::null()
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     SSL_CTX_set_verify(handle, VERIFY_NONE, ptr::null())
     return Success(Context { handle = handle })
 }
@@ -247,23 +247,23 @@ pub fn server_context(certificate_file str,
     init()?
     const method = TLS_server_method()
     if method == ptr::null()
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     const handle = SSL_CTX_new(method)
     if handle == ptr::null()
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     if SSL_CTX_use_certificate_file(handle,
         cstr::from_str(certificate_file), FILETYPE_PEM) != 1 {
             SSL_CTX_free(handle)
-        return Error(SslCertificateFailed(certificate_file))
+        return Error(SslError.SslCertificateFailed(certificate_file))
     }
     if SSL_CTX_use_PrivateKey_file(handle,
         cstr::from_str(private_key_file), FILETYPE_PEM) != 1 {
             SSL_CTX_free(handle)
-        return Error(SslPrivateKeyFailed(private_key_file))
+        return Error(SslError.SslPrivateKeyFailed(private_key_file))
     }
     if SSL_CTX_check_private_key(handle) != 1 {
         SSL_CTX_free(handle)
-        return Error(SslPrivateKeyFailed(private_key_file))
+        return Error(SslError.SslPrivateKeyFailed(private_key_file))
     }
     return Success(Context { handle = handle })
 }
@@ -291,7 +291,7 @@ pub fn load_verify_locations(context Context,
 {
     if SSL_CTX_load_verify_locations(context.handle,
         cstr::from_str(cafile), cstr::null()) != 1
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     return Success(true)
 }
 
@@ -300,7 +300,7 @@ pub fn set_min_version(context Context,
     version TlsVersion) Result[bool, SslError] {
     if SSL_CTX_ctrl(context.handle, CTRL_SET_MIN_PROTO_VERSION,
         version_code(version), ptr::null()) != 1
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     return Success(true)
 }
 
@@ -314,7 +314,7 @@ pub fn set_verify_depth(context Context, depth i32)
 /// Return whether the TCP descriptor fits OpenSSL's `int` descriptor type.
 fn descriptor_of(connection Connection) Result[i32, SslError] {
     if connection.handle < 0 || connection.handle > 2147483647
-        return Error(SslUnsupported("socket descriptor does not fit int"))
+        return Error(SslError.SslUnsupported("socket descriptor does not fit int"))
     return Success(trunc[i32](connection.handle))
 }
 
@@ -322,11 +322,11 @@ fn descriptor_of(connection Connection) Result[i32, SslError] {
 fn new_stream(context Context, connection Connection) Result[ptr, SslError] {
     const handle = SSL_new(context.handle)
     if handle == ptr::null()
-        return Error(SslContextFailed(openssl_error()))
+        return Error(SslError.SslContextFailed(openssl_error()))
     const descriptor = descriptor_of(connection)?
     if SSL_set_fd(handle, descriptor) != 1 {
         SSL_free(handle)
-        return Error(SslHandshakeFailed(openssl_error()))
+        return Error(SslError.SslHandshakeFailed(openssl_error()))
     }
     return Success(handle)
 }
@@ -340,19 +340,19 @@ pub fn connect(context Context, connection Connection,
     if SSL_ctrl(handle, CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_HOST_NAME,
         ptr::from_cstr(cstr::from_str(host))) != 1 {
             SSL_free(handle)
-        return Error(SslHandshakeFailed(openssl_error()))
+        return Error(SslError.SslHandshakeFailed(openssl_error()))
     }
     if SSL_set1_host(handle, cstr::from_str(host)) != 1 {
         SSL_free(handle)
-        return Error(SslHandshakeFailed(openssl_error()))
+        return Error(SslError.SslHandshakeFailed(openssl_error()))
     }
     if SSL_connect(handle) != 1 {
         const verification = SSL_get_verify_result(handle)
         const reason = openssl_error()
         SSL_free(handle)
         if verification != 0
-            return Error(SslVerificationFailed(verification))
-        return Error(SslHandshakeFailed(reason))
+            return Error(SslError.SslVerificationFailed(verification))
+        return Error(SslError.SslHandshakeFailed(reason))
     }
     return Success(SslStream {
             handle = handle,
@@ -369,7 +369,7 @@ pub fn accept(context Context,
     if SSL_accept(handle) != 1 {
         const reason = openssl_error()
         SSL_free(handle)
-        return Error(SslHandshakeFailed(reason))
+        return Error(SslError.SslHandshakeFailed(reason))
     }
     return Success(SslStream {
             handle = handle,
@@ -387,7 +387,7 @@ pub fn read(stream SslStream, max_bytes u64) Result[bytes, SslError]
     : pre max_bytes > 0
 {
     if stream.closed || stream.handle == ptr::null()
-        return Error(SslClosed)
+        return Error(SslError.SslClosed)
     const request = if max_bytes < MAX_IO {
         max_bytes
     } else {
@@ -404,11 +404,11 @@ pub fn read(stream SslStream, max_bytes u64) Result[bytes, SslError]
             continue
         if reason == ERROR_ZERO_RETURN {
             stream.closed = true
-            return Error(SslClosed)
+            return Error(SslError.SslClosed)
         }
-        return Error(SslReadFailed(openssl_error()))
+        return Error(SslError.SslReadFailed(openssl_error()))
     }
-    return Error(SslReadFailed("read loop terminated"))
+    return Error(SslError.SslReadFailed("read loop terminated"))
 }
 
 /// Read up to `max_bytes` and decode the result as UTF-8 text.
@@ -421,7 +421,7 @@ pub fn read_text(stream SslStream, max_bytes u64) Result[str, SslError] =>
 /// Write all of `data` and return the number of bytes written.
 pub fn write(stream SslStream, data bytes) Result[u64, SslError] {
     if stream.closed || stream.handle == ptr::null()
-        return Error(SslClosed)
+        return Error(SslError.SslClosed)
     var offset u64 = 0
     for offset < data.len {
         const remaining = data.len - offset
@@ -442,9 +442,9 @@ pub fn write(stream SslStream, data bytes) Result[u64, SslError] {
             continue
         if reason == ERROR_ZERO_RETURN {
             stream.closed = true
-            return Error(SslClosed)
+            return Error(SslError.SslClosed)
         }
-        return Error(SslWriteFailed(openssl_error()))
+        return Error(SslError.SslWriteFailed(openssl_error()))
     }
     return Success(offset)
 }
@@ -470,11 +470,11 @@ pub fn verify_result(stream SslStream) i64 {
 /// Send and receive TLS close notifications without closing the TCP socket.
 pub fn shutdown(stream SslStream) Result[bool, SslError] {
     if stream.handle == ptr::null()
-        return Error(SslClosed)
+        return Error(SslError.SslClosed)
     const result = SSL_shutdown(stream.handle)
     if result >= 0
         return Success(true)
-    return Error(SslShutdownFailed(openssl_error()))
+    return Error(SslError.SslShutdownFailed(openssl_error()))
 }
 
 /// Release the TLS stream without closing the underlying TCP connection.
@@ -496,21 +496,21 @@ pub fn close(stream SslStream) Result[bool, SslError] {
     stream.closed = true
     return match close_connection(stream.connection) {
         Success(_) => Success(true)
-        Error(_)   => Error(SslUnsupported("close"))
+        Error(_)   => Error(SslError.SslUnsupported("close"))
     }
 }
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason SslError) str => match reason {
-    SslInitializationFailed(text) => "TLS initialization failed: " + text
-    SslContextFailed(text)        => "TLS context failed: " + text
-    SslCertificateFailed(path)    => "could not load certificate " + path
-    SslPrivateKeyFailed(path)     => "could not load private key " + path
-    SslHandshakeFailed(text)      => "TLS handshake failed: " + text
-    SslVerificationFailed(code)   => "certificate verification failed: " + $"{code}"
-    SslReadFailed(text)           => "TLS read failed: " + text
-    SslWriteFailed(text)          => "TLS write failed: " + text
-    SslClosed                     => "TLS stream is closed"
-    SslShutdownFailed(text)       => "TLS shutdown failed: " + text
-    SslUnsupported(operation)     => "unsupported TLS operation: " + operation
+    SslError.SslInitializationFailed(text) => "TLS initialization failed: " + text
+    SslError.SslContextFailed(text)        => "TLS context failed: " + text
+    SslError.SslCertificateFailed(path)    => "could not load certificate " + path
+    SslError.SslPrivateKeyFailed(path)     => "could not load private key " + path
+    SslError.SslHandshakeFailed(text)      => "TLS handshake failed: " + text
+    SslError.SslVerificationFailed(code)   => "certificate verification failed: " + $"{code}"
+    SslError.SslReadFailed(text)           => "TLS read failed: " + text
+    SslError.SslWriteFailed(text)          => "TLS write failed: " + text
+    SslError.SslClosed                     => "TLS stream is closed"
+    SslError.SslShutdownFailed(text)       => "TLS shutdown failed: " + text
+    SslError.SslUnsupported(operation)     => "unsupported TLS operation: " + operation
 }
