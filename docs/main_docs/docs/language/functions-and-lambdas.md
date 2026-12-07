@@ -94,6 +94,28 @@ const names = people
     .map(fn(person) => person.name)
 ```
 
+Method-call syntax is exclusively UFCS: it never calls a function-valued field. A
+field such as `handler fn(Request) Response` is a value, not a method. Bind it to
+a local and call the local instead.
+
+```haze
+type Handler {
+    callback fn(i32) i32
+}
+
+fn run(handler Handler) i32 {
+    const callback = handler.callback
+    return callback(3)
+}
+```
+
+Writing `handler.callback(3)` asks for a free function or trait method named
+`callback`. If none exists and the receiver has a function-valued field with that
+name, the compiler reports that field calls require a local binding. If a
+same-named free function does exist, ordinary UFCS wins; bind the field when that
+is not what you meant. A field can still be passed directly as a function value,
+for example `seq::map(values, handler.callback)`.
+
 ## Lambdas
 
 A lambda begins with `fn` followed by its parameter list. Parameter types may be omitted when an expected function type supplies them. The body is an expression after `=>` or a block.

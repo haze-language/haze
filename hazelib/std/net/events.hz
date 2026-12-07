@@ -1,0 +1,1046 @@
+//! A small, allocation-conscious event loop built on `poll`.
+//!
+//! The loop owns three kinds of work:
+//! - file-descriptor watchers registered for read and/or write readiness,
+//! - one-shot and repeating timers kept in a binary min-heap, and
+//! - deferred callbacks that run at the start of the next turn.
+//!
+//! Timers use a monotonic clock, watcher dispatch is a single poll per turn,
+//! and non-blocking helpers distinguish `EAGAIN`/`WSAEWOULDBLOCK` from real
+//! failures so a socket can be driven without a thread per connection.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/time
+use std/net/server
+
+/// Read readiness, used by `watch` and reported on an `Event`.
+pub const READ i32 = 1
+
+/// Write readiness, used by `watch` and reported on an `Event`.
+pub const WRITE i32 = 2
+
+/// Read and write readiness.
+pub const READ_WRITE i32 = 3
+
+/// Failure modes reported by the event loop and its non-blocking helpers.
+pub type EventError =
+    | EventInvalidHandle(handle i64)
+    | EventInvalidInterest(interest i32)
+    | EventPollFailed
+    | EventNonBlockingFailed(handle i64)
+
+/// Readiness reported to a watcher.
+pub type Event {
+    pub fd       i64
+    pub id       u64
+    pub readable bool
+    pub writable bool
+    pub error    bool
+    pub hangup   bool
+}
+
+/// Internal watcher record. `active` is cleared by `unwatch` so a callback can
+/// remove itself safely while the current poll batch is still being dispatched.
+type Registration {
+    id       u64
+    fd       i64
+    interest i32
+    callback fn(Event) void
+    active   bool
+}
+
+/// Internal timer record. Repeating timers stay in the heap; one-shot timers
+/// are popped before their callback runs.
+type Timer {
+    id       u64
+    deadline i64
+    interval i64
+    callback fn() void
+    repeat   bool
+    active   bool
+}
+
+/// A ready poll descriptor set together with the watchers it represents.
+type PollPlan {
+    descriptors bytes
+    watchers    List[Registration]
+}
+
+/// The event loop state.
+pub type EventLoop {
+    registrations List[Registration]
+    watchers      i32
+    timers        List[Timer]
+    timer_size    i32
+    active_timers i32
+    deferred      List[fn() void]
+    deferred_head i32
+    next_id       u64
+    running       bool
+}
+
+/// Return an idle event loop.
+pub fn new() EventLoop => EventLoop {
+    registrations = [],
+    watchers = 0,
+    timers = [],
+    timer_size = 0,
+    active_timers = 0,
+    deferred = [],
+    deferred_head = 0,
+    next_id = 0,
+    running = false
+}
+
+/// Report whether `loop` currently has a watcher, timer, or deferred callback.
+pub fn has_work(loop EventLoop) bool {
+    if loop.deferred_head < loop.deferred.len
+        return true
+    if loop.active_timers > 0
+        return true
+    return loop.watchers > 0
+}
+
+/// Report whether `loop` is in `run`.
+pub fn is_running(loop EventLoop) bool => loop.running
+
+/// Return whether a watcher with `id` is active.
+pub fn is_watching(loop EventLoop, id u64) bool =>
+    match find_by_id(loop, id) {
+        Some(registration) => registration.active
+        None               => false
+    }
+
+/// Return whether `handle` has an active watcher.
+pub fn is_watching_fd(loop EventLoop, handle i64) bool =>
+    match find_by_handle(loop, handle) {
+        Some(registration) => registration.active
+        None               => false
+    }
+
+/// Register `callback` for readiness on `handle`, replacing an existing watcher
+/// for the same handle, and return its stable identifier.
+///
+/// `interest` is `READ`, `WRITE`, or `READ_WRITE`.
+pub fn watch(loop EventLoop, handle i64, interest i32,
+    callback fn(Event) void) Result[u64, EventError]
+    : pre handle >= 0
+    : pre interest >= READ
+    : pre interest <= READ_WRITE
+{
+    if find_index_by_handle(loop, handle) is Some(index) {
+        const previous = loop.registrations[index]
+        var registrations = loop.registrations
+        registrations[index] = Registration {
+            id = previous.id,
+            fd = handle,
+            interest = interest,
+            callback = callback,
+            active = true
+        }
+        loop.registrations = registrations
+        if !previous.active
+            loop.watchers += 1
+        return Success(previous.id)
+    }
+    loop.next_id += 1
+    const id = loop.next_id
+    var registrations = loop.registrations
+    registrations += [Registration {
+            id = id,
+            fd = handle,
+            interest = interest,
+            callback = callback,
+            active = true
+        }]
+    loop.registrations = registrations
+    loop.watchers += 1
+    return Success(id)
+}
+
+/// Register `callback` for read readiness on `handle`.
+pub fn on_read(loop EventLoop, handle i64,
+    callback fn(Event) void) Result[u64, EventError] =>
+    watch(loop, handle, READ, callback)
+
+/// Register `callback` for write readiness on `handle`.
+pub fn on_write(loop EventLoop, handle i64,
+    callback fn(Event) void) Result[u64, EventError] =>
+    watch(loop, handle, WRITE, callback)
+
+/// Change the interest of an existing watcher.
+pub fn modify(loop EventLoop, id u64, interest i32) Result[bool, EventError]
+    : pre interest >= READ
+    : pre interest <= READ_WRITE
+{
+    match find_index_by_id(loop, id) {
+        Some(index) => {
+            const previous = loop.registrations[index]
+            var registrations = loop.registrations
+            registrations[index] = Registration {
+                id = previous.id,
+                fd = previous.fd,
+                interest = interest,
+                callback = previous.callback,
+                active = previous.active
+            }
+            loop.registrations = registrations
+            return Success(true)
+        }
+        None        => {
+            return Error(EventInvalidInterest(interest))
+        }
+    }
+    return Error(EventInvalidInterest(interest))
+}
+
+/// Remove a watcher by identifier. Removing an already inactive watcher is a
+/// successful no-op.
+pub fn unwatch(loop EventLoop, id u64) bool {
+    match find_index_by_id(loop, id) {
+        Some(index) => {
+            const registration = loop.registrations[index]
+            if !registration.active
+                return true
+            var registrations = loop.registrations
+            registrations[index] = Registration {
+                id = registration.id,
+                fd = registration.fd,
+                interest = registration.interest,
+                callback = noop_event,
+                active = false
+            }
+            loop.registrations = registrations
+            loop.watchers -= 1
+            return true
+        }
+        None        => {
+            return false
+        }
+    }
+    return false
+}
+
+/// Remove the active watcher for `handle`, if any.
+pub fn unwatch_fd(loop EventLoop, handle i64) bool =>
+    match find_by_handle(loop, handle) {
+        Some(registration) => unwatch(loop, registration.id)
+        None               => false
+    }
+
+/// Schedule `callback` once after `delay_ms` milliseconds. A zero delay fires
+/// on the next turn.
+pub fn after(loop EventLoop, delay_ms i64, callback fn() void) u64
+    : pre delay_ms >= 0
+{
+    loop.next_id += 1
+    const id = loop.next_id
+    const timer = Timer {
+        id = id,
+        deadline = time::monotonic_millis() + delay_ms,
+        interval = delay_ms,
+        callback = callback,
+        repeat = false,
+        active = true
+    }
+    push_timer(loop, timer)
+    loop.active_timers += 1
+    return id
+}
+
+/// Schedule `callback` to run every `interval_ms` milliseconds.
+pub fn every(loop EventLoop, interval_ms i64, callback fn() void) u64
+    : pre interval_ms > 0
+{
+    loop.next_id += 1
+    const id = loop.next_id
+    const timer = Timer {
+        id = id,
+        deadline = time::monotonic_millis() + interval_ms,
+        interval = interval_ms,
+        callback = callback,
+        repeat = true,
+        active = true
+    }
+    push_timer(loop, timer)
+    loop.active_timers += 1
+    return id
+}
+
+/// Cancel a timer by identifier. A timer that has already fired or was already
+/// cancelled returns `false`.
+pub fn cancel_timer(loop EventLoop, id u64) bool {
+    for i in 0..loop.timer_size {
+        const timer = loop.timers[i]
+        if timer.id == id && timer.active {
+            var timers = loop.timers
+            timers[i] = Timer {
+                id = timer.id,
+                deadline = timer.deadline,
+                interval = timer.interval,
+                callback = noop,
+                repeat = timer.repeat,
+                active = false
+            }
+            loop.timers = timers
+            loop.active_timers -= 1
+            return true
+        }
+    }
+    return false
+}
+
+/// Queue `callback` to run at the start of the next turn.
+pub fn next_tick(loop EventLoop, callback fn() void) {
+    var deferred = loop.deferred
+    deferred += [callback]
+    loop.deferred = deferred
+}
+
+/// Stop a running loop. The current callback finishes before `run` returns.
+pub fn stop(loop EventLoop) {
+    loop.running = false
+}
+
+/// Process deferred callbacks, due timers, and at most one poll batch.
+///
+/// `timeout_ms` follows `poll`: `0` returns immediately, a positive value waits
+/// that long, and `-1` blocks until readiness or the next timer. The return
+/// value counts callbacks that ran.
+pub fn tick(loop EventLoop, timeout_ms i32) Result[i32, EventError] {
+    var handled = run_deferred(loop)
+    handled += run_timers(loop)
+    if !has_work(loop)
+        return Success(handled)
+    const timeout = compute_timeout(loop, timeout_ms)
+    if loop.watchers == 0 {
+        if timeout > 0
+            time::sleep_millis(cast[i64](timeout))
+        handled += run_timers(loop)
+        maybe_compact(loop)
+        return Success(handled)
+    }
+    const plan = build_poll(loop)
+    const count = cast[i32](plan.watchers.len)
+    const ready = poll_descriptors(bytes::ptr(plan.descriptors),
+        cast[u64](count), timeout)
+    if ready < 0 {
+        if interrupted()
+            return Success(handled)
+        return Error(EventPollFailed)
+    }
+    handled += dispatch(plan)
+    handled += run_timers(loop)
+    maybe_compact(loop)
+    return Success(handled)
+}
+
+/// Run until `stop` is called or no watcher, timer, or deferred callback
+/// remains. Returns the number of callbacks that ran.
+pub fn run(loop EventLoop) Result[i32, EventError] {
+    loop.running = true
+    var handled = 0
+    for loop.running && has_work(loop) {
+        handled += tick(loop, -1)?
+    }
+    loop.running = false
+    return Success(handled)
+}
+
+/// Run until `done` returns `true`, then stop. Useful when the loop owns
+/// background watchers that should not keep a test alive.
+pub fn run_until(loop EventLoop, done fn() bool) Result[i32, EventError] {
+    loop.running = true
+    var handled = 0
+    for loop.running && has_work(loop) && !done() {
+        handled += tick(loop, -1)?
+    }
+    loop.running = false
+    return Success(handled)
+}
+
+/// Put `handle` into non-blocking mode.
+pub fn set_nonblocking(handle i64) Result[bool, EventError]
+    : pre handle >= 0
+{
+    @cfg(family == unix) {
+        if rt_set_nonblocking(handle) == 0
+            return Error(EventNonBlockingFailed(handle))
+        return Success(true)
+    }
+    @cfg(family == windows) {
+        const value = bytes::new(4)
+        value[0] = 1
+        value[1] = 0
+        value[2] = 0
+        value[3] = 0
+        if os_ioctlsocket(cast[u64](handle), FIONBIO, bytes::ptr(value)) != 0
+            return Error(EventNonBlockingFailed(handle))
+        return Success(true)
+    }
+    return Error(EventNonBlockingFailed(handle))
+}
+
+/// Return the last socket or system error code for the calling thread.
+pub fn last_error() i32 {
+    @cfg(family == unix) {
+        const location = errno_location()
+        const data = bytes::from_ptr(location, 4)
+        return read_i32(data, 0)
+    }
+    @cfg(family == windows) {
+        return WSAGetLastError()
+    }
+    return 0
+}
+
+/// Report whether the last operation would block.
+pub fn would_block() bool {
+    const code = last_error()
+    @cfg(family == unix) {
+        return code == EAGAIN || code == EWOULDBLOCK
+    }
+    @cfg(family == windows) {
+        return code == 10035
+    }
+    return false
+}
+
+/// Report whether the last operation was interrupted by a signal.
+pub fn interrupted() bool {
+    const code = last_error()
+    @cfg(family == unix) {
+        return code == EINTR
+    }
+    @cfg(family == windows) {
+        return code == 10004
+    }
+    return false
+}
+
+/// Return a human-readable description of `reason`.
+pub fn message(reason EventError) str => match reason {
+    EventInvalidHandle(handle)     => "invalid handle " + $"{handle}"
+    EventInvalidInterest(interest) => "invalid interest mask " + $"{interest}"
+    EventPollFailed                => "poll failed"
+    EventNonBlockingFailed(handle) => "could not make handle " + $"{handle}" +
+    " non-blocking"
+}
+
+/// Return the watcher with `id`, if one exists.
+fn find_by_id(loop EventLoop, id u64) Option[Registration] =>
+    match find_index_by_id(loop, id) {
+        Some(index) => Some(loop.registrations[index])
+        None        => None
+    }
+
+/// Return the watcher for `handle`, if one exists.
+fn find_by_handle(loop EventLoop, handle i64) Option[Registration] =>
+    match find_index_by_handle(loop, handle) {
+        Some(index) => Some(loop.registrations[index])
+        None        => None
+    }
+
+/// Return the index of the watcher with `id`, if one exists.
+fn find_index_by_id(loop EventLoop, id u64) Option[i32] {
+    for i in 0..loop.registrations.len
+        if loop.registrations[i].id == id
+            return Some(i)
+    return None
+}
+
+/// Return the index of the watcher for `handle`, if one exists.
+fn find_index_by_handle(loop EventLoop, handle i64) Option[i32] {
+    for i in 0..loop.registrations.len
+        if loop.registrations[i].fd == handle
+            return Some(i)
+    return None
+}
+
+/// Default callback stored in inactive registrations and cancelled timers.
+fn noop_event(event Event) {
+}
+
+/// Default timer callback used to release a captured environment.
+fn noop() {
+}
+
+/// Run every deferred callback queued so far, including ones queued while the
+/// batch is running, and reset the queue.
+fn run_deferred(loop EventLoop) i32 {
+    var handled = 0
+    for loop.deferred_head < loop.deferred.len {
+        const callback = loop.deferred[loop.deferred_head]
+        loop.deferred_head += 1
+        callback()
+        handled += 1
+    }
+    loop.deferred = []
+    loop.deferred_head = 0
+    return handled
+}
+
+/// Push `timer` into the min-heap.
+fn push_timer(loop EventLoop, timer Timer) {
+    var timers = loop.timers
+    const index = loop.timer_size
+    if index < timers.len
+        timers[index] = timer
+    else
+        timers += [timer]
+    loop.timers = timers
+    loop.timer_size += 1
+    sift_up(loop, index)
+}
+
+/// Remove the heap root and return it.
+fn pop_timer(loop EventLoop) Timer {
+    const root = loop.timers[0]
+    loop.timer_size -= 1
+    if loop.timer_size > 0 {
+        var timers = loop.timers
+        timers[0] = timers[loop.timer_size]
+        loop.timers = timers
+        sift_down(loop, 0)
+    }
+    return root
+}
+
+/// Restore the heap property moving an element up.
+fn sift_up(loop EventLoop, start i32) {
+    var index = start
+    for index > 0 {
+        const parent = (index - 1) / 2
+        if !timer_before(loop.timers[index], loop.timers[parent])
+            break
+        swap_timers(loop, index, parent)
+        index = parent
+    }
+}
+
+/// Restore the heap property moving an element down.
+fn sift_down(loop EventLoop, start i32) {
+    var index = start
+    for index < loop.timer_size {
+        const left = index * 2 + 1
+        if left >= loop.timer_size
+            break
+        var smallest = left
+        const right = left + 1
+        if right < loop.timer_size &&
+            timer_before(loop.timers[right], loop.timers[left])
+            smallest = right
+        if !timer_before(loop.timers[smallest], loop.timers[index])
+            break
+        swap_timers(loop, index, smallest)
+        index = smallest
+    }
+}
+
+/// Report whether `a` should be ordered before `b`.
+fn timer_before(a Timer, b Timer) bool => a.deadline < b.deadline
+
+/// Swap two heap slots.
+fn swap_timers(loop EventLoop, a i32, b i32) {
+    var timers = loop.timers
+    const temporary = timers[a]
+    timers[a] = timers[b]
+    timers[b] = temporary
+    loop.timers = timers
+}
+
+/// Discard inactive timers at the root.
+fn clean_timer_root(loop EventLoop) {
+    for loop.timer_size > 0 && !loop.timers[0].active
+        pop_timer(loop)
+}
+
+/// Fire every timer whose deadline has passed.
+fn run_timers(loop EventLoop) i32 {
+    clean_timer_root(loop)
+    var handled = 0
+    for loop.timer_size > 0 {
+        const timer = loop.timers[0]
+        const now = time::monotonic_millis()
+        if timer.deadline > now
+            break
+        if timer.repeat {
+            var timers = loop.timers
+            const callback = timer.callback
+            timers[0] = Timer {
+                id = timer.id,
+                deadline = now + timer.interval,
+                interval = timer.interval,
+                callback = timer.callback,
+                repeat = true,
+                active = timer.active
+            }
+            loop.timers = timers
+            sift_down(loop, 0)
+            callback()
+            handled += 1
+            clean_timer_root(loop)
+        } else {
+            var fired = pop_timer(loop)
+            const callback = fired.callback
+            fired.active = false
+            fired.callback = noop
+            loop.active_timers -= 1
+            callback()
+            handled += 1
+            clean_timer_root(loop)
+        }
+    }
+    return handled
+}
+
+/// Return the poll timeout for the next turn.
+fn compute_timeout(loop EventLoop, requested i32) i32 {
+    clean_timer_root(loop)
+    if loop.active_timers <= 0 {
+        if requested >= 0
+            return requested
+        if loop.watchers > 0
+            return -1
+        return 0
+    }
+    const wait = loop.timers[0].deadline - time::monotonic_millis()
+    var result = 0
+    if wait > 2147483647 {
+        result = 2147483647
+    } else if wait > 0 {
+        result = trunc[i32](wait)
+    }
+    if requested >= 0 && requested < result
+        result = requested
+    return result
+}
+
+/// Build the poll descriptor buffer and its watcher mapping.
+fn build_poll(loop EventLoop) PollPlan {
+    var active List[Registration] = []
+    for registration in loop.registrations
+        if registration.active
+            active += [registration]
+    const stride = poll_stride()
+    const descriptors = bytes::new(cast[u64](active.len) * stride)
+    var offset u64 = 0
+    for registration in active {
+        write_fd(descriptors, offset, registration.fd)
+        write_u16(descriptors, offset + events_offset(),
+            trunc[u16](poll_events(registration.interest)))
+        offset += stride
+    }
+    return PollPlan { descriptors = descriptors, watchers = active }
+}
+
+/// Dispatch every descriptor poll marked ready. `poll` returns a count, not a
+/// compacted list, so the whole descriptor array must be scanned.
+fn dispatch(plan PollPlan) i32 {
+    var handled = 0
+    const stride = poll_stride()
+    for index in 0..plan.watchers.len {
+        const offset = cast[u64](index) * stride
+        const revents = cast[i32](read_u16(plan.descriptors, offset + revents_offset()))
+        if revents == 0
+            continue
+        const registration = plan.watchers[index]
+        if !registration.active
+            continue
+        const event = Event {
+            fd = registration.fd,
+            id = registration.id,
+            readable = has_flag(revents, POLL_READ) || has_flag(revents, POLL_HANGUP),
+            writable = has_flag(revents, POLL_WRITE),
+            error = has_flag(revents, POLL_ERROR) || has_flag(revents, POLL_INVALID),
+            hangup = has_flag(revents, POLL_HANGUP)
+        }
+        const callback = registration.callback
+        callback(event)
+        handled += 1
+    }
+    return handled
+}
+
+/// Compact internal arrays when inactive entries dominate.
+fn maybe_compact(loop EventLoop) {
+    if loop.registrations.len > 32 &&
+        loop.watchers * 2 < loop.registrations.len {
+            var active List[Registration] = []
+        for registration in loop.registrations
+            if registration.active
+                active += [registration]
+        loop.registrations = active
+        loop.watchers = active.len
+    }
+    if loop.timers.len > 32 && loop.timer_size * 2 < loop.timers.len {
+        var active List[Timer] = []
+        for index in 0..loop.timer_size {
+            const timer = loop.timers[index]
+            if timer.active
+                active += [timer]
+        }
+        loop.timers = active
+        loop.timer_size = active.len
+        var index = loop.timer_size / 2
+        for index > 0 {
+            index -= 1
+            sift_down(loop, index)
+        }
+    }
+}
+
+/// Report whether a poll flag is set.
+fn has_flag(revents i32, flag i32) bool => (revents & flag) != 0
+
+/// Map a public interest mask to poll event bits.
+fn poll_events(interest i32) i32 {
+    var flags = 0
+    if (interest & READ) != 0
+        flags = flags | POLL_READ
+    if (interest & WRITE) != 0
+        flags = flags | POLL_WRITE
+    return flags
+}
+
+/// Return the size of one platform poll descriptor.
+fn poll_stride() u64 {
+    @cfg(family == unix) {
+        return 8
+    }
+    @cfg(family == windows) {
+        return 16
+    }
+    return 8
+}
+
+/// Return the offset of the readiness field in a poll descriptor.
+fn events_offset() u64 {
+    @cfg(family == unix) {
+        return 4
+    }
+    @cfg(family == windows) {
+        return 8
+    }
+    return 4
+}
+
+/// Return the offset of the returned-events field in a poll descriptor.
+fn revents_offset() u64 {
+    @cfg(family == unix) {
+        return 6
+    }
+    @cfg(family == windows) {
+        return 10
+    }
+    return 6
+}
+
+/// Write a native-endian file descriptor.
+fn write_fd(data bytes, offset u64, handle i64) {
+    @cfg(family == unix) {
+        write_i32(data, offset, trunc[i32](handle))
+    }
+    @cfg(family == windows) {
+        write_u64(data, offset, cast[u64](handle))
+    }
+}
+
+/// Read a native-endian 16-bit value.
+fn read_u16(data bytes, offset u64) u16 {
+    @cfg(endian == little) {
+        return trunc[u16](cast[u16](data[offset]) |
+            (cast[u16](data[offset + 1]) << 8))
+    }
+    @cfg(endian == big) {
+        return trunc[u16]((cast[u16](data[offset]) << 8) |
+            cast[u16](data[offset + 1]))
+    }
+    return 0
+}
+
+/// Write a native-endian 16-bit value.
+fn write_u16(data bytes, offset u64, value u16) {
+    @cfg(endian == little) {
+        data[offset] = trunc[u8](value)
+        data[offset + 1] = trunc[u8](value >> 8)
+    }
+    @cfg(endian == big) {
+        data[offset] = trunc[u8](value >> 8)
+        data[offset + 1] = trunc[u8](value)
+    }
+}
+
+/// Read a native-endian 32-bit value.
+fn read_i32(data bytes, offset u64) i32 {
+    @cfg(endian == little) {
+        const value = cast[u32](data[offset]) |
+        (cast[u32](data[offset + 1]) << 8) |
+        (cast[u32](data[offset + 2]) << 16) |
+        (cast[u32](data[offset + 3]) << 24)
+        return cast[i32](value)
+    }
+    @cfg(endian == big) {
+        const value = (cast[u32](data[offset]) << 24) |
+        (cast[u32](data[offset + 1]) << 16) |
+        (cast[u32](data[offset + 2]) << 8) |
+        cast[u32](data[offset + 3])
+        return cast[i32](value)
+    }
+    return 0
+}
+
+/// Write a native-endian 32-bit value.
+fn write_i32(data bytes, offset u64, value i32) {
+    @cfg(endian == little) {
+        const bits = cast[u32](value)
+        data[offset] = trunc[u8](bits)
+        data[offset + 1] = trunc[u8](bits >> 8)
+        data[offset + 2] = trunc[u8](bits >> 16)
+        data[offset + 3] = trunc[u8](bits >> 24)
+    }
+    @cfg(endian == big) {
+        const bits = cast[u32](value)
+        data[offset] = trunc[u8](bits >> 24)
+        data[offset + 1] = trunc[u8](bits >> 16)
+        data[offset + 2] = trunc[u8](bits >> 8)
+        data[offset + 3] = trunc[u8](bits)
+    }
+}
+
+/// Write a native-endian 64-bit value.
+fn write_u64(data bytes, offset u64, value u64) {
+    @cfg(endian == little) {
+        for i in 0..8
+            data[offset + cast[u64](i)] = trunc[u8](value >> cast[u64](i * 8))
+    }
+    @cfg(endian == big) {
+        for i in 0..8
+            data[offset + cast[u64](i)] = trunc[u8](value >> cast[u64]((7 - i) * 8))
+    }
+}
+
+/// Wait for readiness on the descriptor buffer.
+fn poll_descriptors(descriptors ptr, count u64,
+    timeout_ms i32) i32 {
+    @cfg(os == linux) {
+        return os_poll(descriptors, count, timeout_ms)
+    }
+    @cfg(any(os == macos, os == freebsd, os == netbsd, os == openbsd,
+            os == dragonflybsd)) {
+        return os_poll(descriptors, trunc[u32](count), timeout_ms)
+    }
+    @cfg(family == windows) {
+        return os_poll(descriptors, trunc[u32](count), timeout_ms)
+    }
+    return -1
+}
+
+@cfg(os == linux)
+/// Wait for readiness on a Linux poll descriptor array.
+extern (C) os_poll(descriptors ptr, count u64, timeout_ms i32) i32 = "poll"
+
+@cfg(any(os == macos, os == freebsd, os == netbsd, os == openbsd, os == dragonflybsd))
+/// Wait for readiness on a BSD poll descriptor array.
+extern (C) os_poll(descriptors ptr, count u32, timeout_ms i32) i32 = "poll"
+
+@cfg(family == windows)
+/// Wait for readiness on a Winsock poll descriptor array.
+extern (C) os_poll(descriptors ptr, count u32, timeout_ms i32) i32 = "WSAPoll"
+
+@cfg(family == unix)
+/// Put a Unix file descriptor into non-blocking mode; return non-zero on success.
+extern (C) rt_set_nonblocking(handle i64) i32 = "hzrt_set_nonblocking"
+
+@cfg(family == windows)
+/// Set socket mode flags.
+extern (C) os_ioctlsocket(handle u64, command i32, argument ptr) i32 = "ioctlsocket"
+
+@cfg(os == linux)
+/// Return the address of the calling thread's `errno`.
+extern (C) errno_location() ptr = "__errno_location"
+
+@cfg(any(os == macos, os == freebsd, os == netbsd, os == openbsd, os == dragonflybsd))
+/// Return the address of the calling thread's `errno`.
+extern (C) errno_location() ptr = "__error"
+
+@cfg(family == windows)
+/// Return the calling thread's Winsock error code.
+extern (C) WSAGetLastError() i32 = "WSAGetLastError"
+
+/// Windows `ioctlsocket` command enabling non-blocking mode.
+const FIONBIO i32 = -2147195266
+
+/// Readiness flag on Unix.
+const POLL_READ i32 = @cfg {
+    family == unix => 1
+    family == windows => 256
+}
+
+/// Write readiness flag on Unix.
+const POLL_WRITE i32 = @cfg {
+    family == unix => 4
+    family == windows => 16
+}
+
+/// Error flag on Unix.
+const POLL_ERROR i32 = @cfg {
+    family == unix => 8
+    family == windows => 1
+}
+
+/// Hang-up flag on Unix.
+const POLL_HANGUP i32 = @cfg {
+    family == unix => 16
+    family == windows => 2
+}
+
+/// Invalid-descriptor flag on Unix.
+const POLL_INVALID i32 = @cfg {
+    family == unix => 32
+    family == windows => 4
+}
+
+/// `EAGAIN` for the current Unix target.
+const EAGAIN i32 = @cfg {
+    os == linux => 11
+    family == unix => 35
+    family == windows => 10035
+}
+
+/// `EWOULDBLOCK` for the current Unix target.
+const EWOULDBLOCK i32 = @cfg {
+    os == linux => 11
+    family == unix => 35
+    family == windows => 10035
+}
+
+/// `EINTR` for the current Unix target.
+const EINTR i32 = @cfg {
+    family == unix => 4
+    family == windows => 10004
+}
+
+type OrderState {
+    values List[i32]
+}
+
+test "timers fire in deadline order" {
+    const loop = new()
+    var state = OrderState { values = [] }
+    after(loop, 12, fn() {
+            var values = state.values
+            values += [2]
+            state.values = values
+        })
+    after(loop, 1, fn() {
+            var values = state.values
+            values += [1]
+            state.values = values
+        })
+    next_tick(loop, fn() {
+            var values = state.values
+            values += [0]
+            state.values = values
+        })
+    assert match run(loop) {
+        Success(_) => true
+        Error(_)   => false
+    }
+    assert state.values.len == 3
+    assert state.values[0] == 0
+    assert state.values[1] == 1
+    assert state.values[2] == 2
+}
+
+type RepeatState {
+    count i32
+    id    u64
+}
+
+test "repeating timers can cancel themselves" {
+    const loop = new()
+    var state = RepeatState { count = 0, id = 0 }
+    state.id = every(loop, 1, fn() {
+            state.count += 1
+            if state.count == 3
+                cancel_timer(loop, state.id)
+            })
+    assert match run(loop) {
+        Success(_) => true
+        Error(_)   => false
+    }
+    assert state.count == 3
+    assert !has_work(loop)
+}
+
+test "deferred callbacks run in insertion order" {
+    const loop = new()
+    var state = OrderState { values = [] }
+    next_tick(loop, fn() {
+            var values = state.values
+            values += [1]
+            state.values = values
+        })
+    next_tick(loop, fn() {
+            var values = state.values
+            values += [2]
+            state.values = values
+        })
+    assert match tick(loop, 0) {
+        Success(_) => true
+        Error(_)   => false
+    }
+    assert state.values.len == 2
+    assert state.values[0] == 1
+    assert state.values[1] == 2
+}
+
+type WatchState {
+    received i32
+    id       u64
+}
+
+/// Map any error value to a test message while preserving the success payload.
+fn require[T, E](value Result[T, E], message str) Result[T, str] => match value {
+    Success(inner) => Success(inner)
+    Error(_)       => Error(message)
+}
+
+@cfg(family == unix)
+fn watcher_test() Result[bool, str] {
+    const loop = new()
+    const listener = require(server::bind("127.0.0.1", 0), "bind")?
+    const port = require(server::local_port(listener), "port")?
+    const client = require(server::connect("127.0.0.1", port), "connect")?
+    const peer = require(server::accept(listener), "accept")?
+    if !require(set_nonblocking(peer.handle), "nonblocking")?
+        return Error("non-blocking failed")
+    var state = WatchState { received = 0, id = 0 }
+    state.id = require(on_read(loop, peer.handle, fn(event Event) void {
+                match server::read_some(peer, 64) {
+                    Success(data) => {
+                        state.received += trunc[i32](data.len)
+                    }
+                    Error(_)      => {
+                        state.received = -1
+                    }
+                }
+                unwatch(loop, state.id)
+            }), "watch")?
+    if require(server::write_str(client, "ping"), "write")? == 0
+        return Error("write failed")
+    if require(run(loop), "run")? < 0
+        return Error("run failed")
+    server::close_connection(client)
+    server::close_connection(peer)
+    server::close(listener)
+    return Success(state.received == 4)
+}
+
+@cfg(family == unix)
+test "watchers receive readiness once" {
+    assert watcher_test() is Success(true)
+}

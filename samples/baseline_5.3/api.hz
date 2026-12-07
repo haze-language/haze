@@ -1,0 +1,230 @@
+//! A small in-memory todo REST API built with `std/web`.
+//!
+//! Run it with:
+//!
+//!     haze run api.hz
+//!
+//! Then try:
+//!
+//!     curl http://127.0.0.1:8080/health
+//!     curl http://127.0.0.1:8080/todos
+//!     curl -X POST http://127.0.0.1:8080/todos \
+//!          -H 'content-type: application/json' \
+//!          -d '{"title":"ship the event loop"}'
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/json {Json}
+use std/web
+
+/// A stored todo item.
+type Todo {
+    id    i64
+    title str
+    done  bool
+}
+
+/// Values accepted when creating or replacing a todo.
+type TodoInput {
+    title str
+    done  bool
+}
+
+/// Mutable process-wide state. The event loop is single-threaded, so no lock is
+/// needed around these maps.
+type AppState {
+    next_id i64
+    todos   Map[str, Todo]
+}
+
+/// Serialize one todo as a JSON object.
+fn todo_value(todo Todo) Json {
+    var fields Map[str, Json] = [:]
+    fields["id"] = JsonInteger(todo.id)
+    fields["title"] = JsonString(todo.title)
+    fields["done"] = JsonBool(todo.done)
+    return JsonObject(fields)
+}
+
+/// Build a JSON error object.
+fn error_value(reason str) Json {
+    var fields Map[str, Json] = [:]
+    fields["error"] = JsonString(reason)
+    return JsonObject(fields)
+}
+
+/// Build a JSON error response.
+fn error_response(status i32, reason str) Response =>
+    web::json(status, error_value(reason))
+
+/// Read the `title` field from a JSON object.
+fn read_title(body Json) Option[str] =>
+    match json::get(body, "title") {
+        Some(value) => json::as_string(value)
+        None        => None
+    }
+
+/// Read the `done` flag, falling back to `fallback` when it is absent or not a
+/// boolean.
+fn read_done(body Json, fallback bool) bool =>
+    match json::get(body, "done") {
+        Some(value) => match json::as_bool(value) {
+            Some(flag) => flag
+            None       => fallback
+        }
+        None        => fallback
+    }
+
+/// Validate and decode a create/replace request body.
+fn read_input(request Request, fallback_done bool) Result[TodoInput, str] {
+    var body Json = JsonNull
+    match web::body_json(request) {
+        Success(value) => {
+            body = value
+        }
+        Error(_)       => {
+            return Error("request body must be valid JSON")
+        }
+    }
+    var title = ""
+    match read_title(body) {
+        Some(value) => {
+            title = value
+        }
+        None        => {
+            return Error("'title' must be a string")
+        }
+    }
+    if title.len == 0
+        return Error("'title' must not be empty")
+    return Success(TodoInput {
+            title = title,
+            done = read_done(body, fallback_done)
+        })
+}
+
+/// Return the `:id` path parameter as text.
+fn todo_id(request Request) str =>
+    match web::param(request, "id") {
+        Some(value) => value
+        None        => ""
+    }
+
+fn main() {
+    var state = AppState { next_id = 1, todos = [:] }
+    const app = web::new()
+
+    web::get(app, "/health", fn(request Request) Response =>
+            web::json(200, JsonObject(["status": JsonString("ok")])))
+
+    web::get(app, "/todos", fn(request Request) Response {
+            var items List[Json] = []
+            for id in state.todos
+                items += [todo_value(state.todos[id])]
+                return web::json(200, JsonObject(["todos": JsonArray(items)]))
+            })
+
+    web::post(app, "/todos", fn(request Request) Response {
+            var input = TodoInput { title = "", done = false }
+            match read_input(request, false) {
+                Success(value) => {
+                    input = value
+                }
+                Error(reason)  => {
+                    return error_response(400, reason)
+                }
+            }
+            const id = state.next_id
+            state.next_id += 1
+            const todo = Todo { id = id, title = input.title, done = input.done }
+            state.todos[$"{id}"] = todo
+            return web::json(201, todo_value(todo))
+        })
+
+    web::get(app, "/todos/:id", fn(request Request) Response {
+            const id = todo_id(request)
+            if !state.todos.has(id)
+                return error_response(404, "todo not found")
+                return web::json(200, todo_value(state.todos[id]))
+            })
+
+    web::put(app, "/todos/:id", fn(request Request) Response {
+            const id = todo_id(request)
+            if !state.todos.has(id)
+                return error_response(404, "todo not found")
+                var input = TodoInput { title = "", done = false }
+                match read_input(request, false) {
+                    Success(value) => {
+                        input = value
+                    }
+                    Error(reason)  => {
+                        return error_response(400, reason)
+                    }
+                }
+                const current = state.todos[id]
+                const updated = Todo {
+                    id = current.id,
+                    title = input.title,
+                    done = input.done
+                }
+                state.todos[id] = updated
+                return web::json(200, todo_value(updated))
+            })
+
+    web::delete(app, "/todos/:id", fn(request Request) Response {
+            const id = todo_id(request)
+            return match state.todos.remove(id) {
+                Some(todo) => web::json(200, todo_value(todo))
+                None       => error_response(404, "todo not found")
+            }
+        })
+
+    if web::listen(app, "127.0.0.1", 8080) is Error(reason) {
+        print("could not start server: " + web::message(reason))
+        return
+    }
+    print("todo API listening on http://127.0.0.1:" + $"{web::port(app)}")
+    if web::run(app) is Error(reason) {
+        print("server stopped with an error: " + web::message(reason))
+    }
+}
+
+test "todo json shape" {
+    const todo = Todo { id = 7, title = "ship", done = false }
+    const value = todo_value(todo)
+    assert match json::get(value, "id") {
+        Some(inner) => match json::as_integer(inner) {
+            Some(number) => number == 7
+            None         => false
+        }
+        None        => false
+    }
+    assert match json::get(value, "title") {
+        Some(inner) => match json::as_string(inner) {
+            Some(text) => text == "ship"
+            None       => false
+        }
+        None        => false
+    }
+    assert match json::get(value, "done") {
+        Some(inner) => match json::as_bool(inner) {
+            Some(flag) => !flag
+            None       => false
+        }
+        None        => false
+    }
+}
+
+test "todo input fields" {
+    const body = JsonObject([
+            "title": JsonString("write tests"),
+            "done": JsonBool(true)
+    ])
+    assert match read_title(body) {
+        Some(value) => value == "write tests"
+        None        => false
+    }
+    assert read_done(body, false)
+    assert read_done(JsonObject(["title": JsonString("x")]), true)
+}
