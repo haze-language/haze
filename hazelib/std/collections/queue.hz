@@ -1,4 +1,4 @@
-//! Generic priority queues backed by a persistent leftist heap.
+//! Generic priority queues backed by a persistent l-origin heap.
 //!
 //! `priority_queue_min` keeps the smallest element at the front and
 //! `priority_queue_max` keeps the largest. Push and pop merge along the right
