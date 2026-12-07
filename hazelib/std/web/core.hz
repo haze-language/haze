@@ -6,12 +6,6 @@
 //! without blocking the loop, and HTTP/1.1 keep-alive and pipelining are
 //! supported.
 //!
-//! Method-call syntax in Haze is UFCS, not member callbacks. A stored handler
-//! is therefore called through a local binding:
-//!
-//!     const handler = route.handler
-//!     handler(request)
-//!
 //! SPDX-License-Identifier: GPL-3.0-only
 //! (C) Navid Momtahen - 2026
 
