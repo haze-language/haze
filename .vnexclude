@@ -6,3 +6,4 @@ docs/guide/.astro
 Testing
 benchmarks/*.json
 *-docs
+*.DS_Store

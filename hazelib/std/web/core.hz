@@ -15,7 +15,7 @@
 //! SPDX-License-Identifier: GPL-3.0-only
 //! (C) Navid Momtahen - 2026
 
-use std/net/events {EventLoop, Event}
+use std/net/event {EventLoop, Event}
 use std/net/server {Listener, Connection, ServerError}
 use std/json {Json}
 use std/string
@@ -136,7 +136,7 @@ pub type Web {
 
 /// Create an empty application.
 pub fn new() Web => Web {
-    loop = events::new(),
+    loop = event::new(),
     routes = [],
     listener = None,
     listener_id = 0,
@@ -335,7 +335,7 @@ pub fn listen(app Web, host str, port_number i32) Result[bool, WebError]
     if app.listener is Some(_)
         return Error(WebAlreadyListening)
     const listener = bind_listener(host, port_number)?
-    if events::set_nonblocking(listener.handle) is Error(_) {
+    if event::set_nonblocking(listener.handle) is Error(_) {
         server::close(listener)
         return Error(WebIo("make listener non-blocking"))
     }
@@ -344,7 +344,7 @@ pub fn listen(app Web, host str, port_number i32) Result[bool, WebError]
         Success(value) => value
         Error(_)       => port_number
     }
-    const watched = events::on_read(app.loop, listener.handle, fn(event Event) void {
+    const watched = event::on_read(app.loop, listener.handle, fn(event Event) void {
             accept_pending(app)
         })
     match watched {
@@ -364,7 +364,7 @@ pub fn listen(app Web, host str, port_number i32) Result[bool, WebError]
 
 /// Run one event-loop turn. `timeout_ms` follows `poll`.
 pub fn tick(app Web, timeout_ms i32) Result[i32, WebError] =>
-    match events::tick(app.loop, timeout_ms) {
+    match event::tick(app.loop, timeout_ms) {
         Success(count) => Success(count)
         Error(_)       => Error(WebIo("event loop"))
     }
@@ -372,7 +372,7 @@ pub fn tick(app Web, timeout_ms i32) Result[i32, WebError] =>
 /// Run until `stop` is called or the loop has no work left.
 pub fn run(app Web) Result[i32, WebError] {
     app.running = true
-    return match events::run(app.loop) {
+    return match event::run(app.loop) {
         Success(count) => Success(count)
         Error(_)       => Error(WebIo("event loop"))
     }
@@ -381,14 +381,14 @@ pub fn run(app Web) Result[i32, WebError] {
 /// Ask a running application to stop after the current callback.
 pub fn stop(app Web) {
     app.running = false
-    events::stop(app.loop)
+    event::stop(app.loop)
 }
 
 /// Stop the loop, remove the listener watcher, and close the listening socket.
 pub fn close(app Web) Result[bool, WebError] {
     stop(app)
     if app.listener_id != 0 {
-        events::unwatch(app.loop, app.listener_id)
+        event::unwatch(app.loop, app.listener_id)
         app.listener_id = 0
     }
     match app.listener {
@@ -904,7 +904,7 @@ fn accept_pending(app Web) {
         for round in 0..64 {
             match server::accept(listener) {
                 Success(connection) => {
-                    if events::set_nonblocking(connection.handle) is Error(_) {
+                    if event::set_nonblocking(connection.handle) is Error(_) {
                         const discarded = server::close_connection(connection)
                     } else {
                         setup_client(app, connection)
@@ -938,7 +938,7 @@ fn setup_client(app Web, connection Connection) {
     client.write_cb = fn(event Event) void {
         client_write(app, client)
     }
-    match events::watch(app.loop, connection.handle, events::READ,
+    match event::watch(app.loop, connection.handle, event::READ,
         client.read_cb) {
         Success(id) => {
             client.watch_id = id
@@ -956,7 +956,7 @@ fn close_client(app Web, client Client) {
     }
     client.closed = true
     if client.watch_id != 0 {
-        events::unwatch(app.loop, client.watch_id)
+        event::unwatch(app.loop, client.watch_id)
         client.watch_id = 0
     }
     server::close_connection(client.connection)
@@ -967,12 +967,12 @@ fn set_client_interest(app Web, client Client, interest i32) {
     if client.closed {
         return
     }
-    const callback = if interest == events::WRITE {
+    const callback = if interest == event::WRITE {
         client.write_cb
     } else {
         client.read_cb
     }
-    match events::watch(app.loop, client.connection.handle, interest, callback) {
+    match event::watch(app.loop, client.connection.handle, interest, callback) {
         Success(id) => {
             client.watch_id = id
         }
@@ -1060,10 +1060,10 @@ fn client_write(app Web, client Client) {
             close_client(app, client)
             return
         }
-        set_client_interest(app, client, events::READ)
+        set_client_interest(app, client, event::READ)
         process_requests(app, client)
     } else {
-        set_client_interest(app, client, events::WRITE)
+        set_client_interest(app, client, event::WRITE)
     }
 }
 
@@ -1102,7 +1102,7 @@ fn process_requests(app Web, client Client) {
                 client.output = append_bytes(client.output,
                     serialize_response(response, !close_connection, head_only))
                 client.close_after_write = close_connection
-                set_client_interest(app, client, events::WRITE)
+                set_client_interest(app, client, event::WRITE)
                 return
             }
         }
@@ -1115,7 +1115,7 @@ fn queue_error(app Web, client Client, status i32, detail str) {
     client.output = append_bytes(client.output,
         serialize_response(response, false, false))
     client.close_after_write = true
-    set_client_interest(app, client, events::WRITE)
+    set_client_interest(app, client, event::WRITE)
 }
 
 /// Read once from a non-blocking socket.
@@ -1130,7 +1130,7 @@ fn recv_once(handle i64, max_bytes u64) SocketRead {
             return SocketData(bytes::slice(buffer, 0, cast[u64](received)))
         if received == 0
             return SocketClosed
-        if events::would_block() || events::interrupted()
+        if event::would_block() || event::interrupted()
             return SocketWouldBlock
         return SocketFailed
     }
@@ -1141,7 +1141,7 @@ fn recv_once(handle i64, max_bytes u64) SocketRead {
             return SocketData(bytes::slice(buffer, 0, cast[u64](received)))
         if received == 0
             return SocketClosed
-        if events::would_block() || events::interrupted()
+        if event::would_block() || event::interrupted()
             return SocketWouldBlock
         return SocketFailed
     }
@@ -1160,7 +1160,7 @@ fn send_once(handle i64, data bytes, offset u64) SocketWrite {
             return SocketSent(cast[u64](sent))
         if sent == 0
             return SocketWriteFailed
-        if events::would_block() || events::interrupted()
+        if event::would_block() || event::interrupted()
             return SocketWriteWouldBlock
         return SocketWriteFailed
     }
@@ -1175,7 +1175,7 @@ fn send_once(handle i64, data bytes, offset u64) SocketWrite {
             return SocketSent(cast[u64](sent))
         if sent == 0
             return SocketWriteFailed
-        if events::would_block() || events::interrupted()
+        if event::would_block() || event::interrupted()
             return SocketWriteWouldBlock
         return SocketWriteFailed
     }
@@ -1196,7 +1196,7 @@ fn require[T, E](value Result[T, E], message str) Result[T, str] => match value 
 fn roundtrip(app Web, request_text str) Result[str, str] {
     const client = require(server::connect("127.0.0.1", app.port), "connect")?
     defer server::close_connection(client)
-    if events::set_nonblocking(client.handle) is Error(_)
+    if event::set_nonblocking(client.handle) is Error(_)
         return Error("make client non-blocking")
     if require(server::write_str(client, request_text), "write")? == 0
         return Error("write returned zero")
@@ -1307,7 +1307,7 @@ fn http_test() Result[bool, str] {
         "user")?
     if !string::contains(user, "\r\n\r\n9")
         return Error("unexpected parameter response")
-    if !events::has_work(app.loop)
+    if !event::has_work(app.loop)
         return Error("listener watcher disappeared")
     if !require(close(app), "close")?
         return Error("close returned false")
