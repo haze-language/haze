@@ -177,6 +177,26 @@ add_custom_target(check-benchmarks
     COMMENT "Checking Haze vs Go benchmark results"
     VERBATIM)
 
+# Benchmarks use the installed `haze` by default, matching what users run.
+# The in-tree compiler is only a fallback when no system installation exists.
+find_program(HAZE_BENCHMARK_EXECUTABLE NAMES haze)
+if(NOT HAZE_BENCHMARK_EXECUTABLE)
+    set(HAZE_BENCHMARK_EXECUTABLE "$<TARGET_FILE:haze>")
+endif()
+
+set(HAZE_BENCHMARK_REPORT_SCRIPT
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/benchmarks_report.cmake")
+
+add_custom_target(benchmarks-report
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHAZE_BIN=${HAZE_BENCHMARK_EXECUTABLE}"
+        "-DBENCHMARKS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+        "-DOUTPUT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/report"
+        "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/benchmarks"
+        -P "${HAZE_BENCHMARK_REPORT_SCRIPT}"
+    COMMENT "Running benchmarks and writing benchmarks/report/BENCHES.md"
+    VERBATIM)
+
 enable_testing()
 
 function(add_haze_sample_test source)
@@ -429,6 +449,18 @@ add_test(
         $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.1/maps_list_values.hz")
 set_tests_properties(baseline_51_maps_list_stress PROPERTIES TIMEOUT 120)
+
+add_test(
+    NAME benchmarks_report
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHAZE_BIN=${HAZE_BENCHMARK_EXECUTABLE}"
+        "-DBENCHMARKS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+        "-DOUTPUT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/report"
+        "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/benchmarks"
+        -P "${HAZE_BENCHMARK_REPORT_SCRIPT}")
+set_tests_properties(benchmarks_report PROPERTIES
+    RUN_SERIAL TRUE
+    TIMEOUT 1800)
 
 add_test(NAME runtime COMMAND hazert_test)
 set_tests_properties(runtime PROPERTIES
