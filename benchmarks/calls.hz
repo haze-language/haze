@@ -1,6 +1,4 @@
-fn square(x i64) i64 {
-    return x * x
-}
+fn square(x i64) i64 => x * x
 
 fn main() {
     var sum i64 = 0
