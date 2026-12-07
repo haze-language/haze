@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(haze VERSION 0.0.3 LANGUAGES C CXX)
+project(haze VERSION 0.0.4 LANGUAGES C CXX)
 
 # Performance-sensitive runtime and code generator: default to an optimized
 # build when the user did not ask for a specific configuration.
