@@ -1,4 +1,4 @@
-//! A small, allocation-conscious event loop built on `poll`.
+//! A performant, allocation-conscious event loop built on `poll`.
 //!
 //! The loop owns three kinds of work:
 //! - file-descriptor watchers registered for read and/or write readiness,
