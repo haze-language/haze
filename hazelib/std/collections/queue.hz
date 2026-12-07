@@ -1,0 +1,323 @@
+//! Generic priority queues backed by a persistent leftist heap.
+//!
+//! `priority_queue_min` keeps the smallest element at the front and
+//! `priority_queue_max` keeps the largest. Push and pop merge along the right
+//! spine, so both are O(log n) in the number of elements. The heap is
+//! persistent: push and pop return a new queue and never mutate the input.
+//!
+//! Elements are ordered with the `Ord` trait from `std/sort`; instantiating a
+//! push, pop, or conversion requires `T` to implement it.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/sort {Ord}
+
+/// A persistent priority queue; `largest` selects max-heap or min-heap order.
+pub type PriorityQueue[T] {
+    root    PriorityHeap[T]
+    largest bool
+}
+
+/// The element removed by a pop and the queue that remains.
+pub type PriorityPop[T] {
+    value T
+    queue PriorityQueue[T]
+}
+
+type PriorityHeap[T] =
+    | PriorityEmpty
+    | PriorityNode(value T, left PriorityHeap[T], right PriorityHeap[T], rank i32, count i32)
+
+pure fn heap_rank[T](heap PriorityHeap[T]) i32 => match heap {
+    PriorityEmpty                  => 0
+    PriorityNode(_, _, _, rank, _) => rank
+}
+
+pure fn heap_count[T](heap PriorityHeap[T]) i32 => match heap {
+    PriorityEmpty                   => 0
+    PriorityNode(_, _, _, _, count) => count
+}
+
+fn heap_node[T](value T, left PriorityHeap[T], right PriorityHeap[T]) PriorityHeap[T] {
+    var l = left
+    var r = right
+    if heap_rank(l) < heap_rank(r) {
+        const swap = l
+        l = r
+        r = swap
+    }
+    return PriorityNode(value, l, r, heap_rank(r) + 1, heap_count(l) + heap_count(r) + 1)
+}
+
+fn make_queue[T](root PriorityHeap[T], largest bool) PriorityQueue[T] =>
+    PriorityQueue[T] { root = root, largest = largest }
+
+fn merge_impl[T](a PriorityHeap[T], b PriorityHeap[T], largest bool) PriorityHeap[T] {
+    match a {
+        PriorityEmpty                  => {
+            return b
+        }
+        PriorityNode(av, al, ar, _, _) => {
+            match b {
+                PriorityEmpty                  => {
+                    return a
+                }
+                PriorityNode(bv, bl, br, _, _) => {
+                    const b_wins = if largest {
+                        av.lt(bv)
+                    } else {
+                        bv.lt(av)
+                    }
+                    if b_wins {
+                        return heap_node(bv, bl, merge_impl(br, a, largest))
+                    }
+                    return heap_node(av, al, merge_impl(ar, b, largest))
+                }
+            }
+        }
+    }
+    return a
+}
+
+fn push_impl[T](queue PriorityQueue[T], value T) PriorityQueue[T] {
+    const singleton = heap_node(value, PriorityEmpty, PriorityEmpty)
+    return make_queue(merge_impl(queue.root, singleton, queue.largest), queue.largest)
+}
+
+pub fn priority_queue_min[T](value T) PriorityQueue[T]
+    : post r => priority_queue_len(r) == 1
+    => make_queue(heap_node(value, PriorityEmpty, PriorityEmpty), false)
+
+pub fn priority_queue_max[T](value T) PriorityQueue[T]
+    : post r => priority_queue_len(r) == 1
+    => make_queue(heap_node(value, PriorityEmpty, PriorityEmpty), true)
+
+pub fn priority_queue_push[T Ord](queue PriorityQueue[T], value T) PriorityQueue[T]
+    : post r => priority_queue_len(r) == priority_queue_len(queue) + 1
+    => push_impl(queue, value)
+
+pub pure fn priority_queue_len[T](queue PriorityQueue[T]) i32
+    : post r => r >= 0
+    => heap_count(queue.root)
+
+pub pure fn priority_queue_is_empty[T](queue PriorityQueue[T]) bool =>
+    priority_queue_len(queue) == 0
+
+pure fn peek_impl[T](queue PriorityQueue[T]) Option[T] => match queue.root {
+    PriorityEmpty                   => None
+    PriorityNode(value, _, _, _, _) => Some(value)
+}
+
+pub pure fn priority_queue_peek[T](queue PriorityQueue[T]) Option[T]
+    : post r => (r is None) == priority_queue_is_empty(queue)
+    => peek_impl(queue)
+
+fn pop_impl[T](queue PriorityQueue[T]) Option[PriorityPop[T]] {
+    match queue.root {
+        PriorityEmpty => {
+            return None
+        }
+        PriorityNode(value, left, right, _, _) => {
+            const rest = make_queue(merge_impl(left, right, queue.largest), queue.largest)
+            return Some(PriorityPop[T] { value = value, queue = rest })
+        }
+    }
+    return None
+}
+
+pub fn priority_queue_pop[T Ord](queue PriorityQueue[T]) Option[PriorityPop[T]]
+    : post r => priority_queue_is_empty(queue) == (r is None)
+    => pop_impl(queue)
+
+fn from_list_impl[T](values List[T], largest bool) PriorityQueue[T] {
+    var root PriorityHeap[T] = PriorityEmpty
+    var queue PriorityQueue[T] = make_queue(root, largest)
+    for i in 0..values.len
+        : invariant priority_queue_len(queue) == i
+    {
+        queue = push_impl(queue, values[i])
+    }
+    return queue
+}
+
+pub fn priority_queue_from_min[T Ord](values List[T]) PriorityQueue[T]
+    : post r => priority_queue_len(r) == values.len
+    : post r => priority_queue_is_valid(r)
+    => from_list_impl(values, false)
+
+pub fn priority_queue_from_max[T Ord](values List[T]) PriorityQueue[T]
+    : post r => priority_queue_len(r) == values.len
+    : post r => priority_queue_is_valid(r)
+    => from_list_impl(values, true)
+
+fn sorted_values[T](queue PriorityQueue[T], out List[T]) List[T] {
+    var current = queue
+    var values = out
+    for !priority_queue_is_empty(current) {
+        match current.root {
+            PriorityEmpty => {
+                return values
+            }
+            PriorityNode(value, left, right, _, _) => {
+                values += [value]
+                current = make_queue(merge_impl(left, right, current.largest), current.largest)
+            }
+        }
+    }
+    return values
+}
+
+pub fn priority_queue_to_list[T Ord](queue PriorityQueue[T]) List[T]
+    : post r => r.len == priority_queue_len(queue)
+{
+    var empty List[T] = []
+    return sorted_values(queue, empty)
+}
+
+pure fn heap_valid[T](heap PriorityHeap[T], largest bool) bool {
+    match heap {
+        PriorityEmpty => {
+            return true
+        }
+        PriorityNode(value, left, right, rank, count) => {
+            if left is PriorityNode(lv, _, _, _, _) {
+                const bad = if largest {
+                    value.lt(lv)
+                } else {
+                    lv.lt(value)
+                }
+                if bad {
+                    return false
+                }
+            }
+            if right is PriorityNode(rv, _, _, _, _) {
+                const bad = if largest {
+                    value.lt(rv)
+                } else {
+                    rv.lt(value)
+                }
+                if bad {
+                    return false
+                }
+            }
+            const ranks_ok = rank == heap_rank(right) + 1 &&
+            rank >= heap_rank(left) && rank <= heap_rank(left) + 1
+            const counts_ok = count == heap_count(left) + heap_count(right) + 1
+            return ranks_ok && counts_ok && heap_valid(left, largest) &&
+            heap_valid(right, largest)
+        }
+    }
+    return false
+}
+
+pub pure fn priority_queue_is_valid[T](queue PriorityQueue[T]) bool =>
+    heap_valid(queue.root, queue.largest)
+
+fn main() {
+}
+
+test "min heap pops ascending" {
+    var queue = priority_queue_from_min([5, 3, 9, 1, 7, 2, 8, 6, 4])
+    assert priority_queue_is_valid(queue)
+    var previous = -1000
+    for !priority_queue_is_empty(queue) {
+        const top = priority_queue_peek(queue)
+        if top is Some(value) {
+            assert value >= previous
+            previous = value
+        } else {
+            assert false
+        }
+        match priority_queue_pop(queue) {
+            Some(popped) => {
+                queue = popped.queue
+            }
+            None         => {
+                assert false
+            }
+        }
+    }
+    assert priority_queue_len(queue) == 0
+}
+
+test "max heap pops descending" {
+    var queue = priority_queue_from_max([5, 3, 9, 1, 7, 2, 8, 6, 4])
+    assert priority_queue_is_valid(queue)
+    const values = priority_queue_to_list(queue)
+    assert values.len == 9
+    for i in 0..values.len - 1 {
+        assert values[i] >= values[i + 1]
+    }
+}
+
+test "single value queue" {
+    const queue = priority_queue_min(42)
+    assert priority_queue_len(queue) == 1
+    assert priority_queue_peek(queue) is Some(_)
+    match priority_queue_pop(queue) {
+        Some(popped) => {
+            assert popped.value == 42
+            assert priority_queue_is_empty(popped.queue)
+        }
+        None         => assert false
+    }
+}
+
+test "duplicates and strings" {
+    var queue = priority_queue_from_min(["gamma", "alpha", "beta", "alpha"])
+    assert priority_queue_len(queue) == 4
+    const values = priority_queue_to_list(queue)
+    assert values[0] == "alpha"
+    assert values[1] == "alpha"
+    assert values[3] == "gamma"
+    assert priority_queue_is_valid(queue)
+
+    var numbers = priority_queue_from_max([4, 4, 2, 9, 9, 1])
+    var last = 100
+    for !priority_queue_is_empty(numbers) {
+        const top = priority_queue_peek(numbers)
+        if top is Some(value) {
+            assert value <= last
+            last = value
+        } else {
+            assert false
+        }
+        match priority_queue_pop(numbers) {
+            Some(popped) => {
+                numbers = popped.queue
+            }
+            None         => {
+                assert false
+            }
+        }
+    }
+}
+
+test "large queue" {
+    var queue = priority_queue_min(1)
+    for i in 2..501 {
+        queue = priority_queue_push(queue, i)
+    }
+    assert priority_queue_len(queue) == 500
+    assert priority_queue_is_valid(queue)
+    var expected = 1
+    for !priority_queue_is_empty(queue) {
+        const top = priority_queue_peek(queue)
+        if top is Some(value) {
+            assert value == expected
+            expected += 1
+        } else {
+            assert false
+        }
+        match priority_queue_pop(queue) {
+            Some(popped) => {
+                queue = popped.queue
+            }
+            None         => {
+                assert false
+            }
+        }
+    }
+    assert expected == 501
+}

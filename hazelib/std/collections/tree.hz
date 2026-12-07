@@ -1,0 +1,742 @@
+//! Sorted associative containers backed by an AVL tree.
+//!
+//! `TreeMap[K, V]` stores unique keys in ascending order and `TreeSet[T]` wraps
+//! a `TreeMap[T, bool]`. Insertion, removal, lookup, minimum, and maximum are
+//! O(log n) in the number of entries. Keys are compared with the `Ord` trait
+//! from `std/sort`; instantiating an operation requires `K` to implement it.
+//!
+//! Every operation is persistent: it returns a new value and never mutates its
+//! argument. Public functions carry the size, membership, and ordering
+//! guarantees as contracts; the recursive helpers are uncontractual so the
+//! checks run once per operation rather than once per level.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/sort {Ord}
+
+/// One key-value pair returned by `tree_map_entries`.
+pub type TreeEntry[K, V] {
+    key   K
+    value V
+}
+
+/// A sorted map from unique keys to values.
+///
+/// Each node records its subtree height and size so rotations and contract
+/// checks are O(1). Direct construction is possible, but callers should use
+/// the functions below to keep the AVL invariants.
+pub type TreeMap[K, V] =
+    | TreeMapEmpty
+    | TreeMapNode(left TreeMap[K, V], key K, value V, right TreeMap[K, V], height i32, count i32)
+
+/// A sorted set of unique elements.
+pub type TreeSet[T] {
+    map TreeMap[T, bool]
+}
+
+/// Return the number of entries in the subtree.
+pub pure fn tree_map_size[K, V](tree TreeMap[K, V]) i32 => match tree {
+    TreeMapEmpty                      => 0
+    TreeMapNode(_, _, _, _, _, count) => count
+}
+
+/// Return the number of entries in the tree.
+pub pure fn tree_map_len[K, V](tree TreeMap[K, V]) i32 => tree_map_size(tree)
+
+/// Return the height of the subtree; an empty tree has height zero.
+pub pure fn tree_map_height[K, V](tree TreeMap[K, V]) i32 => match tree {
+    TreeMapEmpty                       => 0
+    TreeMapNode(_, _, _, _, height, _) => height
+}
+
+/// Return whether the tree has no entries.
+pub pure fn tree_map_is_empty[K, V](tree TreeMap[K, V]) bool => tree_map_size(tree) == 0
+
+/// Return whether every node satisfies the AVL ordering, balance, height, and
+/// size invariants. Intended for tests and diagnostics.
+pub pure fn tree_map_is_valid[K, V](tree TreeMap[K, V]) bool {
+    match tree {
+        TreeMapEmpty => {
+            return true
+        }
+        TreeMapNode(left, key, _, right, height, count) => {
+            const lh = tree_map_height(left)
+            const rh = tree_map_height(right)
+            return lh - rh <= 1 && rh - lh <= 1 &&
+            height == (if lh > rh { lh + 1 } else { rh + 1 }) &&
+            count == tree_map_size(left) + tree_map_size(right) + 1 &&
+            tree_map_is_valid(left) &&
+            tree_map_is_valid(right) &&
+            tree_map_ordered(left, key, right)
+        }
+    }
+    return false
+}
+
+pure fn tree_map_ordered[K, V](left TreeMap[K, V], key K, right TreeMap[K, V]) bool =>
+    tree_map_all_lt(left, key) && tree_map_all_gt(right, key)
+
+pure fn tree_map_all_lt[K, V](tree TreeMap[K, V], limit K) bool => match tree {
+    TreeMapEmpty => true
+    TreeMapNode(left, key, _, right, _, _) =>
+        key.lt(limit) && tree_map_all_lt(left, limit) && tree_map_all_lt(right, limit)
+}
+
+pure fn tree_map_all_gt[K, V](tree TreeMap[K, V], limit K) bool => match tree {
+    TreeMapEmpty => true
+    TreeMapNode(left, key, _, right, _, _) =>
+        limit.lt(key) && tree_map_all_gt(left, limit) && tree_map_all_gt(right, limit)
+}
+
+fn make_node[K, V](left TreeMap[K, V], key K, value V, right TreeMap[K, V]) TreeMap[K, V] {
+    const lh = tree_map_height(left)
+    const rh = tree_map_height(right)
+    const height = if lh > rh {
+        lh + 1
+    } else {
+        rh + 1
+    }
+    return TreeMapNode(left, key, value, right, height,
+        tree_map_size(left) + tree_map_size(right) + 1)
+}
+
+fn rotate_left[K, V](tree TreeMap[K, V]) TreeMap[K, V] => match tree {
+    TreeMapEmpty => TreeMapEmpty
+    TreeMapNode(left, key, value, right, _, _) => match right {
+        TreeMapEmpty => tree
+        TreeMapNode(right_left, right_key, right_value, right_right, _, _) =>
+            make_node(make_node(left, key, value, right_left), right_key, right_value, right_right)
+    }
+}
+
+fn rotate_right[K, V](tree TreeMap[K, V]) TreeMap[K, V] => match tree {
+    TreeMapEmpty => TreeMapEmpty
+    TreeMapNode(left, key, value, right, _, _) => match left {
+        TreeMapEmpty => tree
+        TreeMapNode(left_left, left_key, left_value, left_right, _, _) =>
+            make_node(left_left, left_key, left_value, make_node(left_right, key, value, right))
+    }
+}
+
+fn rebalance[K, V](tree TreeMap[K, V]) TreeMap[K, V] {
+    match tree {
+        TreeMapEmpty => {
+            return TreeMapEmpty
+        }
+        TreeMapNode(left, key, value, right, _, _) => {
+            const balance = tree_map_height(left) - tree_map_height(right)
+            if balance > 1 {
+                const left_balance = match left {
+                    TreeMapEmpty                    => 0
+                    TreeMapNode(ll, _, _, lr, _, _) =>
+                        tree_map_height(ll) - tree_map_height(lr)
+                }
+                if left_balance < 0 {
+                    return rotate_right(make_node(rotate_left(left), key, value, right))
+                }
+                return rotate_right(tree)
+            }
+            if balance < -1 {
+                const right_balance = match right {
+                    TreeMapEmpty                    => 0
+                    TreeMapNode(rl, _, _, rr, _, _) =>
+                        tree_map_height(rl) - tree_map_height(rr)
+                }
+                if right_balance > 0 {
+                    return rotate_left(make_node(left, key, value, rotate_right(right)))
+                }
+                return rotate_left(tree)
+            }
+            return tree
+        }
+    }
+    return tree
+}
+
+pure fn contains_impl[K, V](tree TreeMap[K, V], key K) bool => match tree {
+    TreeMapEmpty => false
+    TreeMapNode(left, node_key, _, right, _, _) =>
+        if key.lt(node_key) {
+            contains_impl(left, key)
+        } else if node_key.lt(key) {
+            contains_impl(right, key)
+        } else {
+            true
+        }
+}
+
+/// Return whether `key` is present.
+pub pure fn tree_map_contains[K, V](tree TreeMap[K, V], key K) bool =>
+    contains_impl(tree, key)
+
+pure fn get_impl[K, V](tree TreeMap[K, V], key K) Option[V] => match tree {
+    TreeMapEmpty => None
+    TreeMapNode(left, node_key, node_value, right, _, _) =>
+        if key.lt(node_key) {
+            get_impl(left, key)
+        } else if node_key.lt(key) {
+            get_impl(right, key)
+        } else {
+            Some(node_value)
+        }
+}
+
+/// Return the value bound to `key`, or `None` when it is absent.
+pub pure fn tree_map_get[K, V](tree TreeMap[K, V], key K) Option[V]
+    : post r => (r is Some(_)) == tree_map_contains(tree, key)
+    => get_impl(tree, key)
+
+pure fn min_impl[K, V](tree TreeMap[K, V]) Option[TreeEntry[K, V]] => match tree {
+    TreeMapEmpty => None
+    TreeMapNode(left, key, value, _, _, _) => match left {
+        TreeMapEmpty                  => Some(TreeEntry[K, V] { key = key, value = value })
+        TreeMapNode(_, _, _, _, _, _) => min_impl(left)
+    }
+}
+
+/// Return the entry with the smallest key, or `None` when empty.
+pub pure fn tree_map_min[K, V](tree TreeMap[K, V]) Option[TreeEntry[K, V]]
+    : post r => (r is None) == tree_map_is_empty(tree)
+    => min_impl(tree)
+
+pure fn max_impl[K, V](tree TreeMap[K, V]) Option[TreeEntry[K, V]] => match tree {
+    TreeMapEmpty => None
+    TreeMapNode(_, key, value, right, _, _) => match right {
+        TreeMapEmpty                  => Some(TreeEntry[K, V] { key = key, value = value })
+        TreeMapNode(_, _, _, _, _, _) => max_impl(right)
+    }
+}
+
+/// Return the entry with the largest key, or `None` when empty.
+pub pure fn tree_map_max[K, V](tree TreeMap[K, V]) Option[TreeEntry[K, V]]
+    : post r => (r is None) == tree_map_is_empty(tree)
+    => max_impl(tree)
+
+fn insert_impl[K, V](tree TreeMap[K, V], key K, value V) TreeMap[K, V] => match tree {
+    TreeMapEmpty => make_node(TreeMapEmpty, key, value, TreeMapEmpty)
+    TreeMapNode(left, node_key, node_value, right, _, _) =>
+        if key.lt(node_key) {
+            rebalance(make_node(insert_impl(left, key, value), node_key, node_value, right))
+        } else if node_key.lt(key) {
+            rebalance(make_node(left, node_key, node_value, insert_impl(right, key, value)))
+        } else {
+            make_node(left, key, value, right)
+        }
+}
+
+/// Bind `key` to `value`, replacing an existing binding.
+pub fn tree_map_insert[K, V](tree TreeMap[K, V], key K, value V) TreeMap[K, V]
+    : post r => tree_map_contains(r, key)
+    : post r => tree_map_size(r) == tree_map_size(tree) + (if tree_map_contains(tree, key) { 0 } else { 1 })
+    => insert_impl(tree, key, value)
+
+/// Create a map containing the single `key`/`value` pair.
+pub fn tree_map_of[K, V](key K, value V) TreeMap[K, V] {
+    var empty TreeMap[K, V] = TreeMapEmpty
+    return insert_impl(empty, key, value)
+}
+
+fn remove_min_impl[K, V](tree TreeMap[K, V]) TreeMap[K, V] {
+    match tree {
+        TreeMapEmpty => {
+            return TreeMapEmpty
+        }
+        TreeMapNode(left, key, value, right, _, _) => {
+            match left {
+                TreeMapEmpty                  => {
+                    return right
+                }
+                TreeMapNode(_, _, _, _, _, _) => {
+                    return rebalance(make_node(remove_min_impl(left), key, value, right))
+                }
+            }
+        }
+    }
+    return TreeMapEmpty
+}
+
+fn remove_root_impl[K, V](left TreeMap[K, V], right TreeMap[K, V]) TreeMap[K, V] {
+    match min_impl(right) {
+        Some(entry) => {
+            return rebalance(make_node(left, entry.key, entry.value, remove_min_impl(right)))
+        }
+        None        => {
+            return left
+        }
+    }
+    return left
+}
+
+fn remove_impl[K, V](tree TreeMap[K, V], key K) TreeMap[K, V] => match tree {
+    TreeMapEmpty => TreeMapEmpty
+    TreeMapNode(left, node_key, node_value, right, _, _) =>
+        if key.lt(node_key) {
+            rebalance(make_node(remove_impl(left, key), node_key, node_value, right))
+        } else if node_key.lt(key) {
+            rebalance(make_node(left, node_key, node_value, remove_impl(right, key)))
+        } else {
+            remove_root_impl(left, right)
+        }
+}
+
+/// Remove `key` and its value; removing an absent key leaves the map unchanged.
+pub fn tree_map_remove[K, V](tree TreeMap[K, V], key K) TreeMap[K, V]
+    : post r => !tree_map_contains(r, key)
+    : post r => tree_map_size(r) == tree_map_size(tree) - (if tree_map_contains(tree, key) { 1 } else { 0 })
+    => remove_impl(tree, key)
+
+/// Build a map from `entries`; later entries replace earlier entries with the
+/// same key.
+pub fn tree_map_from_entries[K, V](entries List[TreeEntry[K, V]]) TreeMap[K, V]
+    : post r => tree_map_size(r) <= entries.len
+    : post r => tree_map_is_valid(r)
+{
+    var out TreeMap[K, V] = TreeMapEmpty
+    for i in 0..entries.len
+        : invariant tree_map_size(out) <= i
+    {
+        out = insert_impl(out, entries[i].key, entries[i].value)
+    }
+    return out
+}
+
+/// Build a map from parallel key and value lists.
+pub fn tree_map_from_keys_values[K, V](keys List[K], values List[V]) TreeMap[K, V]
+    : pre keys.len == values.len
+    : post r => tree_map_size(r) <= keys.len
+    : post r => tree_map_is_valid(r)
+{
+    var out TreeMap[K, V] = TreeMapEmpty
+    for i in 0..keys.len
+        : invariant tree_map_size(out) <= i
+    {
+        out = insert_impl(out, keys[i], values[i])
+    }
+    return out
+}
+
+pure fn keys_into[K, V](tree TreeMap[K, V], acc List[K]) List[K] {
+    match tree {
+        TreeMapEmpty => {
+            return acc
+        }
+        TreeMapNode(left, key, _, right, _, _) => {
+            var out = keys_into(left, acc)
+            out += [key]
+            return keys_into(right, out)
+        }
+    }
+    return acc
+}
+
+/// Return the keys in ascending order.
+pub pure fn tree_map_keys[K, V](tree TreeMap[K, V]) List[K]
+    : post r => r.len == tree_map_size(tree)
+{
+    var out List[K] = []
+    return keys_into(tree, out)
+}
+
+pure fn values_into[K, V](tree TreeMap[K, V], acc List[V]) List[V] {
+    match tree {
+        TreeMapEmpty => {
+            return acc
+        }
+        TreeMapNode(left, _, value, right, _, _) => {
+            var out = values_into(left, acc)
+            out += [value]
+            return values_into(right, out)
+        }
+    }
+    return acc
+}
+
+/// Return the values in ascending key order.
+pub pure fn tree_map_values[K, V](tree TreeMap[K, V]) List[V]
+    : post r => r.len == tree_map_size(tree)
+{
+    var out List[V] = []
+    return values_into(tree, out)
+}
+
+pure fn entries_into[K, V](tree TreeMap[K, V], acc List[TreeEntry[K, V]]) List[TreeEntry[K, V]] {
+    match tree {
+        TreeMapEmpty => {
+            return acc
+        }
+        TreeMapNode(left, key, value, right, _, _) => {
+            var out = entries_into(left, acc)
+            out += [TreeEntry[K, V] { key = key, value = value }]
+            return entries_into(right, out)
+        }
+    }
+    return acc
+}
+
+/// Return the entries in ascending key order.
+pub pure fn tree_map_entries[K, V](tree TreeMap[K, V]) List[TreeEntry[K, V]]
+    : post r => r.len == tree_map_size(tree)
+{
+    var out List[TreeEntry[K, V]] = []
+    return entries_into(tree, out)
+}
+
+/// Return the number of elements in the set.
+pub pure fn tree_set_len[T](set TreeSet[T]) i32 => tree_map_size(set.map)
+
+/// Return whether the set has no elements.
+pub pure fn tree_set_is_empty[T](set TreeSet[T]) bool => tree_map_is_empty(set.map)
+
+/// Return whether `value` is a member.
+pub pure fn tree_set_contains[T](set TreeSet[T], value T) bool =>
+    tree_map_contains(set.map, value)
+
+/// Return every element in ascending order.
+pub pure fn tree_set_to_list[T](set TreeSet[T]) List[T] => tree_map_keys(set.map)
+
+/// Return the smallest element, or `None` when the set is empty.
+pub pure fn tree_set_min[T](set TreeSet[T]) Option[T] {
+    match tree_map_min(set.map) {
+        Some(entry) => {
+            return Some(entry.key)
+        }
+        None        => {
+            return None
+        }
+    }
+    return None
+}
+
+/// Return the largest element, or `None` when the set is empty.
+pub pure fn tree_set_max[T](set TreeSet[T]) Option[T] {
+    match tree_map_max(set.map) {
+        Some(entry) => {
+            return Some(entry.key)
+        }
+        None        => {
+            return None
+        }
+    }
+    return None
+}
+
+/// Return whether the underlying tree satisfies every AVL invariant.
+pub pure fn tree_set_is_valid[T](set TreeSet[T]) bool => tree_map_is_valid(set.map)
+
+/// Create a set containing the single element `value`.
+pub fn tree_set_of[T](value T) TreeSet[T] =>
+    TreeSet[T] { map = tree_map_of(value, true) }
+
+/// Build a set from `values`, discarding duplicates.
+pub fn tree_set_from_list[T](values List[T]) TreeSet[T]
+    : post r => tree_set_len(r) <= values.len
+    : post r => tree_set_is_valid(r)
+{
+    var map TreeMap[T, bool] = TreeMapEmpty
+    for i in 0..values.len
+        : invariant tree_map_size(map) <= i
+    {
+        map = insert_impl(map, values[i], true)
+    }
+    return TreeSet[T] { map = map }
+}
+
+/// Insert `value`; inserting an existing element leaves the set unchanged.
+pub fn tree_set_insert[T](set TreeSet[T], value T) TreeSet[T]
+    : post r => tree_set_contains(r, value)
+    : post r => tree_set_len(r) == tree_set_len(set) + (if tree_set_contains(set, value) { 0 } else { 1 })
+    => TreeSet[T] { map = tree_map_insert(set.map, value, true) }
+
+/// Remove `value`; removing an absent element leaves the set unchanged.
+pub fn tree_set_remove[T](set TreeSet[T], value T) TreeSet[T]
+    : post r => !tree_set_contains(r, value)
+    : post r => tree_set_len(r) == tree_set_len(set) - (if tree_set_contains(set, value) { 1 } else { 0 })
+    => TreeSet[T] { map = tree_map_remove(set.map, value) }
+
+/// Return the elements present in either set.
+pub fn tree_set_union[T](first TreeSet[T], second TreeSet[T]) TreeSet[T]
+    : post r => tree_set_subset(first, r)
+    : post r => tree_set_subset(second, r)
+{
+    var out = first.map
+    const values = tree_set_to_list(second)
+    for i in 0..values.len
+        : invariant tree_map_size(out) >= tree_map_size(first.map)
+    {
+        out = insert_impl(out, values[i], true)
+    }
+    return TreeSet[T] { map = out }
+}
+
+/// Return the elements present in both sets.
+pub fn tree_set_intersection[T](first TreeSet[T], second TreeSet[T]) TreeSet[T]
+    : post r => tree_set_subset(r, first)
+    : post r => tree_set_subset(r, second)
+{
+    var out TreeMap[T, bool] = TreeMapEmpty
+    const values = tree_set_to_list(first)
+    for i in 0..values.len
+        : invariant tree_map_size(out) <= i
+    {
+        if tree_set_contains(second, values[i]) {
+            out = insert_impl(out, values[i], true)
+        }
+    }
+    return TreeSet[T] { map = out }
+}
+
+/// Return the elements of `first` that are absent from `second`.
+pub fn tree_set_difference[T](first TreeSet[T], second TreeSet[T]) TreeSet[T]
+    : post r => tree_set_subset(r, first)
+    : post r => tree_set_disjoint(r, second)
+{
+    var out TreeMap[T, bool] = TreeMapEmpty
+    const values = tree_set_to_list(first)
+    for i in 0..values.len
+        : invariant tree_map_size(out) <= i
+    {
+        if !tree_set_contains(second, values[i]) {
+            out = insert_impl(out, values[i], true)
+        }
+    }
+    return TreeSet[T] { map = out }
+}
+
+/// Return whether every element of `first` is also in `second`.
+pub pure fn tree_set_subset[T](first TreeSet[T], second TreeSet[T]) bool {
+    const values = tree_set_to_list(first)
+    for i in 0..values.len
+        : invariant i >= 0
+        : invariant i <= values.len
+    {
+        if !tree_set_contains(second, values[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+/// Return whether both sets contain the same elements.
+pub pure fn tree_set_equal[T](first TreeSet[T], second TreeSet[T]) bool =>
+    tree_set_subset(first, second) && tree_set_subset(second, first)
+
+/// Return whether the two sets share no elements.
+pub pure fn tree_set_disjoint[T](first TreeSet[T], second TreeSet[T]) bool {
+    const values = tree_set_to_list(first)
+    for i in 0..values.len
+        : invariant i >= 0
+        : invariant i <= values.len
+    {
+        if tree_set_contains(second, values[i]) {
+            return false
+        }
+    }
+    return true
+}
+
+fn main() {
+}
+
+test "tree map insert get contains" {
+    var tree TreeMap[i32, str] = TreeMapEmpty
+    tree = tree_map_insert(tree, 5, "five")
+    tree = tree_map_insert(tree, 3, "three")
+    tree = tree_map_insert(tree, 8, "eight")
+    tree = tree_map_insert(tree, 1, "one")
+    tree = tree_map_insert(tree, 4, "four")
+    tree = tree_map_insert(tree, 7, "seven")
+    tree = tree_map_insert(tree, 9, "nine")
+    assert tree_map_size(tree) == 7
+    assert tree_map_contains(tree, 4)
+    assert !tree_map_contains(tree, 6)
+    assert tree_map_get(tree, 8) is Some(_)
+    assert tree_map_get(tree, 6) is None
+    assert tree_map_is_valid(tree)
+    const keys = tree_map_keys(tree)
+    assert keys.len == 7
+    for i in 0..keys.len - 1 {
+        assert keys[i] < keys[i + 1]
+    }
+    const values = tree_map_values(tree)
+    assert values.len == 7
+    const entries = tree_map_entries(tree)
+    assert entries.len == 7
+    assert entries[0].key == 1
+}
+
+test "tree map replace and remove" {
+    var tree TreeMap[i32, i32] = TreeMapEmpty
+    for i in 1..101 {
+        tree = tree_map_insert(tree, i, i * 10)
+    }
+    assert tree_map_size(tree) == 100
+    assert tree_map_is_valid(tree)
+    tree = tree_map_insert(tree, 50, 999)
+    assert tree_map_size(tree) == 100
+    assert tree_map_get(tree, 50) is Some(_)
+    for i in 1..101 {
+        tree = tree_map_remove(tree, i)
+        assert tree_map_size(tree) == 100 - i
+        assert !tree_map_contains(tree, i)
+        assert tree_map_is_valid(tree)
+    }
+    assert tree_map_is_empty(tree)
+    const empty = tree_map_remove(tree, 42)
+    assert tree_map_is_empty(empty)
+}
+
+test "tree map remove branching nodes" {
+    var tree TreeMap[i32, i32] = TreeMapEmpty
+    for i in 1..33 {
+        tree = tree_map_insert(tree, i, i)
+    }
+    for key in [16, 8, 24, 4, 12, 20, 28] {
+        tree = tree_map_remove(tree, key)
+        assert !tree_map_contains(tree, key)
+        assert tree_map_is_valid(tree)
+    }
+    const keys = tree_map_keys(tree)
+    assert keys.len == 25
+    for i in 0..keys.len - 1 {
+        assert keys[i] < keys[i + 1]
+    }
+}
+
+test "tree map remove mixed order" {
+    var tree TreeMap[i32, i32] = TreeMapEmpty
+    for i in 1..65 {
+        tree = tree_map_insert(tree, i, i)
+    }
+    for i in 0..64 {
+        const key = (i * 37) % 64 + 1
+        tree = tree_map_remove(tree, key)
+        assert tree_map_size(tree) == 63 - i
+        assert !tree_map_contains(tree, key)
+        assert tree_map_is_valid(tree)
+    }
+    assert tree_map_is_empty(tree)
+}
+
+test "tree map min max" {
+    var tree TreeMap[i32, i32] = TreeMapEmpty
+    assert tree_map_min(tree) is None
+    assert tree_map_max(tree) is None
+    for value in [50, 20, 80, 10, 30, 70, 90] {
+        tree = tree_map_insert(tree, value, value)
+    }
+    const low = tree_map_min(tree)
+    const high = tree_map_max(tree)
+    if low is Some(entry) {
+        assert entry.key == 10
+    } else {
+        assert false
+    }
+    if high is Some(entry) {
+        assert entry.key == 90
+    } else {
+        assert false
+    }
+}
+
+test "tree map from entries and strings" {
+    const entries = [
+        TreeEntry[str, i32] { key = "gamma", value = 3 },
+        TreeEntry[str, i32] { key = "alpha", value = 1 },
+        TreeEntry[str, i32] { key = "beta", value = 2 },
+        TreeEntry[str, i32] { key = "alpha", value = 9 }
+    ]
+    const tree = tree_map_from_entries(entries)
+    assert tree_map_size(tree) == 3
+    assert tree_map_get(tree, "alpha") is Some(_)
+    assert tree_map_is_valid(tree)
+    const keys = tree_map_keys(tree)
+    assert keys[0] == "alpha"
+    assert keys[1] == "beta"
+    assert keys[2] == "gamma"
+    const parallel = tree_map_from_keys_values([3, 1, 2], ["three", "one", "two"])
+    assert tree_map_size(parallel) == 3
+    assert tree_map_get(parallel, 1) is Some(_)
+    assert tree_map_is_valid(parallel)
+    assert tree_map_keys(parallel)[0] == 1
+}
+
+test "tree set basics" {
+    var set = tree_set_of(5)
+    set = tree_set_insert(set, 3)
+    set = tree_set_insert(set, 8)
+    set = tree_set_insert(set, 3)
+    assert tree_set_len(set) == 3
+    assert tree_set_contains(set, 3)
+    assert !tree_set_contains(set, 4)
+    assert tree_set_is_valid(set)
+    const values = tree_set_to_list(set)
+    assert values[0] == 3
+    assert values[1] == 5
+    assert values[2] == 8
+    assert tree_set_min(set) is Some(_)
+    assert tree_set_max(set) is Some(_)
+    const smaller = tree_set_remove(set, 5)
+    assert tree_set_len(smaller) == 2
+    assert !tree_set_contains(smaller, 5)
+    const empty = tree_set_remove(tree_set_of(1), 1)
+    assert tree_set_is_empty(empty)
+}
+
+test "tree set algebra" {
+    const a = tree_set_from_list([5, 1, 3, 3, 2])
+    const b = tree_set_from_list([3, 4, 5, 6])
+    assert tree_set_len(a) == 4
+    const u = tree_set_union(a, b)
+    assert tree_set_len(u) == 6
+    assert tree_set_subset(a, u)
+    assert tree_set_subset(b, u)
+    const i = tree_set_intersection(a, b)
+    assert tree_set_len(i) == 2
+    assert tree_set_subset(i, a)
+    const d = tree_set_difference(a, b)
+    assert tree_set_len(d) == 2
+    assert tree_set_disjoint(d, b)
+    assert tree_set_equal(tree_set_from_list([1, 2, 2, 3]), tree_set_from_list([3, 2, 1]))
+}
+
+test "tree set large" {
+    var set = tree_set_of(1)
+    for i in 2..201 {
+        set = tree_set_insert(set, i)
+        assert tree_set_is_valid(set)
+    }
+    assert tree_set_len(set) == 200
+    assert tree_set_min(set) is Some(_)
+    assert tree_set_max(set) is Some(_)
+    const values = tree_set_to_list(set)
+    assert values.len == 200
+    assert values[0] == 1
+    assert values[199] == 200
+}
+
+test "tree map empty queries" {
+    const tree TreeMap[i32, str] = TreeMapEmpty
+    assert tree_map_len(tree) == 0
+    assert tree_map_is_empty(tree)
+    assert tree_map_min(tree) is None
+    assert tree_map_max(tree) is None
+    assert tree_map_keys(tree).len == 0
+    assert tree_map_values(tree).len == 0
+    assert tree_map_entries(tree).len == 0
+    assert tree_map_is_valid(tree)
+    const single = tree_map_of(7, "seven")
+    assert tree_map_len(single) == 1
+    assert tree_map_get(single, 7) is Some(_)
+    assert tree_map_is_valid(single)
+}
+
+test "tree set empty queries" {
+    const set = tree_set_remove(tree_set_of(1), 1)
+    assert tree_set_len(set) == 0
+    assert tree_set_is_empty(set)
+    assert tree_set_min(set) is None
+    assert tree_set_max(set) is None
+    assert tree_set_to_list(set).len == 0
+    assert tree_set_is_valid(set)
+}
