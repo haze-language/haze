@@ -60,7 +60,7 @@ extern (C) haze_mutex_free(handle ptr) = "haze_mutex_free"
 pub fn spawn(entry fn()) Result[Thread, ThreadError] {
     const handle = haze_thread_spawn(entry)
     if handle == ptr::null()
-        return Error(ThreadSpawnFailed)
+        return Error(ThreadError.ThreadSpawnFailed)
     return Success(Thread { handle = handle })
 }
 
@@ -68,7 +68,7 @@ pub fn spawn(entry fn()) Result[Thread, ThreadError] {
 /// join itself fails.
 pub fn join(thread Thread) Result[bool, ThreadError] {
     if haze_thread_join(thread.handle) != 0
-        return Error(ThreadJoinFailed)
+        return Error(ThreadError.ThreadJoinFailed)
     return Success(true)
 }
 
@@ -86,7 +86,7 @@ pub fn yield() {
 pub fn mutex() Result[Mutex, ThreadError] {
     const handle = haze_mutex_new()
     if handle == ptr::null()
-        return Error(MutexCreateFailed)
+        return Error(ThreadError.MutexCreateFailed)
     return Success(Mutex { handle = handle })
 }
 

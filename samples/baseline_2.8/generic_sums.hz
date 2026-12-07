@@ -7,34 +7,34 @@ type Tree[T] =
     | Node(left Tree[T], value T, right Tree[T])
 
 fn show_i(value Maybe[i32]) i32 => match value {
-    Nothing => -1
-    Just(v) => v
+    Maybe.Nothing => -1
+    Maybe.Just(v) => v
 }
 
 fn show_s(value Maybe[str]) str => match value {
-    Nothing => "none"
-    Just(v) => v
+    Maybe.Nothing => "none"
+    Maybe.Just(v) => v
 }
 
 fn sum(tree Tree[i32]) i32 => match tree {
-    Leaf => 0
-    Node(left, value, right) => sum(left) + value + sum(right)
+    Tree.Leaf => 0
+    Tree.Node(left, value, right) => sum(left) + value + sum(right)
 }
 
 fn main() {
-    const a = Just(7)
+    const a = Maybe.Just(7)
     print(show_i(a))
 
-    const b Maybe[str] = Just("hello")
+    const b Maybe[str] = Maybe.Just("hello")
     print(show_s(b))
 
-    const c Maybe[i32] = Nothing
+    const c Maybe[i32] = Maybe.Nothing
     print(show_i(c))
 
-    if a is Just(v) {
+    if a is Maybe.Just(v) {
         print(v)
     }
 
-    const tree = Node(Leaf, 2, Node(Leaf, 3, Leaf))
+    const tree = Tree.Node(Tree.Leaf, 2, Tree.Node(Tree.Leaf, 3, Tree.Leaf))
     print(sum(tree))
 }

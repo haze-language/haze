@@ -2755,22 +2755,27 @@ private:
         }
     }
 
+    static std::string pattern_variant_name(const Pattern& p) {
+        size_t dot = p.ctor.rfind('.');
+        return dot == std::string::npos ? p.ctor : p.ctor.substr(dot + 1);
+    }
+
     size_t builtin_pattern_tag(const TypePtr& s, const Pattern& p) {
         if (s->kind == Type::Kind::Option)
             return p.ctor == "Some" ? 1 : 0;
         if (s->kind == Type::Kind::Result)
             return p.ctor == "Error" ? 1 : 0;
         if (s->kind == Type::Kind::Enum) {
-            size_t dot = p.ctor.rfind('.');
-            std::string name = dot == std::string::npos ? p.ctor : p.ctor.substr(dot + 1);
+            std::string name = pattern_variant_name(p);
             for (size_t i = 0; i < s->variants.size(); i++)
                 if (s->variants[i].name == name)
                     return i;
             return 0;
         }
         if (s->kind == Type::Kind::Sum) {
+            std::string name = pattern_variant_name(p);
             for (size_t i = 0; i < s->variants.size(); i++)
-                if (s->variants[i].name == p.ctor)
+                if (s->variants[i].name == name)
                     return i;
         }
         return 0;
@@ -2917,8 +2922,9 @@ private:
                 offset = kObjectHeader + 8;
             } else if (subject_type->kind == Type::Kind::Sum) {
                 const Variant* variant = nullptr;
+                std::string pattern_name = pattern_variant_name(pattern);
                 for (auto& candidate : subject_type->variants)
-                    if (candidate.name == pattern.ctor)
+                    if (candidate.name == pattern_name)
                         variant = &candidate;
                 if (!variant || i >= variant->fields.size())
                     continue;
@@ -4122,8 +4128,9 @@ private:
             if (e.arms[i].pat.wildcard)
                 continue;
             size_t index = 0;
+            std::string pattern_name = pattern_variant_name(e.arms[i].pat);
             for (size_t k = 0; k < e.lhs->ty->variants.size(); k++)
-                if (e.lhs->ty->variants[k].name == e.arms[i].pat.ctor)
+                if (e.lhs->ty->variants[k].name == pattern_name)
                     index = k;
             std::string cmp = new_temp();
             emit(cmp + " =w ceqw " + tag.s + ", " + std::to_string(index));
@@ -4141,9 +4148,13 @@ private:
             push_scope();
             if (!e.arms[i].pat.wildcard) {
                 const Variant* v = nullptr;
+                std::string pattern_name = pattern_variant_name(e.arms[i].pat);
                 for (auto& candidate : e.lhs->ty->variants)
-                    if (candidate.name == e.arms[i].pat.ctor)
+                    if (candidate.name == pattern_name)
                         v = &candidate;
+                if (!v)
+                    throw Error(e.arms[i].pat.pos,
+                                "unknown sum pattern '" + e.arms[i].pat.ctor + "'");
                 FieldLayout lay = layout_fields(v->fields, 8);
                 for (size_t j = 0; j < e.arms[i].pat.binders.size(); j++) {
                     if (e.arms[i].pat.binders[j] == "_")
@@ -4561,9 +4572,13 @@ private:
                     payload = Value{bt, subject.s, true};
                 } else if (s->kind == Type::Kind::Sum) {
                     const Variant* v = nullptr;
+                    std::string pattern_name = pattern_variant_name(e.cond->pattern);
                     for (auto& candidate : s->variants)
-                        if (candidate.name == e.cond->pattern.ctor)
+                        if (candidate.name == pattern_name)
                             v = &candidate;
+                    if (!v)
+                        throw Error(e.cond->pattern.pos,
+                                    "unknown sum pattern '" + e.cond->pattern.ctor + "'");
                     FieldLayout lay = layout_fields(v->fields, 8);
                     payload = load_at(subject, kObjectHeader + lay.offsets[j], bt);
                 } else {
@@ -5143,6 +5158,12 @@ private:
                 cache->clear();
             }
         } clear_index_cache{&index_cache_};
+        if (e.ctor_type) {
+            std::vector<Value> ctor_args;
+            for (auto& a : e.args)
+                ctor_args.push_back(root_temp(gen_expr(*a)));
+            return gen_construct_expr(e, std::move(ctor_args));
+        }
         if (e.lhs->kind != Expr::Kind::Var) {
             Value callee = gen_expr(*e.lhs);
             return gen_indirect_call(e, callee);

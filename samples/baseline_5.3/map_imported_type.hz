@@ -2,6 +2,6 @@ use std/json {Json}
 
 fn main() {
     var fields Map[str, Json] = [:]
-    fields["ok"] = JsonBool(true)
-    print(json::stringify(JsonObject(fields)))
+    fields["ok"] = Json.JsonBool(true)
+    print(json::stringify(Json.JsonObject(fields)))
 }

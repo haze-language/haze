@@ -196,11 +196,11 @@ fn hex_value(ch u8) i32 {
 /// Parse two hexadecimal digits after `\x`, returning the decoded byte or an error.
 fn parse_hex_escape(parser RegexParser) Result[u8, RegexError] {
     if parser.index + 2 >= parser.text.len
-        return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+        return Error(RegexError.RegexUnexpectedEnd(error_at(parser.text, parser.index)))
     const hi = hex_value(parser.text[parser.index])
     const lo = hex_value(parser.text[parser.index + 1])
     if hi < 0 || lo < 0
-        return Error(RegexInvalidClass(error_at(parser.text, parser.index)))
+        return Error(RegexError.RegexInvalidClass(error_at(parser.text, parser.index)))
     parser.index += 2
     return Success(trunc[u8](hi * 16 + lo))
 }
@@ -208,20 +208,20 @@ fn parse_hex_escape(parser RegexParser) Result[u8, RegexError] {
 /// Read one class literal, decoding `\x` and simple escapes.
 fn parse_class_literal(parser RegexParser) Result[u8, RegexError] {
     if parser.index >= parser.text.len
-        return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+        return Error(RegexError.RegexUnexpectedEnd(error_at(parser.text, parser.index)))
     const ch = parser.text[parser.index]
     parser.index += 1
     if ch != 92
         return Success(ch)
     if parser.index >= parser.text.len
-        return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+        return Error(RegexError.RegexUnexpectedEnd(error_at(parser.text, parser.index)))
     const escaped = parser.text[parser.index]
     parser.index += 1
     if escaped == 120
         return parse_hex_escape(parser)
     return match escaped_literal(escaped) {
         Some(value) => Success(value)
-        None        => Error(RegexInvalidClass(error_at(parser.text, parser.index - 1)))
+        None        => Error(RegexError.RegexInvalidClass(error_at(parser.text, parser.index - 1)))
     }
 }
 
@@ -243,7 +243,7 @@ fn parse_class(parser RegexParser) Result[RegexNode, RegexError] {
             const mark = parser.index
             parser.index += 1
             if parser.index >= parser.text.len
-                return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+                return Error(RegexError.RegexUnexpectedEnd(error_at(parser.text, parser.index)))
             const escaped = parser.text[parser.index]
             match escaped_ranges(escaped) {
                 Some(extra) => {
@@ -262,40 +262,40 @@ fn parse_class(parser RegexParser) Result[RegexNode, RegexError] {
                 parser.index += 1
             const hi = parse_class_literal(parser)?
             if hi < lo
-                return Error(RegexInvalidClass(error_at(parser.text, parser.index)))
+                return Error(RegexError.RegexInvalidClass(error_at(parser.text, parser.index)))
             ranges += [range(lo, hi)]
         } else {
             ranges += [range(lo, lo)]
         }
     }
     if parser.index >= parser.text.len || parser.text[parser.index] != 93
-        return Error(RegexInvalidClass(error_at(parser.text, parser.index)))
+        return Error(RegexError.RegexInvalidClass(error_at(parser.text, parser.index)))
     parser.index += 1
-    return Success(RClass(negated, ranges))
+    return Success(RegexNode.RClass(negated, ranges))
 }
 
 /// Parse an escape outside a class into a class, boundary, or literal node.
 fn parse_escape_atom(parser RegexParser) Result[RegexNode, RegexError] {
     parser.index += 1
     if parser.index >= parser.text.len
-        return Error(RegexUnexpectedEnd(error_at(parser.text, parser.index)))
+        return Error(RegexError.RegexUnexpectedEnd(error_at(parser.text, parser.index)))
     const escaped = parser.text[parser.index]
     parser.index += 1
     if escaped_ranges(escaped) is Some(ranges) {
-        return Success(RClass(false, ranges))
+        return Success(RegexNode.RClass(false, ranges))
     }
     if escaped == 98
-        return Success(RWordBoundary(false))
+        return Success(RegexNode.RWordBoundary(false))
     if escaped == 66
-        return Success(RWordBoundary(true))
+        return Success(RegexNode.RWordBoundary(true))
     if escaped == 120
         return match parse_hex_escape(parser) {
-            Success(value) => Success(RLiteral(value))
+            Success(value) => Success(RegexNode.RLiteral(value))
             Error(reason)  => Error(reason)
         }
     return match escaped_literal(escaped) {
-        Some(value) => Success(RLiteral(value))
-        None        => Error(RegexUnexpectedByte(error_at(parser.text, parser.index - 1), escaped))
+        Some(value) => Success(RegexNode.RLiteral(value))
+        None        => Error(RegexError.RegexUnexpectedByte(error_at(parser.text, parser.index - 1), escaped))
     }
 }
 
@@ -306,15 +306,15 @@ fn parse_quantifier(parser RegexParser, atom RegexNode) Result[RegexNode, RegexE
     const ch = parser.text[parser.index]
     if ch == 42 {
         parser.index += 1
-        return Success(RRepeat(atom, 0, -1))
+        return Success(RegexNode.RRepeat(atom, 0, -1))
     }
     if ch == 43 {
         parser.index += 1
-        return Success(RRepeat(atom, 1, -1))
+        return Success(RegexNode.RRepeat(atom, 1, -1))
     }
     if ch == 63 {
         parser.index += 1
-        return Success(RRepeat(atom, 0, 1))
+        return Success(RegexNode.RRepeat(atom, 0, 1))
     }
     if ch != 123
         return Success(atom)
@@ -341,7 +341,7 @@ fn parse_quantifier(parser RegexParser, atom RegexNode) Result[RegexNode, RegexE
             max = 0
             if parser.index >= parser.text.len || !(parser.text[parser.index] >= 48 &&
                 parser.text[parser.index] <= 57)
-                return Error(RegexInvalidRepeat(error_at(parser.text, parser.index)))
+                return Error(RegexError.RegexInvalidRepeat(error_at(parser.text, parser.index)))
             for parser.index < parser.text.len &&
                 parser.text[parser.index] >= 48 && parser.text[parser.index] <= 57 {
                     if max < 100000
@@ -349,13 +349,13 @@ fn parse_quantifier(parser RegexParser, atom RegexNode) Result[RegexNode, RegexE
                 parser.index += 1
             }
             if max < min
-                return Error(RegexInvalidRepeat(error_at(parser.text, parser.index)))
+                return Error(RegexError.RegexInvalidRepeat(error_at(parser.text, parser.index)))
         }
     }
     if parser.index >= parser.text.len || parser.text[parser.index] != 125
-        return Error(RegexInvalidRepeat(error_at(parser.text, parser.index)))
+        return Error(RegexError.RegexInvalidRepeat(error_at(parser.text, parser.index)))
     parser.index += 1
-    return Success(RRepeat(atom, min, max))
+    return Success(RegexNode.RRepeat(atom, min, max))
 }
 
 /// Parse a concatenation of quantified atoms until a `|`, `)`, or end of input.
@@ -366,8 +366,8 @@ fn parse_sequence(parser RegexParser) Result[RegexNode, RegexError] {
         if ch == 124 || ch == 41
             break
         if ch == 42 || ch == 43 || ch == 63
-            return Error(RegexUnexpectedByte(error_at(parser.text, parser.index), ch))
-        var atom RegexNode = RAny
+            return Error(RegexError.RegexUnexpectedByte(error_at(parser.text, parser.index), ch))
+        var atom RegexNode = RegexNode.RAny
         if ch == 40 {
             parser.index += 1
             var capture = true
@@ -381,31 +381,31 @@ fn parse_sequence(parser RegexParser) Result[RegexNode, RegexError] {
                 parser.groups += 1
             const inner = parse_alternation(parser)?
             if parser.index >= parser.text.len || parser.text[parser.index] != 41
-                return Error(RegexUnclosedGroup(error_at(parser.text, parser.index)))
+                return Error(RegexError.RegexUnclosedGroup(error_at(parser.text, parser.index)))
             parser.index += 1
-            atom = if capture { RGroup(inner, group_index) } else { inner }
+            atom = if capture { RegexNode.RGroup(inner, group_index) } else { inner }
         } else if ch == 91 {
             atom = parse_class(parser)?
         } else if ch == 92 {
             atom = parse_escape_atom(parser)?
         } else if ch == 46 {
             parser.index += 1
-            atom = RAny
+            atom = RegexNode.RAny
         } else if ch == 94 {
             parser.index += 1
-            atom = RStart
+            atom = RegexNode.RStart
         } else if ch == 36 {
             parser.index += 1
-            atom = REnd
+            atom = RegexNode.REnd
         } else {
             parser.index += 1
-            atom = RLiteral(ch)
+            atom = RegexNode.RLiteral(ch)
         }
         parts += [parse_quantifier(parser, atom)?]
     }
     if parts.len == 1
         return Success(parts[0])
-    return Success(RSequence(parts))
+    return Success(RegexNode.RSequence(parts))
 }
 
 /// Parse alternatives separated by `|` and fold them into a tree.
@@ -418,7 +418,7 @@ fn parse_alternation(parser RegexParser) Result[RegexNode, RegexError] {
     }
     if options.len == 1
         return Success(options[0])
-    return Success(RAlternation(options))
+    return Success(RegexNode.RAlternation(options))
 }
 
 /// Compile a pattern using the supplied options, returning a `Regex` or the first parse error.
@@ -431,7 +431,7 @@ pub fn compile_with(pattern str, options RegexOptions) Result[Regex, RegexError]
     }
     const root = parse_alternation(parser)?
     if parser.index != pattern.len
-        return Error(RegexUnexpectedByte(error_at(pattern, parser.index),
+        return Error(RegexError.RegexUnexpectedByte(error_at(pattern, parser.index),
                 pattern[parser.index]))
     return Success(Regex {
             source = pattern,
@@ -544,14 +544,14 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
     if !step(state)
         return false
     match node {
-        RLiteral(value)          => {
+        RegexNode.RLiteral(value)          => {
             if pos >= state.text.len
                 return false
             if !byte_equal(value, state.text[cast[u64](pos)], state.options)
                 return false
             return cont(pos + 1)
         }
-        RAny                     => {
+        RegexNode.RAny                     => {
             if pos >= state.text.len
                 return false
             const ch = state.text[cast[u64](pos)]
@@ -559,14 +559,14 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
                 return false
             return cont(pos + 1)
         }
-        RClass(negated, ranges)  => {
+        RegexNode.RClass(negated, ranges)  => {
             if pos >= state.text.len
                 return false
             if !class_matches(negated, ranges, state.text[cast[u64](pos)], state.options)
                 return false
             return cont(pos + 1)
         }
-        RStart                   => {
+        RegexNode.RStart                   => {
             if pos == 0
                 return cont(pos)
             if state.options.multiline && pos > 0 &&
@@ -574,14 +574,14 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
                 return cont(pos)
             return false
         }
-        REnd                     => {
+        RegexNode.REnd                     => {
             if pos >= state.text.len
                 return cont(pos)
             if state.options.multiline && state.text[cast[u64](pos)] == 10
                 return cont(pos)
             return false
         }
-        RWordBoundary(negated)   => {
+        RegexNode.RWordBoundary(negated)   => {
             var before = false
             var after = false
             if pos > 0
@@ -593,10 +593,10 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
                 return cont(pos)
             return false
         }
-        RSequence(parts)         => {
+        RegexNode.RSequence(parts)         => {
             return match_parts_then(parts, 0, pos, state, cont)
         }
-        RAlternation(options)    => {
+        RegexNode.RAlternation(options)    => {
             for option in options {
                 const snapshot = copy_captures(state.captures)
                 if match_node(option, pos, state, cont)
@@ -605,10 +605,10 @@ fn match_node(node RegexNode, pos i32, state MatchState, cont fn(i32) bool) bool
             }
             return false
         }
-        RRepeat(inner, min, max) => {
+        RegexNode.RRepeat(inner, min, max) => {
             return match_repeat(inner, 0, pos, min, max, state, cont)
         }
-        RGroup(inner, index)     => {
+        RegexNode.RGroup(inner, index)     => {
             const snapshot = copy_captures(state.captures)
             var previous = RegexCapture { start = -1, end = -1 }
             if index >= 0 && index < state.captures.len
@@ -857,7 +857,7 @@ fn must_compile(pattern str) Regex =>
         Success(value) => value
         Error(_)       => Regex {
             source = pattern,
-            root = RLiteral(0),
+            root = RegexNode.RLiteral(0),
             groups = 0,
             options = default_options()
         }
@@ -869,7 +869,7 @@ fn must_compile_with(pattern str, options RegexOptions) Regex =>
         Success(value) => value
         Error(_)       => Regex {
             source = pattern,
-            root = RLiteral(0),
+            root = RegexNode.RLiteral(0),
             groups = 0,
             options = options
         }

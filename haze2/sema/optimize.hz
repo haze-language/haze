@@ -63,6 +63,7 @@ use ../syntax/ast {
     SFor,
     SLet,
     SReturn,
+    PatternKind,
 }
 use ./check {CheckedProgram}
 use ./fold {
@@ -116,12 +117,12 @@ fn env_set(entries List[EnvEntry], name str, value Value) List[EnvEntry] =>
     env_remove(entries, name) + [EnvEntry { name = name, value = value }]
 
 fn int_literal(value Expr) Option[i64] => match value.kind {
-    EInt(number) => Some(number)
+    ExprKind.EInt(number) => Some(number)
     _            => None
 }
 
 fn bool_literal(value Expr) Option[bool] => match value.kind {
-    EBool(flag) => Some(flag)
+    ExprKind.EBool(flag) => Some(flag)
     _           => None
 }
 
@@ -129,18 +130,18 @@ fn replace_kind(value Expr, kind ExprKind) Expr =>
     Expr { id = value.id, span = value.span, kind = kind }
 
 fn int_expr(value Expr, number i64) Expr =>
-    Expr { id = value.id, span = value.span, kind = EInt(number) }
+    Expr { id = value.id, span = value.span, kind = ExprKind.EInt(number) }
 
 fn bool_expr(value Expr, flag bool) Expr =>
-    Expr { id = value.id, span = value.span, kind = EBool(flag) }
+    Expr { id = value.id, span = value.span, kind = ExprKind.EBool(flag) }
 
 fn is_int(value Expr, wanted i64) bool => match value.kind {
-    EInt(number) => number == wanted
+    ExprKind.EInt(number) => number == wanted
     _            => false
 }
 
 fn is_bool(value Expr, wanted bool) bool => match value.kind {
-    EBool(flag) => flag == wanted
+    ExprKind.EBool(flag) => flag == wanted
     _           => false
 }
 
@@ -196,27 +197,27 @@ fn simplify_binary(value Expr, op BinaryOp, left Expr, right Expr) Expr {
             return bool_expr(value, true)
         }
     }
-    return Expr { id = value.id, span = value.span, kind = EBinary(op, left, right) }
+    return Expr { id = value.id, span = value.span, kind = ExprKind.EBinary(op, left, right) }
 }
 
 fn simplify_unary(value Expr, op UnaryOp, operand Expr) Expr {
     if op == UnaryOp.Not {
-        if operand.kind is EUnary(inner_op, inner) {
+        if operand.kind is ExprKind.EUnary(inner_op, inner) {
             if inner_op == UnaryOp.Not {
                 return inner
             }
         }
     }
-    return Expr { id = value.id, span = value.span, kind = EUnary(op, operand) }
+    return Expr { id = value.id, span = value.span, kind = ExprKind.EUnary(op, operand) }
 }
 
 fn expr_terminates(value Expr) bool => match value.kind {
-    EIf(_, then_block, else_block) => match else_block {
+    ExprKind.EIf(_, then_block, else_block) => match else_block {
         Some(other) => block_terminates(then_block) && block_terminates(other)
         None        => false
     }
-    EBlock(block) => block_terminates(block)
-    EMatch(_, arms) => {
+    ExprKind.EBlock(block) => block_terminates(block)
+    ExprKind.EMatch(_, arms) => {
         var all = true
         for arm in arms {
             if !expr_terminates(arm.body) {
@@ -229,12 +230,12 @@ fn expr_terminates(value Expr) bool => match value.kind {
 }
 
 fn stmt_terminates(value Stmt) bool => match value.kind {
-    SReturn(_)    => true
-    SBreak        => true
-    SContinue     => true
-    SDefer(_)     => false
-    SBlock(block) => block_terminates(block)
-    SExpr(expr)   => expr_terminates(expr)
+    StmtKind.SReturn(_)    => true
+    StmtKind.SBreak        => true
+    StmtKind.SContinue     => true
+    StmtKind.SDefer(_)     => false
+    StmtKind.SBlock(block) => block_terminates(block)
+    StmtKind.SExpr(expr)   => expr_terminates(expr)
     _             => false
 }
 
@@ -263,7 +264,7 @@ fn optimize_block(
         }
         const optimized = optimize_stmt(state, convert, statement, current, options)
         out = out + [optimized]
-        if optimized.kind is SLet(is_const, name, _, initial) {
+        if optimized.kind is StmtKind.SLet(is_const, name, _, initial) {
             if is_const {
                 const value = eval_expr(state, initial, current)
                 if value is Success(found) {
@@ -275,8 +276,8 @@ fn optimize_block(
                 current = env_remove(current, name)
             }
         }
-        if optimized.kind is SAssign(target, _, _) {
-            if target.kind is EName(name) {
+        if optimized.kind is StmtKind.SAssign(target, _, _) {
+            if target.kind is ExprKind.EName(name) {
                 current = env_remove(current, name)
             }
         }
@@ -296,18 +297,18 @@ fn optimize_lambda_expr(
 ) Expr {
     const no_params List[Param] = []
     const parts = match value.kind {
-        ELambda(params, ret, body) => ELambda(params, ret, body)
-        _ => ELambda(no_params, None, ExprBody(value))
+        ExprKind.ELambda(params, ret, body) => ExprKind.ELambda(params, ret, body)
+        _ => ExprKind.ELambda(no_params, None, FunctionBody.ExprBody(value))
     }
     const new_body = match parts {
-        ELambda(_, _, body) => match body {
-            ExprBody(expr)   => ExprBody(optimize_expr(state, convert, expr, env, options))
-            BlockBody(block) => BlockBody(optimize_block(state, convert, block, env, options))
+        ExprKind.ELambda(_, _, body) => match body {
+            FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(optimize_expr(state, convert, expr, env, options))
+            FunctionBody.BlockBody(block) => FunctionBody.BlockBody(optimize_block(state, convert, block, env, options))
         }
-        _                   => ExprBody(value)
+        _                   => FunctionBody.ExprBody(value)
     }
     return match parts {
-        ELambda(params, ret, _) => replace_kind(value, ELambda(params, ret, new_body))
+        ExprKind.ELambda(params, ret, _) => replace_kind(value, ExprKind.ELambda(params, ret, new_body))
         _                       => value
     }
 }
@@ -320,12 +321,12 @@ fn optimize_closure_expr(
     options OptimizeOptions,
 ) Expr {
     const name = match value.kind {
-        EClosure(found, _) => found
+        ExprKind.EClosure(found, _) => found
         _                  => ""
     }
     var captures List[Expr] = []
     match value.kind {
-        EClosure(_, found) => {
+        ExprKind.EClosure(_, found) => {
             captures = found
         }
         _                  => {
@@ -335,7 +336,7 @@ fn optimize_closure_expr(
     for capture in captures {
         new_captures = new_captures + [optimize_expr(state, convert, capture, env, options)]
     }
-    return replace_kind(value, EClosure(name, new_captures))
+    return replace_kind(value, ExprKind.EClosure(name, new_captures))
 }
 
 fn optimize_stmt(
@@ -346,67 +347,67 @@ fn optimize_stmt(
     options OptimizeOptions,
 ) Stmt {
     const kind = match value.kind {
-        SLet(is_const, name, annotation, initial) => SLet(
+        StmtKind.SLet(is_const, name, annotation, initial) => StmtKind.SLet(
             is_const,
             name,
             annotation,
             optimize_expr(state, convert, initial, env, options),
         )
-        SAssign(target, op, operand) => SAssign(
+        StmtKind.SAssign(target, op, operand) => StmtKind.SAssign(
             optimize_expr(state, convert, target, env, options),
             op,
             optimize_expr(state, convert, operand, env, options),
         )
-        SExpr(expr) => SExpr(optimize_expr(state, convert, expr, env, options))
-        SFor(kind, invariants, body) => {
+        StmtKind.SExpr(expr) => StmtKind.SExpr(optimize_expr(state, convert, expr, env, options))
+        StmtKind.SFor(kind, invariants, body) => {
             const new_kind = match kind {
-                ForRange(name, lower, upper) => ForRange(
+                ForKind.ForRange(name, lower, upper) => ForKind.ForRange(
                     name,
                     optimize_expr(state, convert, lower, env, options),
                     optimize_expr(state, convert, upper, env, options),
                 )
-                ForEach(name, iterable)      => ForEach(
+                ForKind.ForEach(name, iterable)      => ForKind.ForEach(
                     name,
                     optimize_expr(state, convert, iterable, env, options),
                 )
-                ForWhile(condition)          =>
-                    ForWhile(optimize_expr(state, convert, condition, env, options))
-                ForEver                      => ForEver
+                ForKind.ForWhile(condition)          =>
+                    ForKind.ForWhile(optimize_expr(state, convert, condition, env, options))
+                ForKind.ForEver                      => ForKind.ForEver
             }
             const loop_name = match kind {
-                ForRange(name, _, _) => Some(name)
-                ForEach(name, _)     => Some(name)
-                ForWhile(_)          => None
-                ForEver              => None
+                ForKind.ForRange(name, _, _) => Some(name)
+                ForKind.ForEach(name, _)     => Some(name)
+                ForKind.ForWhile(_)          => None
+                ForKind.ForEver              => None
             }
             var body_env = env
             if loop_name is Some(name) {
-                body_env = env_set(body_env, name, VUnknown)
+                body_env = env_set(body_env, name, Value.VUnknown)
             }
             var new_invariants List[Expr] = []
             for invariant in invariants {
                 new_invariants = new_invariants + [optimize_expr(state, convert, invariant, body_env, options)]
             }
-            SFor(
+            StmtKind.SFor(
                 new_kind,
                 new_invariants,
                 optimize_block(state, convert, body, body_env, options),
             )
         }
-        SReturn(value) => SReturn(match value {
+        StmtKind.SReturn(value) => StmtKind.SReturn(match value {
                 Some(expr) => Some(optimize_expr(state, convert, expr, env, options))
                 None       => None
             })
-        SBreak => SBreak
-        SContinue => SContinue
-        SDefer(inner) => SDefer(optimize_expr(state, convert, inner, env, options))
-        SBlock(inner) => SBlock(optimize_block(state, convert, inner, env, options))
-        SBulk(declarations) => {
+        StmtKind.SBreak => StmtKind.SBreak
+        StmtKind.SContinue => StmtKind.SContinue
+        StmtKind.SDefer(inner) => StmtKind.SDefer(optimize_expr(state, convert, inner, env, options))
+        StmtKind.SBlock(inner) => StmtKind.SBlock(optimize_block(state, convert, inner, env, options))
+        StmtKind.SBulk(declarations) => {
             var new_declarations List[Stmt] = []
             for declaration in declarations {
                 new_declarations = new_declarations + [optimize_stmt(state, convert, declaration, env, options)]
             }
-            SBulk(new_declarations)
+            StmtKind.SBulk(new_declarations)
         }
     }
     return Stmt { id = value.id, span = value.span, kind = kind }
@@ -420,14 +421,14 @@ fn optimize_expr(
     options OptimizeOptions,
 ) Expr {
     const optimized = match value.kind {
-        EInt(_) => value
-        EUInt(_) => value
-        EFloat(_) => value
-        EString(_) => value
-        EBool(_) => value
-        EName(name) => {
+        ExprKind.EInt(_) => value
+        ExprKind.EUInt(_) => value
+        ExprKind.EFloat(_) => value
+        ExprKind.EString(_) => value
+        ExprKind.EBool(_) => value
+        ExprKind.EName(name) => {
             if env_get(env, name) is Some(found) {
-                if found is VUnknown {
+                if found is Value.VUnknown {
                     value
                 } else {
                     value_to_expr(convert, found)
@@ -436,17 +437,17 @@ fn optimize_expr(
                 value
             }
         }
-        EUnary(op, operand) => {
+        ExprKind.EUnary(op, operand) => {
             const inner = optimize_expr(state, convert, operand, env, options)
             simplify_unary(value, op, inner)
         }
-        EBinary(op, left, right) => {
+        ExprKind.EBinary(op, left, right) => {
             const left_value = optimize_expr(state, convert, left, env, options)
             const right_value = optimize_expr(state, convert, right, env, options)
             simplify_binary(value, op, left_value, right_value)
         }
-        ECall(callee, args) => {
-            if callee.kind is EName(name) {
+        ExprKind.ECall(callee, args) => {
+            if callee.kind is ExprKind.EName(name) {
                 if name == "__interpolate" {
                     value
                 } else {
@@ -454,35 +455,35 @@ fn optimize_expr(
                     for arg in args {
                         new_args = new_args + [optimize_expr(state, convert, arg, env, options)]
                     }
-                    replace_kind(value, ECall(optimize_expr(state, convert, callee, env, options), new_args))
+                    replace_kind(value, ExprKind.ECall(optimize_expr(state, convert, callee, env, options), new_args))
                 }
             } else {
                 var new_args List[Expr] = []
                 for arg in args {
                     new_args = new_args + [optimize_expr(state, convert, arg, env, options)]
                 }
-                replace_kind(value, ECall(optimize_expr(state, convert, callee, env, options), new_args))
+                replace_kind(value, ExprKind.ECall(optimize_expr(state, convert, callee, env, options), new_args))
             }
         }
-        EField(object, field_name) => replace_kind(
+        ExprKind.EField(object, field_name) => replace_kind(
             value,
-            EField(optimize_expr(state, convert, object, env, options), field_name),
+            ExprKind.EField(optimize_expr(state, convert, object, env, options), field_name),
         )
-        EIndex(object, index) => replace_kind(
+        ExprKind.EIndex(object, index) => replace_kind(
             value,
-            EIndex(
+            ExprKind.EIndex(
                 optimize_expr(state, convert, object, env, options),
                 optimize_expr(state, convert, index, env, options),
             ),
         )
-        EList(items) => {
+        ExprKind.EList(items) => {
             var new_items List[Expr] = []
             for item in items {
                 new_items = new_items + [optimize_expr(state, convert, item, env, options)]
             }
-            replace_kind(value, EList(new_items))
+            replace_kind(value, ExprKind.EList(new_items))
         }
-        ERecord(type_name, fields) => {
+        ExprKind.ERecord(type_name, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -491,9 +492,9 @@ fn optimize_expr(
                         span = field.span,
                     }]
             }
-            replace_kind(value, ERecord(type_name, new_fields))
+            replace_kind(value, ExprKind.ERecord(type_name, new_fields))
         }
-        EGenericRecord(type_name, type_args, fields) => {
+        ExprKind.EGenericRecord(type_name, type_args, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -502,31 +503,31 @@ fn optimize_expr(
                         span = field.span,
                     }]
             }
-            replace_kind(value, EGenericRecord(type_name, type_args, new_fields))
+            replace_kind(value, ExprKind.EGenericRecord(type_name, type_args, new_fields))
         }
-        ECast(target, truncate, inner) =>
-            replace_kind(value, ECast(target, truncate, optimize_expr(state, convert, inner, env, options)))
-        EIs(subject, pattern) =>
-            replace_kind(value, EIs(optimize_expr(state, convert, subject, env, options), pattern))
-        ETry(inner) =>
-            replace_kind(value, ETry(optimize_expr(state, convert, inner, env, options)))
-        EIf(condition, then_block, else_block) => {
+        ExprKind.ECast(target, truncate, inner) =>
+            replace_kind(value, ExprKind.ECast(target, truncate, optimize_expr(state, convert, inner, env, options)))
+        ExprKind.EIs(subject, pattern) =>
+            replace_kind(value, ExprKind.EIs(optimize_expr(state, convert, subject, env, options), pattern))
+        ExprKind.ETry(inner) =>
+            replace_kind(value, ExprKind.ETry(optimize_expr(state, convert, inner, env, options)))
+        ExprKind.EIf(condition, then_block, else_block) => {
             const new_condition = optimize_expr(state, convert, condition, env, options)
             const condition_value = eval_expr(state, new_condition, env)
             if condition_value is Success(found) {
-                if found is VBool(flag) {
+                if found is Value.VBool(flag) {
                     if flag {
-                        replace_kind(value, EBlock(optimize_block(state, convert, then_block, env, options)))
+                        replace_kind(value, ExprKind.EBlock(optimize_block(state, convert, then_block, env, options)))
                     } else {
                         match else_block {
                             Some(other) =>
-                                replace_kind(value, EBlock(optimize_block(state, convert, other, env, options)))
+                                replace_kind(value, ExprKind.EBlock(optimize_block(state, convert, other, env, options)))
                             None        =>
-                                replace_kind(value, EBlock(Block { span = value.span, statements = [] }))
+                                replace_kind(value, ExprKind.EBlock(Block { span = value.span, statements = [] }))
                         }
                     }
                 } else {
-                    replace_kind(value, EIf(
+                    replace_kind(value, ExprKind.EIf(
                             new_condition,
                             optimize_block(state, convert, then_block, env, options),
                             match else_block {
@@ -536,7 +537,7 @@ fn optimize_expr(
                     ))
                 }
             } else {
-                replace_kind(value, EIf(
+                replace_kind(value, ExprKind.EIf(
                         new_condition,
                         optimize_block(state, convert, then_block, env, options),
                         match else_block {
@@ -546,14 +547,14 @@ fn optimize_expr(
                 ))
             }
         }
-        EMatch(subject, arms) => {
+        ExprKind.EMatch(subject, arms) => {
             const new_subject = optimize_expr(state, convert, subject, env, options)
             var new_arms List[MatchArm] = []
             for arm in arms {
                 var arm_env = env
-                if arm.pattern.kind is PatternCtor(_, binders) {
+                if arm.pattern.kind is PatternKind.PatternCtor(_, binders) {
                     for binder in binders {
-                        arm_env = env_set(arm_env, binder, VUnknown)
+                        arm_env = env_set(arm_env, binder, Value.VUnknown)
                     }
                 }
                 new_arms = new_arms + [MatchArm {
@@ -562,12 +563,12 @@ fn optimize_expr(
                         body = optimize_expr(state, convert, arm.body, arm_env, options),
                     }]
             }
-            replace_kind(value, EMatch(new_subject, new_arms))
+            replace_kind(value, ExprKind.EMatch(new_subject, new_arms))
         }
-        EBlock(block) =>
-            replace_kind(value, EBlock(optimize_block(state, convert, block, env, options)))
-        ELambda(_, _, _) => optimize_lambda_expr(state, convert, value, env, options)
-        EClosure(_, _) => optimize_closure_expr(state, convert, value, env, options)
+        ExprKind.EBlock(block) =>
+            replace_kind(value, ExprKind.EBlock(optimize_block(state, convert, block, env, options)))
+        ExprKind.ELambda(_, _, _) => optimize_lambda_expr(state, convert, value, env, options)
+        ExprKind.EClosure(_, _) => optimize_closure_expr(state, convert, value, env, options)
     }
     if options.fold {
         const folded = eval_expr(state, optimized, env)
@@ -626,43 +627,43 @@ fn without_binders(bindings List[SubstBinding], names List[str]) List[SubstBindi
 
 fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
     const kind = match value.kind {
-        EInt(number) => EInt(number)
-        EUInt(number) => EUInt(number)
-        EFloat(number) => EFloat(number)
-        EString(text) => EString(text)
-        EBool(flag) => EBool(flag)
-        EName(name) => {
+        ExprKind.EInt(number) => ExprKind.EInt(number)
+        ExprKind.EUInt(number) => ExprKind.EUInt(number)
+        ExprKind.EFloat(number) => ExprKind.EFloat(number)
+        ExprKind.EString(text) => ExprKind.EString(text)
+        ExprKind.EBool(flag) => ExprKind.EBool(flag)
+        ExprKind.EName(name) => {
             if subst_get(bindings, name) is Some(replacement) {
                 return subst_expr(state, replacement, [])
             }
-            EName(name)
+            ExprKind.EName(name)
         }
-        EUnary(op, operand) => EUnary(op, subst_expr(state, operand, bindings))
-        EBinary(op, left, right) => EBinary(
+        ExprKind.EUnary(op, operand) => ExprKind.EUnary(op, subst_expr(state, operand, bindings))
+        ExprKind.EBinary(op, left, right) => ExprKind.EBinary(
             op,
             subst_expr(state, left, bindings),
             subst_expr(state, right, bindings),
         )
-        ECall(callee, args) => {
+        ExprKind.ECall(callee, args) => {
             var new_args List[Expr] = []
             for arg in args {
                 new_args = new_args + [subst_expr(state, arg, bindings)]
             }
-            ECall(subst_expr(state, callee, bindings), new_args)
+            ExprKind.ECall(subst_expr(state, callee, bindings), new_args)
         }
-        EField(object, field_name) => EField(subst_expr(state, object, bindings), field_name)
-        EIndex(object, index) => EIndex(
+        ExprKind.EField(object, field_name) => ExprKind.EField(subst_expr(state, object, bindings), field_name)
+        ExprKind.EIndex(object, index) => ExprKind.EIndex(
             subst_expr(state, object, bindings),
             subst_expr(state, index, bindings),
         )
-        EList(items) => {
+        ExprKind.EList(items) => {
             var new_items List[Expr] = []
             for item in items {
                 new_items = new_items + [subst_expr(state, item, bindings)]
             }
-            EList(new_items)
+            ExprKind.EList(new_items)
         }
-        ERecord(type_name, fields) => {
+        ExprKind.ERecord(type_name, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -671,9 +672,9 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
                         span = field.span,
                     }]
             }
-            ERecord(type_name, new_fields)
+            ExprKind.ERecord(type_name, new_fields)
         }
-        EGenericRecord(type_name, type_args, fields) => {
+        ExprKind.EGenericRecord(type_name, type_args, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -682,13 +683,13 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
                         span = field.span,
                     }]
             }
-            EGenericRecord(type_name, type_args, new_fields)
+            ExprKind.EGenericRecord(type_name, type_args, new_fields)
         }
-        ECast(target, truncate, inner) =>
-            ECast(target, truncate, subst_expr(state, inner, bindings))
-        EIs(subject, pattern) => EIs(subst_expr(state, subject, bindings), pattern)
-        ETry(inner) => ETry(subst_expr(state, inner, bindings))
-        EIf(condition, then_block, else_block) => EIf(
+        ExprKind.ECast(target, truncate, inner) =>
+            ExprKind.ECast(target, truncate, subst_expr(state, inner, bindings))
+        ExprKind.EIs(subject, pattern) => ExprKind.EIs(subst_expr(state, subject, bindings), pattern)
+        ExprKind.ETry(inner) => ExprKind.ETry(subst_expr(state, inner, bindings))
+        ExprKind.EIf(condition, then_block, else_block) => ExprKind.EIf(
             subst_expr(state, condition, bindings),
             subst_value_block(state, then_block, bindings),
             match else_block {
@@ -696,7 +697,7 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
                 None        => None
             },
         )
-        EMatch(subject, arms) => {
+        ExprKind.EMatch(subject, arms) => {
             var new_arms List[MatchArm] = []
             for arm in arms {
                 const arm_bindings = without_binders(bindings, pattern_names(arm.pattern))
@@ -706,35 +707,35 @@ fn subst_expr(state InlineState, value Expr, bindings List[SubstBinding]) Expr {
                         body = subst_expr(state, arm.body, arm_bindings),
                     }]
             }
-            EMatch(subst_expr(state, subject, bindings), new_arms)
+            ExprKind.EMatch(subst_expr(state, subject, bindings), new_arms)
         }
-        EBlock(block) => EBlock(subst_value_block(state, block, bindings))
-        ELambda(params, ret, body) => {
+        ExprKind.EBlock(block) => ExprKind.EBlock(subst_value_block(state, block, bindings))
+        ExprKind.ELambda(params, ret, body) => {
             var binders List[str] = []
             for param in params {
                 binders = binders + [param.name]
             }
             const inner_bindings = without_binders(bindings, binders)
             const new_body = match body {
-                ExprBody(expr)   => ExprBody(subst_expr(state, expr, inner_bindings))
-                BlockBody(block) => BlockBody(subst_value_block(state, block, inner_bindings))
+                FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(subst_expr(state, expr, inner_bindings))
+                FunctionBody.BlockBody(block) => FunctionBody.BlockBody(subst_value_block(state, block, inner_bindings))
             }
-            ELambda(params, ret, new_body)
+            ExprKind.ELambda(params, ret, new_body)
         }
-        EClosure(name, captures) => {
+        ExprKind.EClosure(name, captures) => {
             var new_captures List[Expr] = []
             for capture in captures {
                 new_captures = new_captures + [subst_expr(state, capture, bindings)]
             }
-            EClosure(name, new_captures)
+            ExprKind.EClosure(name, new_captures)
         }
     }
     return Expr { id = fresh_inline(state), span = value.span, kind = kind }
 }
 
 fn pattern_names(value Pattern) List[str] => match value.kind {
-    PatternCtor(_, binders) => binders
-    PatternWild             => empty_names()
+    PatternKind.PatternCtor(_, binders) => binders
+    PatternKind.PatternWild             => empty_names()
 }
 
 fn empty_names() List[str] {
@@ -745,11 +746,11 @@ fn empty_names() List[str] {
 fn subst_value_block(state InlineState, block Block, bindings List[SubstBinding]) Block {
     var statements List[Stmt] = []
     for statement in block.statements {
-        if statement.kind is SExpr(expr) {
+        if statement.kind is StmtKind.SExpr(expr) {
             statements = statements + [Stmt {
                     id = fresh_inline(state),
                     span = statement.span,
-                    kind = SExpr(subst_expr(state, expr, bindings)),
+                    kind = StmtKind.SExpr(subst_expr(state, expr, bindings)),
                 }]
         } else {
             statements = statements + [statement]
@@ -762,22 +763,22 @@ fn inlineable_block(block Block) bool {
     if block.statements.len != 1 {
         return false
     }
-    if block.statements[0].kind is SExpr(expr) {
+    if block.statements[0].kind is StmtKind.SExpr(expr) {
         return inlineable_expr(expr)
     }
     return false
 }
 
 fn inlineable_expr(value Expr) bool => match value.kind {
-    EInt(_) => true
-    EUInt(_) => true
-    EFloat(_) => true
-    EString(_) => true
-    EBool(_) => true
-    EName(_) => true
-    EUnary(_, operand) => inlineable_expr(operand)
-    EBinary(_, left, right) => inlineable_expr(left) && inlineable_expr(right)
-    ECall(callee, args) => {
+    ExprKind.EInt(_) => true
+    ExprKind.EUInt(_) => true
+    ExprKind.EFloat(_) => true
+    ExprKind.EString(_) => true
+    ExprKind.EBool(_) => true
+    ExprKind.EName(_) => true
+    ExprKind.EUnary(_, operand) => inlineable_expr(operand)
+    ExprKind.EBinary(_, left, right) => inlineable_expr(left) && inlineable_expr(right)
+    ExprKind.ECall(callee, args) => {
         var ok = inlineable_expr(callee)
         for arg in args {
             if !inlineable_expr(arg) {
@@ -786,9 +787,9 @@ fn inlineable_expr(value Expr) bool => match value.kind {
         }
         ok
     }
-    EField(object, _) => inlineable_expr(object)
-    EIndex(object, index) => inlineable_expr(object) && inlineable_expr(index)
-    EList(items) => {
+    ExprKind.EField(object, _) => inlineable_expr(object)
+    ExprKind.EIndex(object, index) => inlineable_expr(object) && inlineable_expr(index)
+    ExprKind.EList(items) => {
         var ok = true
         for item in items {
             if !inlineable_expr(item) {
@@ -797,7 +798,7 @@ fn inlineable_expr(value Expr) bool => match value.kind {
         }
         ok
     }
-    ERecord(_, fields) => {
+    ExprKind.ERecord(_, fields) => {
         var ok = true
         for field in fields {
             if !inlineable_expr(field.value) {
@@ -806,7 +807,7 @@ fn inlineable_expr(value Expr) bool => match value.kind {
         }
         ok
     }
-    EGenericRecord(_, _, fields) => {
+    ExprKind.EGenericRecord(_, _, fields) => {
         var ok = true
         for field in fields {
             if !inlineable_expr(field.value) {
@@ -815,10 +816,10 @@ fn inlineable_expr(value Expr) bool => match value.kind {
         }
         ok
     }
-    ECast(_, _, inner) => inlineable_expr(inner)
-    EIs(subject, _) => inlineable_expr(subject)
-    ETry(inner) => inlineable_expr(inner)
-    EIf(condition, then_block, else_block) => {
+    ExprKind.ECast(_, _, inner) => inlineable_expr(inner)
+    ExprKind.EIs(subject, _) => inlineable_expr(subject)
+    ExprKind.ETry(inner) => inlineable_expr(inner)
+    ExprKind.EIf(condition, then_block, else_block) => {
         var ok = inlineable_expr(condition) && inlineable_block(then_block)
         if else_block is Some(other) {
             if !inlineable_block(other) {
@@ -827,7 +828,7 @@ fn inlineable_expr(value Expr) bool => match value.kind {
         }
         ok
     }
-    EMatch(subject, arms) => {
+    ExprKind.EMatch(subject, arms) => {
         var ok = inlineable_expr(subject)
         for arm in arms {
             if !inlineable_expr(arm.body) {
@@ -836,9 +837,9 @@ fn inlineable_expr(value Expr) bool => match value.kind {
         }
         ok
     }
-    EBlock(_) => false
-    ELambda(_, _, _) => false
-    EClosure(_, captures) => {
+    ExprKind.EBlock(_) => false
+    ExprKind.ELambda(_, _, _) => false
+    ExprKind.EClosure(_, captures) => {
         var ok = true
         for capture in captures {
             if !inlineable_expr(capture) {
@@ -850,67 +851,67 @@ fn inlineable_expr(value Expr) bool => match value.kind {
 }
 
 fn expr_size(value Expr) i32 => match value.kind {
-    EInt(_) => 1
-    EUInt(_) => 1
-    EFloat(_) => 1
-    EString(_) => 1
-    EBool(_) => 1
-    EName(_) => 1
-    EUnary(_, operand) => 1 + expr_size(operand)
-    EBinary(_, left, right) => 1 + expr_size(left) + expr_size(right)
-    ECall(callee, args) => {
+    ExprKind.EInt(_) => 1
+    ExprKind.EUInt(_) => 1
+    ExprKind.EFloat(_) => 1
+    ExprKind.EString(_) => 1
+    ExprKind.EBool(_) => 1
+    ExprKind.EName(_) => 1
+    ExprKind.EUnary(_, operand) => 1 + expr_size(operand)
+    ExprKind.EBinary(_, left, right) => 1 + expr_size(left) + expr_size(right)
+    ExprKind.ECall(callee, args) => {
         var total = 1 + expr_size(callee)
         for arg in args {
             total += expr_size(arg)
         }
         total
     }
-    EField(object, _) => 1 + expr_size(object)
-    EIndex(object, index) => 1 + expr_size(object) + expr_size(index)
-    EList(items) => {
+    ExprKind.EField(object, _) => 1 + expr_size(object)
+    ExprKind.EIndex(object, index) => 1 + expr_size(object) + expr_size(index)
+    ExprKind.EList(items) => {
         var total = 1
         for item in items {
             total += expr_size(item)
         }
         total
     }
-    ERecord(_, fields) => {
+    ExprKind.ERecord(_, fields) => {
         var total = 1
         for field in fields {
             total += expr_size(field.value)
         }
         total
     }
-    EGenericRecord(_, _, fields) => {
+    ExprKind.EGenericRecord(_, _, fields) => {
         var total = 1
         for field in fields {
             total += expr_size(field.value)
         }
         total
     }
-    ECast(_, _, inner) => 1 + expr_size(inner)
-    EIs(subject, _) => 1 + expr_size(subject)
-    ETry(inner) => 1 + expr_size(inner)
-    EIf(condition, then_block, else_block) => {
+    ExprKind.ECast(_, _, inner) => 1 + expr_size(inner)
+    ExprKind.EIs(subject, _) => 1 + expr_size(subject)
+    ExprKind.ETry(inner) => 1 + expr_size(inner)
+    ExprKind.EIf(condition, then_block, else_block) => {
         var total = 1 + expr_size(condition) + block_size(then_block)
         if else_block is Some(other) {
             total += block_size(other)
         }
         total
     }
-    EMatch(subject, arms) => {
+    ExprKind.EMatch(subject, arms) => {
         var total = 1 + expr_size(subject)
         for arm in arms {
             total += expr_size(arm.body)
         }
         total
     }
-    EBlock(block) => block_size(block)
-    ELambda(_, _, body) => match body {
-        ExprBody(expr)   => 1 + expr_size(expr)
-        BlockBody(block) => 1 + block_size(block)
+    ExprKind.EBlock(block) => block_size(block)
+    ExprKind.ELambda(_, _, body) => match body {
+        FunctionBody.ExprBody(expr)   => 1 + expr_size(expr)
+        FunctionBody.BlockBody(block) => 1 + block_size(block)
     }
-    EClosure(_, captures) => {
+    ExprKind.EClosure(_, captures) => {
         var total = 1
         for capture in captures {
             total += expr_size(capture)
@@ -922,7 +923,7 @@ fn expr_size(value Expr) i32 => match value.kind {
 fn block_size(block Block) i32 {
     var total = 0
     for statement in block.statements {
-        if statement.kind is SExpr(expr) {
+        if statement.kind is StmtKind.SExpr(expr) {
             total += expr_size(expr)
         }
     }
@@ -930,17 +931,17 @@ fn block_size(block Block) i32 {
 }
 
 fn calls_name(value Expr, name str) bool => match value.kind {
-    EInt(_) => false
-    EUInt(_) => false
-    EFloat(_) => false
-    EString(_) => false
-    EBool(_) => false
-    EName(_) => false
-    EUnary(_, operand) => calls_name(operand, name)
-    EBinary(_, left, right) => calls_name(left, name) || calls_name(right, name)
-    ECall(callee, args) => {
+    ExprKind.EInt(_) => false
+    ExprKind.EUInt(_) => false
+    ExprKind.EFloat(_) => false
+    ExprKind.EString(_) => false
+    ExprKind.EBool(_) => false
+    ExprKind.EName(_) => false
+    ExprKind.EUnary(_, operand) => calls_name(operand, name)
+    ExprKind.EBinary(_, left, right) => calls_name(left, name) || calls_name(right, name)
+    ExprKind.ECall(callee, args) => {
         var found = false
-        if callee.kind is EName(callee_name) {
+        if callee.kind is ExprKind.EName(callee_name) {
             if callee_name == name {
                 found = true
             }
@@ -952,9 +953,9 @@ fn calls_name(value Expr, name str) bool => match value.kind {
         }
         found
     }
-    EField(object, _) => calls_name(object, name)
-    EIndex(object, index) => calls_name(object, name) || calls_name(index, name)
-    EList(items) => {
+    ExprKind.EField(object, _) => calls_name(object, name)
+    ExprKind.EIndex(object, index) => calls_name(object, name) || calls_name(index, name)
+    ExprKind.EList(items) => {
         var found = false
         for item in items {
             if calls_name(item, name) {
@@ -963,7 +964,7 @@ fn calls_name(value Expr, name str) bool => match value.kind {
         }
         found
     }
-    ERecord(_, fields) => {
+    ExprKind.ERecord(_, fields) => {
         var found = false
         for field in fields {
             if calls_name(field.value, name) {
@@ -972,7 +973,7 @@ fn calls_name(value Expr, name str) bool => match value.kind {
         }
         found
     }
-    EGenericRecord(_, _, fields) => {
+    ExprKind.EGenericRecord(_, _, fields) => {
         var found = false
         for field in fields {
             if calls_name(field.value, name) {
@@ -981,10 +982,10 @@ fn calls_name(value Expr, name str) bool => match value.kind {
         }
         found
     }
-    ECast(_, _, inner) => calls_name(inner, name)
-    EIs(subject, _) => calls_name(subject, name)
-    ETry(inner) => calls_name(inner, name)
-    EIf(condition, then_block, else_block) => {
+    ExprKind.ECast(_, _, inner) => calls_name(inner, name)
+    ExprKind.EIs(subject, _) => calls_name(subject, name)
+    ExprKind.ETry(inner) => calls_name(inner, name)
+    ExprKind.EIf(condition, then_block, else_block) => {
         var found = calls_name(condition, name) || block_calls(then_block, name)
         if else_block is Some(other) {
             if block_calls(other, name) {
@@ -993,7 +994,7 @@ fn calls_name(value Expr, name str) bool => match value.kind {
         }
         found
     }
-    EMatch(subject, arms) => {
+    ExprKind.EMatch(subject, arms) => {
         var found = calls_name(subject, name)
         for arm in arms {
             if calls_name(arm.body, name) {
@@ -1002,12 +1003,12 @@ fn calls_name(value Expr, name str) bool => match value.kind {
         }
         found
     }
-    EBlock(_) => false
-    ELambda(_, _, body) => match body {
-        ExprBody(expr)   => calls_name(expr, name)
-        BlockBody(block) => block_calls(block, name)
+    ExprKind.EBlock(_) => false
+    ExprKind.ELambda(_, _, body) => match body {
+        FunctionBody.ExprBody(expr)   => calls_name(expr, name)
+        FunctionBody.BlockBody(block) => block_calls(block, name)
     }
-    EClosure(_, captures) => {
+    ExprKind.EClosure(_, captures) => {
         var found = false
         for capture in captures {
             if calls_name(capture, name) {
@@ -1020,7 +1021,7 @@ fn calls_name(value Expr, name str) bool => match value.kind {
 
 fn block_calls(block Block, name str) bool {
     for statement in block.statements {
-        if statement.kind is SExpr(expr) {
+        if statement.kind is StmtKind.SExpr(expr) {
             if calls_name(expr, name) {
                 return true
             }
@@ -1030,67 +1031,67 @@ fn block_calls(block Block, name str) bool {
 }
 
 fn count_name(value Expr, name str) i32 => match value.kind {
-    EInt(_) => 0
-    EUInt(_) => 0
-    EFloat(_) => 0
-    EString(_) => 0
-    EBool(_) => 0
-    EName(found) => if found == name { 1 } else { 0 }
-    EUnary(_, operand) => count_name(operand, name)
-    EBinary(_, left, right) => count_name(left, name) + count_name(right, name)
-    ECall(callee, args) => {
+    ExprKind.EInt(_) => 0
+    ExprKind.EUInt(_) => 0
+    ExprKind.EFloat(_) => 0
+    ExprKind.EString(_) => 0
+    ExprKind.EBool(_) => 0
+    ExprKind.EName(found) => if found == name { 1 } else { 0 }
+    ExprKind.EUnary(_, operand) => count_name(operand, name)
+    ExprKind.EBinary(_, left, right) => count_name(left, name) + count_name(right, name)
+    ExprKind.ECall(callee, args) => {
         var total = count_name(callee, name)
         for arg in args {
             total += count_name(arg, name)
         }
         total
     }
-    EField(object, _) => count_name(object, name)
-    EIndex(object, index) => count_name(object, name) + count_name(index, name)
-    EList(items) => {
+    ExprKind.EField(object, _) => count_name(object, name)
+    ExprKind.EIndex(object, index) => count_name(object, name) + count_name(index, name)
+    ExprKind.EList(items) => {
         var total = 0
         for item in items {
             total += count_name(item, name)
         }
         total
     }
-    ERecord(_, fields) => {
+    ExprKind.ERecord(_, fields) => {
         var total = 0
         for field in fields {
             total += count_name(field.value, name)
         }
         total
     }
-    EGenericRecord(_, _, fields) => {
+    ExprKind.EGenericRecord(_, _, fields) => {
         var total = 0
         for field in fields {
             total += count_name(field.value, name)
         }
         total
     }
-    ECast(_, _, inner) => count_name(inner, name)
-    EIs(subject, _) => count_name(subject, name)
-    ETry(inner) => count_name(inner, name)
-    EIf(condition, then_block, else_block) => {
+    ExprKind.ECast(_, _, inner) => count_name(inner, name)
+    ExprKind.EIs(subject, _) => count_name(subject, name)
+    ExprKind.ETry(inner) => count_name(inner, name)
+    ExprKind.EIf(condition, then_block, else_block) => {
         var total = count_name(condition, name) + block_count(then_block, name)
         if else_block is Some(other) {
             total += block_count(other, name)
         }
         total
     }
-    EMatch(subject, arms) => {
+    ExprKind.EMatch(subject, arms) => {
         var total = count_name(subject, name)
         for arm in arms {
             total += count_name(arm.body, name)
         }
         total
     }
-    EBlock(_) => 0
-    ELambda(_, _, body) => match body {
-        ExprBody(expr)   => count_name(expr, name)
-        BlockBody(block) => block_count(block, name)
+    ExprKind.EBlock(_) => 0
+    ExprKind.ELambda(_, _, body) => match body {
+        FunctionBody.ExprBody(expr)   => count_name(expr, name)
+        FunctionBody.BlockBody(block) => block_count(block, name)
     }
-    EClosure(_, captures) => {
+    ExprKind.EClosure(_, captures) => {
         var total = 0
         for capture in captures {
             total += count_name(capture, name)
@@ -1102,7 +1103,7 @@ fn count_name(value Expr, name str) i32 => match value.kind {
 fn block_count(block Block, name str) i32 {
     var total = 0
     for statement in block.statements {
-        if statement.kind is SExpr(expr) {
+        if statement.kind is StmtKind.SExpr(expr) {
             total += count_name(expr, name)
         }
     }
@@ -1110,10 +1111,10 @@ fn block_count(block Block, name str) i32 {
 }
 
 fn simple_arg(value Expr) bool => match value.kind {
-    EInt(_)    => true
-    EString(_) => true
-    EBool(_)   => true
-    EName(_)   => true
+    ExprKind.EInt(_)    => true
+    ExprKind.EString(_) => true
+    ExprKind.EBool(_)   => true
+    ExprKind.EName(_)   => true
     _          => false
 }
 
@@ -1122,11 +1123,11 @@ fn candidate_of(function FunctionDecl) Option[InlineCandidate] {
         return None
     }
     var expression Option[Expr] = None
-    if function.body is ExprBody(expr) {
+    if function.body is FunctionBody.ExprBody(expr) {
         expression = Some(expr)
-    } else if function.body is BlockBody(block) {
+    } else if function.body is FunctionBody.BlockBody(block) {
         if block.statements.len == 1 {
-            if block.statements[0].kind is SReturn(value) {
+            if block.statements[0].kind is StmtKind.SReturn(value) {
                 if value is Some(returned) {
                     expression = Some(returned)
                 }
@@ -1164,26 +1165,26 @@ fn inline_expr(
     depth      i32,
 ) Expr {
     const kind = match value.kind {
-        EInt(_) => value.kind
-        EUInt(_) => value.kind
-        EFloat(_) => value.kind
-        EString(_) => value.kind
-        EBool(_) => value.kind
-        EName(_) => value.kind
-        EUnary(op, operand) => EUnary(op, inline_expr(state, operand, candidates, depth))
-        EBinary(op, left, right) => EBinary(
+        ExprKind.EInt(_) => value.kind
+        ExprKind.EUInt(_) => value.kind
+        ExprKind.EFloat(_) => value.kind
+        ExprKind.EString(_) => value.kind
+        ExprKind.EBool(_) => value.kind
+        ExprKind.EName(_) => value.kind
+        ExprKind.EUnary(op, operand) => ExprKind.EUnary(op, inline_expr(state, operand, candidates, depth))
+        ExprKind.EBinary(op, left, right) => ExprKind.EBinary(
             op,
             inline_expr(state, left, candidates, depth),
             inline_expr(state, right, candidates, depth),
         )
-        ECall(callee, args) => {
+        ExprKind.ECall(callee, args) => {
             var new_args List[Expr] = []
             for arg in args {
                 new_args = new_args + [inline_expr(state, arg, candidates, depth)]
             }
             const new_callee = inline_expr(state, callee, candidates, depth)
             if depth < 2 {
-                if new_callee.kind is EName(name) {
+                if new_callee.kind is ExprKind.EName(name) {
                     if find_candidate(candidates, name) is Some(candidate) {
                         if new_args.len == candidate.params.len {
                             var simple = true
@@ -1221,24 +1222,24 @@ fn inline_expr(
                     }
                 }
             }
-            ECall(new_callee, new_args)
+            ExprKind.ECall(new_callee, new_args)
         }
-        EField(object, field_name) => EField(
+        ExprKind.EField(object, field_name) => ExprKind.EField(
             inline_expr(state, object, candidates, depth),
             field_name,
         )
-        EIndex(object, index) => EIndex(
+        ExprKind.EIndex(object, index) => ExprKind.EIndex(
             inline_expr(state, object, candidates, depth),
             inline_expr(state, index, candidates, depth),
         )
-        EList(items) => {
+        ExprKind.EList(items) => {
             var new_items List[Expr] = []
             for item in items {
                 new_items = new_items + [inline_expr(state, item, candidates, depth)]
             }
-            EList(new_items)
+            ExprKind.EList(new_items)
         }
-        ERecord(type_name, fields) => {
+        ExprKind.ERecord(type_name, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -1247,9 +1248,9 @@ fn inline_expr(
                         span = field.span,
                     }]
             }
-            ERecord(type_name, new_fields)
+            ExprKind.ERecord(type_name, new_fields)
         }
-        EGenericRecord(type_name, type_args, fields) => {
+        ExprKind.EGenericRecord(type_name, type_args, fields) => {
             var new_fields List[FieldInit] = []
             for field in fields {
                 new_fields = new_fields + [FieldInit {
@@ -1258,13 +1259,13 @@ fn inline_expr(
                         span = field.span,
                     }]
             }
-            EGenericRecord(type_name, type_args, new_fields)
+            ExprKind.EGenericRecord(type_name, type_args, new_fields)
         }
-        ECast(target, truncate, inner) =>
-            ECast(target, truncate, inline_expr(state, inner, candidates, depth))
-        EIs(subject, pattern) => EIs(inline_expr(state, subject, candidates, depth), pattern)
-        ETry(inner) => ETry(inline_expr(state, inner, candidates, depth))
-        EIf(condition, then_block, else_block) => EIf(
+        ExprKind.ECast(target, truncate, inner) =>
+            ExprKind.ECast(target, truncate, inline_expr(state, inner, candidates, depth))
+        ExprKind.EIs(subject, pattern) => ExprKind.EIs(inline_expr(state, subject, candidates, depth), pattern)
+        ExprKind.ETry(inner) => ExprKind.ETry(inline_expr(state, inner, candidates, depth))
+        ExprKind.EIf(condition, then_block, else_block) => ExprKind.EIf(
             inline_expr(state, condition, candidates, depth),
             inline_block(state, then_block, candidates, depth),
             match else_block {
@@ -1272,7 +1273,7 @@ fn inline_expr(
                 None        => None
             },
         )
-        EMatch(subject, arms) => {
+        ExprKind.EMatch(subject, arms) => {
             var new_arms List[MatchArm] = []
             for arm in arms {
                 new_arms = new_arms + [MatchArm {
@@ -1281,19 +1282,19 @@ fn inline_expr(
                         body = inline_expr(state, arm.body, candidates, depth),
                     }]
             }
-            EMatch(inline_expr(state, subject, candidates, depth), new_arms)
+            ExprKind.EMatch(inline_expr(state, subject, candidates, depth), new_arms)
         }
-        EBlock(block) => EBlock(inline_block(state, block, candidates, depth))
-        ELambda(params, ret, body) => ELambda(params, ret, match body {
-                ExprBody(expr)   => ExprBody(inline_expr(state, expr, candidates, depth))
-                BlockBody(block) => BlockBody(inline_block(state, block, candidates, depth))
+        ExprKind.EBlock(block) => ExprKind.EBlock(inline_block(state, block, candidates, depth))
+        ExprKind.ELambda(params, ret, body) => ExprKind.ELambda(params, ret, match body {
+                FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(inline_expr(state, expr, candidates, depth))
+                FunctionBody.BlockBody(block) => FunctionBody.BlockBody(inline_block(state, block, candidates, depth))
             })
-        EClosure(name, captures) => {
+        ExprKind.EClosure(name, captures) => {
             var new_captures List[Expr] = []
             for capture in captures {
                 new_captures = new_captures + [inline_expr(state, capture, candidates, depth)]
             }
-            EClosure(name, new_captures)
+            ExprKind.EClosure(name, new_captures)
         }
     }
     return Expr { id = value.id, span = value.span, kind = kind }
@@ -1307,11 +1308,11 @@ fn inline_block(
 ) Block {
     var statements List[Stmt] = []
     for statement in block.statements {
-        if statement.kind is SExpr(expr) {
+        if statement.kind is StmtKind.SExpr(expr) {
             statements = statements + [Stmt {
                     id = statement.id,
                     span = statement.span,
-                    kind = SExpr(inline_expr(state, expr, candidates, depth)),
+                    kind = StmtKind.SExpr(inline_expr(state, expr, candidates, depth)),
                 }]
         } else {
             statements = statements + [statement]
@@ -1342,8 +1343,8 @@ fn inline_program(program Program) Program {
     var functions List[FunctionDecl] = []
     for function in program.functions {
         const body = match function.body {
-            ExprBody(expr)   => ExprBody(inline_expr(state, expr, candidates, 0))
-            BlockBody(block) => BlockBody(inline_block(state, block, candidates, 0))
+            FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(inline_expr(state, expr, candidates, 0))
+            FunctionBody.BlockBody(block) => FunctionBody.BlockBody(inline_block(state, block, candidates, 0))
         }
         functions = functions + [FunctionDecl {
                 name = function.name,
@@ -1379,12 +1380,12 @@ fn optimize_clause(
     clause  ContractClause,
     options OptimizeOptions,
 ) ContractClause => match clause {
-    PreClause(expr)               => PreClause(optimize_expr(state, convert, expr, no_env(), options))
-    PostClause(result_name, expr) => PostClause(
+    ContractClause.PreClause(expr)               => ContractClause.PreClause(optimize_expr(state, convert, expr, no_env(), options))
+    ContractClause.PostClause(result_name, expr) => ContractClause.PostClause(
         result_name,
         optimize_expr(state, convert, expr, no_env(), options),
     )
-    NamedClause(name, args, span) => NamedClause(name, args, span)
+    ContractClause.NamedClause(name, args, span) => ContractClause.NamedClause(name, args, span)
 }
 
 fn optimize_function(
@@ -1395,8 +1396,8 @@ fn optimize_function(
 ) FunctionDecl {
     const clauses = function.clauses
     const body = match function.body {
-        ExprBody(expr)   => ExprBody(optimize_expr(state, convert, expr, no_env(), options))
-        BlockBody(block) => BlockBody(optimize_block(state, convert, block, no_env(), options))
+        FunctionBody.ExprBody(expr)   => FunctionBody.ExprBody(optimize_expr(state, convert, expr, no_env(), options))
+        FunctionBody.BlockBody(block) => FunctionBody.BlockBody(optimize_block(state, convert, block, no_env(), options))
     }
     return FunctionDecl {
         name = function.name,

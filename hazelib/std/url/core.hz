@@ -135,7 +135,7 @@ pub fn encode_component(text str) str {
 pub fn decode_component(text str) Result[str, UrlError] =>
     match percent_decode(text) {
         Success(value) => Success(bytes::to_str(value))
-        Error(_)       => Error(UrlInvalidPercentEncoding)
+        Error(_)       => Error(UrlError.UrlInvalidPercentEncoding)
     }
 
 /// Normalize the percent escapes in a component: decode unreserved octets,
@@ -200,12 +200,12 @@ fn parse_authority(text str) Result[Authority, UrlError] {
             }
         }
         if close < 0
-            return Error(UrlInvalidHost(host_port))
+            return Error(UrlError.UrlInvalidHost(host_port))
         host = str::slice(host_port, 0, cast[u64](close) + 1)
         const rest = str::slice(host_port, cast[u64](close) + 1, host_port.len)
         if rest.len > 0 {
             if rest[0] != 58
-                return Error(UrlInvalidHost(host_port))
+                return Error(UrlError.UrlInvalidHost(host_port))
             port_text = str::slice(rest, 1, rest.len)
             has_port = true
         }
@@ -219,7 +219,7 @@ fn parse_authority(text str) Result[Authority, UrlError] {
             }
         }
         if colons > 1
-            return Error(UrlInvalidHost(host_port))
+            return Error(UrlError.UrlInvalidHost(host_port))
         if colon >= 0 {
             host = str::slice(host_port, 0, cast[u64](colon))
             port_text = str::slice(host_port, cast[u64](colon) + 1, host_port.len)
@@ -233,10 +233,10 @@ fn parse_authority(text str) Result[Authority, UrlError] {
         for i in 0..port_text.len {
             const ch = port_text[i]
             if !is_digit(ch)
-                return Error(UrlInvalidPort(port_text))
+                return Error(UrlError.UrlInvalidPort(port_text))
             value = value * cast[u32](10) + cast[u32](ch - 48)
             if value > 65535
-                return Error(UrlInvalidPort(port_text))
+                return Error(UrlError.UrlInvalidPort(port_text))
         }
         port = Some(trunc[u16](value))
     }
@@ -290,7 +290,7 @@ pub fn parse(text str) Result[Url, UrlError] {
         const at = cast[u64](colon_at)
         const candidate = str::slice(rest, 0, at)
         if !valid_scheme(candidate)
-            return Error(UrlInvalidScheme(candidate))
+            return Error(UrlError.UrlInvalidScheme(candidate))
         scheme = candidate
         body = str::slice(rest, at + 1, rest.len)
     }
@@ -538,10 +538,10 @@ pub fn to_string(url Url) str {
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason UrlError) str => match reason {
-    UrlInvalidScheme(scheme)  => "invalid URL scheme: " + scheme
-    UrlInvalidHost(host)      => "invalid URL host: " + host
-    UrlInvalidPort(port)      => "invalid URL port: " + port
-    UrlInvalidPercentEncoding => "invalid percent encoding"
+    UrlError.UrlInvalidScheme(scheme)  => "invalid URL scheme: " + scheme
+    UrlError.UrlInvalidHost(host)      => "invalid URL host: " + host
+    UrlError.UrlInvalidPort(port)      => "invalid URL port: " + port
+    UrlError.UrlInvalidPercentEncoding => "invalid percent encoding"
 }
 
 /// Parse a fixture for tests, returning an empty URL if parsing fails.

@@ -69,10 +69,10 @@ pub const ARCH str = @cfg {
 pub fn get(name str) Result[str, EnvError] {
     const value = getenv(cstr::from_str(name))
     if cstr::is_null(value)
-        return Error(EnvMissing(name))
+        return Error(EnvError.EnvMissing(name))
     return match cstr::to_str(value) {
         Success(text) => Success(text)
-        Error(err)    => Error(EnvInvalidUtf8(name))
+        Error(err)    => Error(EnvError.EnvInvalidUtf8(name))
     }
 }
 
@@ -105,16 +105,16 @@ pub fn set(name str, value str) Result[bool, EnvError] {
     @cfg(family == unix) {
         const result = setenv(cstr::from_str(name), cstr::from_str(value), 1)
         if result != 0
-            return Error(EnvFailed(name))
+            return Error(EnvError.EnvFailed(name))
         return Success(true)
     }
     @cfg(family == windows) {
         const result = _putenv_s(cstr::from_str(name), cstr::from_str(value))
         if result != 0
-            return Error(EnvFailed(name))
+            return Error(EnvError.EnvFailed(name))
         return Success(true)
     }
-    return Error(EnvFailed(name))
+    return Error(EnvError.EnvFailed(name))
 }
 
 /// Remove `name` from the environment.
@@ -122,16 +122,16 @@ pub fn unset(name str) Result[bool, EnvError] {
     @cfg(family == unix) {
         const result = unsetenv(cstr::from_str(name))
         if result != 0
-            return Error(EnvFailed(name))
+            return Error(EnvError.EnvFailed(name))
         return Success(true)
     }
     @cfg(family == windows) {
         const result = _putenv_s(cstr::from_str(name), cstr::from_str(""))
         if result != 0
-            return Error(EnvFailed(name))
+            return Error(EnvError.EnvFailed(name))
         return Success(true)
     }
-    return Error(EnvFailed(name))
+    return Error(EnvError.EnvFailed(name))
 }
 
 /// Return the current working directory, or `Error(EnvFailed("getcwd"))` when
@@ -140,10 +140,10 @@ pub fn cwd() Result[str, EnvError] {
     const buffer = bytes::new(4096)
     const result = getcwd(bytes::ptr(buffer), buffer.len)
     if result == ptr::null()
-        return Error(EnvFailed("getcwd"))
+        return Error(EnvError.EnvFailed("getcwd"))
     return match cstr::to_str(cstr::from_ptr(result)) {
         Success(path) => Success(path)
-        Error(err)    => Error(EnvFailed("getcwd"))
+        Error(err)    => Error(EnvError.EnvFailed("getcwd"))
     }
 }
 
@@ -151,7 +151,7 @@ pub fn cwd() Result[str, EnvError] {
 pub fn chdir_to(path str) Result[bool, EnvError] {
     const result = chdir(cstr::from_str(path))
     if result != 0
-        return Error(EnvFailed(path))
+        return Error(EnvError.EnvFailed(path))
     return Success(true)
 }
 

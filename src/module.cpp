@@ -613,14 +613,15 @@ private:
         std::string prefix = pat.ctor.substr(0, dot);
         std::string variant = pat.ctor.substr(dot + 1);
         TypePtr t = resolve_type_name(prefix, pat.pos);
-        if (t && t->kind == Type::Kind::Enum)
+        if (t && (t->kind == Type::Kind::Enum || t->kind == Type::Kind::Sum))
             pat.ctor = t->name + "." + variant;
     }
 
     void resolve_expr(Expr& e) {
         switch (e.kind) {
         case Expr::Kind::Var:
-            e.text = resolve_value_name(e.text, e.pos);
+            if (!e.variant_literal)
+                e.text = resolve_value_name(e.text, e.pos);
             break;
         case Expr::Kind::Unary:
             resolve_expr(*e.lhs);
@@ -692,7 +693,7 @@ private:
             resolve_expr(*e.lhs);
             if (e.lhs->kind == Expr::Kind::Var) {
                 TypePtr t = resolve_type_name(e.lhs->text, e.pos);
-                if (t && t->kind == Type::Kind::Enum)
+                if (t && (t->kind == Type::Kind::Enum || t->kind == Type::Kind::Sum))
                     e.lhs->text = t->name;
             }
             break;

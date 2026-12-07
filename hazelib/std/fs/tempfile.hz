@@ -140,7 +140,7 @@ pub fn temp_dir() Result[str, TempError] {
         }
         return Success(".")
     }
-    return Error(TempNoDirectory)
+    return Error(TempError.TempNoDirectory)
 }
 
 /// Join a directory and a generated file name with the native separator.
@@ -150,7 +150,7 @@ fn join_name(directory str, name str) str => join(directory, name)
 fn random_suffix() Result[str, TempError] {
     const data = bytes::new(RANDOM_BYTES)
     if fill(data) is Error(_)
-        return Error(TempRandomFailed)
+        return Error(TempError.TempRandomFailed)
     return Success(hex_encode(data))
 }
 
@@ -165,7 +165,7 @@ pub fn create_file(prefix str, suffix str) Result[TempFile, TempError]
 {
     const directory = temp_dir()?
     if !is_directory(directory)
-        return Error(TempNoDirectory)
+        return Error(TempError.TempNoDirectory)
     var attempt i32 = 0
     for attempt < CREATE_ATTEMPTS {
         const suffix_text = random_suffix()?
@@ -176,7 +176,7 @@ pub fn create_file(prefix str, suffix str) Result[TempFile, TempError]
             return Success(TempFile { path = path, handle = handle })
         attempt += 1
     }
-    return Error(TempCreateFailed(join_name(directory, prefix + suffix)))
+    return Error(TempError.TempCreateFailed(join_name(directory, prefix + suffix)))
 }
 
 /// Create a temporary directory with a random name.
@@ -189,7 +189,7 @@ pub fn create_dir(prefix str) Result[TempDir, TempError]
 {
     const directory = temp_dir()?
     if !is_directory(directory)
-        return Error(TempNoDirectory)
+        return Error(TempError.TempNoDirectory)
     var attempt i32 = 0
     for attempt < CREATE_ATTEMPTS {
         const suffix_text = random_suffix()?
@@ -198,7 +198,7 @@ pub fn create_dir(prefix str) Result[TempDir, TempError]
             return Success(TempDir { path = path })
         attempt += 1
     }
-    return Error(TempCreateFailed(join_name(directory, prefix)))
+    return Error(TempError.TempCreateFailed(join_name(directory, prefix)))
 }
 
 /// Return the path of a temporary file.
@@ -213,12 +213,12 @@ pub fn is_open(file TempFile) bool => file.handle != ptr::null()
 /// Write `data` to the current position of `file`.
 pub fn write_bytes(file TempFile, data bytes) Result[u64, TempError] {
     if file.handle == ptr::null()
-        return Error(TempWriteFailed(file.path))
+        return Error(TempError.TempWriteFailed(file.path))
     if data.len == 0
         return Success(cast[u64](0))
     const written = fwrite(bytes::ptr(data), 1, data.len, file.handle)
     if written != data.len
-        return Error(TempWriteFailed(file.path))
+        return Error(TempError.TempWriteFailed(file.path))
     return Success(written)
 }
 
@@ -229,30 +229,30 @@ pub fn write_text(file TempFile, text str) Result[u64, TempError] =>
 /// Flush buffered writes for `file`.
 pub fn flush(file TempFile) Result[bool, TempError] {
     if file.handle == ptr::null()
-        return Error(TempWriteFailed(file.path))
+        return Error(TempError.TempWriteFailed(file.path))
     if fflush(file.handle) != 0
-        return Error(TempWriteFailed(file.path))
+        return Error(TempError.TempWriteFailed(file.path))
     return Success(true)
 }
 
 /// Read the whole file from the start, leaving the position at the end.
 pub fn read_bytes(file TempFile) Result[bytes, TempError] {
     if file.handle == ptr::null()
-        return Error(TempReadFailed(file.path))
+        return Error(TempError.TempReadFailed(file.path))
     if fflush(file.handle) != 0
-        return Error(TempReadFailed(file.path))
+        return Error(TempError.TempReadFailed(file.path))
     if fseek(file.handle, 0, SEEK_END) != 0
-        return Error(TempReadFailed(file.path))
+        return Error(TempError.TempReadFailed(file.path))
     const size = ftell(file.handle)
     if size < 0
-        return Error(TempReadFailed(file.path))
+        return Error(TempError.TempReadFailed(file.path))
     if fseek(file.handle, 0, SEEK_SET) != 0
-        return Error(TempReadFailed(file.path))
+        return Error(TempError.TempReadFailed(file.path))
     var data = bytes::new(cast[u64](size))
     if data.len > 0 {
         const read = fread(bytes::ptr(data), 1, data.len, file.handle)
         if read != data.len
-            return Error(TempReadFailed(file.path))
+            return Error(TempError.TempReadFailed(file.path))
     }
     return Success(data)
 }
@@ -271,7 +271,7 @@ pub fn close(file TempFile) Result[bool, TempError] {
     const handle = file.handle
     file.handle = ptr::null()
     if fclose(handle) != 0
-        return Error(TempWriteFailed(file.path))
+        return Error(TempError.TempWriteFailed(file.path))
     return Success(true)
 }
 
@@ -280,7 +280,7 @@ pub fn remove(file TempFile) Result[bool, TempError] {
     close(file)?
     if remove_file(file.path) is Success(_)
         return Success(true)
-    return Error(TempRemoveFailed(file.path))
+    return Error(TempError.TempRemoveFailed(file.path))
 }
 
 /// Close `file` and move it to `destination`.
@@ -290,29 +290,29 @@ pub fn remove(file TempFile) Result[bool, TempError] {
 pub fn persist(file TempFile, destination str) Result[bool, TempError] {
     close(file)?
     if exists(destination)
-        return Error(TempDestinationExists(destination))
+        return Error(TempError.TempDestinationExists(destination))
     if rename_path(file.path, destination) is Success(_)
         return Success(true)
-    return Error(TempRenameFailed(file.path, destination))
+    return Error(TempError.TempRenameFailed(file.path, destination))
 }
 
 /// Remove an empty temporary directory.
 pub fn remove_temp_dir(directory TempDir) Result[bool, TempError] {
     if remove_dir(directory.path) is Success(_)
         return Success(true)
-    return Error(TempRemoveFailed(directory.path))
+    return Error(TempError.TempRemoveFailed(directory.path))
 }
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason TempError) str => match reason {
-    TempCreateFailed(path)      => "could not create temporary path " + path
-    TempWriteFailed(path)       => "could not write temporary file " + path
-    TempReadFailed(path)        => "could not read temporary file " + path
-    TempRemoveFailed(path)      => "could not remove temporary path " + path
-    TempRenameFailed(from, to)  => "could not move " + from + " to " + to
-    TempDestinationExists(path) => "destination already exists: " + path
-    TempNoDirectory             => "no usable temporary directory"
-    TempRandomFailed            => "could not obtain random bytes"
+    TempError.TempCreateFailed(path)      => "could not create temporary path " + path
+    TempError.TempWriteFailed(path)       => "could not write temporary file " + path
+    TempError.TempReadFailed(path)        => "could not read temporary file " + path
+    TempError.TempRemoveFailed(path)      => "could not remove temporary path " + path
+    TempError.TempRenameFailed(from, to)  => "could not move " + from + " to " + to
+    TempError.TempDestinationExists(path) => "destination already exists: " + path
+    TempError.TempNoDirectory             => "no usable temporary directory"
+    TempError.TempRandomFailed            => "could not obtain random bytes"
 }
 
 test "temporary file round trip" {

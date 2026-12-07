@@ -1,0 +1,12 @@
+type Shape =
+    | Circle(radius f64)
+    | Dot
+
+fn area(shape Shape) f64 => match shape {
+    Shape.Circle(radius) => radius
+    Dot => 0.0
+}
+
+fn main() {
+    print(area(Shape.Dot))
+}

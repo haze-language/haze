@@ -77,13 +77,13 @@ fn entries(directory str) Result[List[str], GlobError] {
     @cfg(family == unix) {
         return match list_dir(directory) {
             Success(names) => Success(names)
-            Error(_)       => Error(GlobIo(directory))
+            Error(_)       => Error(GlobError.GlobIo(directory))
         }
     }
     @cfg(family == windows) {
         return windows_entries(directory)
     }
-    return Error(GlobUnsupported(directory))
+    return Error(GlobError.GlobUnsupported(directory))
 }
 
 @cfg(family == windows)
@@ -98,7 +98,7 @@ fn windows_entries(directory str) Result[List[str], GlobError] {
     const buffer = bytes::new(1024)
     const handle = FindFirstFileA(cstr::from_str(to_backslash(search)), bytes::ptr(buffer))
     if handle == -1
-        return Error(GlobIo(directory))
+        return Error(GlobError.GlobIo(directory))
     var names List[str] = []
     for {
         const name_pointer = ptr::add(bytes::ptr(buffer), FIND_DATA_NAME_OFFSET)
@@ -415,7 +415,7 @@ pub fn expand(pattern str) Result[List[str], GlobError] =>
 /// no metacharacters simply return the path when it exists.
 pub fn expand_in(base str, pattern str) Result[List[str], GlobError] {
     if invalid_class_position(pattern) is Some(position)
-        return Error(GlobInvalid(pattern, position))
+        return Error(GlobError.GlobInvalid(pattern, position))
     const normalized = canonical(pattern)
     var root = base
     if root.len == 0
@@ -507,7 +507,7 @@ test "invalid pattern" {
     assert expand("[abc") is Error(_)
     assert match expand_in(".", "a[b") {
         Error(reason) => match reason {
-            GlobInvalid(_, position) => position == 1
+            GlobError.GlobInvalid(_, position) => position == 1
             _                        => false
         }
         _             => false

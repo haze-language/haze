@@ -15,6 +15,8 @@ use ../syntax/ast {
     name,
     stmt,
     string_literal,
+    FunctionBody,
+    StmtKind,
 }
 use ../sema/contracts {expand_contracts}
 use ../sema/check {check}
@@ -632,14 +634,14 @@ fn prepare_test_program(program Program) PreparedTests {
                 params = [],
                 return_type = None,
                 clauses = [],
-                body = BlockBody(test.body),
+                body = FunctionBody.BlockBody(test.body),
                 span = test.span,
             }]
         const callee = name(function_name, next_id, test.span)
         next_id += 1
         const test_call = call(callee, [], next_id, test.span)
         next_id += 1
-        main_statements = main_statements + [stmt(next_id, test.span, SExpr(test_call))]
+        main_statements = main_statements + [stmt(next_id, test.span, StmtKind.SExpr(test_call))]
         next_id += 1
         const ok_callee = name("__haze_test_ok", next_id, test.span)
         next_id += 1
@@ -647,7 +649,7 @@ fn prepare_test_program(program Program) PreparedTests {
         next_id += 1
         const ok_call = call(ok_callee, [ok_name], next_id, test.span)
         next_id += 1
-        main_statements = main_statements + [stmt(next_id, test.span, SExpr(ok_call))]
+        main_statements = main_statements + [stmt(next_id, test.span, StmtKind.SExpr(ok_call))]
         next_id += 1
     }
     const main_span = zero_span()
@@ -662,7 +664,7 @@ fn prepare_test_program(program Program) PreparedTests {
             params = [],
             return_type = None,
             clauses = [],
-            body = BlockBody(block(main_span, main_statements)),
+            body = FunctionBody.BlockBody(block(main_span, main_statements)),
             span = main_span,
         }]
     return PreparedTests {

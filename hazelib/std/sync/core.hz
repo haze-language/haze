@@ -58,7 +58,7 @@ pub type Atomic[T] {
 pub fn new_mutex() Result[Mutex, SyncError] {
     const handle = haze_mutex_new()
     if handle == ptr::null()
-        return Error(SyncInitFailed)
+        return Error(SyncError.SyncInitFailed)
     return Success(Mutex { handle = handle })
 }
 
@@ -262,7 +262,7 @@ pub fn atomic_add_u64(value Atomic[u64], delta u64) u64 {
 
 /// Return a human-readable description of a `SyncError`.
 pub fn message(reason SyncError) str => match reason {
-    SyncInitFailed => "could not create a synchronization object"
+    SyncError.SyncInitFailed => "could not create a synchronization object"
 }
 
 /// Initialise `hits` exactly once; used by the concurrency tests.

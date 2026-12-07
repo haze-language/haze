@@ -539,12 +539,12 @@ pub fn format_duration(value Duration) str {
 /// Parse `count` decimal digits starting at `start`.
 fn parse_digits(text str, start u64, count u64) Result[i32, TimeError] {
     if start + count > text.len
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     var value i32 = 0
     for i in start..start + count {
         const ch = text[i]
         if ch < 48 || ch > 57
-            return Error(TimeInvalidFormat)
+            return Error(TimeError.TimeInvalidFormat)
         value = value * 10 + cast[i32](ch - 48)
     }
     return Success(value)
@@ -553,29 +553,29 @@ fn parse_digits(text str, start u64, count u64) Result[i32, TimeError] {
 /// Parse `YYYY-MM-DD` and return a `Date`.
 pub fn parse_date(text str) Result[Date, TimeError] {
     if text.len != 10
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     if text[4] != 45 || text[7] != 45
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     const year = parse_digits(text, 0, 4)?
     const month = parse_digits(text, 5, 2)?
     const day = parse_digits(text, 8, 2)?
     const date = Date { year = year, month = month, day = day }
     if !date_is_valid(date)
-        return Error(TimeOutOfRange)
+        return Error(TimeError.TimeOutOfRange)
     return Success(date)
 }
 
 /// Parse `HH:MM:SS` and return `[hour, minute, second]`.
 fn parse_time_parts(text str, start u64) Result[List[i32], TimeError] {
     if start + 8 > text.len
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     if text[start + 2] != 58 || text[start + 5] != 58
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     const hour = parse_digits(text, start, 2)?
     const minute = parse_digits(text, start + 3, 2)?
     const second = parse_digits(text, start + 6, 2)?
     if hour > 23 || minute > 59 || second > 60
-        return Error(TimeOutOfRange)
+        return Error(TimeError.TimeOutOfRange)
     return Success([hour, minute, second])
 }
 
@@ -584,9 +584,9 @@ fn parse_time_parts(text str, start u64) Result[List[i32], TimeError] {
 /// and discarded.
 pub fn parse_rfc3339(text str) Result[i64, TimeError] {
     if text.len < 20
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     if text[4] != 45 || text[7] != 45 || (text[10] != 84 && text[10] != 116)
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     const date = parse_date(str::slice(text, 0, 10))?
     const parts = parse_time_parts(text, 11)?
     const hour = parts[0]
@@ -599,10 +599,10 @@ pub fn parse_rfc3339(text str) Result[i64, TimeError] {
         for index < text.len && text[index] >= 48 && text[index] <= 57
             index += 1
         if index == fraction_start
-            return Error(TimeInvalidFormat)
+            return Error(TimeError.TimeInvalidFormat)
     }
     if index >= text.len
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     var offset_seconds i64 = 0
     const marker = text[index]
     if marker == 90 || marker == 122 {
@@ -614,19 +614,19 @@ pub fn parse_rfc3339(text str) Result[i64, TimeError] {
             1
         }
         if index + 6 > text.len || text[index + 3] != 58
-            return Error(TimeInvalidFormat)
+            return Error(TimeError.TimeInvalidFormat)
         const offset_hour = parse_digits(text, index + 1, 2)?
         const offset_minute = parse_digits(text, index + 4, 2)?
         if offset_hour > 23 || offset_minute > 59
-            return Error(TimeOutOfRange)
+            return Error(TimeError.TimeOutOfRange)
         offset_seconds = sign * (cast[i64](offset_hour) * 3600 +
             cast[i64](offset_minute) * 60)
         index += 6
     } else {
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     }
     if index != text.len
-        return Error(TimeInvalidFormat)
+        return Error(TimeError.TimeInvalidFormat)
     var value = days_from_civil(date.year, date.month, date.day) * SECONDS_PER_DAY +
     cast[i64](hour) * 3600 + cast[i64](minute) * 60 + cast[i64](second)
     value -= offset_seconds
@@ -635,8 +635,8 @@ pub fn parse_rfc3339(text str) Result[i64, TimeError] {
 
 /// Return a human-readable description of a `TimeError`.
 pub fn message(reason TimeError) str => match reason {
-    TimeInvalidFormat => "invalid time format"
-    TimeOutOfRange    => "time value is out of range"
+    TimeError.TimeInvalidFormat => "invalid time format"
+    TimeError.TimeOutOfRange    => "time value is out of range"
 }
 
 test "clock reads" {

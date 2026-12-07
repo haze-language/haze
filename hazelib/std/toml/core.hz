@@ -141,7 +141,7 @@ fn finish_line(reader TomlReader) Result[bool, TomlError] {
             reader.index += 1
         return Success(true)
     }
-    return Error(error_at(reader, TomlUnexpectedChar(reader.text[reader.index])))
+    return Error(error_at(reader, TomlErrorKind.TomlUnexpectedChar(reader.text[reader.index])))
 }
 
 /// Return whether the byte may appear in an unquoted key.
@@ -201,12 +201,12 @@ fn append_utf8(data bytes, code u32) bytes {
 /// Parse `count` hex digits into a code point.
 fn parse_hex4(reader TomlReader, count u64) Result[u32, TomlError] {
     if reader.index + count > reader.text.len
-        return Error(error_at(reader, TomlUnexpectedEnd))
+        return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
     var value u32 = 0
     for i in 0..count {
         const digit = hex_value(reader.text[reader.index + i])
         if digit < 0
-            return Error(error_at(reader, TomlInvalidEscape))
+            return Error(error_at(reader, TomlErrorKind.TomlInvalidEscape))
         value = (value << 4) | cast[u32](digit)
     }
     reader.index += count
@@ -239,9 +239,9 @@ fn parse_basic_string(reader TomlReader, multiline bool) Result[str, TomlError] 
         }
         const ch = peek(reader)
         if !multiline && (ch == 10 || ch == 13)
-            return Error(error_at(reader, TomlInvalidValue))
+            return Error(error_at(reader, TomlErrorKind.TomlInvalidValue))
         if ch < 32 && ch != 9 && ch != 10 && ch != 13
-            return Error(error_at(reader, TomlInvalidValue))
+            return Error(error_at(reader, TomlErrorKind.TomlInvalidValue))
         if ch != 92 {
             data = bytes::append(data, ch)
             reader.index += 1
@@ -249,7 +249,7 @@ fn parse_basic_string(reader TomlReader, multiline bool) Result[str, TomlError] 
         }
         reader.index += 1
         if reader.index >= reader.text.len
-            return Error(error_at(reader, TomlUnexpectedEnd))
+            return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
         const escaped = reader.text[reader.index]
         reader.index += 1
         if escaped == 34
@@ -272,7 +272,7 @@ fn parse_basic_string(reader TomlReader, multiline bool) Result[str, TomlError] 
         } else if escaped == 85 {
             const code = parse_hex4(reader, 8)?
             if code > 1114111
-                return Error(error_at(reader, TomlInvalidEscape))
+                return Error(error_at(reader, TomlErrorKind.TomlInvalidEscape))
             data = append_utf8(data, code)
         } else if escaped == 10 && multiline {
             for reader.index < reader.text.len &&
@@ -287,10 +287,10 @@ fn parse_basic_string(reader TomlReader, multiline bool) Result[str, TomlError] 
                 reader.text[reader.index] == 10 || reader.text[reader.index] == 13)
                 reader.index += 1
         } else {
-            return Error(error_at(reader, TomlInvalidEscape))
+            return Error(error_at(reader, TomlErrorKind.TomlInvalidEscape))
         }
     }
-    return Error(error_at(reader, TomlUnexpectedEnd))
+    return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
 }
 
 /// Parse a literal string, preserving bytes without escape processing.
@@ -314,11 +314,11 @@ fn parse_literal_string(reader TomlReader, multiline bool) Result[str, TomlError
         }
         const ch = peek(reader)
         if !multiline && (ch == 10 || ch == 13)
-            return Error(error_at(reader, TomlInvalidValue))
+            return Error(error_at(reader, TomlErrorKind.TomlInvalidValue))
         data = bytes::append(data, ch)
         reader.index += 1
     }
-    return Error(error_at(reader, TomlUnexpectedEnd))
+    return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
 }
 
 /// Parse whichever quoted string form starts at the cursor.
@@ -328,19 +328,19 @@ fn parse_string(reader TomlReader) Result[str, TomlError] {
         return parse_basic_string(reader, is_triple(reader, 34))
     if ch == 39
         return parse_literal_string(reader, is_triple(reader, 39))
-    return Error(error_at(reader, TomlInvalidValue))
+    return Error(error_at(reader, TomlErrorKind.TomlInvalidValue))
 }
 
 /// Parse a single bare or quoted key.
 fn parse_key(reader TomlReader) Result[str, TomlError] {
     skip_horizontal(reader)
     if reader.index >= reader.text.len
-        return Error(error_at(reader, TomlUnexpectedEnd))
+        return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
     const ch = reader.text[reader.index]
     if ch == 34 || ch == 39
         return parse_string(reader)
     if !is_bare_key(ch)
-        return Error(error_at(reader, TomlInvalidKey))
+        return Error(error_at(reader, TomlErrorKind.TomlInvalidKey))
     const start = reader.index
     for reader.index < reader.text.len && is_bare_key(reader.text[reader.index])
         reader.index += 1
@@ -395,7 +395,7 @@ fn parse_datetime(reader TomlReader) TomlValue {
         }
     }
     const token = trim(str::slice(reader.text, start, reader.index))
-    return TomlDatetime(token)
+    return TomlValue.TomlDatetime(token)
 }
 
 /// Return whether the byte may appear in a numeric literal.
@@ -434,17 +434,17 @@ fn parse_prefixed_integer(reader TomlReader, negative bool,
         digits += 1
     }
     if digits == 0
-        return Error(error_at(reader, TomlInvalidNumber))
+        return Error(error_at(reader, TomlErrorKind.TomlInvalidNumber))
     if negative {
         if value > 9223372036854775808
-            return Error(error_at(reader, TomlInvalidNumber))
+            return Error(error_at(reader, TomlErrorKind.TomlInvalidNumber))
         if value == 9223372036854775808
-            return Success(TomlInteger(-9223372036854775807 - 1))
-        return Success(TomlInteger(-cast[i64](value)))
+            return Success(TomlValue.TomlInteger(-9223372036854775807 - 1))
+        return Success(TomlValue.TomlInteger(-cast[i64](value)))
     }
     if value > 9223372036854775807
-        return Error(error_at(reader, TomlInvalidNumber))
-    return Success(TomlInteger(cast[i64](value)))
+        return Error(error_at(reader, TomlErrorKind.TomlInvalidNumber))
+    return Success(TomlValue.TomlInteger(cast[i64](value)))
 }
 
 /// Parse an integer, float, date-time, or special float value.
@@ -464,11 +464,11 @@ fn parse_number(reader TomlReader) Result[TomlValue, TomlError] {
         var huge f64 = 1.0
         for i in 0..400
             huge = huge * 10.0
-        return Success(TomlFloat(if negative { -huge } else { huge }))
+        return Success(TomlValue.TomlFloat(if negative { -huge } else { huge }))
     }
     if peek_at(reader, 0) == 110 && peek_at(reader, 1) == 97 && peek_at(reader, 2) == 110 {
         reader.index += 3
-        return Success(TomlFloat(0.0 / 0.0))
+        return Success(TomlValue.TomlFloat(0.0 / 0.0))
     }
     if reader.index + 1 < reader.text.len && reader.text[reader.index] == 48 &&
         (reader.text[reader.index + 1] == 120 || reader.text[reader.index + 1] == 88) {
@@ -493,18 +493,18 @@ fn parse_number(reader TomlReader) Result[TomlValue, TomlError] {
         reader.index += 1
     }
     if reader.index == start
-        return Error(error_at(reader, TomlInvalidNumber))
+        return Error(error_at(reader, TomlErrorKind.TomlInvalidNumber))
     const raw = str::slice(reader.text, start, reader.index)
     const token = remove_underscores(raw)
     if is_float {
         return match parse_f64(token) {
-            Success(value) => Success(TomlFloat(value))
-            Error(_)       => Error(error_at(reader, TomlInvalidNumber))
+            Success(value) => Success(TomlValue.TomlFloat(value))
+            Error(_)       => Error(error_at(reader, TomlErrorKind.TomlInvalidNumber))
         }
     }
     return match parse_i64(token) {
-        Success(value) => Success(TomlInteger(value))
-        Error(_)       => Error(error_at(reader, TomlInvalidNumber))
+        Success(value) => Success(TomlValue.TomlInteger(value))
+        Error(_)       => Error(error_at(reader, TomlErrorKind.TomlInvalidNumber))
     }
 }
 
@@ -512,31 +512,31 @@ fn parse_number(reader TomlReader) Result[TomlValue, TomlError] {
 fn assign_path(root Map[str, TomlValue], path List[str], value TomlValue,
     reader TomlReader) Result[bool, TomlError] {
     if path.len == 0
-        return Error(error_at(reader, TomlInvalidKey))
+        return Error(error_at(reader, TomlErrorKind.TomlInvalidKey))
     var current = root
     for i in 0..path.len - 1 {
         const part = path[i]
         match map_lookup(current, part) {
             Some(existing) => {
                 match existing {
-                    TomlTable(child) => {
+                    TomlValue.TomlTable(child) => {
                         current = child
                     }
                     _                => {
-                        return Error(error_at(reader, TomlTypeConflict(part)))
+                        return Error(error_at(reader, TomlErrorKind.TomlTypeConflict(part)))
                     }
                 }
             }
             None           => {
                 var child Map[str, TomlValue] = [:]
-                map_set(current, part, TomlTable(child))
+                map_set(current, part, TomlValue.TomlTable(child))
                 current = child
             }
         }
     }
     const last = path[path.len - 1]
     match map_lookup(current, last) {
-        Some(_) => Error(error_at(reader, TomlDuplicateKey(last)))
+        Some(_) => Error(error_at(reader, TomlErrorKind.TomlDuplicateKey(last)))
         None    => {
             map_set(current, last, value)
             Success(true)
@@ -547,82 +547,82 @@ fn assign_path(root Map[str, TomlValue], path List[str], value TomlValue,
 /// Parse an array literal, permitting comments and newlines between items.
 fn parse_array(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     if depth > MAX_DEPTH
-        return Error(error_at(reader, TomlDepthExceeded))
+        return Error(error_at(reader, TomlErrorKind.TomlDepthExceeded))
     reader.index += 1
     var items List[TomlValue] = []
     for {
         skip_ws_comments(reader)
         if reader.index >= reader.text.len
-            return Error(error_at(reader, TomlUnexpectedEnd))
+            return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
         if reader.text[reader.index] == 93 {
             reader.index += 1
-            return Success(TomlArray(items))
+            return Success(TomlValue.TomlArray(items))
         }
         items += [parse_value(reader, depth + 1)?]
         skip_ws_comments(reader)
         if reader.index >= reader.text.len
-            return Error(error_at(reader, TomlUnexpectedEnd))
+            return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
         if reader.text[reader.index] == 44 {
             reader.index += 1
             continue
         }
         if reader.text[reader.index] == 93 {
             reader.index += 1
-            return Success(TomlArray(items))
+            return Success(TomlValue.TomlArray(items))
         }
-        return Error(error_at(reader, TomlUnexpectedChar(reader.text[reader.index])))
+        return Error(error_at(reader, TomlErrorKind.TomlUnexpectedChar(reader.text[reader.index])))
     }
-    return Error(error_at(reader, TomlUnexpectedEnd))
+    return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
 }
 
 /// Parse an inline table literal.
 fn parse_inline_table(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     if depth > MAX_DEPTH
-        return Error(error_at(reader, TomlDepthExceeded))
+        return Error(error_at(reader, TomlErrorKind.TomlDepthExceeded))
     reader.index += 1
     var table Map[str, TomlValue] = [:]
     for {
         skip_ws_comments(reader)
         if reader.index >= reader.text.len
-            return Error(error_at(reader, TomlUnexpectedEnd))
+            return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
         if reader.text[reader.index] == 125 {
             reader.index += 1
-            return Success(TomlTable(table))
+            return Success(TomlValue.TomlTable(table))
         }
         const path = parse_key_path(reader)?
         skip_horizontal(reader)
         if reader.index >= reader.text.len || reader.text[reader.index] != 61
-            return Error(error_at(reader, TomlInvalidValue))
+            return Error(error_at(reader, TomlErrorKind.TomlInvalidValue))
         reader.index += 1
         skip_ws_comments(reader)
         const value = parse_value(reader, depth + 1)?
         assign_path(table, path, value, reader)?
         skip_ws_comments(reader)
         if reader.index >= reader.text.len
-            return Error(error_at(reader, TomlUnexpectedEnd))
+            return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
         if reader.text[reader.index] == 44 {
             reader.index += 1
             continue
         }
         if reader.text[reader.index] == 125 {
             reader.index += 1
-            return Success(TomlTable(table))
+            return Success(TomlValue.TomlTable(table))
         }
-        return Error(error_at(reader, TomlUnexpectedChar(reader.text[reader.index])))
+        return Error(error_at(reader, TomlErrorKind.TomlUnexpectedChar(reader.text[reader.index])))
     }
-    return Error(error_at(reader, TomlUnexpectedEnd))
+    return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
 }
 
 /// Parse any TOML value at the cursor.
 fn parse_value(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     if depth > MAX_DEPTH
-        return Error(error_at(reader, TomlDepthExceeded))
+        return Error(error_at(reader, TomlErrorKind.TomlDepthExceeded))
     if reader.index >= reader.text.len
-        return Error(error_at(reader, TomlUnexpectedEnd))
+        return Error(error_at(reader, TomlErrorKind.TomlUnexpectedEnd))
     const ch = reader.text[reader.index]
     if ch == 34 || ch == 39
         return match parse_string(reader) {
-            Success(value) => Success(TomlString(value))
+            Success(value) => Success(TomlValue.TomlString(value))
             Error(reason)  => Error(reason)
         }
     if ch == 91
@@ -632,12 +632,12 @@ fn parse_value(reader TomlReader, depth i32) Result[TomlValue, TomlError] {
     if ch == 116 && peek_at(reader, 1) == 114 && peek_at(reader, 2) == 117 &&
         peek_at(reader, 3) == 101 {
             reader.index += 4
-        return Success(TomlBoolean(true))
+        return Success(TomlValue.TomlBoolean(true))
     }
     if ch == 102 && peek_at(reader, 1) == 97 && peek_at(reader, 2) == 108 &&
         peek_at(reader, 3) == 115 && peek_at(reader, 4) == 101 {
             reader.index += 5
-        return Success(TomlBoolean(false))
+        return Success(TomlValue.TomlBoolean(false))
     }
     return parse_number(reader)
 }
@@ -650,17 +650,17 @@ fn descend(root Map[str, TomlValue], path List[str],
         match map_lookup(current, part) {
             Some(existing) => {
                 match existing {
-                    TomlTable(child) => {
+                    TomlValue.TomlTable(child) => {
                         current = child
                     }
                     _                => {
-                        return Error(error_at(reader, TomlTypeConflict(part)))
+                        return Error(error_at(reader, TomlErrorKind.TomlTypeConflict(part)))
                     }
                 }
             }
             None           => {
                 var child Map[str, TomlValue] = [:]
-                map_set(current, part, TomlTable(child))
+                map_set(current, part, TomlValue.TomlTable(child))
                 current = child
             }
         }
@@ -671,7 +671,7 @@ fn descend(root Map[str, TomlValue], path List[str],
 /// Parse a `[table]` or `[[array-of-tables]]` header into a key path.
 fn parse_header(reader TomlReader) Result[List[str], TomlError] {
     if reader.index >= reader.text.len || reader.text[reader.index] != 91
-        return Error(error_at(reader, TomlInvalidHeader))
+        return Error(error_at(reader, TomlErrorKind.TomlInvalidHeader))
     reader.index += 1
     var array_table = false
     if reader.index < reader.text.len && reader.text[reader.index] == 91 {
@@ -681,11 +681,11 @@ fn parse_header(reader TomlReader) Result[List[str], TomlError] {
     const path = parse_key_path(reader)?
     skip_horizontal(reader)
     if reader.index >= reader.text.len || reader.text[reader.index] != 93
-        return Error(error_at(reader, TomlInvalidHeader))
+        return Error(error_at(reader, TomlErrorKind.TomlInvalidHeader))
     reader.index += 1
     if array_table {
         if reader.index >= reader.text.len || reader.text[reader.index] != 93
-            return Error(error_at(reader, TomlInvalidHeader))
+            return Error(error_at(reader, TomlErrorKind.TomlInvalidHeader))
         reader.index += 1
     }
     if array_table
@@ -697,7 +697,7 @@ fn parse_header(reader TomlReader) Result[List[str], TomlError] {
 fn open_header(root Map[str, TomlValue], header List[str],
     reader TomlReader) Result[Map[str, TomlValue], TomlError] {
     if header.len == 0
-        return Error(error_at(reader, TomlInvalidHeader))
+        return Error(error_at(reader, TomlErrorKind.TomlInvalidHeader))
     if header[0] != "+" {
         return descend(root, header, reader)
     }
@@ -705,7 +705,7 @@ fn open_header(root Map[str, TomlValue], header List[str],
     for i in 1..header.len
         path += [header[i]]
     if path.len == 0
-        return Error(error_at(reader, TomlInvalidHeader))
+        return Error(error_at(reader, TomlErrorKind.TomlInvalidHeader))
     var parent_path List[str] = []
     for i in 0..path.len - 1
         parent_path += [path[i]]
@@ -715,18 +715,18 @@ fn open_header(root Map[str, TomlValue], header List[str],
     match map_lookup(parent, last) {
         Some(existing) => {
             match existing {
-                TomlArray(items) => {
+                TomlValue.TomlArray(items) => {
                     var updated = items
-                    updated += [TomlTable(table)]
-                    map_set(parent, last, TomlArray(updated))
+                    updated += [TomlValue.TomlTable(table)]
+                    map_set(parent, last, TomlValue.TomlArray(updated))
                 }
                 _                => {
-                    return Error(error_at(reader, TomlTypeConflict(last)))
+                    return Error(error_at(reader, TomlErrorKind.TomlTypeConflict(last)))
                 }
             }
         }
         None           => {
-            map_set(parent, last, TomlArray([TomlTable(table)]))
+            map_set(parent, last, TomlValue.TomlArray([TomlValue.TomlTable(table)]))
         }
     }
     return Success(table)
@@ -749,7 +749,7 @@ pub fn parse(text str) Result[TomlDocument, TomlError] {
             const path = parse_key_path(reader)?
             skip_horizontal(reader)
             if reader.index >= reader.text.len || reader.text[reader.index] != 61
-                return Error(error_at(reader, TomlInvalidValue))
+                return Error(error_at(reader, TomlErrorKind.TomlInvalidValue))
             reader.index += 1
             skip_horizontal(reader)
             const value = parse_value(reader, 0)?
@@ -766,13 +766,13 @@ pub fn get(document TomlDocument, key str) Option[TomlValue] =>
 
 /// Return a value from the given table, or `None` if it is not a table.
 pub fn get_in(value TomlValue, key str) Option[TomlValue] => match value {
-    TomlTable(entries) => map_lookup(entries, key)
+    TomlValue.TomlTable(entries) => map_lookup(entries, key)
     _                  => None
 }
 
 /// Resolve a dot-separated path within the document.
 pub fn get_path(document TomlDocument, path str) Option[TomlValue] {
-    var current = TomlTable(document.root)
+    var current = TomlValue.TomlTable(document.root)
     var start u64 = 0
     for i in 0..path.len + 1 {
         if i == path.len || path[i] == 46 {
@@ -795,62 +795,62 @@ pub fn get_path(document TomlDocument, path str) Option[TomlValue] {
 
 /// Return the value as a string, or `None` for other types.
 pub fn as_string(value TomlValue) Option[str] => match value {
-    TomlString(text) => Some(text)
+    TomlValue.TomlString(text) => Some(text)
     _                => None
 }
 
 /// Return the value as an integer, or `None` for other types.
 pub fn as_integer(value TomlValue) Option[i64] => match value {
-    TomlInteger(number) => Some(number)
+    TomlValue.TomlInteger(number) => Some(number)
     _                   => None
 }
 
 /// Return the value as a float, widening integers; `None` for other types.
 pub fn as_float(value TomlValue) Option[f64] => match value {
-    TomlFloat(number)   => Some(number)
-    TomlInteger(number) => Some(cast[f64](number))
+    TomlValue.TomlFloat(number)   => Some(number)
+    TomlValue.TomlInteger(number) => Some(cast[f64](number))
     _                   => None
 }
 
 /// Return the value as a boolean, or `None` for other types.
 pub fn as_boolean(value TomlValue) Option[bool] => match value {
-    TomlBoolean(flag) => Some(flag)
+    TomlValue.TomlBoolean(flag) => Some(flag)
     _                 => None
 }
 
 /// Return the value as a date-time string, or `None` for other types.
 pub fn as_datetime(value TomlValue) Option[str] => match value {
-    TomlDatetime(text) => Some(text)
+    TomlValue.TomlDatetime(text) => Some(text)
     _                  => None
 }
 
 /// Return the value as an array, or `None` for other types.
 pub fn as_array(value TomlValue) Option[List[TomlValue]] => match value {
-    TomlArray(items) => Some(items)
+    TomlValue.TomlArray(items) => Some(items)
     _                => None
 }
 
 /// Return the value as a table map, or `None` for other types.
 pub fn as_table(value TomlValue) Option[Map[str, TomlValue]] => match value {
-    TomlTable(entries) => Some(entries)
+    TomlValue.TomlTable(entries) => Some(entries)
     _                  => None
 }
 
 /// Return whether the value is a table.
 pub fn is_table(value TomlValue) bool => match value {
-    TomlTable(_) => true
+    TomlValue.TomlTable(_) => true
     _            => false
 }
 
 /// Return the TOML type name of the value.
 pub fn type_name(value TomlValue) str => match value {
-    TomlString(_)   => "string"
-    TomlInteger(_)  => "integer"
-    TomlFloat(_)    => "float"
-    TomlBoolean(_)  => "boolean"
-    TomlDatetime(_) => "datetime"
-    TomlArray(_)    => "array"
-    TomlTable(_)    => "table"
+    TomlValue.TomlString(_)   => "string"
+    TomlValue.TomlInteger(_)  => "integer"
+    TomlValue.TomlFloat(_)    => "float"
+    TomlValue.TomlBoolean(_)  => "boolean"
+    TomlValue.TomlDatetime(_) => "datetime"
+    TomlValue.TomlArray(_)    => "array"
+    TomlValue.TomlTable(_)    => "table"
 }
 
 /// Convert a value in `0..16` to its lowercase hex digit byte.
@@ -909,12 +909,12 @@ fn key_text(key str) str {
 
 /// Render a value as inline TOML text.
 fn value_text(value TomlValue) str => match value {
-    TomlString(text)    => escape_string(text)
-    TomlInteger(number) => $"{number}"
-    TomlFloat(number)   => $"{number}"
-    TomlBoolean(flag)   => if flag { "true" } else { "false" }
-    TomlDatetime(text)  => text
-    TomlArray(items)    => {
+    TomlValue.TomlString(text)    => escape_string(text)
+    TomlValue.TomlInteger(number) => $"{number}"
+    TomlValue.TomlFloat(number)   => $"{number}"
+    TomlValue.TomlBoolean(flag)   => if flag { "true" } else { "false" }
+    TomlValue.TomlDatetime(text)  => text
+    TomlValue.TomlArray(items)    => {
         var out = "["
         for i in 0..items.len {
             if i > 0
@@ -923,7 +923,7 @@ fn value_text(value TomlValue) str => match value {
         }
         out + "]"
     }
-    TomlTable(entries)  => {
+    TomlValue.TomlTable(entries)  => {
         var out = "{ "
         var first = true
         for key in entries {
@@ -960,9 +960,9 @@ fn write_table(prefix str, table Map[str, TomlValue]) str {
         out += "[" + prefix + "]\n"
     for key in table {
         match table[key] {
-            TomlTable(_)     => {
+            TomlValue.TomlTable(_)     => {
             }
-            TomlArray(items) => {
+            TomlValue.TomlArray(items) => {
                 if !is_array_of_tables(items)
                     out += key_text(key) + " = " + value_text(table[key]) + "\n"
             }
@@ -973,14 +973,14 @@ fn write_table(prefix str, table Map[str, TomlValue]) str {
     }
     for key in table {
         match table[key] {
-            TomlTable(child) => {
+            TomlValue.TomlTable(child) => {
                 out += "\n" + write_table(join_path(prefix, key), child)
             }
-            TomlArray(items) => {
+            TomlValue.TomlArray(items) => {
                 if is_array_of_tables(items) {
                     for item in items {
                         match item {
-                            TomlTable(child) => {
+                            TomlValue.TomlTable(child) => {
                                 const path = join_path(prefix, key)
                                 out += "\n[[" + path + "]]\n"
                                 out += write_table_body(child)
@@ -1003,9 +1003,9 @@ fn write_table_body(table Map[str, TomlValue]) str {
     var out = ""
     for key in table {
         match table[key] {
-            TomlTable(_)     => {
+            TomlValue.TomlTable(_)     => {
             }
-            TomlArray(items) => {
+            TomlValue.TomlArray(items) => {
                 if !is_array_of_tables(items)
                     out += key_text(key) + " = " + value_text(table[key]) + "\n"
             }
@@ -1016,7 +1016,7 @@ fn write_table_body(table Map[str, TomlValue]) str {
     }
     for key in table {
         match table[key] {
-            TomlTable(child) => {
+            TomlValue.TomlTable(child) => {
                 out += "\n" + write_table(join_path("", key), child)
             }
             _                => {
@@ -1037,17 +1037,17 @@ pub fn write(document TomlDocument) str {
 /// Format an error as a human-readable message with its location.
 pub fn message(reason TomlError) str => "TOML error at line " + $"{reason.line}" + ", column " +
 $"{reason.column}" + ": " + match reason.kind {
-    TomlUnexpectedEnd      => "unexpected end of input"
-    TomlUnexpectedChar(ch) => "unexpected character " + $"{ch}"
-    TomlInvalidKey         => "invalid key"
-    TomlInvalidValue       => "invalid value"
-    TomlInvalidEscape      => "invalid escape"
-    TomlInvalidNumber      => "invalid number"
-    TomlInvalidHeader      => "invalid table header"
-    TomlDuplicateKey(key)  => "duplicate key '" + key + "'"
-    TomlTypeConflict(key)  => "table/key conflict at '" + key + "'"
-    TomlTrailingData       => "trailing data"
-    TomlDepthExceeded      => "nesting depth exceeded"
+    TomlErrorKind.TomlUnexpectedEnd      => "unexpected end of input"
+    TomlErrorKind.TomlUnexpectedChar(ch) => "unexpected character " + $"{ch}"
+    TomlErrorKind.TomlInvalidKey         => "invalid key"
+    TomlErrorKind.TomlInvalidValue       => "invalid value"
+    TomlErrorKind.TomlInvalidEscape      => "invalid escape"
+    TomlErrorKind.TomlInvalidNumber      => "invalid number"
+    TomlErrorKind.TomlInvalidHeader      => "invalid table header"
+    TomlErrorKind.TomlDuplicateKey(key)  => "duplicate key '" + key + "'"
+    TomlErrorKind.TomlTypeConflict(key)  => "table/key conflict at '" + key + "'"
+    TomlErrorKind.TomlTrailingData       => "trailing data"
+    TomlErrorKind.TomlDepthExceeded      => "nesting depth exceeded"
 }
 
 /// Parse text for tests, falling back to an empty document on error.
@@ -1058,32 +1058,32 @@ fn must_parse(text str) TomlDocument => match parse(text) {
 
 /// Extract a string from a test value, or `""` for other types.
 fn text_of(value TomlValue) str => match value {
-    TomlString(text) => text
+    TomlValue.TomlString(text) => text
     _                => ""
 }
 
 /// Extract an integer from a test value, or `0` for other types.
 fn int_of(value TomlValue) i64 => match value {
-    TomlInteger(number) => number
+    TomlValue.TomlInteger(number) => number
     _                   => 0
 }
 
 /// Extract a float from a test value, widening integers; `0.0` otherwise.
 fn float_of(value TomlValue) f64 => match value {
-    TomlFloat(number)   => number
-    TomlInteger(number) => cast[f64](number)
+    TomlValue.TomlFloat(number)   => number
+    TomlValue.TomlInteger(number) => cast[f64](number)
     _                   => 0.0
 }
 
 /// Extract a boolean from a test value, defaulting to `false`.
 fn bool_of(value TomlValue) bool => match value {
-    TomlBoolean(flag) => flag
+    TomlValue.TomlBoolean(flag) => flag
     _                 => false
 }
 
 /// Extract a date-time string from a test value, or `""` for other types.
 fn datetime_of(value TomlValue) str => match value {
-    TomlDatetime(text) => text
+    TomlValue.TomlDatetime(text) => text
     _                  => ""
 }
 
@@ -1091,7 +1091,7 @@ fn datetime_of(value TomlValue) str => match value {
 fn array_of(value TomlValue) List[TomlValue] {
     var empty List[TomlValue] = []
     return match value {
-        TomlArray(items) => items
+        TomlValue.TomlArray(items) => items
         _                => empty
     }
 }
@@ -1172,7 +1172,7 @@ test "parses arrays of tables" {
         "[[products]]\nname = \"Nail\"\n")
     const products = match get(document, "products") {
         Some(value) => array_of(value)
-        _           => array_of(TomlArray(empty_array()))
+        _           => array_of(TomlValue.TomlArray(empty_array()))
     }
     assert products.len == 2
     assert match get_in(products[0], "name") {

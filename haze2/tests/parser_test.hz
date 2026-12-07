@@ -58,7 +58,7 @@ test "parses records" {
     const program = program_of(source)
     assert program.functions.len == 4
     assert program.types.len == 1
-    if program.types[0].kind is RecordDecl(fields) {
+    if program.types[0].kind is TypeDeclKind.RecordDecl(fields) {
         assert fields.len == 2
         assert fields[0].name == "x"
         assert fields[1].name == "y"
@@ -70,7 +70,7 @@ test "parses records" {
 test "parses sum types" {
     const source = source_of("08_sum_types.hz")
     const program = program_of(source)
-    if program.types[0].kind is SumDecl(variants) {
+    if program.types[0].kind is TypeDeclKind.SumDecl(variants) {
         assert variants.len == 3
         assert variants[0].name == "Square"
         assert variants[0].fields.len == 1
@@ -101,14 +101,14 @@ test "parses named contracts" {
 
 test "parses braceless if and for bodies" {
     const program = program_of("fn main() {\n    if true\n        print(1)\n    for x in [1, 2]\n        print(x)\n}\n")
-    if program.functions[0].body is BlockBody(body_block) {
+    if program.functions[0].body is FunctionBody.BlockBody(body_block) {
         assert body_block.statements.len == 2
-        if body_block.statements[0].kind is SExpr(if_value) {
-            assert if_value.kind is EIf(_, _, _)
+        if body_block.statements[0].kind is StmtKind.SExpr(if_value) {
+            assert if_value.kind is ExprKind.EIf(_, _, _)
         } else {
             assert false
         }
-        if body_block.statements[1].kind is SFor(_, _, _) {
+        if body_block.statements[1].kind is StmtKind.SFor(_, _, _) {
             assert true
         } else {
             assert false
@@ -120,10 +120,10 @@ test "parses braceless if and for bodies" {
 
 test "honours arithmetic precedence" {
     const program = program_of("fn f() i32 => 1 + 2 * 3\n")
-    if program.functions[0].body is ExprBody(value) {
-        if value.kind is EBinary(op, left, right) {
+    if program.functions[0].body is FunctionBody.ExprBody(value) {
+        if value.kind is ExprKind.EBinary(op, left, right) {
             assert op == BinaryOp.Add
-            if right.kind is EBinary(multiply, _, _) {
+            if right.kind is ExprKind.EBinary(multiply, _, _) {
                 assert multiply == BinaryOp.Mul
             } else {
                 assert false

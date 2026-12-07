@@ -1,4 +1,4 @@
-use ../syntax/ast {BlockBody}
+use ../syntax/ast {BlockBody, FunctionBody}
 use ../driver/pipeline {options, unoptimized_options}
 use ./harness {
     compile_il,
@@ -89,7 +89,7 @@ test "removes unreachable statements" {
     if result is Success(checked) {
         for function in checked.program.functions {
             if function.name == "dead" {
-                if function.body is BlockBody(block) {
+                if function.body is FunctionBody.BlockBody(block) {
                     assert block.statements.len == 1
                 } else {
                     assert false

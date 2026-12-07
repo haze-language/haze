@@ -295,7 +295,7 @@ pub fn open_reader(path str) Result[FileReader, BufioError] =>
                 eof = false,
                 closed = false
             })
-        Error(_)      => Error(BufioIo("open"))
+        Error(_)      => Error(BufioError.BufioIo("open"))
     }
 
 /// Refill `value.data` from the underlying file and return whether a byte is
@@ -410,7 +410,7 @@ pub fn close_reader(value FileReader) Result[bool, BufioError] {
         return Success(true)
     value.closed = true
     if !close(value.file)
-        return Error(BufioIo("close"))
+        return Error(BufioError.BufioIo("close"))
     return Success(true)
 }
 
@@ -422,13 +422,13 @@ pub fn create_writer(path str) Result[FileWriter, BufioError] =>
                 data = bytes::new(0),
                 closed = false
             })
-        Error(_)      => Error(BufioIo("open"))
+        Error(_)      => Error(BufioError.BufioIo("open"))
     }
 
 /// Write buffered data to the underlying file and clear the buffer.
 pub fn flush_writer(value FileWriter) Result[bool, BufioError] {
     if value.closed
-        return Error(BufioClosed)
+        return Error(BufioError.BufioClosed)
     if value.data.len == 0
         return Success(true)
     return match file_write_bytes(value.file, value.data) {
@@ -436,14 +436,14 @@ pub fn flush_writer(value FileWriter) Result[bool, BufioError] {
             value.data = bytes::new(0)
             Success(true)
         }
-        Error(_)   => Error(BufioIo("write"))
+        Error(_)   => Error(BufioError.BufioIo("write"))
     }
 }
 
 /// Append one byte to a buffered file writer.
 pub fn write_file_byte(value FileWriter, byte u8) Result[bool, BufioError] {
     if value.closed
-        return Error(BufioClosed)
+        return Error(BufioError.BufioClosed)
     value.data = bytes::append(value.data, byte)
     if value.data.len >= DEFAULT_BUFFER_SIZE
         return flush_writer(value)
@@ -453,13 +453,13 @@ pub fn write_file_byte(value FileWriter, byte u8) Result[bool, BufioError] {
 /// Append bytes to a buffered file writer.
 pub fn write_file_bytes(value FileWriter, data bytes) Result[bool, BufioError] {
     if value.closed
-        return Error(BufioClosed)
+        return Error(BufioError.BufioClosed)
     for i in 0..data.len {
         value.data = bytes::append(value.data, data[i])
         if (value.data.len >= DEFAULT_BUFFER_SIZE) {
             const flushed = flush_writer(value)?
             if !flushed
-                return Error(BufioIo("write"))
+                return Error(BufioError.BufioIo("write"))
         }
     }
     return Success(true)
@@ -483,14 +483,14 @@ pub fn close_writer(value FileWriter) Result[bool, BufioError] {
     const flushed = flush_writer(value)?
     value.closed = true
     if !close(value.file)
-        return Error(BufioIo("close"))
+        return Error(BufioError.BufioIo("close"))
     return Success(flushed)
 }
 
 /// Return a human-readable description of a `BufioError`.
 pub fn message(reason BufioError) str => match reason {
-    BufioIo(operation) => "buffered " + operation + " failed"
-    BufioClosed        => "the buffered stream is closed"
+    BufioError.BufioIo(operation) => "buffered " + operation + " failed"
+    BufioError.BufioClosed        => "the buffered stream is closed"
 }
 
 test "memory reader" {
@@ -653,5 +653,5 @@ test "file reader and writer" {
 fn remove_test_file(path str) Result[bool, BufioError] =>
     match remove_file(path) {
         Success(ok) => Success(ok)
-        Error(_)    => Error(BufioIo("remove"))
+        Error(_)    => Error(BufioError.BufioIo("remove"))
     }

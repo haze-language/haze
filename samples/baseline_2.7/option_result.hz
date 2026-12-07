@@ -12,7 +12,7 @@ fn inner(ok bool) Result[i32, FsError] {
     if ok {
         return Success(10)
     }
-    return Error(NotFound("/missing"))
+    return Error(FsError.NotFound("/missing"))
 }
 
 fn outer(ok bool) Result[i32, FsError] {
@@ -68,8 +68,8 @@ fn main() {
     match bad {
         Success(value) => print(value)
         Error(err) => match err {
-            NotFound(path) => print(path)
-            Denied(path) => print(path)
+            FsError.NotFound(path) => print(path)
+            FsError.Denied(path) => print(path)
         }
     }
 

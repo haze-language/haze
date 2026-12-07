@@ -61,7 +61,7 @@ fn eq_ignore_case(text str, word str) bool {
 /// Validate a radix and return it as an error when it is out of range.
 fn check_radix(radix u32) Result[bool, StrconvError] {
     if radix < cast[u32](2) || radix > cast[u32](36)
-        return Error(StrconvInvalidRadix)
+        return Error(StrconvError.StrconvInvalidRadix)
     return Success(true)
 }
 
@@ -70,24 +70,24 @@ fn check_radix(radix u32) Result[bool, StrconvError] {
 pub fn parse_u64_radix(text str, radix u32) Result[u64, StrconvError] {
     check_radix(radix)?
     if text.len == 0
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     var start u64 = 0
     if text[0] == 43
         start = 1
     if start >= text.len
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     if text[start] == 45
-        return Error(StrconvUnderflow)
+        return Error(StrconvError.StrconvUnderflow)
     const base = cast[u64](radix)
     const maximum = 18446744073709551615
     var value u64 = 0
     for i in start..text.len {
         const digit = digit_value(text[i])
         if digit < 0 || cast[u32](digit) >= radix
-            return Error(StrconvInvalidChar(trunc[i32](i)))
+            return Error(StrconvError.StrconvInvalidChar(trunc[i32](i)))
         const d = cast[u64](digit)
         if value > (maximum - d) / base
-            return Error(StrconvOverflow)
+            return Error(StrconvError.StrconvOverflow)
         value = value * base + d
     }
     return Success(value)
@@ -97,7 +97,7 @@ pub fn parse_u64_radix(text str, radix u32) Result[u64, StrconvError] {
 pub fn parse_i64_radix(text str, radix u32) Result[i64, StrconvError] {
     check_radix(radix)?
     if text.len == 0
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     var start u64 = 0
     var negative = false
     if text[0] == 45 {
@@ -107,7 +107,7 @@ pub fn parse_i64_radix(text str, radix u32) Result[i64, StrconvError] {
         start = 1
     }
     if start >= text.len
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     const base = cast[u64](radix)
     const positive_limit u64 = 9223372036854775807
     const negative_limit u64 = 9223372036854775808
@@ -120,10 +120,10 @@ pub fn parse_i64_radix(text str, radix u32) Result[i64, StrconvError] {
     for i in start..text.len {
         const digit = digit_value(text[i])
         if digit < 0 || cast[u32](digit) >= radix
-            return Error(StrconvInvalidChar(trunc[i32](i)))
+            return Error(StrconvError.StrconvInvalidChar(trunc[i32](i)))
         const d = cast[u64](digit)
         if value > (limit - d) / base
-            return Error(StrconvOverflow)
+            return Error(StrconvError.StrconvOverflow)
         value = value * base + d
     }
     if negative {
@@ -146,7 +146,7 @@ pub fn parse_i64(text str) Result[i64, StrconvError] =>
 pub fn parse_u32(text str) Result[u32, StrconvError] {
     const value = parse_u64(text)?
     if value > 4294967295
-        return Error(StrconvOverflow)
+        return Error(StrconvError.StrconvOverflow)
     return Success(trunc[u32](value))
 }
 
@@ -154,7 +154,7 @@ pub fn parse_u32(text str) Result[u32, StrconvError] {
 pub fn parse_u16(text str) Result[u16, StrconvError] {
     const value = parse_u64(text)?
     if value > 65535
-        return Error(StrconvOverflow)
+        return Error(StrconvError.StrconvOverflow)
     return Success(trunc[u16](value))
 }
 
@@ -162,7 +162,7 @@ pub fn parse_u16(text str) Result[u16, StrconvError] {
 pub fn parse_u8(text str) Result[u8, StrconvError] {
     const value = parse_u64(text)?
     if value > 255
-        return Error(StrconvOverflow)
+        return Error(StrconvError.StrconvOverflow)
     return Success(trunc[u8](value))
 }
 
@@ -170,7 +170,7 @@ pub fn parse_u8(text str) Result[u8, StrconvError] {
 pub fn parse_i32(text str) Result[i32, StrconvError] {
     const value = parse_i64(text)?
     if value < -2147483648 || value > 2147483647
-        return Error(StrconvOverflow)
+        return Error(StrconvError.StrconvOverflow)
     return Success(trunc[i32](value))
 }
 
@@ -178,7 +178,7 @@ pub fn parse_i32(text str) Result[i32, StrconvError] {
 pub fn parse_i16(text str) Result[i16, StrconvError] {
     const value = parse_i64(text)?
     if value < -32768 || value > 32767
-        return Error(StrconvOverflow)
+        return Error(StrconvError.StrconvOverflow)
     return Success(trunc[i16](value))
 }
 
@@ -186,7 +186,7 @@ pub fn parse_i16(text str) Result[i16, StrconvError] {
 pub fn parse_i8(text str) Result[i8, StrconvError] {
     const value = parse_i64(text)?
     if value < -128 || value > 127
-        return Error(StrconvOverflow)
+        return Error(StrconvError.StrconvOverflow)
     return Success(trunc[i8](value))
 }
 
@@ -257,14 +257,14 @@ pub fn to_i8(text str) Option[i8] => match parse_i8(text) {
 /// the unsigned value. Without a prefix the text is decimal.
 pub fn parse_u64_auto(text str) Result[u64, StrconvError] {
     if text.len == 0
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     var start u64 = 0
     if text[0] == 43
         start = 1
     if start >= text.len
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     if text[start] == 45
-        return Error(StrconvUnderflow)
+        return Error(StrconvError.StrconvUnderflow)
     if start + 2 <= text.len && text[start] == 48 {
         const marker = lower(text[start + 1])
         if marker == 120
@@ -281,7 +281,7 @@ pub fn parse_u64_auto(text str) Result[u64, StrconvError] {
 /// the signed value. Without a prefix the text is decimal.
 pub fn parse_i64_auto(text str) Result[i64, StrconvError] {
     if text.len == 0
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     var start u64 = 0
     var negative = false
     if text[0] == 45 {
@@ -291,7 +291,7 @@ pub fn parse_i64_auto(text str) Result[i64, StrconvError] {
         start = 1
     }
     if start >= text.len
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     if start + 2 <= text.len && text[start] == 48 {
         const marker = lower(text[start + 1])
         if marker == 120 || marker == 111 || marker == 98 {
@@ -306,13 +306,13 @@ pub fn parse_i64_auto(text str) Result[i64, StrconvError] {
             const magnitude = parse_u64_radix(rest, radix)?
             if negative {
                 if magnitude > 9223372036854775808
-                    return Error(StrconvOverflow)
+                    return Error(StrconvError.StrconvOverflow)
                 if magnitude == 9223372036854775808
                     return Success(-9223372036854775807 - 1)
                 return Success(-cast[i64](magnitude))
             }
             if magnitude > 9223372036854775807
-                return Error(StrconvOverflow)
+                return Error(StrconvError.StrconvOverflow)
             return Success(cast[i64](magnitude))
         }
     }
@@ -323,7 +323,7 @@ pub fn parse_i64_auto(text str) Result[i64, StrconvError] {
 /// an exponent, and the case-insensitive words `inf`, `infinity`, and `nan`.
 pub fn parse_f64(text str) Result[f64, StrconvError] {
     if text.len == 0
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     var index u64 = 0
     var negative = false
     if text[0] == 45 {
@@ -333,7 +333,7 @@ pub fn parse_f64(text str) Result[f64, StrconvError] {
         index = 1
     }
     if index >= text.len
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     const rest = str::slice(text, index, text.len)
     if eq_ignore_case(rest, "inf") || eq_ignore_case(rest, "infinity") {
         var huge f64 = 1.0
@@ -361,7 +361,7 @@ pub fn parse_f64(text str) Result[f64, StrconvError] {
         }
     }
     if digits == 0
-        return Error(StrconvInvalidSyntax)
+        return Error(StrconvError.StrconvInvalidSyntax)
     for i in 0..fraction
         value = value / 10.0
     var exponent = 0
@@ -373,7 +373,7 @@ pub fn parse_f64(text str) Result[f64, StrconvError] {
             index += 1
         }
         if index >= text.len || !is_digit(text[index])
-            return Error(StrconvInvalidSyntax)
+            return Error(StrconvError.StrconvInvalidSyntax)
         var magnitude i64 = 0
         for index < text.len && is_digit(text[index]) {
             if magnitude < 100000
@@ -386,7 +386,7 @@ pub fn parse_f64(text str) Result[f64, StrconvError] {
             exponent = trunc[i32](magnitude)
     }
     if index != text.len
-        return Error(StrconvInvalidSyntax)
+        return Error(StrconvError.StrconvInvalidSyntax)
     var count = if exponent < 0 {
             -exponent
     } else {
@@ -408,14 +408,14 @@ pub fn parse_f64(text str) Result[f64, StrconvError] {
 /// and `on`/`off`, without regard to ASCII case.
 pub fn parse_bool(text str) Result[bool, StrconvError] {
     if text.len == 0
-        return Error(StrconvEmpty)
+        return Error(StrconvError.StrconvEmpty)
     if eq_ignore_case(text, "true") || text == "1" || eq_ignore_case(text, "yes") ||
         eq_ignore_case(text, "on")
         return Success(true)
     if eq_ignore_case(text, "false") || text == "0" || eq_ignore_case(text, "no") ||
         eq_ignore_case(text, "off")
         return Success(false)
-    return Error(StrconvInvalidSyntax)
+    return Error(StrconvError.StrconvInvalidSyntax)
 }
 
 /// Parse `text` as a float, returning `None` on failure.
@@ -676,12 +676,12 @@ pub pure fn clamp_to_u8(value i64) u8 {
 
 /// Return a human-readable description of a `StrconvError`.
 pub fn message(reason StrconvError) str => match reason {
-    StrconvEmpty            => "empty input"
-    StrconvInvalidChar(pos) => "invalid character at byte " + $"{pos}"
-    StrconvInvalidRadix     => "radix must be between 2 and 36"
-    StrconvOverflow         => "value exceeds the target range"
-    StrconvUnderflow        => "negative value for an unsigned target"
-    StrconvInvalidSyntax    => "invalid syntax"
+    StrconvError.StrconvEmpty            => "empty input"
+    StrconvError.StrconvInvalidChar(pos) => "invalid character at byte " + $"{pos}"
+    StrconvError.StrconvInvalidRadix     => "radix must be between 2 and 36"
+    StrconvError.StrconvOverflow         => "value exceeds the target range"
+    StrconvError.StrconvUnderflow        => "negative value for an unsigned target"
+    StrconvError.StrconvInvalidSyntax    => "invalid syntax"
 }
 
 test "decimal parsing" {
