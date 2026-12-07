@@ -883,15 +883,15 @@ std::string render_fields_html(const std::vector<DocField>& fields) {
         return {};
     std::ostringstream out;
     for (auto& section : field_sections(fields)) {
-        out << "<div class=\"field-group " << (section.pub ? "public" : "private") << "\">";
-        out << "<h4 class=\"fields-heading\">" << (section.pub ? "Public fields" : "Private fields")
-            << "</h4>";
+        out << "<div class=\"field-group " << (section.pub ? "public" : "read-only") << "\">";
+        out << "<h4 class=\"fields-heading\">"
+            << (section.pub ? "Public fields" : "Read-only fields") << "</h4>";
         out << "<table class=\"fields\"><thead><tr><th>Field</th><th>Type</th>"
                "<th>Description</th></tr></thead><tbody>";
         for (auto* field : section.fields) {
             out << "<tr><td><code>" << escape_html(field->name) << "</code></td><td><code>"
-                << escape_html(field->type) << "</code></td><td>"
-                << render_inline_html(field->doc) << "</td></tr>";
+                << escape_html(field->type) << "</code></td><td>" << render_inline_html(field->doc)
+                << "</td></tr>";
         }
         out << "</tbody></table></div>";
     }
@@ -1230,7 +1230,6 @@ a { color: var(--link-color); }
 }
 html.dark #dark-mode-toggle, html.show-private #private-toggle { color: #ff5c5c; }
 html:not(.show-private) .doc-node.private,
-html:not(.show-private) .field-group.private,
 html:not(.show-private) h2.group.private-only { display: none; }
 .doc-nav #search { position: relative; margin: 0.6rem 1.2rem 1rem 1.2rem; }
 .doc-nav #search input {
@@ -1332,7 +1331,7 @@ table th { border-bottom: 2px solid var(--code-signature-border-color); }
     text-transform: none;
     opacity: 1;
 }
-.doc-node .field-group.private .fields-heading {
+.doc-node .field-group.read-only .fields-heading {
     border-left-color: var(--title-bottom-line-color);
     color: var(--footer-text-color);
 }
@@ -1630,8 +1629,7 @@ std::string render_module_markdown(const DocModule& module, const std::string& g
                 out << "```\n" << join_notes(item.notes) << "\n```\n\n";
             if (!item.fields.empty()) {
                 for (auto& section : field_sections(item.fields)) {
-                    out << "**" << (section.pub ? "Public fields" : "Private fields")
-                        << "**\n\n";
+                    out << "**" << (section.pub ? "Public fields" : "Read-only fields") << "**\n\n";
                     out << "| Field | Type | Description |\n| --- | --- | --- |\n";
                     for (auto* field : section.fields)
                         out << "| `" << field->name << "` | `" << field->type << "` | "
@@ -1692,8 +1690,7 @@ std::string render_module_asciidoc(const DocModule& module, const std::string& g
                 out << "----\n" << join_notes(item.notes) << "\n----\n\n";
             if (!item.fields.empty()) {
                 for (auto& section : field_sections(item.fields)) {
-                    out << "*" << (section.pub ? "Public fields" : "Private fields")
-                        << "*\n\n";
+                    out << "*" << (section.pub ? "Public fields" : "Read-only fields") << "*\n\n";
                     out << "[cols=\"1,1,2\",options=\"header\"]\n|===\n"
                            "| Field | Type | Description\n";
                     for (auto* field : section.fields)
