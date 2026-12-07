@@ -1,0 +1,17 @@
+fn main() {
+    var values List[i32] = []
+
+    for i in 0..100000 {
+        values += [i]
+    }
+
+    var valid bool = true
+
+    for i in 0..100000 {
+        if values[i] != i {
+            valid = false
+        }
+    }
+
+    print(valid)
+}

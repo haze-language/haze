@@ -1,0 +1,13 @@
+fn main() {
+    var retained List[i32] = [12345]
+
+    var checksum i64 = 0
+
+    for i in 0..1000000 {
+        var garbage List[i32] = [i, i + 1, i + 2]
+        checksum += garbage[0]
+    }
+
+    print(retained[0])
+    print(checksum)
+}
