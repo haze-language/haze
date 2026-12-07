@@ -1,0 +1,16 @@
+// Private fields are readable across modules but only writable in their module.
+// A `pub` field may be assigned or used in a record literal from another module.
+
+use lib/pub_fields_mod {Mixed, Open, make, hidden_of}
+
+fn main() {
+    var mixed = make(1, 2)
+    print(mixed.hidden)
+    print(mixed.open)
+    mixed.open = 3
+    print(hidden_of(mixed))
+
+    var open = Open { left = 4, right = 5 }
+    open.left = 6
+    print(open.left + open.right)
+}

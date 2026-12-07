@@ -509,6 +509,10 @@ private:
                 }
                 Field f;
                 f.pos = cur().pos;
+                if (is_ident("pub")) {
+                    f.pub = true;
+                    advance();
+                }
                 f.name = expect_decl_ident("field name");
                 f.type = parse_type();
                 t->fields.push_back(std::move(f));
@@ -597,6 +601,10 @@ private:
                     while (!at(Tok::RParen)) {
                         Field f;
                         f.pos = cur().pos;
+                        if (is_ident("pub")) {
+                            f.pub = true;
+                            advance();
+                        }
                         f.name = expect_decl_ident("field name");
                         f.type = parse_type();
                         v.fields.push_back(std::move(f));
@@ -620,6 +628,10 @@ private:
             }
             Field f;
             f.pos = cur().pos;
+            if (is_ident("pub")) {
+                f.pub = true;
+                advance();
+            }
             f.name = expect_decl_ident("field name");
             f.type = parse_type();
             t->fields.push_back(std::move(f));

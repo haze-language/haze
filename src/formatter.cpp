@@ -1562,6 +1562,19 @@ size_t first_code_token(const FmtLine& line) {
     return line.tokens.size();
 }
 
+size_t field_name_token(const FmtLine& line) {
+    size_t first = first_code_token(line);
+    if (first < line.tokens.size() && line.tokens[first].kind == FmtToken::Kind::Word &&
+        line.tokens[first].text == "pub") {
+        size_t name = first + 1;
+        while (name < line.tokens.size() && line.tokens[name].kind == FmtToken::Kind::Comment)
+            name++;
+        if (name < line.tokens.size())
+            return name;
+    }
+    return first;
+}
+
 bool line_starts_type_decl(const FmtLine& line) {
     if (last_code_text(line) != "{")
         return false;
@@ -1730,18 +1743,21 @@ void align_declarations(std::vector<FmtLine>& lines) {
                 continue;
             if (depth_before[j] != base + 1)
                 continue;
-            size_t first = first_code_token(lines[j]);
+            size_t first = field_name_token(lines[j]);
             if (first >= lines[j].tokens.size() ||
                 lines[j].tokens[first].kind != FmtToken::Kind::Word)
                 continue;
             size_t code_count = 0;
-            for (size_t k = first; k < lines[j].tokens.size(); k++)
+            for (size_t k = first_code_token(lines[j]); k < lines[j].tokens.size(); k++)
                 if (lines[j].tokens[k].kind != FmtToken::Kind::Comment)
                     code_count++;
             if (code_count < 2)
                 continue;
             any = true;
-            max_name = std::max(max_name, lines[j].tokens[first].text.size());
+            size_t width = lines[j].tokens[first].text.size();
+            if (first != first_code_token(lines[j]))
+                width += 4;
+            max_name = std::max(max_name, width);
         }
         if (!any)
             continue;
@@ -1750,18 +1766,21 @@ void align_declarations(std::vector<FmtLine>& lines) {
                 continue;
             if (depth_before[j] != base + 1)
                 continue;
-            size_t first = first_code_token(lines[j]);
+            size_t first = field_name_token(lines[j]);
             if (first >= lines[j].tokens.size() ||
                 lines[j].tokens[first].kind != FmtToken::Kind::Word)
                 continue;
             size_t code_count = 0;
-            for (size_t k = first; k < lines[j].tokens.size(); k++)
+            for (size_t k = first_code_token(lines[j]); k < lines[j].tokens.size(); k++)
                 if (lines[j].tokens[k].kind != FmtToken::Kind::Comment)
                     code_count++;
             if (code_count < 2)
                 continue;
+            size_t width = lines[j].tokens[first].text.size();
+            if (first != first_code_token(lines[j]))
+                width += 4;
             lines[j].align_pad_after = first;
-            lines[j].align_pad = max_name - lines[j].tokens[first].text.size();
+            lines[j].align_pad = max_name - width;
         }
     }
 

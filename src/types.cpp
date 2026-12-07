@@ -219,6 +219,7 @@ TypePtr instantiate_generic_impl(const TypePtr& tmpl, const std::vector<TypePtr>
     for (auto& f : tmpl->fields) {
         Field copy;
         copy.name = f.name;
+        copy.pub = f.pub;
         copy.pos = f.pos;
         copy.type = substitute_generic_type(f.type, local, cache);
         inst->fields.push_back(std::move(copy));
@@ -230,6 +231,7 @@ TypePtr instantiate_generic_impl(const TypePtr& tmpl, const std::vector<TypePtr>
         for (auto& f : v.fields) {
             Field field;
             field.name = f.name;
+            field.pub = f.pub;
             field.pos = f.pos;
             field.type = substitute_generic_type(f.type, local, cache);
             copy.fields.push_back(std::move(field));

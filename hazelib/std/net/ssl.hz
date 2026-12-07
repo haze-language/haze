@@ -127,11 +127,11 @@ extern (C) SSL_CTX_check_private_key(context ptr) i32 = "SSL_CTX_check_private_k
 
 /// Run a control command on a context.
 extern (C) SSL_CTX_ctrl(context ptr, command i32, large i32, argument ptr) i64 =
-    "SSL_CTX_ctrl"
+"SSL_CTX_ctrl"
 
 /// Limit the certificate chain depth.
 extern (C) SSL_CTX_set_verify_depth(context ptr, depth i32) =
-    "SSL_CTX_set_verify_depth"
+"SSL_CTX_set_verify_depth"
 
 /// Allocate a stream from a context.
 extern (C) SSL_new(context ptr) ptr = "SSL_new"
@@ -177,7 +177,7 @@ extern (C) ERR_get_error() u64 = "ERR_get_error"
 
 /// Render an OpenSSL error code into a caller-provided buffer.
 extern (C) ERR_error_string_n(code u64, buffer ptr, length u64) =
-    "ERR_error_string_n"
+"ERR_error_string_n"
 
 /// Return the protocol code for `version`.
 pub pure fn version_code(version TlsVersion) i32 => match version {
@@ -253,12 +253,12 @@ pub fn server_context(certificate_file str,
         return Error(SslContextFailed(openssl_error()))
     if SSL_CTX_use_certificate_file(handle,
         cstr::from_str(certificate_file), FILETYPE_PEM) != 1 {
-        SSL_CTX_free(handle)
+            SSL_CTX_free(handle)
         return Error(SslCertificateFailed(certificate_file))
     }
     if SSL_CTX_use_PrivateKey_file(handle,
         cstr::from_str(private_key_file), FILETYPE_PEM) != 1 {
-        SSL_CTX_free(handle)
+            SSL_CTX_free(handle)
         return Error(SslPrivateKeyFailed(private_key_file))
     }
     if SSL_CTX_check_private_key(handle) != 1 {
@@ -276,7 +276,11 @@ pub fn free_context(context Context) {
 
 /// Enable or disable peer certificate verification.
 pub fn set_verify(context Context, enabled bool) {
-    const mode = if enabled { VERIFY_PEER } else { VERIFY_NONE }
+    const mode = if enabled {
+        VERIFY_PEER
+    } else {
+        VERIFY_NONE
+    }
     SSL_CTX_set_verify(context.handle, mode, ptr::null())
 }
 
@@ -335,7 +339,7 @@ pub fn connect(context Context, connection Connection,
     const handle = new_stream(context, connection)?
     if SSL_ctrl(handle, CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_HOST_NAME,
         ptr::from_cstr(cstr::from_str(host))) != 1 {
-        SSL_free(handle)
+            SSL_free(handle)
         return Error(SslHandshakeFailed(openssl_error()))
     }
     if SSL_set1_host(handle, cstr::from_str(host)) != 1 {
@@ -351,11 +355,11 @@ pub fn connect(context Context, connection Connection,
         return Error(SslHandshakeFailed(reason))
     }
     return Success(SslStream {
-        handle = handle,
-        context = context,
-        connection = connection,
-        closed = false
-    })
+            handle = handle,
+            context = context,
+            connection = connection,
+            closed = false
+        })
 }
 
 /// Accept a TLS server stream.
@@ -368,11 +372,11 @@ pub fn accept(context Context,
         return Error(SslHandshakeFailed(reason))
     }
     return Success(SslStream {
-        handle = handle,
-        context = context,
-        connection = connection,
-        closed = false
-    })
+            handle = handle,
+            context = context,
+            connection = connection,
+            closed = false
+        })
 }
 
 /// Read up to `max_bytes` decrypted bytes.
@@ -384,7 +388,11 @@ pub fn read(stream SslStream, max_bytes u64) Result[bytes, SslError]
 {
     if stream.closed || stream.handle == ptr::null()
         return Error(SslClosed)
-    const request = if max_bytes < MAX_IO { max_bytes } else { MAX_IO }
+    const request = if max_bytes < MAX_IO {
+        max_bytes
+    } else {
+        MAX_IO
+    }
     const buffer = bytes::new(request)
     for {
         const result = SSL_read(stream.handle, bytes::ptr(buffer),
@@ -417,7 +425,11 @@ pub fn write(stream SslStream, data bytes) Result[u64, SslError] {
     var offset u64 = 0
     for offset < data.len {
         const remaining = data.len - offset
-        const request = if remaining < MAX_IO { remaining } else { MAX_IO }
+        const request = if remaining < MAX_IO {
+            remaining
+        } else {
+            MAX_IO
+        }
         const piece = bytes::slice(data, offset, offset + request)
         const result = SSL_write(stream.handle, bytes::ptr(piece),
             trunc[i32](request))
@@ -491,14 +503,14 @@ pub fn close(stream SslStream) Result[bool, SslError] {
 /// Return a human-readable description of `reason`.
 pub fn message(reason SslError) str => match reason {
     SslInitializationFailed(text) => "TLS initialization failed: " + text
-    SslContextFailed(text)       => "TLS context failed: " + text
-    SslCertificateFailed(path)   => "could not load certificate " + path
-    SslPrivateKeyFailed(path)    => "could not load private key " + path
-    SslHandshakeFailed(text)     => "TLS handshake failed: " + text
-    SslVerificationFailed(code)  => "certificate verification failed: " + $"{code}"
-    SslReadFailed(text)          => "TLS read failed: " + text
-    SslWriteFailed(text)         => "TLS write failed: " + text
-    SslClosed                    => "TLS stream is closed"
-    SslShutdownFailed(text)      => "TLS shutdown failed: " + text
-    SslUnsupported(operation)    => "unsupported TLS operation: " + operation
+    SslContextFailed(text)        => "TLS context failed: " + text
+    SslCertificateFailed(path)    => "could not load certificate " + path
+    SslPrivateKeyFailed(path)     => "could not load private key " + path
+    SslHandshakeFailed(text)      => "TLS handshake failed: " + text
+    SslVerificationFailed(code)   => "certificate verification failed: " + $"{code}"
+    SslReadFailed(text)           => "TLS read failed: " + text
+    SslWriteFailed(text)          => "TLS write failed: " + text
+    SslClosed                     => "TLS stream is closed"
+    SslShutdownFailed(text)       => "TLS shutdown failed: " + text
+    SslUnsupported(operation)     => "unsupported TLS operation: " + operation
 }

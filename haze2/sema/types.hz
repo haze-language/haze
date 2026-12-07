@@ -23,14 +23,14 @@ pub type Type =
     | TUnknown
 
 pub type FieldInfo {
-    name str
-    ty   Type
+    pub name str
+    pub ty   Type
 }
 
 pub type VariantInfo {
-    name     str
-    sum_name str
-    fields   List[FieldInfo]
+    pub name     str
+    pub sum_name str
+    pub fields   List[FieldInfo]
 }
 
 pub type TypeInfo =
@@ -41,7 +41,7 @@ pub type TypeInfo =
     | GenericTypeInfo(name str, params List[str])
 
 pub type TypeTable {
-    entries Map[i32, Type]
+    pub entries Map[i32, Type]
 }
 
 pub type TypeNameTable {
@@ -49,26 +49,26 @@ pub type TypeNameTable {
 }
 
 pub type TypeBindings {
-    entries Map[str, Type]
+    pub entries Map[str, Type]
 }
 
 pub type TypeArgsTable {
-    entries Map[str, List[Type]]
+    pub entries Map[str, List[Type]]
 }
 
 pub type NamedTypes {
-    entries Map[str, Type]
+    pub entries Map[str, Type]
 }
 
 pub type Binding {
-    ty       Type
-    is_const bool
+    pub ty       Type
+    pub is_const bool
 }
 
 pub type FunctionSignature {
-    name   str
-    params List[Type]
-    ret    Type
+    pub name   str
+    pub params List[Type]
+    pub ret    Type
 }
 
 pub type Scope {

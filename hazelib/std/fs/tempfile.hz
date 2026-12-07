@@ -305,14 +305,14 @@ pub fn remove_temp_dir(directory TempDir) Result[bool, TempError] {
 
 /// Return a human-readable description of `reason`.
 pub fn message(reason TempError) str => match reason {
-    TempCreateFailed(path)          => "could not create temporary path " + path
-    TempWriteFailed(path)           => "could not write temporary file " + path
-    TempReadFailed(path)            => "could not read temporary file " + path
-    TempRemoveFailed(path)          => "could not remove temporary path " + path
-    TempRenameFailed(from, to)      => "could not move " + from + " to " + to
-    TempDestinationExists(path)     => "destination already exists: " + path
-    TempNoDirectory                 => "no usable temporary directory"
-    TempRandomFailed                => "could not obtain random bytes"
+    TempCreateFailed(path)      => "could not create temporary path " + path
+    TempWriteFailed(path)       => "could not write temporary file " + path
+    TempReadFailed(path)        => "could not read temporary file " + path
+    TempRemoveFailed(path)      => "could not remove temporary path " + path
+    TempRenameFailed(from, to)  => "could not move " + from + " to " + to
+    TempDestinationExists(path) => "destination already exists: " + path
+    TempNoDirectory             => "no usable temporary directory"
+    TempRandomFailed            => "could not obtain random bytes"
 }
 
 test "temporary file round trip" {

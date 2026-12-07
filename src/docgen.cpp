@@ -357,6 +357,7 @@ struct DocField {
     std::string name;
     std::string type;
     std::string doc;
+    bool pub = false;
 };
 
 struct DocVariant {
@@ -498,7 +499,8 @@ std::string type_signature(const TypePtr& t) {
                 for (size_t i = 0; i < variant.fields.size(); i++) {
                     if (i)
                         out << ", ";
-                    out << variant.fields[i].name << " " << type_name(variant.fields[i].type);
+                    out << (variant.fields[i].pub ? "pub " : "") << variant.fields[i].name << " "
+                        << type_name(variant.fields[i].type);
                 }
                 out << ")";
             }
@@ -588,6 +590,7 @@ DocField field_item(const Field& field, const std::vector<std::string>& lines) {
     DocField out;
     out.name = field.name;
     out.type = type_name(field.type);
+    out.pub = field.pub;
     out.doc = doc_before(lines, field.pos.line);
     return out;
 }
@@ -637,6 +640,7 @@ DocModule build_module(const fs::path& path, const std::string& name) {
             DocField out;
             out.name = field.name;
             out.type = type_name(field.type);
+            out.pub = field.pub;
             if (field.pos.line > type->pos.line)
                 out.doc = doc_before(lines, field.pos.line);
             item.fields.push_back(std::move(out));
@@ -650,6 +654,7 @@ DocModule build_module(const fs::path& path, const std::string& name) {
                 DocField f;
                 f.name = field.name;
                 f.type = type_name(field.type);
+                f.pub = field.pub;
                 if (field.pos.line > variant.pos.line)
                     f.doc = doc_before(lines, field.pos.line);
                 out.fields.push_back(std::move(f));
@@ -858,9 +863,9 @@ std::string render_fields_html(const std::vector<DocField>& fields) {
     out << "<table class=\"fields\"><thead><tr><th>Field</th><th>Type</th>"
            "<th>Description</th></tr></thead><tbody>";
     for (auto& field : fields) {
-        out << "<tr><td><code>" << escape_html(field.name) << "</code></td><td><code>"
-            << escape_html(field.type) << "</code></td><td>" << render_inline_html(field.doc)
-            << "</td></tr>";
+        out << "<tr><td><code>" << (field.pub ? "pub " : "") << escape_html(field.name)
+            << "</code></td><td><code>" << escape_html(field.type) << "</code></td><td>"
+            << render_inline_html(field.doc) << "</td></tr>";
     }
     out << "</tbody></table>";
     return out.str();
@@ -877,7 +882,8 @@ std::string render_variants_html(const std::vector<DocVariant>& variants) {
         for (size_t i = 0; i < variant.fields.size(); i++) {
             if (i)
                 fields += ", ";
-            fields += variant.fields[i].name + " " + variant.fields[i].type;
+            fields += (variant.fields[i].pub ? "pub " : "") + variant.fields[i].name + " " +
+                      variant.fields[i].type;
         }
         out << "<tr><td><code>" << escape_html(variant.name) << "</code></td><td><code>"
             << escape_html(fields) << "</code></td><td>" << render_inline_html(variant.doc)
@@ -1580,8 +1586,8 @@ std::string render_module_markdown(const DocModule& module, const std::string& g
             if (!item.fields.empty()) {
                 out << "| Field | Type | Description |\n| --- | --- | --- |\n";
                 for (auto& field : item.fields)
-                    out << "| `" << field.name << "` | `" << field.type << "` | " << field.doc
-                        << " |\n";
+                    out << "| `" << (field.pub ? "pub " : "") << field.name << "` | `"
+                        << field.type << "` | " << field.doc << " |\n";
                 out << "\n";
             }
             if (!item.variants.empty()) {
@@ -1591,7 +1597,8 @@ std::string render_module_markdown(const DocModule& module, const std::string& g
                     for (size_t i = 0; i < variant.fields.size(); i++) {
                         if (i)
                             fields += ", ";
-                        fields += variant.fields[i].name + " " + variant.fields[i].type;
+                        fields += (variant.fields[i].pub ? "pub " : "") + variant.fields[i].name +
+                                  " " + variant.fields[i].type;
                     }
                     out << "| `" << variant.name << "` | `" << fields << "` | " << variant.doc
                         << " |\n";
@@ -1637,8 +1644,8 @@ std::string render_module_asciidoc(const DocModule& module, const std::string& g
             if (!item.fields.empty()) {
                 out << "[cols=\"1,1,2\",options=\"header\"]\n|===\n| Field | Type | Description\n";
                 for (auto& field : item.fields)
-                    out << "| `" << field.name << "` | `" << field.type << "` | " << field.doc
-                        << "\n";
+                    out << "| `" << (field.pub ? "pub " : "") << field.name << "` | `"
+                        << field.type << "` | " << field.doc << "\n";
                 out << "|===\n\n";
             }
             if (!item.variants.empty()) {
@@ -1649,7 +1656,8 @@ std::string render_module_asciidoc(const DocModule& module, const std::string& g
                     for (size_t i = 0; i < variant.fields.size(); i++) {
                         if (i)
                             fields += ", ";
-                        fields += variant.fields[i].name + " " + variant.fields[i].type;
+                        fields += (variant.fields[i].pub ? "pub " : "") + variant.fields[i].name +
+                                  " " + variant.fields[i].type;
                     }
                     out << "| `" << variant.name << "` | `" << fields << "` | " << variant.doc
                         << "\n";

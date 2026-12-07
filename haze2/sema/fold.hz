@@ -111,8 +111,8 @@ pub type Value =
     | VUnknown
 
 pub type EnvEntry {
-    name  str
-    value Value
+    pub name  str
+    pub value Value
 }
 
 pub type ConstValue {
@@ -121,13 +121,13 @@ pub type ConstValue {
 }
 
 pub type EvalState {
-    functions    List[FunctionDecl]
-    constants    List[ConstValue]
-    variants     List[VariantInfo]
-    expr_types   TypeTable
-    stack        List[str]
-    depth        i32
-    call_targets Map[i32, str]
+    pub functions    List[FunctionDecl]
+    pub constants    List[ConstValue]
+    pub variants     List[VariantInfo]
+    pub expr_types   TypeTable
+    pub stack        List[str]
+    pub depth        i32
+    pub call_targets Map[i32, str]
 }
 
 fn const_get(state EvalState, name str) Option[Value] {
@@ -1233,7 +1233,7 @@ pub fn resolve_constants(
 }
 
 pub type ConvertState {
-    next_id i32
+    pub next_id i32
 }
 
 fn fresh(state ConvertState) i32 {

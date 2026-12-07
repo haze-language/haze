@@ -911,6 +911,9 @@ Program load_program(const std::string& entry_path,
             trait->module = ctx.name;
             trait->name = prefix + trait->name;
         }
+        for (auto& impl : ctx.program.impls)
+            for (auto& fn : impl->methods)
+                fn->module = ctx.name;
         for (auto& t : ctx.program.tests)
             t->module = ctx.name;
     }

@@ -3,14 +3,14 @@
 use std/fmt {repeat}
 
 pub type Pos {
-    offset i32
-    line   i32
-    col    i32
+    pub offset i32
+    pub line   i32
+    pub col    i32
 }
 
 pub type Span {
-    start Pos
-    end   Pos
+    pub start Pos
+    pub end   Pos
 }
 
 pub type DiagnosticKind enum {

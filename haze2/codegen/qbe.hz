@@ -106,7 +106,7 @@ use ../sema/fold {ConstValue, ConvertState, resolve_constants, value_to_expr}
 use std/fmt {join}
 
 pub type CodegenOptions {
-    release bool
+    pub release bool
 }
 
 pub fn default_codegen_options() CodegenOptions => CodegenOptions { release = false }

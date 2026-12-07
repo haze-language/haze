@@ -539,12 +539,14 @@ DeclInfo make_type_decl(const Type& type, const fs::path& path,
     } else if (type.kind == Type::Kind::Record) {
         d.signature = "type " + type.name + " {";
         for (auto& f : type.fields)
-            d.signature += "\n    " + f.name + " " + type_text(f.type);
+            d.signature += "\n    " + std::string(f.pub ? "pub " : "") + f.name + " " +
+                           type_text(f.type);
         d.signature += "\n}";
     } else if (type.kind == Type::Kind::ExternRecord) {
         d.signature = "type " + type.name + " extern {";
         for (auto& f : type.fields)
-            d.signature += "\n    " + f.name + " " + type_text(f.type);
+            d.signature += "\n    " + std::string(f.pub ? "pub " : "") + f.name + " " +
+                           type_text(f.type);
         d.signature += "\n}";
     } else if (type.kind == Type::Kind::Enum) {
         d.signature = "type " + type.name + " enum {";
@@ -560,7 +562,8 @@ DeclInfo make_type_decl(const Type& type, const fs::path& path,
                 for (size_t i = 0; i < v.fields.size(); i++) {
                     if (i)
                         d.signature += ", ";
-                    d.signature += v.fields[i].name + " " + type_text(v.fields[i].type);
+                    d.signature += std::string(v.fields[i].pub ? "pub " : "") + v.fields[i].name +
+                                   " " + type_text(v.fields[i].type);
                 }
                 d.signature += ")";
             }
@@ -946,7 +949,8 @@ private:
         std::regex type_re(R"(^\s*(pub\s+)?type\s+([A-Za-z_][A-Za-z0-9_]*)\s*([={].*)?$)");
         std::regex global_re(
             R"(^\s*(pub\s+)?const\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*\s*(?:\[[^\]]*\])?))");
-        std::regex field_re(R"(^\s*([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][^\s]*)\s*$)");
+        std::regex field_re(
+            R"(^\s*(pub\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][^\s]*)\s*$)");
 
         Type* current_type = nullptr;
         for (size_t i = 0; i < lines.size(); i++) {
@@ -1036,8 +1040,9 @@ private:
                 }
                 if (std::regex_search(line, m, field_re)) {
                     Field field;
-                    field.name = m[1].str();
-                    field.type = t_unknown(m[2].str());
+                    field.pub = m[1].matched;
+                    field.name = m[2].str();
+                    field.type = t_unknown(m[3].str());
                     field.pos = Pos{static_cast<int>(i) + 1, 1};
                     current_type->fields.push_back(field);
                 }

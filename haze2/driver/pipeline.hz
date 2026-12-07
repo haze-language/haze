@@ -51,31 +51,31 @@ extern (C) isatty(fd i32) i32 = "isatty"
 extern (C) qbe_compile_file(in_path cstr, out_path cstr, target cstr) i32 = "qbe_compile_file"
 
 pub type CompileOptions {
-    optimize bool
-    release  bool
+    pub optimize bool
+    pub release  bool
 }
 
 pub type BuildOptions {
-    target    str
-    cc        str
-    runtime   str
-    argv0     str
-    dynamic   bool
-    keep      bool
-    verbose   bool
-    link_dirs List[str]
-    link_libs List[str]
+    pub target    str
+    pub cc        str
+    pub runtime   str
+    pub argv0     str
+    pub dynamic   bool
+    pub keep      bool
+    pub verbose   bool
+    pub link_dirs List[str]
+    pub link_libs List[str]
 }
 
 pub type Artifact {
-    dir  str
-    path str
+    pub dir  str
+    pub path str
 }
 
 pub type RunOutput {
-    code   i32
-    stdout str
-    stderr str
+    pub code   i32
+    pub stdout str
+    pub stderr str
 }
 
 pub fn options() CompileOptions => CompileOptions { optimize = true, release = false }

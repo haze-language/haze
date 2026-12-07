@@ -1,0 +1,8 @@
+// A record literal cannot initialise a private field from another module.
+
+use lib/pub_fields_mod {Mixed}
+
+fn main() {
+    const mixed = Mixed { hidden = 1, open = 2 }
+    print(mixed.open)
+}

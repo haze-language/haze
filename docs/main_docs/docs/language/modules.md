@@ -72,6 +72,17 @@ pub pure fn total(order Order) i32 => order.qty * order.price
 
 Importing or qualifying a private name is an error. A wildcard import skips private names.
 
+Record fields are readable from other modules, but they are writable only inside the module that declares the record. Mark a field `pub` to allow other modules to assign it or to construct the record with a literal.
+
+```haze
+pub type DivRem {
+    quotient      BigInt
+    pub remainder BigInt
+}
+```
+
+Another module can read both fields, but it can only write `remainder`. Constructing a record from another module requires every field in the literal to be `pub`.
+
 ## Standard Library
 
 The standard library lives under `std/` in the `hazelib` directory next to the compiler. An import beginning with `std/` is first looked up relative to the importing file, then under the standard library root.
