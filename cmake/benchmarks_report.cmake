@@ -370,7 +370,7 @@ set(report "# Haze Benchmarks\n\n")
 string(APPEND report "Benchmarked **${RUN_STARTED}** through **${RUN_FINISHED}**.\n\n")
 
 string(APPEND report "## Machine\n\n")
-string(APPEND report "| | |\n| --- | --- |\n")
+string(APPEND report "| Statistic | Value |\n| --- | --- |\n")
 string(APPEND report "| Host | ${HOSTNAME} |\n")
 string(APPEND report "| OS | ${OS_NAME} ${OS_RELEASE} |\n")
 string(APPEND report "| Kernel | ${UNAME} |\n")
