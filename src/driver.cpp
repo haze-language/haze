@@ -97,7 +97,8 @@ void usage(FILE* f) {
                     "  run     [f.hz]    compile and run an executable\n"
                     "  prof    [f.hz]    profile a program and print per-function timings\n"
                     "  check   [f.hz]    parse and type-check without generating output\n"
-                    "  fmt     [f.hz]    format a source file and print to stdout\n"
+                    "  fmt     [f.hz]    format a source file or every .hz file in a\n"
+                    "                    directory recursively and print to stdout\n"
                     "  ast     [f.hz]    print the parsed syntax tree as a colored tree\n"
 
                     "  test    [path]    run tests in a file or directory\n"
@@ -202,14 +203,14 @@ int command_help(const std::string& name) {
         return 0;
     }
     if (name == "fmt") {
-        std::fprintf(f, "usage: haze fmt [-w] [-fcheck] [-stdin] <file.hz>\n"
+        std::fprintf(f, "usage: haze fmt [-w] [-fcheck] [-stdin] <file.hz|dir>\n"
                         "\n"
-                        "Format a haze source file. By default the formatted source is\n"
-                        "written to stdout.\n"
+                        "Format a haze source file or every .hz file in a directory\n"
+                        "recursively. By default the formatted source is written to stdout.\n"
                         "\n"
                         "options:\n"
-                        "  -w       write the formatted output back to the file\n"
-                        "  -fcheck  fail if the file is not already formatted\n"
+                        "  -w       write the formatted output back to the file(s)\n"
+                        "  -fcheck  fail if any file is not already formatted\n"
                         "  -stdin   read source from standard input (takes no file)\n");
         return 0;
     }
@@ -2419,27 +2420,53 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (positional.size() != 2) {
-                std::fprintf(stderr, "haze: fmt expects one .hz file\n");
+                std::fprintf(stderr, "haze: fmt expects one .hz file or directory\n");
                 return 2;
             }
             try {
-                fs::path path(positional[1]);
-                if (!fs::is_regular_file(path))
-                    throw std::runtime_error("input file not found: " + path.string());
-                std::string source = read_file(path);
-                std::string formatted = haze::format_source(source);
-                if (opt.format_check) {
-                    if (formatted != source) {
-                        std::fprintf(stderr, "haze: %s is not formatted\n", path.string().c_str());
-                        return 1;
+                fs::path root(positional[1]);
+                if (!fs::exists(root))
+                    throw std::runtime_error("input file not found: " + root.string());
+
+                std::vector<fs::path> files;
+                if (fs::is_regular_file(root)) {
+                    files.push_back(root);
+                } else if (fs::is_directory(root)) {
+                    std::error_code ec;
+                    for (fs::recursive_directory_iterator
+                             it(root, fs::directory_options::skip_permission_denied, ec),
+                         end;
+                         it != end; it.increment(ec)) {
+                        if (ec)
+                            break;
+                        if (!it->is_regular_file())
+                            continue;
+                        if (lower(it->path().extension().string()) == ".hz")
+                            files.push_back(it->path());
                     }
-                    return 0;
+                    std::sort(files.begin(), files.end());
+                } else {
+                    throw std::runtime_error("input file not found: " + root.string());
                 }
-                if (opt.format_write)
-                    write_file(path, formatted);
-                else
-                    std::fwrite(formatted.data(), 1, formatted.size(), stdout);
-                return 0;
+
+                bool failed = false;
+                for (const fs::path& path : files) {
+                    std::string source = read_file(path);
+                    std::string formatted = haze::format_source(source);
+                    if (opt.format_check) {
+                        if (formatted != source) {
+                            std::fprintf(stderr, "haze: %s is not formatted\n",
+                                         path.string().c_str());
+                            failed = true;
+                        }
+                        continue;
+                    }
+                    if (opt.format_write)
+                        write_file(path, formatted);
+                    else
+                        std::fwrite(formatted.data(), 1, formatted.size(), stdout);
+                }
+                return failed ? 1 : 0;
             } catch (const std::exception& e) {
                 std::fprintf(stderr, "haze: %s\n", e.what());
                 return 1;

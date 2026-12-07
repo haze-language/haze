@@ -20,6 +20,8 @@ The compiler is a single executable named `haze`. It compiles one entry file, fo
 | `haze fmt file.hz`         | Format to standard output                                                         |
 | `haze fmt -w file.hz`      | Format in place                                                                   |
 | `haze fmt -fcheck file.hz` | Fail if the file is not formatted                                                 |
+| `haze fmt -w dir`          | Format every `.hz` file under a directory recursively, in place                    |
+| `haze fmt -fcheck dir`     | Fail if any `.hz` file under a directory is not formatted                         |
 | `haze fmt -stdin`          | Read source from standard input and write formatted source                        |
 | `haze ast file.hz`         | Parse and print the syntax tree                                                   |
 | `haze test path`           | Run test blocks in a file or directory                                            |
@@ -192,7 +194,7 @@ Platform aliases such as `linux/amd64`, `darwin/arm64`, and `windows/amd64` are 
 
 ## Formatting
 
-`haze fmt` uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into `=>` bodies. It also rewrites an exhaustive two-arm `match` with an empty `Success`/`Error` or `Some`/`None` arm into an equivalent `if ... is ...` expression. `-w` writes the result back; `-fcheck` exits non-zero when the file is not formatted.
+`haze fmt` uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into `=>` bodies. It also rewrites an exhaustive two-arm `match` with an empty `Success`/`Error` or `Some`/`None` arm into an equivalent `if ... is ...` expression. `-w` writes the result back; `-fcheck` exits non-zero when the file is not formatted. When given a directory, `haze fmt` processes every `.hz` file beneath it recursively.
 
 The formatter does not type-check and does not evaluate `@cfg`. A malformed token stream fails to format.
 
