@@ -668,7 +668,7 @@ struct WorkerPool {
 #endif
 };
 
-void* g_mark_items[MARK_STACK] = {};
+void* g_mark_items[MARK_STACK];
 
 struct Heap {
     uint8_t* base = nullptr;
@@ -688,11 +688,11 @@ struct Heap {
     // for a huge reservation).
     uint32_t fresh_next = 0;
 
-    TypeDesc types[MAX_TYPES] = {};
+    TypeDesc types[MAX_TYPES];
     uint32_t ntypes = 1;
     // Direct-mapped cache for type_for_size: packs (aligned_size << 32) | id.
     // 512 entries covers every ordinary size class without collisions.
-    std::atomic<uint64_t> size_type_cache[SIZE_TYPE_CACHE] = {};
+    std::atomic<uint64_t> size_type_cache[SIZE_TYPE_CACHE];
 
     uint8_t epoch = 1;
     std::atomic<bool> initialized{false};
@@ -730,7 +730,7 @@ struct Heap {
 
     // Remembered set for mutable old->young stores.  Overflow falls back to a
     // full collection so correctness never depends on the set fitting.
-    void* remembered[REMEMBER_CAP] = {};
+    void* remembered[REMEMBER_CAP];
     std::atomic<uint32_t> remembered_count{0};
     std::atomic<uint32_t> remembered_overflow{0};
 
@@ -740,12 +740,12 @@ struct Heap {
     size_t los_size = 0;
     uint8_t* los_cursor = nullptr;
     uint8_t* los_end = nullptr;
-    void* los_free[LOS_CLASSES] = {};
-    LargeObj large[MAX_LARGE] = {};
+    void* los_free[LOS_CLASSES];
+    LargeObj large[MAX_LARGE];
     uint32_t nlarge = 0;
 
     // Opportunistic evacuation state.
-    uint32_t evac_candidates[MAX_EVAC_CANDIDATES] = {};
+    uint32_t evac_candidates[MAX_EVAC_CANDIDATES];
     uint32_t nevac_candidates = 0;
     uint8_t* evac_cursor = nullptr;
     uint8_t* evac_limit = nullptr;
@@ -753,10 +753,10 @@ struct Heap {
     bool evac_active = false;
     bool in_minor = false;
 
-    void** global_roots[MAX_GLOBAL_ROOTS] = {};
+    void** global_roots[MAX_GLOBAL_ROOTS];
     uint32_t nroots = 0;
 
-    void* pinned[MAX_PINNED] = {};
+    void* pinned[MAX_PINNED];
     uint32_t npinned = 0;
 
     std::atomic<bool> gc_requested{false};
@@ -773,7 +773,7 @@ struct Heap {
     uint32_t workers = 1;
     WorkerPool pool;
 
-    Mutator* mutators[MAX_MUTATORS] = {};
+    Mutator* mutators[MAX_MUTATORS];
     uint32_t nmutators = 0;
 
     bool init();
