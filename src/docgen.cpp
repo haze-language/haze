@@ -856,18 +856,45 @@ std::string join_notes(const std::vector<std::string>& notes) {
     return out.str();
 }
 
+struct FieldSection {
+    bool pub = false;
+    std::vector<const DocField*> fields;
+};
+
+std::vector<FieldSection> field_sections(const std::vector<DocField>& fields) {
+    FieldSection public_fields{true, {}};
+    FieldSection private_fields{false, {}};
+    for (auto& field : fields) {
+        if (field.pub)
+            public_fields.fields.push_back(&field);
+        else
+            private_fields.fields.push_back(&field);
+    }
+    std::vector<FieldSection> sections;
+    if (!public_fields.fields.empty())
+        sections.push_back(std::move(public_fields));
+    if (!private_fields.fields.empty())
+        sections.push_back(std::move(private_fields));
+    return sections;
+}
+
 std::string render_fields_html(const std::vector<DocField>& fields) {
     if (fields.empty())
         return {};
     std::ostringstream out;
-    out << "<table class=\"fields\"><thead><tr><th>Field</th><th>Type</th>"
-           "<th>Description</th></tr></thead><tbody>";
-    for (auto& field : fields) {
-        out << "<tr><td><code>" << (field.pub ? "pub " : "") << escape_html(field.name)
-            << "</code></td><td><code>" << escape_html(field.type) << "</code></td><td>"
-            << render_inline_html(field.doc) << "</td></tr>";
+    for (auto& section : field_sections(fields)) {
+        out << "<div class=\"field-group " << (section.pub ? "public" : "private") << "\">";
+        out << "<h4 class=\"fields-heading\">" << (section.pub ? "Public fields" : "Private fields")
+            << "</h4>";
+        out << "<table class=\"fields\"><thead><tr><th>Field</th><th>Type</th>"
+               "<th>Description</th></tr></thead><tbody>";
+        for (auto* field : section.fields) {
+            out << "<tr><td><code>" << escape_html(field->name) << "</code></td><td><code>"
+                << escape_html(field->type) << "</code></td><td>"
+                << render_inline_html(field->doc) << "</td></tr>";
+        }
+        out << "</tbody></table></div>";
     }
-    out << "</tbody></table>";
     return out.str();
 }
 
@@ -1203,6 +1230,7 @@ a { color: var(--link-color); }
 }
 html.dark #dark-mode-toggle, html.show-private #private-toggle { color: #ff5c5c; }
 html:not(.show-private) .doc-node.private,
+html:not(.show-private) .field-group.private,
 html:not(.show-private) h2.group.private-only { display: none; }
 .doc-nav #search { position: relative; margin: 0.6rem 1.2rem 1rem 1.2rem; }
 .doc-nav #search input {
@@ -1291,6 +1319,23 @@ pre code { padding: 0; background: transparent; }
 table { border-collapse: collapse; width: 100%; margin: 0.8rem 0 1.4rem; }
 table th, table td { text-align: left; padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--title-bottom-line-color); }
 table th { border-bottom: 2px solid var(--code-signature-border-color); }
+.doc-node .field-group { margin: 1rem 0 1.4rem; }
+.doc-node .field-group table { margin: 0.35rem 0 0; }
+.doc-node .fields-heading {
+    margin: 0 0 0.35rem;
+    padding-left: 0.55rem;
+    border-left: 3px solid var(--code-signature-border-color);
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.5;
+    letter-spacing: normal;
+    text-transform: none;
+    opacity: 1;
+}
+.doc-node .field-group.private .fields-heading {
+    border-left-color: var(--title-bottom-line-color);
+    color: var(--footer-text-color);
+}
 .doc-content .group { margin-top: 2.4rem; font-size: 1.1rem; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.7; }
 .doc-content .footer {
     margin-top: 3rem;
@@ -1584,11 +1629,15 @@ std::string render_module_markdown(const DocModule& module, const std::string& g
             if (!item.notes.empty())
                 out << "```\n" << join_notes(item.notes) << "\n```\n\n";
             if (!item.fields.empty()) {
-                out << "| Field | Type | Description |\n| --- | --- | --- |\n";
-                for (auto& field : item.fields)
-                    out << "| `" << (field.pub ? "pub " : "") << field.name << "` | `"
-                        << field.type << "` | " << field.doc << " |\n";
-                out << "\n";
+                for (auto& section : field_sections(item.fields)) {
+                    out << "**" << (section.pub ? "Public fields" : "Private fields")
+                        << "**\n\n";
+                    out << "| Field | Type | Description |\n| --- | --- | --- |\n";
+                    for (auto* field : section.fields)
+                        out << "| `" << field->name << "` | `" << field->type << "` | "
+                            << field->doc << " |\n";
+                    out << "\n";
+                }
             }
             if (!item.variants.empty()) {
                 out << "| Variant | Fields | Description |\n| --- | --- | --- |\n";
@@ -1642,11 +1691,16 @@ std::string render_module_asciidoc(const DocModule& module, const std::string& g
             if (!item.notes.empty())
                 out << "----\n" << join_notes(item.notes) << "\n----\n\n";
             if (!item.fields.empty()) {
-                out << "[cols=\"1,1,2\",options=\"header\"]\n|===\n| Field | Type | Description\n";
-                for (auto& field : item.fields)
-                    out << "| `" << (field.pub ? "pub " : "") << field.name << "` | `"
-                        << field.type << "` | " << field.doc << "\n";
-                out << "|===\n\n";
+                for (auto& section : field_sections(item.fields)) {
+                    out << "*" << (section.pub ? "Public fields" : "Private fields")
+                        << "*\n\n";
+                    out << "[cols=\"1,1,2\",options=\"header\"]\n|===\n"
+                           "| Field | Type | Description\n";
+                    for (auto* field : section.fields)
+                        out << "| `" << field->name << "` | `" << field->type << "` | "
+                            << field->doc << "\n";
+                    out << "|===\n\n";
+                }
             }
             if (!item.variants.empty()) {
                 out << "[cols=\"1,1,2\",options=\"header\"]\n|===\n| Variant | Fields | "
