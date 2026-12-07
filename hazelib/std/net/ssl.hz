@@ -1,0 +1,504 @@
+//! TLS client and server streams backed by OpenSSL's libssl.
+//!
+//! Link with OpenSSL when using this module:
+//!
+//! ```text
+//! haze app.hz -l:ssl -l:crypto
+//! ```
+//!
+//! or add `libs = ["ssl", "crypto"]` to a project manifest. Windows builds
+//! need the matching OpenSSL import libraries. `std/net/server::Connection`
+//! supplies the TCP transport; `connect` and `accept` perform the TLS handshake
+//! on that descriptor.
+//!
+//! The module never falls back to an unverified connection: a failed
+//! certificate check is reported as `SslVerificationFailed`. Use
+//! `insecure_client_context` only for local testing.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/net/server {Connection, close_connection}
+
+/// Describe why a TLS operation failed.
+pub type SslError =
+    | SslInitializationFailed(reason str)
+    | SslContextFailed(reason str)
+    | SslCertificateFailed(path str)
+    | SslPrivateKeyFailed(path str)
+    | SslHandshakeFailed(reason str)
+    | SslVerificationFailed(code i64)
+    | SslReadFailed(reason str)
+    | SslWriteFailed(reason str)
+    | SslClosed
+    | SslShutdownFailed(reason str)
+    | SslUnsupported(operation str)
+
+/// TLS protocol versions accepted by `set_min_version`.
+pub type TlsVersion enum {
+    Tls12
+    Tls13
+}
+
+/// Owned `SSL_CTX` handle. A context must outlive every stream created from it.
+pub type Context {
+    handle ptr
+}
+
+/// Established TLS stream over a TCP connection.
+pub type SslStream {
+    handle     ptr
+    context    Context
+    connection Connection
+    closed     bool
+}
+
+/// `SSL_VERIFY_NONE`: do not request or verify a peer certificate.
+const VERIFY_NONE i32 = 0
+
+/// `SSL_VERIFY_PEER`: request and verify a peer certificate.
+const VERIFY_PEER i32 = 1
+
+/// `SSL_FILETYPE_PEM`, the certificate and key encoding used by `server_context`.
+const FILETYPE_PEM i32 = 1
+
+/// `SSL_CTRL_SET_TLSEXT_HOSTNAME`, used to send the SNI server name.
+const CTRL_SET_TLSEXT_HOSTNAME i32 = 55
+
+/// `SSL_CTRL_SET_MIN_PROTO_VERSION`, used to configure the protocol floor.
+const CTRL_SET_MIN_PROTO_VERSION i32 = 123
+
+/// `TLSEXT_NAMETYPE_host_name`, the SNI name type.
+const TLSEXT_NAMETYPE_HOST_NAME i32 = 0
+
+/// TLS 1.2 protocol version code.
+const TLS1_2_VERSION i32 = 771
+
+/// TLS 1.3 protocol version code.
+const TLS1_3_VERSION i32 = 772
+
+/// `SSL_ERROR_WANT_READ`: retry once the descriptor is readable.
+const ERROR_WANT_READ i32 = 2
+
+/// `SSL_ERROR_WANT_WRITE`: retry once the descriptor is writable.
+const ERROR_WANT_WRITE i32 = 3
+
+/// `SSL_ERROR_ZERO_RETURN`: the peer sent a clean close notification.
+const ERROR_ZERO_RETURN i32 = 6
+
+/// The largest single request accepted by `SSL_read` and `SSL_write`.
+const MAX_IO u64 = 2147483647
+
+/// Initialize OpenSSL's SSL library state.
+extern (C) OPENSSL_init_ssl(options u64, settings ptr) i32 = "OPENSSL_init_ssl"
+
+/// Return the TLS client method.
+extern (C) TLS_client_method() ptr = "TLS_client_method"
+
+/// Return the TLS server method.
+extern (C) TLS_server_method() ptr = "TLS_server_method"
+
+/// Allocate a new context from `method`.
+extern (C) SSL_CTX_new(method ptr) ptr = "SSL_CTX_new"
+
+/// Release a context.
+extern (C) SSL_CTX_free(context ptr) = "SSL_CTX_free"
+
+/// Set the certificate verification mode and optional callback.
+extern (C) SSL_CTX_set_verify(context ptr, mode i32, callback ptr) = "SSL_CTX_set_verify"
+
+/// Load the platform's default certificate authorities.
+extern (C) SSL_CTX_set_default_verify_paths(context ptr) i32 = "SSL_CTX_set_default_verify_paths"
+
+/// Load certificate authorities from a file or directory.
+extern (C) SSL_CTX_load_verify_locations(context ptr, file cstr,
+    directory cstr) i32 = "SSL_CTX_load_verify_locations"
+
+/// Load a certificate file into a context.
+extern (C) SSL_CTX_use_certificate_file(context ptr, file cstr,
+    kind i32) i32 = "SSL_CTX_use_certificate_file"
+
+/// Load a private-key file into a context.
+extern (C) SSL_CTX_use_PrivateKey_file(context ptr, file cstr,
+    kind i32) i32 = "SSL_CTX_use_PrivateKey_file"
+
+/// Check that the loaded certificate and private key match.
+extern (C) SSL_CTX_check_private_key(context ptr) i32 = "SSL_CTX_check_private_key"
+
+/// Run a control command on a context.
+extern (C) SSL_CTX_ctrl(context ptr, command i32, large i32, argument ptr) i64 =
+    "SSL_CTX_ctrl"
+
+/// Limit the certificate chain depth.
+extern (C) SSL_CTX_set_verify_depth(context ptr, depth i32) =
+    "SSL_CTX_set_verify_depth"
+
+/// Allocate a stream from a context.
+extern (C) SSL_new(context ptr) ptr = "SSL_new"
+
+/// Release a stream without closing the underlying descriptor.
+extern (C) SSL_free(stream ptr) = "SSL_free"
+
+/// Attach a connected socket descriptor to a stream.
+extern (C) SSL_set_fd(stream ptr, descriptor i32) i32 = "SSL_set_fd"
+
+/// Run the client handshake.
+extern (C) SSL_connect(stream ptr) i32 = "SSL_connect"
+
+/// Run the server handshake.
+extern (C) SSL_accept(stream ptr) i32 = "SSL_accept"
+
+/// Read up to `length` decrypted bytes.
+extern (C) SSL_read(stream ptr, buffer ptr, length i32) i32 = "SSL_read"
+
+/// Write up to `length` bytes.
+extern (C) SSL_write(stream ptr, buffer ptr, length i32) i32 = "SSL_write"
+
+/// Send a close notification and wait for the peer's notification.
+extern (C) SSL_shutdown(stream ptr) i32 = "SSL_shutdown"
+
+/// Return the `SSL_ERROR_*` value for the last call result.
+extern (C) SSL_get_error(stream ptr, result i32) i32 = "SSL_get_error"
+
+/// Return the peer certificate verification result.
+extern (C) SSL_get_verify_result(stream ptr) i64 = "SSL_get_verify_result"
+
+/// Configure the expected hostname for certificate verification.
+extern (C) SSL_set1_host(stream ptr, host cstr) i32 = "SSL_set1_host"
+
+/// Run a control command on a stream.
+extern (C) SSL_ctrl(stream ptr, command i32, large i32, argument ptr) i64 = "SSL_ctrl"
+
+/// Return the number of decrypted bytes already buffered.
+extern (C) SSL_pending(stream ptr) i32 = "SSL_pending"
+
+/// Return the next error code from the OpenSSL error queue.
+extern (C) ERR_get_error() u64 = "ERR_get_error"
+
+/// Render an OpenSSL error code into a caller-provided buffer.
+extern (C) ERR_error_string_n(code u64, buffer ptr, length u64) =
+    "ERR_error_string_n"
+
+/// Return the protocol code for `version`.
+pub pure fn version_code(version TlsVersion) i32 => match version {
+    TlsVersion.Tls12 => TLS1_2_VERSION
+    TlsVersion.Tls13 => TLS1_3_VERSION
+}
+
+/// Drain the OpenSSL error queue into a single human-readable message.
+fn openssl_error() str {
+    const code = ERR_get_error()
+    if code == 0
+        return "no OpenSSL error detail"
+    const buffer = bytes::new(256)
+    ERR_error_string_n(code, bytes::ptr(buffer), 256)
+    return match cstr::to_str(cstr::from_ptr(bytes::ptr(buffer))) {
+        Success(text) => text
+        Error(_)      => "unprintable OpenSSL error"
+    }
+}
+
+/// Initialize OpenSSL once before creating contexts.
+pub fn init() Result[bool, SslError] {
+    if OPENSSL_init_ssl(0, ptr::null()) == 1
+        return Success(true)
+    return Error(SslInitializationFailed(openssl_error()))
+}
+
+/// Create a client context with peer verification and the platform CA store.
+pub fn client_context() Result[Context, SslError] {
+    init()?
+    const method = TLS_client_method()
+    if method == ptr::null()
+        return Error(SslContextFailed(openssl_error()))
+    const handle = SSL_CTX_new(method)
+    if handle == ptr::null()
+        return Error(SslContextFailed(openssl_error()))
+    SSL_CTX_set_verify(handle, VERIFY_PEER, ptr::null())
+    if SSL_CTX_set_default_verify_paths(handle) != 1 {
+        SSL_CTX_free(handle)
+        return Error(SslContextFailed(openssl_error()))
+    }
+    return Success(Context { handle = handle })
+}
+
+/// Create a client context with verification disabled.
+///
+/// This is unsafe for production traffic and exists for local test servers
+/// with self-signed certificates.
+pub fn insecure_client_context() Result[Context, SslError] {
+    init()?
+    const method = TLS_client_method()
+    if method == ptr::null()
+        return Error(SslContextFailed(openssl_error()))
+    const handle = SSL_CTX_new(method)
+    if handle == ptr::null()
+        return Error(SslContextFailed(openssl_error()))
+    SSL_CTX_set_verify(handle, VERIFY_NONE, ptr::null())
+    return Success(Context { handle = handle })
+}
+
+/// Create a server context from a PEM certificate chain and private key.
+pub fn server_context(certificate_file str,
+    private_key_file str) Result[Context, SslError]
+    : pre certificate_file.len > 0
+    : pre private_key_file.len > 0
+{
+    init()?
+    const method = TLS_server_method()
+    if method == ptr::null()
+        return Error(SslContextFailed(openssl_error()))
+    const handle = SSL_CTX_new(method)
+    if handle == ptr::null()
+        return Error(SslContextFailed(openssl_error()))
+    if SSL_CTX_use_certificate_file(handle,
+        cstr::from_str(certificate_file), FILETYPE_PEM) != 1 {
+        SSL_CTX_free(handle)
+        return Error(SslCertificateFailed(certificate_file))
+    }
+    if SSL_CTX_use_PrivateKey_file(handle,
+        cstr::from_str(private_key_file), FILETYPE_PEM) != 1 {
+        SSL_CTX_free(handle)
+        return Error(SslPrivateKeyFailed(private_key_file))
+    }
+    if SSL_CTX_check_private_key(handle) != 1 {
+        SSL_CTX_free(handle)
+        return Error(SslPrivateKeyFailed(private_key_file))
+    }
+    return Success(Context { handle = handle })
+}
+
+/// Release a context. No stream created from it may still be in use.
+pub fn free_context(context Context) {
+    if context.handle != ptr::null()
+        SSL_CTX_free(context.handle)
+}
+
+/// Enable or disable peer certificate verification.
+pub fn set_verify(context Context, enabled bool) {
+    const mode = if enabled { VERIFY_PEER } else { VERIFY_NONE }
+    SSL_CTX_set_verify(context.handle, mode, ptr::null())
+}
+
+/// Load certificate authorities from `cafile`.
+pub fn load_verify_locations(context Context,
+    cafile str) Result[bool, SslError]
+    : pre cafile.len > 0
+{
+    if SSL_CTX_load_verify_locations(context.handle,
+        cstr::from_str(cafile), cstr::null()) != 1
+        return Error(SslContextFailed(openssl_error()))
+    return Success(true)
+}
+
+/// Set the minimum accepted protocol version.
+pub fn set_min_version(context Context,
+    version TlsVersion) Result[bool, SslError] {
+    if SSL_CTX_ctrl(context.handle, CTRL_SET_MIN_PROTO_VERSION,
+        version_code(version), ptr::null()) != 1
+        return Error(SslContextFailed(openssl_error()))
+    return Success(true)
+}
+
+/// Limit the accepted certificate chain depth.
+pub fn set_verify_depth(context Context, depth i32)
+    : pre depth > 0
+{
+    SSL_CTX_set_verify_depth(context.handle, depth)
+}
+
+/// Return whether the TCP descriptor fits OpenSSL's `int` descriptor type.
+fn descriptor_of(connection Connection) Result[i32, SslError] {
+    if connection.handle < 0 || connection.handle > 2147483647
+        return Error(SslUnsupported("socket descriptor does not fit int"))
+    return Success(trunc[i32](connection.handle))
+}
+
+/// Create a stream bound to `connection`, or release it on failure.
+fn new_stream(context Context, connection Connection) Result[ptr, SslError] {
+    const handle = SSL_new(context.handle)
+    if handle == ptr::null()
+        return Error(SslContextFailed(openssl_error()))
+    const descriptor = descriptor_of(connection)?
+    if SSL_set_fd(handle, descriptor) != 1 {
+        SSL_free(handle)
+        return Error(SslHandshakeFailed(openssl_error()))
+    }
+    return Success(handle)
+}
+
+/// Open a TLS client stream and verify the server certificate.
+pub fn connect(context Context, connection Connection,
+    host str) Result[SslStream, SslError]
+    : pre host.len > 0
+{
+    const handle = new_stream(context, connection)?
+    if SSL_ctrl(handle, CTRL_SET_TLSEXT_HOSTNAME, TLSEXT_NAMETYPE_HOST_NAME,
+        ptr::from_cstr(cstr::from_str(host))) != 1 {
+        SSL_free(handle)
+        return Error(SslHandshakeFailed(openssl_error()))
+    }
+    if SSL_set1_host(handle, cstr::from_str(host)) != 1 {
+        SSL_free(handle)
+        return Error(SslHandshakeFailed(openssl_error()))
+    }
+    if SSL_connect(handle) != 1 {
+        const verification = SSL_get_verify_result(handle)
+        const reason = openssl_error()
+        SSL_free(handle)
+        if verification != 0
+            return Error(SslVerificationFailed(verification))
+        return Error(SslHandshakeFailed(reason))
+    }
+    return Success(SslStream {
+        handle = handle,
+        context = context,
+        connection = connection,
+        closed = false
+    })
+}
+
+/// Accept a TLS server stream.
+pub fn accept(context Context,
+    connection Connection) Result[SslStream, SslError] {
+    const handle = new_stream(context, connection)?
+    if SSL_accept(handle) != 1 {
+        const reason = openssl_error()
+        SSL_free(handle)
+        return Error(SslHandshakeFailed(reason))
+    }
+    return Success(SslStream {
+        handle = handle,
+        context = context,
+        connection = connection,
+        closed = false
+    })
+}
+
+/// Read up to `max_bytes` decrypted bytes.
+///
+/// A clean peer close is reported as `SslClosed`. The returned buffer may be
+/// shorter than `max_bytes`.
+pub fn read(stream SslStream, max_bytes u64) Result[bytes, SslError]
+    : pre max_bytes > 0
+{
+    if stream.closed || stream.handle == ptr::null()
+        return Error(SslClosed)
+    const request = if max_bytes < MAX_IO { max_bytes } else { MAX_IO }
+    const buffer = bytes::new(request)
+    for {
+        const result = SSL_read(stream.handle, bytes::ptr(buffer),
+            trunc[i32](request))
+        if result > 0
+            return Success(bytes::slice(buffer, 0, cast[u64](result)))
+        const reason = SSL_get_error(stream.handle, result)
+        if reason == ERROR_WANT_READ || reason == ERROR_WANT_WRITE
+            continue
+        if reason == ERROR_ZERO_RETURN {
+            stream.closed = true
+            return Error(SslClosed)
+        }
+        return Error(SslReadFailed(openssl_error()))
+    }
+    return Error(SslReadFailed("read loop terminated"))
+}
+
+/// Read up to `max_bytes` and decode the result as UTF-8 text.
+pub fn read_text(stream SslStream, max_bytes u64) Result[str, SslError] =>
+    match read(stream, max_bytes) {
+        Success(data) => Success(bytes::to_str(data))
+        Error(reason) => Error(reason)
+    }
+
+/// Write all of `data` and return the number of bytes written.
+pub fn write(stream SslStream, data bytes) Result[u64, SslError] {
+    if stream.closed || stream.handle == ptr::null()
+        return Error(SslClosed)
+    var offset u64 = 0
+    for offset < data.len {
+        const remaining = data.len - offset
+        const request = if remaining < MAX_IO { remaining } else { MAX_IO }
+        const piece = bytes::slice(data, offset, offset + request)
+        const result = SSL_write(stream.handle, bytes::ptr(piece),
+            trunc[i32](request))
+        if result > 0 {
+            offset += cast[u64](result)
+            continue
+        }
+        const reason = SSL_get_error(stream.handle, result)
+        if reason == ERROR_WANT_READ || reason == ERROR_WANT_WRITE
+            continue
+        if reason == ERROR_ZERO_RETURN {
+            stream.closed = true
+            return Error(SslClosed)
+        }
+        return Error(SslWriteFailed(openssl_error()))
+    }
+    return Success(offset)
+}
+
+/// Write UTF-8 text and return the number of bytes written.
+pub fn write_text(stream SslStream, text str) Result[u64, SslError] =>
+    write(stream, bytes::from_str(text))
+
+/// Return the number of decrypted bytes already buffered by OpenSSL.
+pub fn pending(stream SslStream) i32 {
+    if stream.handle == ptr::null()
+        return 0
+    return SSL_pending(stream.handle)
+}
+
+/// Return the peer certificate verification result of an established stream.
+pub fn verify_result(stream SslStream) i64 {
+    if stream.handle == ptr::null()
+        return 0
+    return SSL_get_verify_result(stream.handle)
+}
+
+/// Send and receive TLS close notifications without closing the TCP socket.
+pub fn shutdown(stream SslStream) Result[bool, SslError] {
+    if stream.handle == ptr::null()
+        return Error(SslClosed)
+    const result = SSL_shutdown(stream.handle)
+    if result >= 0
+        return Success(true)
+    return Error(SslShutdownFailed(openssl_error()))
+}
+
+/// Release the TLS stream without closing the underlying TCP connection.
+pub fn free(stream SslStream) {
+    if stream.handle != ptr::null() {
+        SSL_free(stream.handle)
+        stream.handle = ptr::null()
+        stream.closed = true
+    }
+}
+
+/// Shut down TLS, release the stream, and close the TCP connection.
+pub fn close(stream SslStream) Result[bool, SslError] {
+    if stream.handle != ptr::null() {
+        SSL_shutdown(stream.handle)
+        SSL_free(stream.handle)
+        stream.handle = ptr::null()
+    }
+    stream.closed = true
+    return match close_connection(stream.connection) {
+        Success(_) => Success(true)
+        Error(_)   => Error(SslUnsupported("close"))
+    }
+}
+
+/// Return a human-readable description of `reason`.
+pub fn message(reason SslError) str => match reason {
+    SslInitializationFailed(text) => "TLS initialization failed: " + text
+    SslContextFailed(text)       => "TLS context failed: " + text
+    SslCertificateFailed(path)   => "could not load certificate " + path
+    SslPrivateKeyFailed(path)    => "could not load private key " + path
+    SslHandshakeFailed(text)     => "TLS handshake failed: " + text
+    SslVerificationFailed(code)  => "certificate verification failed: " + $"{code}"
+    SslReadFailed(text)          => "TLS read failed: " + text
+    SslWriteFailed(text)         => "TLS write failed: " + text
+    SslClosed                    => "TLS stream is closed"
+    SslShutdownFailed(text)      => "TLS shutdown failed: " + text
+    SslUnsupported(operation)    => "unsupported TLS operation: " + operation
+}
