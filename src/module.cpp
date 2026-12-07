@@ -310,6 +310,38 @@ private:
         return canonical;
     }
 
+    // Method-call targets keep their unqualified spelling so built-in methods
+    // such as `map.get` still resolve, but remember the imported free function
+    // they would have referred to.  Semantic analysis falls back to it only
+    // after all built-in and impl method lookups have failed.
+    std::string resolve_method_import(const std::string& name, Pos p) {
+        if (local(name))
+            return {};
+
+        std::string own = resolve_value_in(current_, name, true, p);
+        if (!own.empty())
+            return own;
+
+        auto e = explicit_.find(name);
+        if (e != explicit_.end()) {
+            ModuleCtx* mod = find_module(e->second, p);
+            std::string canonical;
+            bool pub = false;
+            if (value_in(*mod, name, canonical, pub) && pub)
+                return canonical;
+            return {};
+        }
+
+        for (auto& mod_name : wildcards_) {
+            ModuleCtx* mod = find_module(mod_name, p);
+            std::string canonical;
+            bool pub = false;
+            if (value_in(*mod, name, canonical, pub) && pub)
+                return canonical;
+        }
+        return {};
+    }
+
     std::string resolve_value_name(const std::string& name, Pos p) {
         if (local(name))
             return name;
@@ -602,8 +634,13 @@ private:
             // reference. Built-ins such as `map.get` and UFCS resolution are
             // handled after types are known; qualifying the name here would
             // turn `values.get(key)` into `values.module::get(key)`.
-            if (!(e.method_call && e.lhs->kind == Expr::Kind::Var))
+            if (!(e.method_call && e.lhs->kind == Expr::Kind::Var)) {
                 resolve_expr(*e.lhs);
+            } else {
+                std::string fallback = resolve_method_import(e.lhs->text, e.lhs->pos);
+                if (!fallback.empty())
+                    e.method_import = fallback;
+            }
             for (auto& a : e.args)
                 resolve_expr(*a);
             break;

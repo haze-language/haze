@@ -113,6 +113,7 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
     e->ctor_variant = src.ctor_variant;
     e->ctor_index = src.ctor_index;
     e->method_call = src.method_call;
+    e->method_import = src.method_import;
     for (auto& part : src.interp) {
         InterpPart copy;
         copy.text = part.text;
@@ -2784,6 +2785,12 @@ private:
                 }
             }
         }
+
+        // No built-in or impl method matched.  If the member spelling also
+        // names an imported free function, treat the receiver as its first
+        // argument (UFCS-style method syntax).
+        if (e.method_call && e.lhs->kind == Expr::Kind::Var && !e.method_import.empty())
+            e.lhs->text = e.method_import;
 
         if (e.lhs->kind != Expr::Kind::Var) {
             TypePtr ft = check_expr(*e.lhs);

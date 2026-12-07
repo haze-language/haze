@@ -367,6 +367,9 @@ struct Expr {
     bool builtin_map_values = false;
     bool map_literal = false;
     bool method_call = false;
+    // Canonical name of an imported free function that a method-call target
+    // may fall back to when no built-in or impl method matches.
+    std::string method_import;
 };
 
 struct Stmt;
