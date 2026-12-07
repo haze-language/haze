@@ -24,6 +24,7 @@
 #include <io.h>
 #include <windows.h>
 #else
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -33,6 +34,16 @@
 #if !defined(MAP_ANONYMOUS) && defined(MAP_ANON)
 #define MAP_ANONYMOUS MAP_ANON
 #endif
+#endif
+
+#if !defined(_WIN32)
+extern "C" int32_t hzrt_set_nonblocking(int64_t handle) {
+    const int fd = static_cast<int>(handle);
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0)
+        return 0;
+    return fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 ? 1 : 0;
+}
 #endif
 
 // Non-zero when a collection or safepoint rendezvous is pending.  Generated
@@ -45,11 +56,15 @@ std::atomic<uint32_t> haze_gc_pending{0};
    cleared in mark-and-sweep mode and in stress mode. */
 uint32_t haze_gc_inline = 0;
 /* Current mutator, exported so QBE generated code can inline the bump
-   allocator without a runtime call.  initial-exec keeps the access cheap. */
-#if defined(__GNUC__) || defined(__clang__)
-__attribute__((tls_model("initial-exec")))
-#endif
+   allocator without a runtime call.  initial-exec keeps the access cheap.
+   `__thread` emits the externally visible TLS symbol that QBE references on
+   ELF and Mach-O; `thread_local` makes that symbol local on Mach-O. */
+#if defined(_MSC_VER)
 thread_local void* haze_tls_mutator = nullptr;
+#else
+__thread __attribute__((tls_model("initial-exec")))
+void* haze_tls_mutator = nullptr;
+#endif
 /* Current line-mark epoch, exported for the inline allocation path. */
 uint8_t haze_epoch = 1;
 }

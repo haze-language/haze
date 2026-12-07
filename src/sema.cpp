@@ -2766,6 +2766,23 @@ private:
                     }
                 }
             }
+
+            if (recv && recv->kind == Type::Kind::Record) {
+                for (auto& field : recv->fields) {
+                    if (field.name != method_name || !field.type ||
+                        field.type->kind != Type::Kind::Function)
+                        continue;
+                    Error err(e.pos, "function-valued field '" + method_name +
+                                         "' cannot be called with method syntax");
+                    err.at(e.end);
+                    err.primary("method syntax only resolves free functions and trait "
+                                "methods");
+                    err.hint("bind the field first: `const " + method_name +
+                             " = value." + method_name + "` then call `" + method_name +
+                             "(...)`");
+                    throw err;
+                }
+            }
         }
 
         if (e.lhs->kind != Expr::Kind::Var) {

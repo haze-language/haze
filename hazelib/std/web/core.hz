@@ -1,0 +1,1335 @@
+//! A small HTTP/1.1 server and REST router driven by `std/net/events`.
+//!
+//! Routes are matched in registration order. A route pattern is a sequence of
+//! literal segments, `:name` parameters, or a trailing `*` wildcard. Requests
+//! are parsed incrementally from non-blocking sockets, responses are written
+//! without blocking the loop, and HTTP/1.1 keep-alive and pipelining are
+//! supported.
+//!
+//! Method-call syntax in Haze is UFCS, not member callbacks. A stored handler
+//! is therefore called through a local binding:
+//!
+//!     const handler = route.handler
+//!     handler(request)
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/net/events {EventLoop, Event}
+use std/net/server {Listener, Connection, ServerError}
+use std/json {Json}
+use std/string
+use std/url
+
+/// The largest request body accepted unless `set_max_body` changes it.
+pub const DEFAULT_MAX_BODY u64 = 8388608
+
+/// HTTP methods understood by the router and parser.
+pub type Method enum {
+    GET
+    POST
+    PUT
+    PATCH
+    DELETE
+    HEAD
+    OPTIONS
+}
+
+/// Failure modes reported while binding, running, or parsing a request.
+pub type WebError =
+    | WebAlreadyListening
+    | WebBindFailed(reason str)
+    | WebIo(operation str)
+    | WebInvalidRequest(reason str)
+    | WebPayloadTooLarge(limit u64)
+
+/// A parsed request. `headers` names are lower-cased; `params` is filled by the
+/// matched route.
+pub type Request {
+    pub method  Method
+    pub target  str
+    pub path    str
+    pub version str
+    pub headers Map[str, str]
+    pub query   Map[str, str]
+    pub params  Map[str, str]
+    pub body    bytes
+    segments    List[str]
+}
+
+/// A response to serialize. Header names are written as given.
+pub type Response {
+    pub status  i32
+    pub headers Map[str, str]
+    pub body    bytes
+}
+
+/// One route path segment.
+type Segment =
+    | RouteStatic(value str)
+    | RouteParam(name str)
+    | RouteWildcard
+
+/// A registered route. `None` matches every method.
+type Route {
+    method   Option[Method]
+    segments List[Segment]
+    handler  fn(Request) Response
+}
+
+/// A request that has been fully parsed from the input buffer.
+type ParsedRequest {
+    request  Request
+    consumed u64
+}
+
+/// Incremental parse result.
+type ParseOutcome =
+    | ParseNeedMore
+    | ParseMalformed(reason str)
+    | ParseTooLarge(limit u64)
+    | ParseComplete(value ParsedRequest)
+
+/// Route lookup result.
+type RouteMatch =
+    | RouteMatched(route Route, params Map[str, str])
+    | RouteMethodMismatch
+    | RouteMissing
+
+/// Result of one non-blocking receive.
+type SocketRead =
+    | SocketData(data bytes)
+    | SocketWouldBlock
+    | SocketClosed
+    | SocketFailed
+
+/// Result of one non-blocking send.
+type SocketWrite =
+    | SocketSent(count u64)
+    | SocketWriteWouldBlock
+    | SocketWriteFailed
+
+/// One accepted HTTP connection and its incremental buffers.
+type Client {
+    connection        Connection
+    input             bytes
+    input_offset      u64
+    output            bytes
+    output_offset     u64
+    close_after_write bool
+    closed            bool
+    watch_id          u64
+    read_cb           fn(Event) void
+    write_cb          fn(Event) void
+}
+
+/// An application: routes, a listener, and the event loop that drives it.
+pub type Web {
+    loop        EventLoop
+    routes      List[Route]
+    listener    Option[Listener]
+    listener_id u64
+    port        i32
+    max_body    u64
+    running     bool
+}
+
+/// Create an empty application.
+pub fn new() Web => Web {
+    loop = events::new(),
+    routes = [],
+    listener = None,
+    listener_id = 0,
+    port = 0,
+    max_body = DEFAULT_MAX_BODY,
+    running = false
+}
+
+/// Set the maximum request body size in bytes.
+pub fn set_max_body(app Web, limit u64) {
+    app.max_body = limit
+}
+
+/// Return the port the application is bound to, or zero before `listen`.
+pub fn port(app Web) i32 => app.port
+
+/// Register a `GET` route.
+pub fn get(app Web, pattern str, handler fn(Request) Response)
+    : pre pattern.len > 0
+    : pre pattern[0] == 47
+{
+    add_route(app, Some(Method.GET), pattern, handler)
+}
+
+/// Register a `POST` route.
+pub fn post(app Web, pattern str, handler fn(Request) Response)
+    : pre pattern.len > 0
+    : pre pattern[0] == 47
+{
+    add_route(app, Some(Method.POST), pattern, handler)
+}
+
+/// Register a `PUT` route.
+pub fn put(app Web, pattern str, handler fn(Request) Response)
+    : pre pattern.len > 0
+    : pre pattern[0] == 47
+{
+    add_route(app, Some(Method.PUT), pattern, handler)
+}
+
+/// Register a `PATCH` route.
+pub fn patch(app Web, pattern str, handler fn(Request) Response)
+    : pre pattern.len > 0
+    : pre pattern[0] == 47
+{
+    add_route(app, Some(Method.PATCH), pattern, handler)
+}
+
+/// Register a `DELETE` route.
+pub fn delete(app Web, pattern str, handler fn(Request) Response)
+    : pre pattern.len > 0
+    : pre pattern[0] == 47
+{
+    add_route(app, Some(Method.DELETE), pattern, handler)
+}
+
+/// Register a `HEAD` route.
+pub fn head(app Web, pattern str, handler fn(Request) Response)
+    : pre pattern.len > 0
+    : pre pattern[0] == 47
+{
+    add_route(app, Some(Method.HEAD), pattern, handler)
+}
+
+/// Register an `OPTIONS` route.
+pub fn options(app Web, pattern str, handler fn(Request) Response)
+    : pre pattern.len > 0
+    : pre pattern[0] == 47
+{
+    add_route(app, Some(Method.OPTIONS), pattern, handler)
+}
+
+/// Register a route for every method.
+pub fn any(app Web, pattern str, handler fn(Request) Response)
+    : pre pattern.len > 0
+    : pre pattern[0] == 47
+{
+    add_route(app, None, pattern, handler)
+}
+
+/// Register a route for an explicit method.
+pub fn route(app Web, method Method, pattern str, handler fn(Request) Response)
+    : pre pattern.len > 0
+    : pre pattern[0] == 47
+{
+    add_route(app, Some(method), pattern, handler)
+}
+
+/// Build a plain-text response.
+pub fn text(status i32, body str) Response
+    : pre status >= 100
+    : pre status <= 599
+{
+    var headers Map[str, str] = [:]
+    headers["Content-Type"] = "text/plain; charset=utf-8"
+    return Response {
+        status = status,
+        headers = headers,
+        body = bytes::from_str(body)
+    }
+}
+
+/// Build an HTML response.
+pub fn html(status i32, body str) Response
+    : pre status >= 100
+    : pre status <= 599
+{
+    var headers Map[str, str] = [:]
+    headers["Content-Type"] = "text/html; charset=utf-8"
+    return Response {
+        status = status,
+        headers = headers,
+        body = bytes::from_str(body)
+    }
+}
+
+/// Build a JSON response.
+pub fn json(status i32, value Json) Response
+    : pre status >= 100
+    : pre status <= 599
+{
+    var headers Map[str, str] = [:]
+    headers["Content-Type"] = "application/json; charset=utf-8"
+    return Response {
+        status = status,
+        headers = headers,
+        body = bytes::from_str(json::stringify(value))
+    }
+}
+
+/// Build a response with an empty body.
+pub fn empty(status i32) Response
+    : pre status >= 100
+    : pre status <= 599
+{
+    var headers Map[str, str] = [:]
+    return Response {
+        status = status,
+        headers = headers,
+        body = bytes::new(0)
+    }
+}
+
+/// Build a redirect response.
+pub fn redirect(status i32, location str) Response
+    : pre status >= 300
+    : pre status <= 399
+{
+    const response = empty(status)
+    return with_header(response, "Location", location)
+}
+
+/// Return a copy of `response` with `name` set to `value`.
+pub fn with_header(response Response, name str, value str) Response {
+    var headers = response.headers
+    headers[name] = value
+    response.headers = headers
+    return response
+}
+
+/// Return the first header named `name`, ignoring case.
+pub fn header(request Request, name str) Option[str] =>
+    header_ci(request.headers, name)
+
+/// Return a query parameter, or `None` when it is absent.
+pub fn query_param(request Request, name str) Option[str] =>
+    request.query.get(name)
+
+/// Return a path parameter captured by the matched route.
+pub fn param(request Request, name str) Option[str] =>
+    request.params.get(name)
+
+/// Return the request body decoded as text.
+pub fn body_text(request Request) str => bytes::to_str(request.body)
+
+/// Parse the request body as JSON.
+pub fn body_json(request Request) Result[Json, WebError] =>
+    match json::parse(bytes::to_str(request.body)) {
+        Success(value) => Success(value)
+        Error(reason)  => Error(WebInvalidRequest(json::message(reason)))
+    }
+
+/// Bind a listener and map the server error into the web layer.
+fn bind_listener(host str, port i32) Result[Listener, WebError] =>
+    match server::bind(host, port) {
+        Success(value) => Success(value)
+        Error(reason)  => Error(WebBindFailed(server::message(reason)))
+    }
+
+/// Bind `app` to `host` and `port`, register the accept watcher, and mark the
+/// application ready for `run` or `tick`. Port `0` asks the OS for a port.
+pub fn listen(app Web, host str, port_number i32) Result[bool, WebError]
+    : pre port_number >= 0
+    : pre port_number <= 65535
+{
+    if app.listener is Some(_)
+        return Error(WebAlreadyListening)
+    const listener = bind_listener(host, port_number)?
+    if events::set_nonblocking(listener.handle) is Error(_) {
+        server::close(listener)
+        return Error(WebIo("make listener non-blocking"))
+    }
+    app.listener = Some(listener)
+    app.port = match server::local_port(listener) {
+        Success(value) => value
+        Error(_)       => port_number
+    }
+    const watched = events::on_read(app.loop, listener.handle, fn(event Event) void {
+            accept_pending(app)
+        })
+    match watched {
+        Success(id) => {
+            app.listener_id = id
+            app.running = true
+            return Success(true)
+        }
+        Error(_)    => {
+            app.listener = None
+            server::close(listener)
+            return Error(WebIo("watch listener"))
+        }
+    }
+    return Error(WebIo("watch listener"))
+}
+
+/// Run one event-loop turn. `timeout_ms` follows `poll`.
+pub fn tick(app Web, timeout_ms i32) Result[i32, WebError] =>
+    match events::tick(app.loop, timeout_ms) {
+        Success(count) => Success(count)
+        Error(_)       => Error(WebIo("event loop"))
+    }
+
+/// Run until `stop` is called or the loop has no work left.
+pub fn run(app Web) Result[i32, WebError] {
+    app.running = true
+    return match events::run(app.loop) {
+        Success(count) => Success(count)
+        Error(_)       => Error(WebIo("event loop"))
+    }
+}
+
+/// Ask a running application to stop after the current callback.
+pub fn stop(app Web) {
+    app.running = false
+    events::stop(app.loop)
+}
+
+/// Stop the loop, remove the listener watcher, and close the listening socket.
+pub fn close(app Web) Result[bool, WebError] {
+    stop(app)
+    if app.listener_id != 0 {
+        events::unwatch(app.loop, app.listener_id)
+        app.listener_id = 0
+    }
+    match app.listener {
+        Some(listener) => {
+            app.listener = None
+            return match server::close(listener) {
+                Success(_) => Success(true)
+                Error(_)   => Error(WebIo("close listener"))
+            }
+        }
+        None           => {
+            return Success(true)
+        }
+    }
+    return Success(true)
+}
+
+/// Return a human-readable description of `reason`.
+pub fn message(reason WebError) str => match reason {
+    WebAlreadyListening       => "the application is already listening"
+    WebBindFailed(why)        => "could not bind: " + why
+    WebIo(operation)          => "web I/O failed: " + operation
+    WebInvalidRequest(why)    => "invalid request: " + why
+    WebPayloadTooLarge(limit) => "request body exceeds " + $"{limit}" + " bytes"
+}
+
+/// Register a parsed route.
+fn add_route(app Web, method Option[Method], pattern str,
+    handler fn(Request) Response) {
+    const route = Route {
+        method = method,
+        segments = parse_pattern(pattern),
+        handler = handler
+    }
+    var routes = app.routes
+    routes += [route]
+    app.routes = routes
+}
+
+/// Split a route pattern into literal, parameter, and wildcard segments.
+fn parse_pattern(pattern str) List[Segment] {
+    var out List[Segment] = []
+    var start u64 = 0
+    for i in 0..pattern.len {
+        if pattern[i] == 47 {
+            out = add_pattern_segment(out, str::slice(pattern, start, i))
+            start = i + 1
+        }
+    }
+    if start < pattern.len
+        out = add_pattern_segment(out, str::slice(pattern, start, pattern.len))
+    return out
+}
+
+/// Return `out` with one non-empty pattern segment appended.
+fn add_pattern_segment(out List[Segment], part str) List[Segment] {
+    if part.len == 0 {
+        return out
+    }
+    var next = out
+    if part == "*" {
+        next += [RouteWildcard]
+    } else if part[0] == 58 {
+        next += [RouteParam(str::slice(part, 1, part.len))]
+    } else {
+        next += [RouteStatic(part)]
+    }
+    return next
+}
+
+/// Split and percent-decode a request path.
+fn split_path(path str) Result[List[str], str] {
+    var out List[str] = []
+    var start u64 = 0
+    for i in 0..path.len {
+        if path[i] == 47 {
+            const part = str::slice(path, start, i)
+            if part.len > 0 {
+                const decoded = decode_text(part)?
+                out += [decoded]
+            }
+            start = i + 1
+        }
+    }
+    if start < path.len {
+        const decoded = decode_text(str::slice(path, start, path.len))?
+        out += [decoded]
+    }
+    return Success(out)
+}
+
+/// Percent-decode one URL component.
+fn decode_text(text str) Result[str, str] =>
+    match url::decode_component(text) {
+        Success(value) => Success(value)
+        Error(_)       => Error("invalid percent-encoding")
+    }
+
+/// Parse a query string into an ordered map.
+fn parse_query(text str) Result[Map[str, str], str] {
+    var out Map[str, str] = [:]
+    if text.len == 0
+        return Success(out)
+    for pair in string::split(text, "&") {
+        if pair.len == 0
+            continue
+        const equals = string::index_of_byte(pair, 61)
+        var name = pair
+        var value = ""
+        if equals is Some(position) {
+            const at = cast[u64](position)
+            name = str::slice(pair, 0, at)
+            value = str::slice(pair, at + 1, pair.len)
+        }
+        if name.len == 0
+            continue
+        out[decode_text(name)?] = decode_text(value)?
+    }
+    return Success(out)
+}
+
+/// Return the method named by `text`, or `None`.
+fn parse_method(text str) Option[Method] {
+    if text == "GET"
+        return Some(Method.GET)
+    if text == "POST"
+        return Some(Method.POST)
+    if text == "PUT"
+        return Some(Method.PUT)
+    if text == "PATCH"
+        return Some(Method.PATCH)
+    if text == "DELETE"
+        return Some(Method.DELETE)
+    if text == "HEAD"
+        return Some(Method.HEAD)
+    if text == "OPTIONS"
+        return Some(Method.OPTIONS)
+    return None
+}
+
+/// Return the wire name of `method`.
+fn method_text(method Method) str => match method {
+    Method.GET     => "GET"
+    Method.POST    => "POST"
+    Method.PUT     => "PUT"
+    Method.PATCH   => "PATCH"
+    Method.DELETE  => "DELETE"
+    Method.HEAD    => "HEAD"
+    Method.OPTIONS => "OPTIONS"
+}
+
+/// Parse one complete request at `start`, or report that more bytes are needed.
+fn parse_request_at(data bytes, start u64, max_body u64) ParseOutcome {
+    const found = bytes_index_of_from(data, "\r\n\r\n", start)
+    if found is None
+        return ParseNeedMore
+    const delimiter = match found {
+        Some(value) => value
+        None        => start
+    }
+    const head_end = delimiter + 4
+    const head = bytes::to_str(bytes::slice(data, start, delimiter))
+    const lines = string::split(head, "\r\n")
+    if lines.len == 0
+        return ParseMalformed("empty request")
+    const parts = string::split_whitespace(lines[0])
+    if parts.len != 3
+        return ParseMalformed("malformed request line")
+    const method = parse_method(parts[0])
+    if method is None
+        return ParseMalformed("unsupported method")
+    if !string::starts_with(parts[2], "HTTP/1.")
+        return ParseMalformed("unsupported protocol version")
+    var headers Map[str, str] = [:]
+    for i in 1..lines.len {
+        const line = lines[i]
+        if line.len == 0
+            continue
+        const colon = string::index_of_byte(line, 58)
+        if colon is None
+            return ParseMalformed("malformed header")
+        const position = match colon {
+            Some(value) => cast[u64](value)
+            None        => cast[u64](0)
+        }
+        const name = string::to_lower(string::trim(str::slice(line, 0, position)))
+        const value = string::trim(str::slice(line, position + 1, line.len))
+        if name.len == 0
+            return ParseMalformed("empty header name")
+        headers[name] = value
+    }
+    var body_length u64 = 0
+    if headers.get("content-length") is Some(raw) {
+        const parsed = string::parse_i64(raw)
+        if parsed is Error(_)
+            return ParseMalformed("invalid content-length")
+        const length = match parsed {
+            Success(value) => value
+            Error(_)       => 0
+        }
+        if length < 0
+            return ParseMalformed("negative content-length")
+        body_length = cast[u64](length)
+    }
+    if headers.get("transfer-encoding") is Some(encoding) {
+        if string::to_lower(string::trim(encoding)) != "identity"
+            return ParseMalformed("chunked transfer encoding is not supported")
+    }
+    if body_length > max_body
+        return ParseTooLarge(max_body)
+    const total = head_end + body_length
+    if data.len < total
+        return ParseNeedMore
+    const body = bytes::slice(data, head_end, total)
+    const target = parts[1]
+    var path = target
+    var query_text = ""
+    const question = string::index_of_byte(target, 63)
+    if question is Some(position) {
+        const at = cast[u64](position)
+        path = str::slice(target, 0, at)
+        query_text = str::slice(target, at + 1, target.len)
+    }
+    var segments List[str] = []
+    match split_path(path) {
+        Success(value) => {
+            segments = value
+        }
+        Error(reason)  => {
+            return ParseMalformed(reason)
+        }
+    }
+    var query Map[str, str] = [:]
+    match parse_query(query_text) {
+        Success(value) => {
+            query = value
+        }
+        Error(reason)  => {
+            return ParseMalformed(reason)
+        }
+    }
+    const request = Request {
+        method = match method {
+            Some(value) => value
+            None        => Method.GET
+        },
+        target = target,
+        path = path,
+        version = parts[2],
+        headers = headers,
+        query = query,
+        params = [:],
+        body = body,
+        segments = segments
+    }
+    return ParseComplete(ParsedRequest { request = request, consumed = total })
+}
+
+/// Find `needle` in `data` at or after `start`.
+fn bytes_index_of_from(data bytes, needle str, start u64) Option[u64] {
+    if needle.len == 0
+        return Some(start)
+    if start > data.len || needle.len > data.len - start
+        return None
+    var index u64 = start
+    for index + needle.len <= data.len {
+        var same = true
+        for offset in 0..needle.len {
+            if data[index + offset] != needle[offset] {
+                same = false
+                break
+            }
+        }
+        if same
+            return Some(index)
+        index += 1
+    }
+    return None
+}
+
+/// Return whether the parsed connection should stay open.
+fn should_keep_alive(request Request) bool {
+    const connection = match request.headers.get("connection") {
+        Some(value) => string::to_lower(string::trim(value))
+        None        => ""
+    }
+    if request.version == "HTTP/1.0"
+        return connection == "keep-alive"
+    return connection != "close"
+}
+
+/// Return whether a response explicitly asks for the connection to close.
+fn response_wants_close(response Response) bool =>
+    match header_ci(response.headers, "connection") {
+        Some(value) => string::to_lower(string::trim(value)) == "close"
+        None        => false
+    }
+
+/// Look up a header by name, ignoring case.
+fn header_ci(headers Map[str, str], name str) Option[str] {
+    const wanted = string::to_lower(name)
+    for key in headers
+        if string::to_lower(key) == wanted
+            return Some(headers[key])
+    return None
+}
+
+/// Match a route's path segments and collect its parameters.
+fn match_segments(pattern List[Segment],
+    parts List[str]) Option[Map[str, str]] {
+    var params Map[str, str] = [:]
+    var i i32 = 0
+    for i < pattern.len {
+        match pattern[i] {
+            RouteWildcard      => {
+                var rest List[str] = []
+                for j in i..parts.len
+                    rest += [parts[j]]
+                params["*"] = string::join(rest, "/")
+                return Some(params)
+            }
+            RouteStatic(value) => {
+                if i >= parts.len || parts[i] != value
+                    return None
+            }
+            RouteParam(name)   => {
+                if i >= parts.len
+                    return None
+                params[name] = parts[i]
+            }
+        }
+        i += 1
+    }
+    if i != parts.len
+        return None
+    return Some(params)
+}
+
+/// Return an empty parameter map with a usable type.
+fn empty_params() Map[str, str] => [:]
+
+/// Find the first matching route.
+fn match_route(app Web, request Request) RouteMatch {
+    var path_matched = false
+    for route in app.routes {
+        const params = match_segments(route.segments, request.segments)
+        if params is None
+            continue
+        path_matched = true
+        const method_ok = match route.method {
+            Some(method) => method == request.method ||
+            (request.method == Method.HEAD && method == Method.GET)
+            None         => true
+        }
+        if method_ok {
+            const captured = match params {
+                Some(value) => value
+                None        => empty_params()
+            }
+            return RouteMatched(route, captured)
+        }
+    }
+    if path_matched
+        return RouteMethodMismatch
+    return RouteMissing
+}
+
+/// Return the methods registered for a path.
+fn allowed_methods(app Web, segments List[str]) str {
+    var names List[str] = []
+    for route in app.routes {
+        if match_segments(route.segments, segments) is None
+            continue
+        const name = match route.method {
+            Some(method) => method_text(method)
+            None         => "*"
+        }
+        if !list_has(names, name) {
+            var next = names
+            next += [name]
+            names = next
+        }
+    }
+    return string::join(names, ", ")
+}
+
+/// Report whether a string list contains `value`.
+fn list_has(values List[str], value str) bool {
+    for item in values
+        if item == value
+            return true
+    return false
+}
+
+/// Dispatch a parsed request to its route.
+fn dispatch_request(app Web, request Request) Response {
+    match match_route(app, request) {
+        RouteMatched(found, params) => {
+            request.params = params
+            const handler = found.handler
+            return handler(request)
+        }
+        RouteMethodMismatch         => {
+            const response = text(405, "method not allowed")
+            return with_header(response, "Allow", allowed_methods(app, request.segments))
+        }
+        RouteMissing                => {
+            return text(404, "not found")
+        }
+    }
+    return text(500, "internal server error")
+}
+
+/// Return the reason phrase for `status`.
+fn reason_phrase(status i32) str {
+    if status == 100
+        return "Continue"
+    if status == 101
+        return "Switching Protocols"
+    if status == 200
+        return "OK"
+    if status == 201
+        return "Created"
+    if status == 202
+        return "Accepted"
+    if status == 204
+        return "No Content"
+    if status == 301
+        return "Moved Permanently"
+    if status == 302
+        return "Found"
+    if status == 304
+        return "Not Modified"
+    if status == 400
+        return "Bad Request"
+    if status == 401
+        return "Unauthorized"
+    if status == 403
+        return "Forbidden"
+    if status == 404
+        return "Not Found"
+    if status == 405
+        return "Method Not Allowed"
+    if status == 409
+        return "Conflict"
+    if status == 413
+        return "Payload Too Large"
+    if status == 415
+        return "Unsupported Media Type"
+    if status == 422
+        return "Unprocessable Entity"
+    if status == 429
+        return "Too Many Requests"
+    if status == 500
+        return "Internal Server Error"
+    if status == 501
+        return "Not Implemented"
+    if status == 503
+        return "Service Unavailable"
+    return "Unknown"
+}
+
+/// Serialize a response. `head_only` omits the body for a `HEAD` request.
+fn serialize_response(response Response, keep_alive bool,
+    head_only bool) bytes {
+    var out = bytes::new(0)
+    out = append_text(out, "HTTP/1.1 " + $"{response.status}" + " " +
+        reason_phrase(response.status) + "\r\n")
+    var has_type = false
+    for name in response.headers {
+        const lower = string::to_lower(name)
+        if lower == "content-length" || lower == "connection"
+            continue
+        if lower == "content-type"
+            has_type = true
+        out = append_text(out, name + ": " + response.headers[name] + "\r\n")
+    }
+    const suppress_body = response.status == 204 || response.status == 304
+    if !has_type && !suppress_body && response.body.len > 0
+        out = append_text(out, "Content-Type: text/plain; charset=utf-8\r\n")
+    const length = if suppress_body {
+        cast[u64](0)
+    } else {
+        response.body.len
+    }
+    out = append_text(out, "Content-Length: " + $"{length}" + "\r\n")
+    out = append_text(out, "Connection: " + (if keep_alive {
+                "keep-alive"
+            } else {
+                "close"
+            }) + "\r\n")
+    out = append_text(out, "\r\n")
+    if !head_only && !suppress_body && response.body.len > 0
+        out = append_bytes(out, response.body)
+    return out
+}
+
+/// Append all bytes of `data` to `out`.
+fn append_bytes(out bytes, data bytes) bytes {
+    var next = out
+    for i in 0..data.len
+        next = bytes::append(next, data[i])
+    return next
+}
+
+/// Append the UTF-8 bytes of `text` to `out`.
+fn append_text(out bytes, text str) bytes =>
+    append_bytes(out, bytes::from_str(text))
+
+/// Accept up to 64 pending connections without starving the loop.
+fn accept_pending(app Web) {
+    if app.listener is Some(listener) {
+        for round in 0..64 {
+            match server::accept(listener) {
+                Success(connection) => {
+                    if events::set_nonblocking(connection.handle) is Error(_) {
+                        const discarded = server::close_connection(connection)
+                    } else {
+                        setup_client(app, connection)
+                    }
+                }
+                Error(_)            => {
+                    break
+                }
+            }
+        }
+    }
+}
+
+/// Initialize a client and register its read watcher.
+fn setup_client(app Web, connection Connection) {
+    var client = Client {
+        connection = connection,
+        input = bytes::new(0),
+        input_offset = 0,
+        output = bytes::new(0),
+        output_offset = 0,
+        close_after_write = false,
+        closed = false,
+        watch_id = 0,
+        read_cb = noop_event,
+        write_cb = noop_event
+    }
+    client.read_cb = fn(event Event) void {
+        client_read(app, client)
+    }
+    client.write_cb = fn(event Event) void {
+        client_write(app, client)
+    }
+    match events::watch(app.loop, connection.handle, events::READ,
+        client.read_cb) {
+        Success(id) => {
+            client.watch_id = id
+        }
+        Error(_) => {
+            close_client(app, client)
+        }
+    }
+}
+
+/// Close a client exactly once.
+fn close_client(app Web, client Client) {
+    if client.closed {
+        return
+    }
+    client.closed = true
+    if client.watch_id != 0 {
+        events::unwatch(app.loop, client.watch_id)
+        client.watch_id = 0
+    }
+    server::close_connection(client.connection)
+}
+
+/// Change a client's watcher interest.
+fn set_client_interest(app Web, client Client, interest i32) {
+    if client.closed {
+        return
+    }
+    const callback = if interest == events::WRITE {
+        client.write_cb
+    } else {
+        client.read_cb
+    }
+    match events::watch(app.loop, client.connection.handle, interest, callback) {
+        Success(id) => {
+            client.watch_id = id
+        }
+        Error(_)    => {
+            close_client(app, client)
+        }
+    }
+}
+
+/// Drop consumed input, keeping a partially received request.
+fn compact_input(client Client) {
+    if client.input_offset >= client.input.len {
+        client.input = bytes::new(0)
+        client.input_offset = 0
+    } else if client.input_offset > 65536 {
+        client.input = bytes::slice(client.input, client.input_offset,
+            client.input.len)
+        client.input_offset = 0
+    }
+}
+
+/// Read available bytes and parse as many complete requests as possible.
+fn client_read(app Web, client Client) {
+    if client.closed {
+        return
+    }
+    for round in 0..32 {
+        match recv_once(client.connection.handle, 65536) {
+            SocketData(data) => {
+                compact_input(client)
+                client.input = append_bytes(client.input, data)
+                process_requests(app, client)
+                if client.closed {
+                    return
+                }
+                if client.output_offset < client.output.len {
+                    return
+                }
+            }
+            SocketWouldBlock => {
+                return
+            }
+            SocketClosed     => {
+                close_client(app, client)
+                return
+            }
+            SocketFailed     => {
+                close_client(app, client)
+                return
+            }
+        }
+    }
+}
+
+/// Write as much queued output as the socket accepts.
+fn client_write(app Web, client Client) {
+    if client.closed {
+        return
+    }
+    for round in 0..32 {
+        if client.output_offset >= client.output.len
+            break
+        match send_once(client.connection.handle, client.output,
+            client.output_offset) {
+            SocketSent(count) => {
+                if count == 0 {
+                    close_client(app, client)
+                    return
+                }
+                client.output_offset += count
+            }
+            SocketWriteWouldBlock => {
+                return
+            }
+            SocketWriteFailed => {
+                close_client(app, client)
+                return
+            }
+        }
+    }
+    if client.output_offset >= client.output.len {
+        client.output = bytes::new(0)
+        client.output_offset = 0
+        if client.close_after_write {
+            close_client(app, client)
+            return
+        }
+        set_client_interest(app, client, events::READ)
+        process_requests(app, client)
+    } else {
+        set_client_interest(app, client, events::WRITE)
+    }
+}
+
+/// Parse and answer buffered requests. One response is queued at a time so a
+/// slow client cannot make the server buffer unbounded pipelined output.
+fn process_requests(app Web, client Client) {
+    for round in 0..32 {
+        if client.closed {
+            return
+        }
+        if client.output_offset < client.output.len {
+            return
+        }
+        compact_input(client)
+        match parse_request_at(client.input, client.input_offset, app.max_body) {
+            ParseNeedMore          => {
+                return
+            }
+            ParseMalformed(reason) => {
+                queue_error(app, client, 400, reason)
+                return
+            }
+            ParseTooLarge(limit)   => {
+                queue_error(app, client, 413,
+                    "request body exceeds " + $"{limit}" + " bytes")
+                return
+            }
+            ParseComplete(parsed)  => {
+                client.input_offset = parsed.consumed
+                const request = parsed.request
+                const keep_alive = should_keep_alive(request)
+                const response = dispatch_request(app, request)
+                const close_connection = !keep_alive ||
+                response_wants_close(response)
+                const head_only = request.method == Method.HEAD
+                client.output = append_bytes(client.output,
+                    serialize_response(response, !close_connection, head_only))
+                client.close_after_write = close_connection
+                set_client_interest(app, client, events::WRITE)
+                return
+            }
+        }
+    }
+}
+
+/// Queue an error response and close after it is written.
+fn queue_error(app Web, client Client, status i32, detail str) {
+    const response = text(status, detail)
+    client.output = append_bytes(client.output,
+        serialize_response(response, false, false))
+    client.close_after_write = true
+    set_client_interest(app, client, events::WRITE)
+}
+
+/// Read once from a non-blocking socket.
+fn recv_once(handle i64, max_bytes u64) SocketRead {
+    if max_bytes == 0
+        return SocketWouldBlock
+    const buffer = bytes::new(max_bytes)
+    @cfg(family == unix) {
+        const received = socket_recv(trunc[i32](handle), bytes::ptr(buffer),
+            max_bytes, 0)
+        if received > 0
+            return SocketData(bytes::slice(buffer, 0, cast[u64](received)))
+        if received == 0
+            return SocketClosed
+        if events::would_block() || events::interrupted()
+            return SocketWouldBlock
+        return SocketFailed
+    }
+    @cfg(family == windows) {
+        const received = socket_recv(cast[u64](handle), bytes::ptr(buffer),
+            trunc[i32](max_bytes), 0)
+        if received > 0
+            return SocketData(bytes::slice(buffer, 0, cast[u64](received)))
+        if received == 0
+            return SocketClosed
+        if events::would_block() || events::interrupted()
+            return SocketWouldBlock
+        return SocketFailed
+    }
+    return SocketFailed
+}
+
+/// Send once from `data` starting at `offset`.
+fn send_once(handle i64, data bytes, offset u64) SocketWrite {
+    if offset >= data.len
+        return SocketSent(0)
+    const remaining = data.len - offset
+    const pointer = ptr::add(bytes::ptr(data), offset)
+    @cfg(family == unix) {
+        const sent = socket_send(trunc[i32](handle), pointer, remaining, 0)
+        if sent > 0
+            return SocketSent(cast[u64](sent))
+        if sent == 0
+            return SocketWriteFailed
+        if events::would_block() || events::interrupted()
+            return SocketWriteWouldBlock
+        return SocketWriteFailed
+    }
+    @cfg(family == windows) {
+        const amount = if remaining > 2147483647 {
+            2147483647
+        } else {
+            trunc[i32](remaining)
+        }
+        const sent = socket_send(cast[u64](handle), pointer, amount, 0)
+        if sent > 0
+            return SocketSent(cast[u64](sent))
+        if sent == 0
+            return SocketWriteFailed
+        if events::would_block() || events::interrupted()
+            return SocketWriteWouldBlock
+        return SocketWriteFailed
+    }
+    return SocketWriteFailed
+}
+
+/// Default watcher callback used before a client installs its own.
+fn noop_event(event Event) {
+}
+
+/// Map any error value to a message while preserving the success payload.
+fn require[T, E](value Result[T, E], message str) Result[T, str] => match value {
+    Success(inner) => Success(inner)
+    Error(_)       => Error(message)
+}
+
+/// Round-trip one raw request through a running test application.
+fn roundtrip(app Web, request_text str) Result[str, str] {
+    const client = require(server::connect("127.0.0.1", app.port), "connect")?
+    defer server::close_connection(client)
+    if events::set_nonblocking(client.handle) is Error(_)
+        return Error("make client non-blocking")
+    if require(server::write_str(client, request_text), "write")? == 0
+        return Error("write returned zero")
+    var response = bytes::new(0)
+    for round in 0..200 {
+        if require(tick(app, 5), "tick")? < 0
+            return Error("tick failed")
+        for reads in 0..8 {
+            match recv_once(client.handle, 65536) {
+                SocketData(data) => {
+                    response = append_bytes(response, data)
+                }
+                SocketWouldBlock => {
+                    break
+                }
+                SocketClosed     => {
+                    return Success(bytes::to_str(response))
+                }
+                SocketFailed     => {
+                    return Error("read failed")
+                }
+            }
+        }
+    }
+    return Error("round-trip timed out")
+}
+
+test "path parsing" {
+    const raw = "GET /users/42/notes?limit=5&q=hello%20world HTTP/1.1\r\n" +
+    "Host: localhost\r\n\r\n"
+    if parse_request_at(bytes::from_str(raw), 0, DEFAULT_MAX_BODY) is ParseComplete(parsed) {
+        assert parsed.consumed == raw.len
+        assert parsed.request.path == "/users/42/notes"
+        assert parsed.request.segments.len == 3
+        assert parsed.request.segments[1] == "42"
+        assert match parsed.request.query.get("limit") {
+            Some(value) => value == "5"
+            None        => false
+        }
+        assert match parsed.request.query.get("q") {
+            Some(value) => value == "hello world"
+            None        => false
+        }
+    } else {
+        assert false
+    }
+}
+
+test "route parameters and methods" {
+    var app = new()
+    get(app, "/users/:id", fn(request Request) Response =>
+            text(200, match param(request, "id") {
+                    Some(value) => value
+                    None        => ""
+                }))
+    const raw = "GET /users/7 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    if parse_request_at(bytes::from_str(raw), 0, DEFAULT_MAX_BODY) is ParseComplete(parsed) {
+        assert parsed.request.method == Method.GET
+        assert app.routes.len == 1
+        assert match app.routes[0].method {
+            Some(value) => value == Method.GET
+            None        => false
+        }
+        assert match_segments(app.routes[0].segments, parsed.request.segments) is Some(_)
+        match match_route(app, parsed.request) {
+            RouteMatched(found, params) => {
+                assert params["id"] == "7"
+                const response = dispatch_request(app, parsed.request)
+                assert response.status == 200
+                assert bytes::to_str(response.body) == "7"
+            }
+            RouteMethodMismatch         => assert false
+            RouteMissing                => assert false
+        }
+    } else {
+        assert false
+    }
+}
+
+test "response serialization" {
+    const body = JsonObject(["ok": JsonBool(true)])
+    const wire = bytes::to_str(serialize_response(json(200, body), true, false))
+    assert string::contains(wire, "HTTP/1.1 200 OK\r\n")
+    assert string::contains(wire, "Content-Type: application/json")
+    assert string::contains(wire, "Content-Length: 11\r\n")
+    assert string::contains(wire, "Connection: keep-alive\r\n")
+    assert string::contains(wire, "{\"ok\":true}")
+}
+
+fn http_test() Result[bool, str] {
+    var app = new()
+    get(app, "/ping", fn(request Request) Response => text(200, "pong"))
+    get(app, "/users/:id", fn(request Request) Response => text(200,
+            match param(request, "id") {
+                Some(value) => value
+                None        => ""
+            }))
+    if !require(listen(app, "127.0.0.1", 0), "listen")?
+        return Error("listen returned false")
+    const ping = require(roundtrip(app,
+            "GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        "ping")?
+    if !string::contains(ping, "200 OK") ||
+        !string::contains(ping, "pong")
+        return Error("unexpected ping response")
+    const user = require(roundtrip(app,
+            "GET /users/9 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        "user")?
+    if !string::contains(user, "\r\n\r\n9")
+        return Error("unexpected parameter response")
+    if !events::has_work(app.loop)
+        return Error("listener watcher disappeared")
+    if !require(close(app), "close")?
+        return Error("close returned false")
+    return Success(true)
+}
+
+test "end-to-end http" {
+    assert http_test() is Success(true)
+}
+
+@cfg(family == unix)
+/// Receive bytes from a Unix socket.
+extern (C) socket_recv(handle i32, buffer ptr, length u64, flags i32) i64 = "recv"
+
+@cfg(family == windows)
+/// Receive bytes from a Winsock socket.
+extern (C) socket_recv(handle u64, buffer ptr, length i32, flags i32) i32 = "recv"
+
+@cfg(family == unix)
+/// Send bytes to a Unix socket.
+extern (C) socket_send(handle i32, buffer ptr, length u64, flags i32) i64 = "send"
+
+@cfg(family == windows)
+/// Send bytes to a Winsock socket.
+extern (C) socket_send(handle u64, buffer ptr, length i32, flags i32) i32 = "send"

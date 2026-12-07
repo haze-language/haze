@@ -470,6 +470,8 @@ private:
         }
         case Type::Kind::List:
             return t_list(resolve_type(t->elem, p));
+        case Type::Kind::Map:
+            return t_map(resolve_type(t->key, p), resolve_type(t->value, p));
         case Type::Kind::Option:
             return t_option(resolve_type(t->elem, p));
         case Type::Kind::Result:
@@ -596,7 +598,12 @@ private:
             resolve_expr(*e.rhs);
             break;
         case Expr::Kind::Call:
-            resolve_expr(*e.lhs);
+            // A method-call target is a member name, not a free-function
+            // reference. Built-ins such as `map.get` and UFCS resolution are
+            // handled after types are known; qualifying the name here would
+            // turn `values.get(key)` into `values.module::get(key)`.
+            if (!(e.method_call && e.lhs->kind == Expr::Kind::Var))
+                resolve_expr(*e.lhs);
             for (auto& a : e.args)
                 resolve_expr(*a);
             break;

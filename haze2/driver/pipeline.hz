@@ -859,7 +859,7 @@ fn io_error(message str) Diagnostic =>
 fn quote(text str) str => "'" + text + "'"
 
 fn work_dir(label str) Result[str, Diagnostic] {
-    const base = "/tmp/opencode/haze2-" + $"{pid()}"
+    const base = "/tmp/haze2-" + $"{pid()}"
     const made_base = make_dir(base)
     const dir = base + "/" + label
     const made = make_dir(dir)
