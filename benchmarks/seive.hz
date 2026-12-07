@@ -2,10 +2,9 @@ fn main() {
     const n = 1000000
 
     var sieve List[bool] = []
-    match sieve.resize(n + 1, true) {
-        Success(_) => {
-        }
-        Error(e)   => print($"Couldn't allocate: {e}")
+
+    if sieve.resize(n + 1, true) is Error(e) {
+        print($"Couldn't allocate: {e}")
     }
 
     sieve[0] = false
