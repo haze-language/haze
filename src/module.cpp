@@ -867,6 +867,14 @@ Program load_program(const std::string& entry_path,
     std::unordered_map<std::string, ModuleCtx*> by_name;
     for (auto& entry : modules)
         by_name[entry.first] = &entry.second;
+    for (auto& entry : modules) {
+        auto slash = entry.first.find_last_of("/\\");
+        if (slash == std::string::npos)
+            continue;
+        std::string alias = entry.first.substr(slash + 1);
+        if (!alias.empty() && !by_name.count(alias))
+            by_name[alias] = &entry.second;
+    }
 
     for (auto& entry : modules) {
         ModuleCtx& ctx = entry.second;

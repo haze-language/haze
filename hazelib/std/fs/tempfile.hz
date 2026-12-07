@@ -1,0 +1,360 @@
+//! Secure temporary files and directories.
+//!
+//! Names are generated from the platform entropy source and created with an
+//! exclusive-create mode, so two processes never share a temporary path. The
+//! module reports failures as `TempError` values instead of aborting; the
+//! caller owns every `TempFile` and `TempDir` and must remove or persist it.
+//!
+//! The temporary directory is chosen from `TMPDIR` on Unix and from `TEMP`
+//! or `TMP` on Windows, falling back to `/tmp` and `.` respectively.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/fs {is_dir, make_dir, remove_file, remove_dir, rename_path, exists}
+use std/path {join}
+use std/env {get}
+use std/encoding {hex_encode}
+use std/crypto/random {fill}
+
+/// Describe why a temporary file or directory operation failed.
+///
+/// - `TempCreateFailed`: the path could not be created, usually after several
+///   random names collided or the temporary directory is not writable.
+/// - `TempWriteFailed` / `TempReadFailed`: an I/O call failed on an open handle.
+/// - `TempRemoveFailed`: a file or empty directory could not be removed.
+/// - `TempRenameFailed`: a file could not be moved to its destination.
+/// - `TempDestinationExists`: `persist` refused to overwrite an existing path.
+/// - `TempNoDirectory`: no usable temporary directory was found.
+/// - `TempRandomFailed`: the entropy source did not return enough bytes.
+pub type TempError =
+    | TempCreateFailed(path str)
+    | TempWriteFailed(path str)
+    | TempReadFailed(path str)
+    | TempRemoveFailed(path str)
+    | TempRenameFailed(from str, to str)
+    | TempDestinationExists(path str)
+    | TempNoDirectory
+    | TempRandomFailed
+
+/// An open temporary file. The handle is owned by the value and is closed by
+/// `close`, `remove`, or `persist`.
+pub type TempFile {
+    path   str
+    handle ptr
+}
+
+/// A temporary directory created with a random name.
+pub type TempDir {
+    path str
+}
+
+/// The number of random suffix bytes embedded in each generated name.
+const RANDOM_BYTES u64 = 16
+
+/// The number of exclusive-create attempts before giving up.
+const CREATE_ATTEMPTS i32 = 32
+
+/// `fseek` origin selecting the start of the file.
+const SEEK_SET i32 = 0
+
+/// `fseek` origin selecting the end of the file.
+const SEEK_END i32 = 2
+
+/// Number of bytes in a path component, used by `valid_component`.
+pure fn is_separator(ch u8) bool => ch == 47 || ch == 92
+
+/// Open a file with a C mode string, returning null on failure.
+extern (C) fopen(path cstr, mode cstr) ptr = "fopen"
+
+/// Close a C `FILE` handle, returning zero on success.
+extern (C) fclose(file ptr) i32 = "fclose"
+
+/// Flush buffered output to a C file, returning zero on success.
+extern (C) fflush(file ptr) i32 = "fflush"
+
+/// Read up to `count` items of `size` bytes from a C file.
+extern (C) fread(buffer ptr, size u64, count u64, file ptr) u64 = "fread"
+
+/// Write `count` items of `size` bytes to a C file.
+extern (C) fwrite(buffer ptr, size u64, count u64, file ptr) u64 = "fwrite"
+
+/// Move the position of a C file relative to `whence`, returning zero on success.
+extern (C) fseek(file ptr, offset i64, whence i32) i32 = "fseek"
+
+/// Return the current position of a C file, or a negative value on failure.
+extern (C) ftell(file ptr) i64 = "ftell"
+
+@cfg(family == windows)
+/// Return the attributes of a path on Windows, or `INVALID_FILE_ATTRIBUTES`.
+extern (C) GetFileAttributesA(path cstr) u32 = "GetFileAttributesA"
+
+/// Return whether `path` names a directory.
+fn is_directory(path str) bool {
+    @cfg(family == unix) {
+        return is_dir(path)
+    }
+    @cfg(family == windows) {
+        const attributes = GetFileAttributesA(cstr::from_str(path))
+        if attributes == u32c(0xffffffff)
+            return false
+        return (attributes & u32c(0x10)) != 0
+    }
+    return false
+}
+
+/// Return the low 32 bits of an integer literal.
+pure fn u32c(value i64) u32 => trunc[u32](value)
+
+/// Return whether `component` is safe to place inside a single path component.
+pub pure fn valid_component(component str) bool {
+    for i in 0..component.len {
+        const ch = component[i]
+        if is_separator(ch) || ch == 0
+            return false
+    }
+    return true
+}
+
+/// Return the directory used for new temporary entries.
+///
+/// The first set and non-empty variable among `TMPDIR` (Unix) or `TEMP` and
+/// `TMP` (Windows) wins. The documented platform fallback is used when none is
+/// available. The directory is not created by this function.
+pub fn temp_dir() Result[str, TempError] {
+    @cfg(family == unix) {
+        if get("TMPDIR") is Success(value) {
+            if value.len > 0
+                return Success(value)
+        }
+        return Success("/tmp")
+    }
+    @cfg(family == windows) {
+        if get("TEMP") is Success(value) {
+            if value.len > 0
+                return Success(value)
+        }
+        if get("TMP") is Success(value) {
+            if value.len > 0
+                return Success(value)
+        }
+        return Success(".")
+    }
+    return Error(TempNoDirectory)
+}
+
+/// Join a directory and a generated file name with the native separator.
+fn join_name(directory str, name str) str => join(directory, name)
+
+/// Generate a random hexadecimal suffix, or propagate the entropy failure.
+fn random_suffix() Result[str, TempError] {
+    const data = bytes::new(RANDOM_BYTES)
+    if fill(data) is Error(_)
+        return Error(TempRandomFailed)
+    return Success(hex_encode(data))
+}
+
+/// Create and open a temporary file.
+///
+/// `prefix` and `suffix` are placed around a random hexadecimal component and
+/// must not contain path separators. The file is opened for binary reading and
+/// writing and is created exclusively; the caller owns the handle.
+pub fn create_file(prefix str, suffix str) Result[TempFile, TempError]
+    : pre valid_component(prefix)
+    : pre valid_component(suffix)
+{
+    const directory = temp_dir()?
+    if !is_directory(directory)
+        return Error(TempNoDirectory)
+    var attempt i32 = 0
+    for attempt < CREATE_ATTEMPTS {
+        const suffix_text = random_suffix()?
+        const name = prefix + suffix_text + suffix
+        const path = join_name(directory, name)
+        const handle = fopen(cstr::from_str(path), cstr::from_str("w+bx"))
+        if handle != ptr::null()
+            return Success(TempFile { path = path, handle = handle })
+        attempt += 1
+    }
+    return Error(TempCreateFailed(join_name(directory, prefix + suffix)))
+}
+
+/// Create a temporary directory with a random name.
+///
+/// `prefix` is placed before a random hexadecimal component and must not
+/// contain path separators. The directory is created with the platform's
+/// default permissions, subject to the process umask.
+pub fn create_dir(prefix str) Result[TempDir, TempError]
+    : pre valid_component(prefix)
+{
+    const directory = temp_dir()?
+    if !is_directory(directory)
+        return Error(TempNoDirectory)
+    var attempt i32 = 0
+    for attempt < CREATE_ATTEMPTS {
+        const suffix_text = random_suffix()?
+        const path = join_name(directory, prefix + suffix_text)
+        if make_dir(path) is Success(_)
+            return Success(TempDir { path = path })
+        attempt += 1
+    }
+    return Error(TempCreateFailed(join_name(directory, prefix)))
+}
+
+/// Return the path of a temporary file.
+pub fn file_path(file TempFile) str => file.path
+
+/// Return the path of a temporary directory.
+pub fn dir_path(directory TempDir) str => directory.path
+
+/// Report whether the file handle is still open.
+pub fn is_open(file TempFile) bool => file.handle != ptr::null()
+
+/// Write `data` to the current position of `file`.
+pub fn write_bytes(file TempFile, data bytes) Result[u64, TempError] {
+    if file.handle == ptr::null()
+        return Error(TempWriteFailed(file.path))
+    if data.len == 0
+        return Success(cast[u64](0))
+    const written = fwrite(bytes::ptr(data), 1, data.len, file.handle)
+    if written != data.len
+        return Error(TempWriteFailed(file.path))
+    return Success(written)
+}
+
+/// Write UTF-8 text to the current position of `file`.
+pub fn write_text(file TempFile, text str) Result[u64, TempError] =>
+    write_bytes(file, bytes::from_str(text))
+
+/// Flush buffered writes for `file`.
+pub fn flush(file TempFile) Result[bool, TempError] {
+    if file.handle == ptr::null()
+        return Error(TempWriteFailed(file.path))
+    if fflush(file.handle) != 0
+        return Error(TempWriteFailed(file.path))
+    return Success(true)
+}
+
+/// Read the whole file from the start, leaving the position at the end.
+pub fn read_bytes(file TempFile) Result[bytes, TempError] {
+    if file.handle == ptr::null()
+        return Error(TempReadFailed(file.path))
+    if fflush(file.handle) != 0
+        return Error(TempReadFailed(file.path))
+    if fseek(file.handle, 0, SEEK_END) != 0
+        return Error(TempReadFailed(file.path))
+    const size = ftell(file.handle)
+    if size < 0
+        return Error(TempReadFailed(file.path))
+    if fseek(file.handle, 0, SEEK_SET) != 0
+        return Error(TempReadFailed(file.path))
+    var data = bytes::new(cast[u64](size))
+    if data.len > 0 {
+        const read = fread(bytes::ptr(data), 1, data.len, file.handle)
+        if read != data.len
+            return Error(TempReadFailed(file.path))
+    }
+    return Success(data)
+}
+
+/// Read the whole file from the start and decode it as UTF-8 text.
+pub fn read_text(file TempFile) Result[str, TempError] =>
+    match read_bytes(file) {
+        Success(data) => Success(bytes::to_str(data))
+        Error(reason) => Error(reason)
+    }
+
+/// Close an open file handle. Closing an already closed file is a no-op.
+pub fn close(file TempFile) Result[bool, TempError] {
+    if file.handle == ptr::null()
+        return Success(true)
+    const handle = file.handle
+    file.handle = ptr::null()
+    if fclose(handle) != 0
+        return Error(TempWriteFailed(file.path))
+    return Success(true)
+}
+
+/// Close and delete a temporary file.
+pub fn remove(file TempFile) Result[bool, TempError] {
+    close(file)?
+    if remove_file(file.path) is Success(_)
+        return Success(true)
+    return Error(TempRemoveFailed(file.path))
+}
+
+/// Close `file` and move it to `destination`.
+///
+/// The destination must not already exist, so a failed move never clobbers a
+/// file. On success the temporary path is gone and the handle is closed.
+pub fn persist(file TempFile, destination str) Result[bool, TempError] {
+    close(file)?
+    if exists(destination)
+        return Error(TempDestinationExists(destination))
+    if rename_path(file.path, destination) is Success(_)
+        return Success(true)
+    return Error(TempRenameFailed(file.path, destination))
+}
+
+/// Remove an empty temporary directory.
+pub fn remove_temp_dir(directory TempDir) Result[bool, TempError] {
+    if remove_dir(directory.path) is Success(_)
+        return Success(true)
+    return Error(TempRemoveFailed(directory.path))
+}
+
+/// Return a human-readable description of `reason`.
+pub fn message(reason TempError) str => match reason {
+    TempCreateFailed(path)          => "could not create temporary path " + path
+    TempWriteFailed(path)           => "could not write temporary file " + path
+    TempReadFailed(path)            => "could not read temporary file " + path
+    TempRemoveFailed(path)          => "could not remove temporary path " + path
+    TempRenameFailed(from, to)      => "could not move " + from + " to " + to
+    TempDestinationExists(path)     => "destination already exists: " + path
+    TempNoDirectory                 => "no usable temporary directory"
+    TempRandomFailed                => "could not obtain random bytes"
+}
+
+test "temporary file round trip" {
+    const file = match create_file("haze-temp-", ".txt") {
+        Success(value) => value
+        Error(_)       => TempFile { path = "", handle = ptr::null() }
+    }
+    assert is_open(file)
+    assert file_path(file).len > 0
+    assert write_text(file, "hello, temporary world") is Success(_)
+    assert flush(file) is Success(_)
+    assert match read_text(file) {
+        Success(text) => text == "hello, temporary world"
+        Error(_)      => false
+    }
+    const destination = file_path(file) + ".moved"
+    if exists(destination)
+        remove_file(destination)
+    assert persist(file, destination) is Success(_)
+    assert !is_open(file)
+    assert exists(destination)
+    assert remove_file(destination) is Success(_)
+    assert !exists(destination)
+}
+
+test "temporary directory" {
+    const directory = match create_dir("haze-temp-") {
+        Success(value) => value
+        Error(_)       => TempDir { path = "" }
+    }
+    assert dir_path(directory).len > 0
+    @cfg(family == unix) {
+        assert is_dir(dir_path(directory))
+    }
+    assert remove_temp_dir(directory) is Success(_)
+    assert !exists(dir_path(directory))
+}
+
+test "invalid components" {
+    assert !valid_component("a/b")
+    assert !valid_component("a\\b")
+    assert valid_component("haze-temp-")
+    assert valid_component("")
+    assert temp_dir() is Success(_)
+}

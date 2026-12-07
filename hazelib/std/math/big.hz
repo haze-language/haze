@@ -1,0 +1,836 @@
+//! Arbitrary-precision signed integers.
+//!
+//! A `BigInt` stores a sign and a little-endian sequence of 32-bit limbs with
+//! no leading zero limbs; zero has no limbs and is never negative. Values are
+//! immutable, so every arithmetic operation returns a new `BigInt`.
+//!
+//! The module covers parsing and formatting, comparison, signed addition,
+//! subtraction, multiplication, division with remainder, powers, modular
+//! exponentiation, shifts, greatest common divisors, and conversion to and
+//! from the fixed-width integer types.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/sort {Ord}
+
+/// Describe why a decimal or radix string could not be parsed.
+///
+/// - `BigEmpty`: no digits followed the optional sign.
+/// - `BigInvalid`: the byte offset of the first character that is not a digit
+///   valid for the selected radix.
+/// - `BigRadix`: the radix is outside `2..36`.
+pub type BigParseError =
+    | BigEmpty
+    | BigInvalid(position u64)
+    | BigRadix(radix u32)
+
+/// An arbitrary-precision signed integer.
+pub type BigInt {
+    negative bool
+    limbs    List[u32]
+}
+
+/// The result of a division: both quotient and remainder.
+pub type DivRem {
+    quotient  BigInt
+    remainder BigInt
+}
+
+/// The result of dividing a magnitude by one 32-bit limb.
+type SmallDivision {
+    quotient  List[u32]
+    remainder u32
+}
+
+/// The number of bits stored in one limb.
+const LIMB_BITS u32 = 32
+
+/// The base represented by one limb.
+const LIMB_BASE u64 = 4294967296
+
+/// The number of decimal digits held by one formatting chunk.
+const DECIMAL_CHUNK_DIGITS i32 = 9
+
+/// The largest power of ten that fits in a 32-bit limb.
+const DECIMAL_CHUNK u32 = 1000000000
+
+/// Return the low 32 bits of an integer literal.
+pure fn u32c(value i64) u32 => trunc[u32](value)
+
+/// Return the larger of two counts.
+pure fn max_count(a i32, b i32) i32 => if a > b { a } else { b }
+
+/// Return a magnitude of `count` zero limbs.
+pure fn zeros(count i32) List[u32] {
+    var out List[u32] = []
+    for i in 0..count
+        out += [u32c(0)]
+    return out
+}
+
+/// Copy a limb list.
+pure fn copy_limbs(limbs List[u32]) List[u32] {
+    var out List[u32] = []
+    for limb in limbs
+        out += [limb]
+    return out
+}
+
+/// Build a canonical value by dropping leading zero limbs and normalizing the
+/// sign of zero.
+pure fn normalize(negative bool, limbs List[u32]) BigInt {
+    var end = limbs.len
+    for end > 0 && limbs[end - 1] == 0
+        end -= 1
+    if end == 0
+        return BigInt { negative = false, limbs = [] }
+    var out List[u32] = []
+    for i in 0..end
+        out += [limbs[i]]
+    return BigInt { negative = negative, limbs = out }
+}
+
+/// Return whether a magnitude is zero.
+pure fn magnitude_zero(limbs List[u32]) bool => limbs.len == 0
+
+/// Compare two magnitudes, returning `-1`, `0`, or `1`.
+pure fn compare_magnitude(a List[u32], b List[u32]) i32 {
+    if a.len != b.len
+        return if a.len < b.len { -1 } else { 1 }
+    var i = a.len - 1
+    for i >= 0 {
+        if a[i] < b[i]
+            return -1
+        if a[i] > b[i]
+            return 1
+        i -= 1
+    }
+    return 0
+}
+
+/// Add two magnitudes.
+pure fn add_magnitude(a List[u32], b List[u32]) List[u32] {
+    var out List[u32] = []
+    var carry u64 = 0
+    const count = max_count(a.len, b.len)
+    for i in 0..count {
+        var total = carry
+        if i < a.len
+            total += cast[u64](a[i])
+        if i < b.len
+            total += cast[u64](b[i])
+        out += [trunc[u32](total)]
+        carry = total >> LIMB_BITS
+    }
+    if carry != 0
+        out += [trunc[u32](carry)]
+    return out
+}
+
+/// Subtract magnitude `b` from magnitude `a`, requiring `a >= b`.
+pure fn sub_magnitude(a List[u32], b List[u32]) List[u32]
+    : pre compare_magnitude(a, b) >= 0
+{
+    var out List[u32] = []
+    var borrow u64 = 0
+    for i in 0..a.len {
+        const ai = cast[u64](a[i])
+        const bi = if i < b.len { cast[u64](b[i]) } else { cast[u64](0) }
+        const sub = bi + borrow
+        if ai >= sub {
+            out += [trunc[u32](ai - sub)]
+            borrow = 0
+        } else {
+            out += [trunc[u32]((ai + LIMB_BASE) - sub)]
+            borrow = 1
+        }
+    }
+    return out
+}
+
+/// Multiply a magnitude by one 32-bit limb.
+pure fn mul_magnitude_small(a List[u32], factor u32) List[u32] {
+    if a.len == 0 || factor == 0
+        return []
+    var out List[u32] = []
+    var carry u64 = 0
+    for i in 0..a.len {
+        const product = cast[u64](a[i]) * cast[u64](factor) + carry
+        out += [trunc[u32](product)]
+        carry = product >> LIMB_BITS
+    }
+    if carry != 0
+        out += [trunc[u32](carry)]
+    return out
+}
+
+/// Add a 32-bit limb to a magnitude.
+pure fn add_magnitude_small(a List[u32], value u32) List[u32] {
+    var out = copy_limbs(a)
+    var carry u64 = cast[u64](value)
+    var i = 0
+    for carry != 0 && i < out.len {
+        const total = cast[u64](out[i]) + carry
+        out[i] = trunc[u32](total)
+        carry = total >> LIMB_BITS
+        i += 1
+    }
+    if carry != 0
+        out += [trunc[u32](carry)]
+    return out
+}
+
+/// Divide a magnitude by one 32-bit limb.
+pure fn div_magnitude_small(a List[u32], divisor u32) SmallDivision
+    : pre divisor != 0
+{
+    var out = zeros(a.len)
+    var remainder u64 = 0
+    var i = a.len - 1
+    for i >= 0 {
+        const current = (remainder << LIMB_BITS) | cast[u64](a[i])
+        out[i] = trunc[u32](current / cast[u64](divisor))
+        remainder = current % cast[u64](divisor)
+        i -= 1
+    }
+    return SmallDivision {
+        quotient = normalize(false, out).limbs,
+        remainder = trunc[u32](remainder)
+    }
+}
+
+/// Multiply two magnitudes with the schoolbook algorithm.
+pure fn mul_magnitude(a List[u32], b List[u32]) List[u32] {
+    if a.len == 0 || b.len == 0
+        return []
+    var out = zeros(a.len + b.len)
+    for i in 0..a.len {
+        var carry u64 = 0
+        for j in 0..b.len {
+            const index = i + j
+            const product = cast[u64](out[index])
+                + cast[u64](a[i]) * cast[u64](b[j])
+                + carry
+            out[index] = trunc[u32](product)
+            carry = product >> LIMB_BITS
+        }
+        var index = i + b.len
+        for carry != 0 && index < out.len {
+            const total = cast[u64](out[index]) + carry
+            out[index] = trunc[u32](total)
+            carry = total >> LIMB_BITS
+            index += 1
+        }
+    }
+    return out
+}
+
+/// Return the value of one digit in `radix`, or `-1`.
+pure fn radix_value(ch u8, radix u32) i32 {
+    var value i32 = -1
+    if ch >= 48 && ch <= 57 {
+        value = cast[i32](ch - 48)
+    } else if ch >= 65 && ch <= 90 {
+        value = cast[i32](ch - 65) + 10
+    } else if ch >= 97 && ch <= 122 {
+        value = cast[i32](ch - 97) + 10
+    }
+    if value < 0 || cast[u32](value) >= radix
+        return -1
+    return value
+}
+
+/// Return `10` raised to `power` for `power` in `0..9`.
+pure fn decimal_power(power i32) u32
+    : pre power >= 0
+    : pre power <= DECIMAL_CHUNK_DIGITS
+{
+    var value u32 = 1
+    for i in 0..power
+        value = value * u32c(10)
+    return value
+}
+
+/// Return the multiplicative identity.
+pub pure fn one() BigInt => BigInt { negative = false, limbs = [u32c(1)] }
+
+/// Return the additive identity.
+pub pure fn zero() BigInt => BigInt { negative = false, limbs = [] }
+
+/// Build a non-negative value from an unsigned magnitude.
+pub pure fn from_u64(value u64) BigInt {
+    var limbs List[u32] = []
+    var rest = value
+    for rest != 0 {
+        limbs += [trunc[u32](rest)]
+        rest = rest >> LIMB_BITS
+    }
+    return normalize(false, limbs)
+}
+
+/// Build a signed value from a 64-bit integer.
+pub pure fn from_i64(value i64) BigInt {
+    if value == 0
+        return zero()
+    if value > 0
+        return from_u64(cast[u64](value))
+    const magnitude = cast[u64](-(value + 1)) + cast[u64](1)
+    return normalize(true, from_u64(magnitude).limbs)
+}
+
+/// Return whether `value` is zero.
+pub pure fn is_zero(value BigInt) bool => value.limbs.len == 0
+
+/// Return whether `value` is strictly less than zero.
+pub pure fn is_negative(value BigInt) bool => value.negative
+
+/// Return whether `value` is strictly greater than zero.
+pub pure fn is_positive(value BigInt) bool => !value.negative && value.limbs.len > 0
+
+/// Return `-1`, `0`, or `1` according to the sign of `value`.
+pub pure fn sign(value BigInt) i32 {
+    if value.limbs.len == 0
+        return 0
+    return if value.negative { -1 } else { 1 }
+}
+
+/// Return the absolute value of `value`.
+pub pure fn abs(value BigInt) BigInt => normalize(false, value.limbs)
+
+/// Return the additive inverse of `value`.
+pub pure fn neg(value BigInt) BigInt {
+    if is_zero(value)
+        return zero()
+    return normalize(!value.negative, value.limbs)
+}
+
+/// Compare two values, returning `-1`, `0`, or `1`.
+pub pure fn compare(a BigInt, b BigInt) i32
+    : post r => r >= -1
+    : post r => r <= 1
+{
+    const sa = sign(a)
+    const sb = sign(b)
+    if sa != sb
+        return if sa < sb { -1 } else { 1 }
+    if sa == 0
+        return 0
+    const magnitude = compare_magnitude(a.limbs, b.limbs)
+    return if sa < 0 { -magnitude } else { magnitude }
+}
+
+/// Return whether two values are numerically equal.
+pub pure fn eq(a BigInt, b BigInt) bool => compare(a, b) == 0
+
+/// Return the sum of two values.
+pub pure fn add(a BigInt, b BigInt) BigInt {
+    if a.negative == b.negative
+        return normalize(a.negative, add_magnitude(a.limbs, b.limbs))
+    const order = compare_magnitude(a.limbs, b.limbs)
+    if order == 0
+        return zero()
+    if order > 0
+        return normalize(a.negative, sub_magnitude(a.limbs, b.limbs))
+    return normalize(b.negative, sub_magnitude(b.limbs, a.limbs))
+}
+
+/// Subtract `b` from `a`.
+pub pure fn sub(a BigInt, b BigInt) BigInt => add(a, neg(b))
+
+/// Return the product of two values.
+pub pure fn mul(a BigInt, b BigInt) BigInt {
+    if is_zero(a) || is_zero(b)
+        return zero()
+    return normalize(a.negative != b.negative,
+        mul_magnitude(a.limbs, b.limbs))
+}
+
+/// Divide the magnitudes `u` by `v`, returning quotient and remainder limbs.
+pure fn div_rem_magnitude(u List[u32], v List[u32]) DivRem
+    : pre !magnitude_zero(v)
+{
+    if compare_magnitude(u, v) < 0
+        return DivRem {
+            quotient = zero(),
+            remainder = normalize(false, u)
+        }
+    if v.len == 1 {
+        const small = div_magnitude_small(u, v[0])
+        return DivRem {
+            quotient = normalize(false, small.quotient),
+            remainder = normalize(false, [small.remainder])
+        }
+    }
+    var quotient = zeros(u.len)
+    var remainder List[u32] = []
+    var i = u.len - 1
+    for i >= 0 {
+        var shifted List[u32] = [u[i]]
+        for limb in remainder
+            shifted += [limb]
+        remainder = shifted
+        var lo i64 = 0
+        var hi i64 = cast[i64](u32c(0xffffffff))
+        var best i64 = 0
+        for lo <= hi {
+            const middle = lo + (hi - lo) / 2
+            const trial = mul_magnitude_small(v, trunc[u32](middle))
+            const order = compare_magnitude(trial, remainder)
+            if order <= 0 {
+                best = middle
+                lo = middle + 1
+            } else {
+                hi = middle - 1
+            }
+        }
+        quotient[i] = trunc[u32](best)
+        const product = mul_magnitude_small(v, trunc[u32](best))
+        remainder = normalize(false, sub_magnitude(remainder, product)).limbs
+        i -= 1
+    }
+    return DivRem {
+        quotient = normalize(false, quotient),
+        remainder = normalize(false, remainder)
+    }
+}
+
+/// Divide `a` by `b`, truncating the quotient toward zero and giving the
+/// remainder the sign of `a`.
+pub pure fn div_rem(a BigInt, b BigInt) DivRem
+    : pre !is_zero(b)
+{
+    const result = div_rem_magnitude(a.limbs, b.limbs)
+    return DivRem {
+        quotient = normalize(a.negative != b.negative, result.quotient.limbs),
+        remainder = normalize(a.negative, result.remainder.limbs)
+    }
+}
+
+/// Return the quotient of `a` and `b`, truncated toward zero.
+pub pure fn div(a BigInt, b BigInt) BigInt
+    : pre !is_zero(b)
+=> div_rem(a, b).quotient
+
+/// Return the remainder of `a` and `b`, with the sign of `a`.
+pub pure fn rem(a BigInt, b BigInt) BigInt
+    : pre !is_zero(b)
+=> div_rem(a, b).remainder
+
+/// Return the non-negative remainder of `a` modulo `b`.
+pub pure fn rem_positive(a BigInt, b BigInt) BigInt
+    : pre !is_zero(b)
+{
+    const value = rem(a, b)
+    if value.negative
+        return add(value, abs(b))
+    return value
+}
+
+/// Raise `base` to `exponent` using square-and-multiply.
+pub pure fn pow(base BigInt, exponent u32) BigInt {
+    var result = one()
+    var factor = base
+    var remaining = exponent
+    for remaining > 0 {
+        if remaining % 2 == 1
+            result = mul(result, factor)
+        remaining = remaining / u32c(2)
+        if remaining > 0
+            factor = mul(factor, factor)
+    }
+    return result
+}
+
+/// Return `base` raised to `exponent` modulo `modulus`, with the result in
+/// `0..modulus`.
+pub pure fn mod_pow(base BigInt, exponent u32, modulus BigInt) BigInt
+    : pre !is_zero(modulus)
+{
+    if compare(modulus, one()) == 0
+        return zero()
+    const positive_modulus = abs(modulus)
+    var result = rem_positive(one(), positive_modulus)
+    var factor = rem_positive(base, positive_modulus)
+    var remaining = exponent
+    for remaining > 0 {
+        if remaining % 2 == 1
+            result = rem_positive(mul(result, factor), positive_modulus)
+        remaining = remaining / u32c(2)
+        if remaining > 0
+            factor = rem_positive(mul(factor, factor), positive_modulus)
+    }
+    return result
+}
+
+/// Return the greatest common divisor of `a` and `b`, always non-negative.
+pub pure fn gcd(a BigInt, b BigInt) BigInt {
+    var x = abs(a)
+    var y = abs(b)
+    for !is_zero(y) {
+        const next = rem(x, y)
+        x = y
+        y = abs(next)
+    }
+    return x
+}
+
+/// Return the least common multiple of `a` and `b`, or zero when either is
+/// zero.
+pub pure fn lcm(a BigInt, b BigInt) BigInt {
+    if is_zero(a) || is_zero(b)
+        return zero()
+    const divisor = gcd(a, b)
+    return abs(mul(div(a, divisor), b))
+}
+
+/// Return `value` shifted left by `bits`, preserving its sign.
+pub pure fn shl(value BigInt, bits u64) BigInt {
+    if is_zero(value) || bits == 0
+        return value
+    const word_shift = bits / cast[u64](LIMB_BITS)
+    const bit_shift = trunc[u32](bits % cast[u64](LIMB_BITS))
+    var out List[u32] = []
+    for i in 0..trunc[i32](word_shift)
+        out += [u32c(0)]
+    var carry u64 = 0
+    for limb in value.limbs {
+        const shifted = (cast[u64](limb) << bit_shift) | carry
+        out += [trunc[u32](shifted)]
+        carry = shifted >> LIMB_BITS
+    }
+    if carry != 0
+        out += [trunc[u32](carry)]
+    return normalize(value.negative, out)
+}
+
+/// Return `value` shifted right by `bits`, truncating toward zero and
+/// preserving its sign.
+pub pure fn shr(value BigInt, bits u64) BigInt {
+    if is_zero(value) || bits == 0
+        return value
+    const word_shift = bits / cast[u64](LIMB_BITS)
+    if word_shift >= cast[u64](value.limbs.len)
+        return zero()
+    const bit_shift = trunc[u32](bits % cast[u64](LIMB_BITS))
+    const count = value.limbs.len - trunc[i32](word_shift)
+    var out = zeros(count)
+    if bit_shift == 0 {
+        for i in 0..count
+            out[i] = value.limbs[trunc[i32](word_shift) + i]
+    } else {
+        var carry u32 = 0
+        var i = count - 1
+        for i >= 0 {
+            const source = value.limbs[trunc[i32](word_shift) + i]
+            const shifted = (cast[u64](source) >> bit_shift)
+                | (cast[u64](carry) << (LIMB_BITS - bit_shift))
+            out[i] = trunc[u32](shifted)
+            carry = source
+            i -= 1
+        }
+    }
+    return normalize(value.negative, out)
+}
+
+/// Return the number of significant bits in the magnitude of `value`.
+pub pure fn bit_length(value BigInt) u64 {
+    if is_zero(value)
+        return cast[u64](0)
+    const top = value.limbs[value.limbs.len - 1]
+    var bits = cast[u64](value.limbs.len - 1) * cast[u64](LIMB_BITS)
+    var rest = top
+    for rest != 0 {
+        bits += 1
+        rest = rest >> cast[u32](1)
+    }
+    return bits
+}
+
+/// Convert `value` to a `u64` when it fits in the unsigned 64-bit range.
+pub pure fn to_u64(value BigInt) Option[u64] {
+    if value.negative
+        return None
+    if value.limbs.len > 2
+        return None
+    var result u64 = 0
+    var i = value.limbs.len - 1
+    for i >= 0 {
+        result = (result << LIMB_BITS) | cast[u64](value.limbs[i])
+        i -= 1
+    }
+    return Some(result)
+}
+
+/// Convert `value` to an `i64` when it fits in the signed 64-bit range.
+pub pure fn to_i64(value BigInt) Option[i64] {
+    if value.limbs.len > 2
+        return None
+    var magnitude u64 = 0
+    var i = value.limbs.len - 1
+    for i >= 0 {
+        magnitude = (magnitude << LIMB_BITS) | cast[u64](value.limbs[i])
+        i -= 1
+    }
+    if !value.negative {
+        if magnitude > cast[u64](9223372036854775807)
+            return None
+        return Some(cast[i64](magnitude))
+    }
+    if magnitude > cast[u64](9223372036854775808)
+        return None
+    if magnitude == cast[u64](9223372036854775808)
+        return Some(-9223372036854775807 - 1)
+    return Some(-cast[i64](magnitude))
+}
+
+/// Parse a decimal string with an optional leading `+` or `-`.
+pub pure fn from_str(text str) Result[BigInt, BigParseError] {
+    if text.len == 0
+        return Error(BigEmpty)
+    var start u64 = 0
+    var negative = false
+    if text[0] == 45 {
+        negative = true
+        start = 1
+    } else if text[0] == 43 {
+        start = 1
+    }
+    if start >= text.len
+        return Error(BigEmpty)
+    return from_str_from(text, start, negative, cast[u32](10))
+}
+
+/// Parse `text` as a base-10 integer.
+pub pure fn from_str_radix(text str,
+    radix u32) Result[BigInt, BigParseError] {
+    if radix < 2 || radix > 36
+        return Error(BigRadix(radix))
+    if text.len == 0
+        return Error(BigEmpty)
+    var start u64 = 0
+    var negative = false
+    if text[0] == 45 {
+        negative = true
+        start = 1
+    } else if text[0] == 43 {
+        start = 1
+    }
+    if start >= text.len
+        return Error(BigEmpty)
+    return from_str_from(text, start, negative, radix)
+}
+
+/// Parse digits from `start` in `radix` and apply `negative`.
+pure fn from_str_from(text str, start u64, negative bool,
+    radix u32) Result[BigInt, BigParseError] {
+    var magnitude List[u32] = []
+    var chunk u32 = 0
+    var digits i32 = 0
+    for i in start..text.len {
+        const value = radix_value(text[i], radix)
+        if value < 0
+            return Error(BigInvalid(i))
+        if radix == cast[u32](10) {
+            chunk = chunk * cast[u32](10) + cast[u32](value)
+            digits += 1
+            if digits == DECIMAL_CHUNK_DIGITS {
+                magnitude = add_magnitude_small(
+                    mul_magnitude_small(magnitude, DECIMAL_CHUNK), chunk)
+                chunk = 0
+                digits = 0
+            }
+        } else {
+            magnitude = add_magnitude_small(
+                mul_magnitude_small(magnitude, radix), cast[u32](value))
+        }
+    }
+    if radix == cast[u32](10) && digits > 0 {
+        const scale = decimal_power(digits)
+        magnitude = add_magnitude_small(
+            mul_magnitude_small(magnitude, scale), chunk)
+    }
+    return Success(normalize(negative, magnitude))
+}
+
+/// Format `value` as decimal text.
+pub pure fn to_str(value BigInt) str {
+    if is_zero(value)
+        return "0"
+    var magnitude = copy_limbs(value.limbs)
+    var chunks List[u32] = []
+    for !magnitude_zero(magnitude) {
+        const part = div_magnitude_small(magnitude, DECIMAL_CHUNK)
+        magnitude = part.quotient
+        chunks += [part.remainder]
+    }
+    var out = if value.negative { "-" } else { "" }
+    out += format_u32(chunks[chunks.len - 1])
+    var i = chunks.len - 2
+    for i >= 0 {
+        const piece = format_u32(chunks[i])
+        var padding = DECIMAL_CHUNK_DIGITS - trunc[i32](piece.len)
+        for p in 0..padding
+            out += "0"
+        out += piece
+        i -= 1
+    }
+    return out
+}
+
+/// Format an unsigned value without leading zeros.
+pure fn format_u32(value u32) str {
+    if value == 0
+        return "0"
+    var data = bytes::new(10)
+    var count u64 = 0
+    var rest = value
+    for rest != 0 {
+        data[count] = trunc[u8](u32c(48) + rest % u32c(10))
+        count += 1
+        rest = rest / u32c(10)
+    }
+    var out = bytes::new(count)
+    for i in 0..count
+        out[i] = data[count - 1 - i]
+    return bytes::to_str(out)
+}
+
+impl BigInt of Ord {
+    pub pure fn lt(x, y Self) bool => compare(x, y) < 0
+}
+
+test "decimal round trips" {
+    const inputs = [
+        "0",
+        "1",
+        "-1",
+        "42",
+        "-9223372036854775808",
+        "18446744073709551616",
+        "12345678901234567890123456789012345678901234567890"
+    ]
+    for input in inputs {
+        const parsed = from_str(input)
+        assert parsed is Success(_)
+        if parsed is Success(value) {
+            assert to_str(value) == input
+        }
+    }
+}
+
+test "fixed-width conversions" {
+    assert is_zero(from_i64(0))
+    assert !is_zero(from_i64(-1))
+    assert !is_zero(from_i64(9223372036854775807))
+    assert !is_zero(from_i64(-9223372036854775807 - 1))
+    assert match to_i64(from_i64(-9223372036854775807 - 1)) {
+        Some(value) => value == -9223372036854775807 - 1
+        None        => false
+    }
+    assert match to_u64(from_u64(18446744073709551615)) {
+        Some(value) => value == 18446744073709551615
+        None        => false
+    }
+    assert to_u64(from_i64(-1)) is None
+    assert to_i64(from_u64(9223372036854775808)) is None
+}
+
+test "signed arithmetic" {
+    const a = from_i64(123456789)
+    const b = from_i64(-987654321)
+    assert to_str(add(a, b)) == "-864197532"
+    assert to_str(sub(a, b)) == "1111111110"
+    assert to_str(mul(a, b)) == "-121932631112635269"
+    assert to_str(neg(a)) == "-123456789"
+    assert to_str(abs(b)) == "987654321"
+    assert compare(a, b) == 1
+    assert compare(b, a) == -1
+    assert compare(a, a) == 0
+}
+
+test "division identities" {
+    const values = [
+        "0", "1", "-1", "7", "-7", "123456789",
+        "98765432109876543210", "-98765432109876543210"
+    ]
+    const divisors = ["1", "2", "-3", "1000000007", "987654321"]
+    for left in values {
+        for right in divisors {
+            const a = from_str(left)
+            const b = from_str(right)
+            match a {
+                Success(x) => match b {
+                    Success(y) => {
+                        const result = div_rem(x, y)
+                        const rebuilt = add(mul(result.quotient, y), result.remainder)
+                        assert eq(rebuilt, x)
+                        assert compare(abs(result.remainder), abs(y)) < 0
+                    }
+                    Error(_) => assert false
+                }
+                Error(_) => assert false
+            }
+        }
+    }
+}
+
+test "powers and modular arithmetic" {
+    const two = from_i64(2)
+    assert to_str(pow(two, cast[u32](64))) == "18446744073709551616"
+    assert to_str(pow(from_i64(-2), cast[u32](3))) == "-8"
+    assert to_str(mod_pow(from_i64(2), cast[u32](10), from_i64(1000))) == "24"
+    assert to_str(rem_positive(from_i64(-7), from_i64(3))) == "2"
+}
+
+test "shifts and bit length" {
+    const value = from_i64(1)
+    assert to_str(shl(value, cast[u64](64))) == "18446744073709551616"
+    assert to_str(shr(shl(value, cast[u64](65)), cast[u64](1))) ==
+        "18446744073709551616"
+    assert to_str(shr(from_i64(255), cast[u64](4))) == "15"
+    assert bit_length(from_i64(255)) == 8
+    assert bit_length(zero()) == 0
+    assert bit_length(shl(one(), cast[u64](64))) == 65
+}
+
+test "greatest common divisor" {
+    const a = from_i64(48)
+    const b = from_i64(18)
+    assert to_str(gcd(a, b)) == "6"
+    assert to_str(gcd(from_i64(-48), b)) == "6"
+    assert to_str(lcm(a, b)) == "144"
+    assert to_str(gcd(zero(), b)) == "18"
+    assert to_str(lcm(zero(), b)) == "0"
+}
+
+test "factorial" {
+    var result = one()
+    for i in 1..51
+        result = mul(result, from_i64(cast[i64](i)))
+    assert to_str(result) ==
+        "30414093201713378043612608166064768844377641568960512000000000000"
+}
+
+test "radix parsing" {
+    assert match from_str_radix("-ff", cast[u32](16)) {
+        Success(value) => to_str(value) == "-255"
+        Error(_)       => false
+    }
+    assert match from_str_radix("1010", cast[u32](2)) {
+        Success(value) => to_str(value) == "10"
+        Error(_)       => false
+    }
+    assert from_str_radix("z", cast[u32](36)) is Success(_)
+    assert from_str_radix("1", cast[u32](37)) is Error(_)
+    assert from_str("") is Error(_)
+    assert from_str("-") is Error(_)
+    assert from_str("12x") is Error(_)
+    assert match from_str("12x") {
+        Error(reason) => match reason {
+            BigInvalid(offset) => offset == 2
+            _                  => false
+        }
+        _ => false
+    }
+}

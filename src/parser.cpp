@@ -133,6 +133,7 @@ private:
     std::unordered_map<long long, Pos> token_ends_;
     size_t i_ = 0;
     size_t limit_ = kNoLimit;
+    size_t record_lit_stop_ = kNoLimit;
     std::unordered_map<std::string, TypePtr> named_types_;
     std::unordered_set<std::string> type_params_;
     std::unordered_set<std::string> imported_names_;
@@ -449,7 +450,12 @@ private:
         while (match(Tok::Colon)) {
             if (!match_ident("invariant"))
                 throw Error(cur().pos, "expected 'invariant' after ':'");
+            size_t body_start = find_control_body_start();
+            size_t saved_stop = record_lit_stop_;
+            if (body_start != kNoLimit)
+                record_lit_stop_ = body_start;
             t->invariants.push_back(std::shared_ptr<Expr>(parse_expr()));
+            record_lit_stop_ = saved_stop;
         }
     }
 
@@ -1227,6 +1233,141 @@ private:
         return kNoLimit;
     }
 
+    size_t matching_rbrace(size_t open) const {
+        int depth = 0;
+        for (size_t k = open; k < tokens_.size(); k++) {
+            const Token& t = tokens_[k];
+            if (t.kind == Tok::End)
+                break;
+            if (t.kind == Tok::LBrace)
+                depth++;
+            else if (t.kind == Tok::RBrace) {
+                depth--;
+                if (depth == 0)
+                    return k;
+            }
+        }
+        return kNoLimit;
+    }
+
+    bool starts_record_literal(size_t brace) const {
+        if (brace == 0 || tokens_[brace].kind != Tok::LBrace)
+            return false;
+        const Token& prev = tokens_[brace - 1];
+        if (prev.kind != Tok::Ident)
+            return false;
+        bool uppercase = !prev.text.empty()
+            && std::isupper(static_cast<unsigned char>(prev.text[0]));
+        auto known = named_types_.find(prev.text);
+        bool record_like = known != named_types_.end()
+            && (known->second->kind == Type::Kind::Record
+                || known->second->kind == Type::Kind::ExternRecord);
+        if (!uppercase && !record_like && !imported_names_.count(prev.text))
+            return false;
+        if (brace + 2 >= tokens_.size())
+            return false;
+        return tokens_[brace + 1].kind == Tok::Ident
+            && tokens_[brace + 2].kind == Tok::Assign;
+    }
+
+    bool continues_after_record(size_t k) const {
+        if (k >= tokens_.size())
+            return false;
+        switch (tokens_[k].kind) {
+        case Tok::Dot:
+        case Tok::LParen:
+        case Tok::LBracket:
+        case Tok::Question:
+        case Tok::Plus:
+        case Tok::Minus:
+        case Tok::Star:
+        case Tok::Slash:
+        case Tok::Percent:
+        case Tok::Amp:
+        case Tok::Pipe:
+        case Tok::Caret:
+        case Tok::Shl:
+        case Tok::Shr:
+        case Tok::EqEq:
+        case Tok::NotEq:
+        case Tok::Lt:
+        case Tok::Le:
+        case Tok::Gt:
+        case Tok::Ge:
+        case Tok::AndAnd:
+        case Tok::OrOr:
+        case Tok::Comma:
+        case Tok::RParen:
+        case Tok::RBracket:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    size_t find_control_body_start() const {
+        int depth = 0;
+        for (size_t k = i_; k + 1 < tokens_.size(); k++) {
+            const Token& t = tokens_[k];
+            if (t.kind == Tok::End)
+                break;
+            if (t.kind == Tok::LParen || t.kind == Tok::LBracket) {
+                depth++;
+            } else if (t.kind == Tok::RParen || t.kind == Tok::RBracket) {
+                depth--;
+            } else if (t.kind == Tok::LBrace && depth == 0) {
+                if (starts_record_literal(k)) {
+                    size_t close = matching_rbrace(k);
+                    if (close != kNoLimit && continues_after_record(close + 1)) {
+                        k = close;
+                        continue;
+                    }
+                }
+                return k;
+            } else if (t.kind == Tok::RBrace && depth == 0) {
+                break;
+            }
+        }
+        return kNoLimit;
+    }
+
+    size_t find_function_body_start() const {
+        int depth = 0;
+        for (size_t k = i_; k + 1 < tokens_.size(); k++) {
+            const Token& t = tokens_[k];
+            if (t.kind == Tok::End)
+                break;
+            if (t.kind == Tok::LParen || t.kind == Tok::LBracket) {
+                depth++;
+            } else if (t.kind == Tok::RParen || t.kind == Tok::RBracket) {
+                depth--;
+            } else if (depth == 0 && t.kind == Tok::Arrow) {
+                return kNoLimit;
+            } else if (depth == 0 && t.kind == Tok::LBrace) {
+                const Token& prev = tokens_[k - 1];
+                if (prev.kind == Tok::Ident
+                    && (prev.text == "pre" || prev.text == "post")) {
+                    size_t close = matching_rbrace(k);
+                    if (close == kNoLimit)
+                        return kNoLimit;
+                    k = close;
+                    continue;
+                }
+                if (starts_record_literal(k)) {
+                    size_t close = matching_rbrace(k);
+                    if (close != kNoLimit && continues_after_record(close + 1)) {
+                        k = close;
+                        continue;
+                    }
+                }
+                return k;
+            } else if (depth == 0 && t.kind == Tok::RBrace) {
+                break;
+            }
+        }
+        return kNoLimit;
+    }
+
     BlockPtr parse_control_body(Pos indent) {
         if (at(Tok::LBrace))
             return parse_block();
@@ -1355,6 +1496,10 @@ private:
             size_t saved_limit = limit_;
             if (boundary != kNoLimit)
                 limit_ = boundary;
+            size_t body_start = find_control_body_start();
+            size_t saved_stop = record_lit_stop_;
+            if (body_start != kNoLimit)
+                record_lit_stop_ = body_start;
             bool bare = at(Tok::LBrace) || at(Tok::Colon) || cur().pos.line > p.line;
             if (!bare && cur().kind == Tok::Ident && at(1).kind == Tok::Ident &&
                 at(1).text == "in") {
@@ -1392,6 +1537,7 @@ private:
                 s->invariants.push_back(parse_expr());
                 limit_ = invariant_limit;
             }
+            record_lit_stop_ = saved_stop;
             s->block = parse_control_body(p);
             return s;
         }
@@ -1576,7 +1722,12 @@ private:
         else
             fn->ret = t_void();
 
+        size_t body_start = find_function_body_start();
+        size_t saved_stop = record_lit_stop_;
+        if (body_start != kNoLimit)
+            record_lit_stop_ = body_start;
         parse_function_contracts(fn->contracts, p);
+        record_lit_stop_ = saved_stop;
 
         if (match(Tok::Arrow)) {
             fn->arrow = parse_expr();
@@ -1615,8 +1766,13 @@ private:
         size_t saved_limit = limit_;
         if (boundary != kNoLimit)
             limit_ = boundary;
+        size_t body_start = find_control_body_start();
+        size_t saved_stop = record_lit_stop_;
+        if (body_start != kNoLimit)
+            record_lit_stop_ = body_start;
         e->cond = parse_expr();
         limit_ = saved_limit;
+        record_lit_stop_ = saved_stop;
         e->then_e = make_block_expr(parse_control_body(indent), p);
         if (match_ident("else")) {
             if (is_ident("if")) {
@@ -2007,8 +2163,11 @@ private:
     bool record_lit_ahead() const {
         if (cur().kind != Tok::Ident)
             return false;
-        if (at(1).kind == Tok::LBrace)
+        if (at(1).kind == Tok::LBrace) {
+            if (record_lit_stop_ != kNoLimit && i_ + 1 == record_lit_stop_)
+                return false;
             return true;
+        }
         if (at(1).kind != Tok::LBracket)
             return false;
         int depth = 0;
@@ -2020,8 +2179,13 @@ private:
                 depth++;
             else if (kind == Tok::RBracket) {
                 depth--;
-                if (depth == 0)
-                    return at(k + 1).kind == Tok::LBrace;
+                if (depth == 0) {
+                    if (at(k + 1).kind != Tok::LBrace)
+                        return false;
+                    if (record_lit_stop_ != kNoLimit && i_ + k + 1 == record_lit_stop_)
+                        return false;
+                    return true;
+                }
             }
         }
     }

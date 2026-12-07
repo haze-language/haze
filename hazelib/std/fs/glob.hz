@@ -1,0 +1,548 @@
+//! Glob pattern matching and file-system expansion.
+//!
+//! Patterns use `/` or `\` as separators, `*` for a run of characters inside
+//! one path component, `?` for one character, `[abc]` and `[a-z]` for character
+//! classes, `[!abc]` or `[^abc]` for negated classes, and a whole `**` component
+//! for zero or more directory levels.
+//!
+//! Expansion returns native paths and never follows directory symbolic links
+//! indefinitely: recursion is bounded by `MAX_DEPTH`. Wildcard components do
+//! not match a leading dot unless the component itself begins with a dot.
+//!
+//! SPDX-License-Identifier: GPL-3.0-only
+//! (C) Navid Momtahen - 2026
+
+use std/fs {list_dir, is_dir, exists, make_dir, write_file, remove_file, remove_dir}
+use std/path {join, root_prefix, segments, is_absolute, has_trailing_separator, to_backslash}
+use std/sort {sort_str}
+
+/// Describe why a pattern could not be expanded.
+///
+/// - `GlobInvalid`: the pattern has an unterminated character class; the
+///   optional position is the offset of the offending bracket.
+/// - `GlobIo`: a directory could not be listed.
+/// - `GlobUnsupported`: the platform does not provide directory enumeration.
+pub type GlobError =
+    | GlobInvalid(pattern str, position u64)
+    | GlobIo(path str)
+    | GlobUnsupported(path str)
+
+/// The maximum number of directory levels visited by `**`.
+const MAX_DEPTH i32 = 64
+
+/// Offset of `cFileName` in `WIN32_FIND_DATAA`.
+const FIND_DATA_NAME_OFFSET i64 = 44
+
+/// `INVALID_FILE_ATTRIBUTES`, returned by `GetFileAttributesA` on failure.
+const INVALID_FILE_ATTRIBUTES u32 = 4294967295
+
+/// The directory attribute bit returned by `GetFileAttributesA`.
+const FILE_ATTRIBUTE_DIRECTORY u32 = 16
+
+@cfg(family == windows)
+/// Begin enumerating entries matching `pattern`, storing data in `buffer`.
+extern (C) FindFirstFileA(pattern cstr, buffer ptr) i64 = "FindFirstFileA"
+
+@cfg(family == windows)
+/// Advance the enumeration started by `FindFirstFileA`.
+extern (C) FindNextFileA(handle i64, buffer ptr) i32 = "FindNextFileA"
+
+@cfg(family == windows)
+/// Release a handle returned by `FindFirstFileA`.
+extern (C) FindClose(handle i64) i32 = "FindClose"
+
+@cfg(family == windows)
+/// Return the attributes of `path`, or `INVALID_FILE_ATTRIBUTES` on failure.
+extern (C) GetFileAttributesA(path cstr) u32 = "GetFileAttributesA"
+
+/// Return whether `ch` is `/` or `\`.
+pure fn separator(ch u8) bool => ch == 47 || ch == 92
+
+/// Return whether `path` names a directory on the current platform.
+fn directory_exists(path str) bool {
+    @cfg(family == unix) {
+        return is_dir(path)
+    }
+    @cfg(family == windows) {
+        const attributes = GetFileAttributesA(cstr::from_str(to_backslash(path)))
+        if attributes == INVALID_FILE_ATTRIBUTES
+            return false
+        return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+    }
+    return false
+}
+
+/// Return the entries of a directory, excluding `.` and `..`.
+fn entries(directory str) Result[List[str], GlobError] {
+    @cfg(family == unix) {
+        return match list_dir(directory) {
+            Success(names) => Success(names)
+            Error(_)       => Error(GlobIo(directory))
+        }
+    }
+    @cfg(family == windows) {
+        return windows_entries(directory)
+    }
+    return Error(GlobUnsupported(directory))
+}
+
+@cfg(family == windows)
+/// Enumerate a directory with the Windows find-first API.
+fn windows_entries(directory str) Result[List[str], GlobError] {
+    var search = directory
+    if search.len == 0
+        search = "."
+    if !has_trailing_separator(search)
+        search += "\\"
+    search += "*"
+    const buffer = bytes::new(1024)
+    const handle = FindFirstFileA(cstr::from_str(to_backslash(search)), bytes::ptr(buffer))
+    if handle == -1
+        return Error(GlobIo(directory))
+    var names List[str] = []
+    for {
+        const name_pointer = ptr::add(bytes::ptr(buffer), FIND_DATA_NAME_OFFSET)
+        match cstr::to_str(cstr::from_ptr(name_pointer)) {
+            Success(name) => {
+                if name != "." && name != ".."
+                    names += [name]
+            }
+            Error(_) => {
+            }
+        }
+        if FindNextFileA(handle, bytes::ptr(buffer)) == 0
+            break
+    }
+    FindClose(handle)
+    return Success(names)
+}
+
+/// Convert `text` to a separator-normalized form with `/`.
+pure fn canonical(text str) str {
+    var out = bytes::new(text.len)
+    for i in 0..text.len
+        out[i] = if separator(text[i]) { trunc[u8](47) } else { text[i] }
+    return bytes::to_str(out)
+}
+
+/// Split `text` into non-empty components, treating both separators alike.
+pure fn components(text str) List[str] {
+    var out List[str] = []
+    var i u64 = 0
+    for i < text.len {
+        if separator(text[i]) {
+            i += 1
+            continue
+        }
+        const start = i
+        for i < text.len && !separator(text[i])
+            i += 1
+        out += [str::slice(text, start, i)]
+    }
+    return out
+}
+
+/// Return whether `text` contains a glob metacharacter.
+pub pure fn is_pattern(text str) bool {
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == 42 || ch == 63 || ch == 91
+            return true
+    }
+    return false
+}
+
+/// Escape `text` so every glob metacharacter is matched literally.
+pub fn escape(text str) str {
+    var out = bytes::new(0)
+    for i in 0..text.len {
+        const ch = text[i]
+        if ch == 42 {
+            out = bytes::append(out, trunc[u8](91))
+            out = bytes::append(out, trunc[u8](42))
+            out = bytes::append(out, trunc[u8](93))
+        } else if ch == 63 {
+            out = bytes::append(out, trunc[u8](91))
+            out = bytes::append(out, trunc[u8](63))
+            out = bytes::append(out, trunc[u8](93))
+        } else if ch == 91 {
+            out = bytes::append(out, trunc[u8](91))
+            out = bytes::append(out, trunc[u8](91))
+            out = bytes::append(out, trunc[u8](93))
+        } else if ch == 93 {
+            out = bytes::append(out, trunc[u8](91))
+            out = bytes::append(out, trunc[u8](93))
+            out = bytes::append(out, trunc[u8](93))
+        } else {
+            out = bytes::append(out, ch)
+        }
+    }
+    return bytes::to_str(out)
+}
+
+/// Return the index just past the class starting at `start`, or zero when the
+/// class is unterminated.
+pure fn class_end(pattern str, start u64) u64 {
+    var i = start + 1
+    if i < pattern.len && (pattern[i] == 33 || pattern[i] == 94)
+        i += 1
+    if i < pattern.len && pattern[i] == 93
+        i += 1
+    for i < pattern.len {
+        if pattern[i] == 93
+            return i + 1
+        i += 1
+    }
+    return 0
+}
+
+/// Test one character against a character class.
+pure fn class_contains(pattern str, start u64, end u64, ch u8) bool {
+    var i = start + 1
+    var negated = false
+    if i < pattern.len && (pattern[i] == 33 || pattern[i] == 94) {
+        negated = true
+        i += 1
+    }
+    var matched = false
+    const limit = end - 1
+    for i < limit {
+        if i + 2 < limit && pattern[i + 1] == 45 {
+            const low = pattern[i]
+            const high = pattern[i + 2]
+            if ch >= low && ch <= high
+                matched = true
+            i += 3
+        } else {
+            if pattern[i] == ch
+                matched = true
+            i += 1
+        }
+    }
+    if negated
+        return !matched
+    return matched
+}
+
+/// Match one path component against one pattern component.
+pure fn match_component(pattern str, text str) bool {
+    var p u64 = 0
+    var t u64 = 0
+    var star i64 = -1
+    var mark u64 = 0
+    for t < text.len {
+        if p < pattern.len && pattern[p] == 42 {
+            star = cast[i64](p)
+            p += 1
+            mark = t
+            continue
+        }
+        var advanced = false
+        if p < pattern.len {
+            if pattern[p] == 63 {
+                p += 1
+                t += 1
+                advanced = true
+            } else if pattern[p] == 91 {
+                const close = class_end(pattern, p)
+                if close != 0 {
+                    if class_contains(pattern, p, close, text[t]) {
+                        p = close
+                        t += 1
+                        advanced = true
+                    }
+                } else if pattern[p] == text[t] {
+                    p += 1
+                    t += 1
+                    advanced = true
+                }
+            } else if pattern[p] == text[t] {
+                p += 1
+                t += 1
+                advanced = true
+            }
+        }
+        if advanced
+            continue
+        if star >= 0 {
+            p = cast[u64](star) + 1
+            mark += 1
+            t = mark
+            continue
+        }
+        return false
+    }
+    for p < pattern.len && pattern[p] == 42
+        p += 1
+    return p == pattern.len
+}
+
+/// Build a zeroed boolean vector of length `count`.
+pure fn false_vector(count i32) List[bool] {
+    var out List[bool] = []
+    for i in 0..count
+        out += [false]
+    return out
+}
+
+/// Match a pattern split into components against a path split into components.
+pure fn match_components(pattern List[str], path List[str]) bool {
+    var current = false_vector(path.len + 1)
+    current[0] = true
+    for component in pattern {
+        var next = false_vector(path.len + 1)
+        if component == "**" {
+            next[0] = current[0]
+            for j in 1..path.len + 1
+                next[j] = current[j] || next[j - 1]
+        } else {
+            for j in 1..path.len + 1
+                if current[j - 1] && match_component(component, path[j - 1])
+                    next[j] = true
+        }
+        current = next
+    }
+    return current[path.len]
+}
+
+/// Match `path` against `pattern`.
+///
+/// Both `/` and `\` are accepted as separators in either argument. Matching is
+/// byte-oriented and case-sensitive.
+pub pure fn matches(pattern str, path str) bool =>
+    match_components(components(canonical(pattern)), components(canonical(path)))
+
+/// Match only the final component of `path` against `pattern`.
+pub pure fn matches_basename(pattern str, path str) bool {
+    const parts = components(canonical(path))
+    if parts.len == 0
+        return false
+    return match_components(components(canonical(pattern)), [parts[parts.len - 1]])
+}
+
+/// Return the offset of the first unterminated class, or `None` when valid.
+pure fn invalid_class_position(pattern str) Option[u64] {
+    var i u64 = 0
+    for i < pattern.len {
+        if pattern[i] == 91 {
+            const close = class_end(pattern, i)
+            if close == 0
+                return Some(i)
+            i = close
+        } else {
+            i += 1
+        }
+    }
+    return None
+}
+
+/// Build a path from a directory and a component.
+fn child(directory str, component str) str {
+    if directory == "."
+        return component
+    return join(directory, component)
+}
+
+/// Return whether `name` is visible to `component`.
+///
+/// A wildcard component skips a name that starts with `.` unless the component
+/// itself starts with `.`.
+pure fn visible(name str, component str) bool {
+    if name.len == 0
+        return false
+    if name[0] != 46
+        return true
+    return component.len > 0 && component[0] == 46
+}
+
+/// Collect descendant directories below `directory`.
+fn descendant_dirs(directory str, depth i32) Result[List[str], GlobError] {
+    var out List[str] = []
+    if depth >= MAX_DEPTH
+        return Success(out)
+    const names = entries(directory)?
+    for name in names {
+        if name == "." || name == ".."
+            continue
+        const path = child(directory, name)
+        if directory_exists(path) {
+            out += [path]
+            const nested = descendant_dirs(path, depth + 1)?
+            for item in nested
+                out += [item]
+        }
+    }
+    return Success(out)
+}
+
+/// Collect every directory and file below `directory`.
+fn descendants(directory str, depth i32) Result[List[str], GlobError] {
+    var out List[str] = []
+    if depth >= MAX_DEPTH
+        return Success(out)
+    const names = entries(directory)?
+    for name in names {
+        if name == "." || name == ".."
+            continue
+        const path = child(directory, name)
+        if directory_exists(path) {
+            out += [path]
+            const nested = descendants(path, depth + 1)?
+            for item in nested
+                out += [item]
+        } else {
+            out += [path]
+        }
+    }
+    return Success(out)
+}
+
+/// Sort `values` and remove adjacent duplicates.
+fn sorted_unique(values List[str]) List[str] {
+    const ordered = sort_str(values)
+    var out List[str] = []
+    for value in ordered {
+        if out.len == 0 || out[out.len - 1] != value
+            out += [value]
+    }
+    return out
+}
+
+/// Expand a glob pattern relative to the current working directory.
+pub fn expand(pattern str) Result[List[str], GlobError] =>
+    expand_in(".", pattern)
+
+/// Expand a glob pattern relative to `base`.
+///
+/// Absolute patterns ignore `base`. An empty `base` means the current
+/// directory. The result is sorted and contains no duplicates. Patterns with
+/// no metacharacters simply return the path when it exists.
+pub fn expand_in(base str, pattern str) Result[List[str], GlobError] {
+    if invalid_class_position(pattern) is Some(position)
+        return Error(GlobInvalid(pattern, position))
+    const normalized = canonical(pattern)
+    var root = base
+    if root.len == 0
+        root = "."
+    var pattern_segments = components(normalized)
+    if is_absolute(pattern) {
+        root = root_prefix(normalized)
+        pattern_segments = segments(normalized)
+    }
+    var current List[str] = [root]
+    var index i32 = 0
+    for index < pattern_segments.len {
+        const component = pattern_segments[index]
+        const last = index == pattern_segments.len - 1
+        var next List[str] = []
+        if component == "**" {
+            for directory in current {
+                if !directory_exists(directory)
+                    continue
+                if last {
+                    const nested = descendants(directory, 0)?
+                    for item in nested
+                        next += [item]
+                } else {
+                    next += [directory]
+                    const nested = descendant_dirs(directory, 0)?
+                    for item in nested
+                        next += [item]
+                }
+            }
+        } else if !is_pattern(component) {
+            for directory in current {
+                const path = child(directory, component)
+                if exists(path) {
+                    if last || directory_exists(path)
+                        next += [path]
+                }
+            }
+        } else {
+            for directory in current {
+                if !directory_exists(directory)
+                    continue
+                const names = entries(directory)?
+                for name in names {
+                    if !visible(name, component)
+                        continue
+                    if !match_component(component, name)
+                        continue
+                    const path = child(directory, name)
+                    if last || directory_exists(path)
+                        next += [path]
+                }
+            }
+        }
+        current = next
+        index += 1
+    }
+    return Success(sorted_unique(current))
+}
+
+test "pattern matching" {
+    assert matches("*.hz", "main.hz")
+    assert !matches("*.hz", "lib/main.hz")
+    assert matches("**/*.hz", "main.hz")
+    assert matches("**/*.hz", "lib/std/main.hz")
+    assert matches("lib/**/*.hz", "lib/std/net/main.hz")
+    assert matches("lib/**", "lib/a/b")
+    assert matches("file?.[ch]", "file1.c")
+    assert matches("file[0-9].hz", "file7.hz")
+    assert !matches("file[0-9].hz", "filex.hz")
+    assert matches("file[!0-9].hz", "filex.hz")
+    assert matches("file[^0-9].hz", "filex.hz")
+    assert matches("a\\b\\c.hz", "a/b/c.hz")
+    assert matches_basename("*.hz", "a/b/main.hz")
+}
+
+test "escape and detection" {
+    assert is_pattern("a*b")
+    assert is_pattern("a?b")
+    assert is_pattern("a[b]")
+    assert !is_pattern("plain.hz")
+    assert matches(escape("a*b"), "a*b")
+    assert matches(escape("a?b"), "a?b")
+    assert matches(escape("[x]"), "[x]")
+    assert !matches(escape("a*b"), "axb")
+}
+
+test "invalid pattern" {
+    assert expand("[abc") is Error(_)
+    assert match expand_in(".", "a[b") {
+        Error(reason) => match reason {
+            GlobInvalid(_, position) => position == 1
+            _                        => false
+        }
+        _ => false
+    }
+}
+
+test "expansion" {
+    const directory = "haze_glob_test_dir"
+    if !exists(directory) {
+        assert make_dir(directory) is Success(_)
+        const sub = join(directory, "sub")
+        assert make_dir(sub) is Success(_)
+        assert write_file(join(directory, "a.hz"), "a") is Success(_)
+        assert write_file(join(directory, "b.txt"), "b") is Success(_)
+        assert write_file(join(sub, "c.hz"), "c") is Success(_)
+        assert match expand(join(directory, "*.hz")) {
+            Success(paths) => paths.len == 1 && paths[0] == join(directory, "a.hz")
+            Error(_)       => false
+        }
+        assert match expand(join(directory, "**/*.hz")) {
+            Success(paths) => paths.len == 2
+            Error(_)       => false
+        }
+        assert match expand(join(directory, "**")) {
+            Success(paths) => paths.len == 4
+            Error(_)       => false
+        }
+        remove_file(join(sub, "c.hz"))
+        remove_file(join(directory, "a.hz"))
+        remove_file(join(directory, "b.txt"))
+        remove_dir(sub)
+        remove_dir(directory)
+    }
+}
