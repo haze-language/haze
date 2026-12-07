@@ -62,8 +62,7 @@ uint32_t haze_gc_inline = 0;
 #if defined(_MSC_VER)
 thread_local void* haze_tls_mutator = nullptr;
 #else
-__thread __attribute__((tls_model("initial-exec")))
-void* haze_tls_mutator = nullptr;
+__thread __attribute__((tls_model("initial-exec"))) void* haze_tls_mutator = nullptr;
 #endif
 /* Current line-mark epoch, exported for the inline allocation path. */
 uint8_t haze_epoch = 1;
@@ -292,11 +291,12 @@ enum HeaderFlags : uint8_t {
     BUSY = 1u << 4,
     FORWARDED = 1u << 5,
     STR_BUILDER = 1u << 6,
+    OLD = 1u << 7,
 };
 
-// Managed string layout: header (8), byte length (8), data + NUL.  Builder
-// strings insert an 8-byte capacity after the length, so their data starts at
-// offset 24.  Literals in .rodata use the ordinary layout with a zero header.
+/// Managed string layout: header (8), byte length (8), data + NUL.  Builder
+/// strings insert an 8-byte capacity after the length, so their data starts at
+/// offset 24.  Literals in .rodata use the ordinary layout with a zero header.
 static inline bool str_is_builder(const char* value) {
     return value && (reinterpret_cast<const Header*>(value)->flags & STR_BUILDER);
 }
@@ -324,7 +324,6 @@ static const struct {
 static const char* empty_str() {
     return reinterpret_cast<const char*>(&g_empty_str);
 }
-
 
 enum MutatorFlags : uint32_t {
     IN_NATIVE = 1u << 0,
@@ -579,8 +578,8 @@ struct MarkWork {
         uint32_t next = capacity ? capacity * 2 : 1024;
         if (next <= capacity)
             return false;
-        void** block = static_cast<void**>(
-            os_alloc_zeroed(static_cast<size_t>(next) * sizeof(void*)));
+        void** block =
+            static_cast<void**>(os_alloc_zeroed(static_cast<size_t>(next) * sizeof(void*)));
         if (!block)
             return false;
         uint32_t count = bottom - top;
@@ -740,6 +739,10 @@ struct Heap {
     // Generational state.
     uint64_t nursery_bytes = 0;
     uint64_t nursery_threshold = 4ull << 20;
+    // Large objects are only reclaimed by a full trace, so a steady stream of
+    // short-lived large allocations must be able to force one.
+    uint64_t large_since_gc = 0;
+    uint64_t large_gc_threshold = 32ull << 20;
     uint64_t old_live_bytes = 0;
     uint32_t minors_since_full = 0;
 
@@ -842,14 +845,12 @@ struct Heap {
     void* allocate_fast(uint32_t payload, uint32_t type_id, Mutator* m);
     void* allocate_ordinary(uint32_t total, uint32_t type_id, Mutator* m);
     void* allocate_large(uint32_t total, uint32_t type_id);
-    uint32_t acquire_block(Mutator* m);
     uint32_t acquire_block(Mutator* m, bool nursery);
     void push_free(uint32_t b);
     void push_recyclable(uint32_t b);
     bool try_alloc(Mutator* m, uint32_t total, uint32_t type_id, void** out);
     bool find_hole(Mutator* m, uint32_t total);
 
-    bool is_old(const void* p) const;
     void remember(void* object);
     void clear_remembered();
 
@@ -1139,6 +1140,9 @@ bool Heap::init() {
     nursery_threshold = env_u64("HAZE_GC_NURSERY", min_gc_threshold);
     if (nursery_threshold < (1ull << 20))
         nursery_threshold = 1ull << 20;
+    large_gc_threshold = env_u64("HAZE_GC_LARGE_BUDGET", 32ull << 20);
+    if (large_gc_threshold < (1ull << 20))
+        large_gc_threshold = 1ull << 20;
     inline_ok = real_mode && stress_n == 0 && !poison;
     haze_gc_inline = inline_ok ? 1u : 0u;
 
@@ -1281,8 +1285,8 @@ uint32_t Heap::register_type(uint32_t total, uint32_t ptr_count, const uint32_t*
     types[id].pointer_offsets = offsets;
     spin_unlock(type_lock);
     if (ptr_count == 0)
-        size_type_cache[(total >> 4) & (SIZE_TYPE_CACHE - 1)].store((static_cast<uint64_t>(total) << 32) | id,
-                                                 std::memory_order_relaxed);
+        size_type_cache[(total >> 4) & (SIZE_TYPE_CACHE - 1)].store(
+            (static_cast<uint64_t>(total) << 32) | id, std::memory_order_relaxed);
     return id;
 }
 
@@ -1306,17 +1310,6 @@ void Heap::push_recyclable(uint32_t b) {
     spin_unlock(block_lock);
 }
 
-bool Heap::is_old(const void* p) const {
-    if (!p)
-        return false;
-    if (is_large_object(p))
-        return true;
-    if (!in_heap(p))
-        return false;
-    uint32_t b = block_index(p);
-    return b < fresh_next && meta[b].generation != 0;
-}
-
 void Heap::remember(void* object) {
     if (!object)
         return;
@@ -1325,9 +1318,8 @@ void Heap::remember(void* object) {
     if (flags & REMEMBERED)
         return;
     uint8_t desired = static_cast<uint8_t>(flags | REMEMBERED);
-    if (!AtomicRef<uint8_t>(h->flags).compare_exchange_strong(flags, desired,
-                                                              std::memory_order_acq_rel,
-                                                              std::memory_order_acquire))
+    if (!AtomicRef<uint8_t>(h->flags).compare_exchange_strong(
+            flags, desired, std::memory_order_acq_rel, std::memory_order_acquire))
         return;
     uint32_t i = remembered_count.fetch_add(1, std::memory_order_relaxed);
     if (i < REMEMBER_CAP) {
@@ -1348,14 +1340,10 @@ void Heap::clear_remembered() {
             continue;
         Header* h = static_cast<Header*>(p);
         AtomicRef<uint8_t>(h->flags).fetch_and(static_cast<uint8_t>(~REMEMBERED),
-                                                std::memory_order_acq_rel);
+                                               std::memory_order_acq_rel);
         remembered[i] = nullptr;
     }
     remembered_count.store(0, std::memory_order_release);
-}
-
-uint32_t Heap::acquire_block(Mutator* m) {
-    return acquire_block(m, false);
 }
 
 uint32_t Heap::acquire_block(Mutator* m, bool nursery) {
@@ -1392,6 +1380,7 @@ uint32_t Heap::acquire_block(Mutator* m, bool nursery) {
         meta[b].owner = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(m) & 0xffffffffu);
         meta[b].age = 0;
         meta[b].generation = nursery ? 0 : 1;
+        m->reserved[0] = nursery ? 0 : 1;
         spin_unlock(block_lock);
 
         if (from_free) {
@@ -1417,10 +1406,10 @@ uint32_t Heap::acquire_block(Mutator* m, bool nursery) {
         m->fresh = fresh ? 1 : 0;
 
         uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
-        // In real mode, all payload memory handed to the inline allocator must
-        // already be zero.  Fresh pages are zero; recycled blocks and holes are
-        // cleared here, outside the allocation fast path.
-        if (real_mode && from_free && !fresh)
+        // Allocations initialize every field the collector can observe, so
+        // recycled blocks do not need clearing.  Poison mode still wipes them
+        // so tests can detect reads of uninitialized memory.
+        if (poison && from_free && !fresh)
             std::memset(block, 0, BLOCK_SIZE);
         m->current_block = b;
         m->block_base = block;
@@ -1442,6 +1431,10 @@ uint32_t Heap::acquire_block(Mutator* m, bool nursery) {
 bool Heap::find_hole(Mutator* m, uint32_t total) {
     uint32_t b = m->current_block;
     if (b == NO_BLOCK)
+        return false;
+    // Nursery blocks are pure bump arenas: their line marks are derived by
+    // tracing, so unmarked space is not a reusable hole.
+    if (real_mode && generational && meta[b].generation == 0)
         return false;
     uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
     size_t off = static_cast<uint8_t*>(m->cursor) - block;
@@ -1494,11 +1487,11 @@ HAZE_ALWAYS_INLINE bool Heap::try_alloc(Mutator* m, uint32_t total, uint32_t typ
     Header* h = reinterpret_cast<Header*>(p);
     h->type_id = type_id;
     h->mark = 0;
-    h->flags = 0;
+    h->flags = (real_mode && generational && meta[b].generation != 0) ? OLD : 0;
     h->aux = 0;
     // Mark-and-sweep clears each object as it is handed out.  The real
-    // allocator guarantees zeroed blocks/holes up front so this store can be
-    // skipped on the hot path.
+    // allocator relies on callers initializing the observed fields, so this
+    // pass is only needed by the legacy collector.
     if (!real_mode) {
         uint32_t zero_bytes = total - HEADER_SIZE;
         if (zero_bytes <= 128) {
@@ -1542,7 +1535,8 @@ void* Heap::allocate_large(uint32_t total, uint32_t type_id) {
         p = los_free[cls];
         if (p) {
             los_free[cls] = *static_cast<void**>(p);
-            std::memset(p, 0, los_class_size(cls));
+            if (poison)
+                std::memset(p, 0, total);
         } else {
             uint32_t size = los_class_size(cls);
             if (los_cursor && static_cast<size_t>(los_end - los_cursor) >= size) {
@@ -1560,12 +1554,13 @@ void* Heap::allocate_large(uint32_t total, uint32_t type_id) {
     Header* h = static_cast<Header*>(p);
     h->type_id = type_id;
     h->mark = 0;
-    h->flags = LARGE;
+    h->flags = LARGE | OLD;
     h->aux = 0;
     large[nlarge].base = p;
     large[nlarge].size = total;
     nlarge++;
     bytes_since_gc.fetch_add(total, std::memory_order_relaxed);
+    large_since_gc += total;
     // Large objects are old from birth, so any nursery reference installed
     // while constructing them must be discovered by the next minor collection.
     if (real_mode && generational)
@@ -1644,7 +1639,8 @@ HAZE_ALWAYS_INLINE void* Heap::allocate_fast(uint32_t payload, uint32_t type_id,
     uint32_t total = align_up(HEADER_SIZE + payload, GRANULE);
     uint32_t tid = type_id;
     if (tid == 0) {
-        uint64_t entry = size_type_cache[(total >> 4) & (SIZE_TYPE_CACHE - 1)].load(std::memory_order_relaxed);
+        uint64_t entry =
+            size_type_cache[(total >> 4) & (SIZE_TYPE_CACHE - 1)].load(std::memory_order_relaxed);
         if (static_cast<uint32_t>(entry >> 32) != total)
             return nullptr;
         tid = static_cast<uint32_t>(entry);
@@ -1667,7 +1663,7 @@ void* Heap::allocate(uint32_t payload, uint32_t type_id) {
 
     if (real_mode && generational) {
         if (remembered_overflow.load(std::memory_order_acquire) ||
-            nursery_bytes >= nursery_threshold)
+            nursery_bytes >= nursery_threshold || large_since_gc >= large_gc_threshold)
             collect_minor();
     } else if (bytes_since_gc.load(std::memory_order_relaxed) >=
                gc_threshold.load(std::memory_order_relaxed)) {
@@ -1738,8 +1734,17 @@ void Heap::scan_fields_only(void* obj, MarkWorkerCtx& ctx) {
         }
     }
     if (header_flags & LIST_PTR) {
+        // `aux` is the element stride in bytes.  Slots between the logical
+        // length and the capacity are uninitialized, so never trace them.
         uint32_t total = td.size;
-        for (uint32_t off = 16; off + 8 <= total; off += 8) {
+        uint32_t limit = total;
+        if (h->aux != 0) {
+            uint32_t length = *reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(obj) + 8);
+            uint64_t span = 16ull + static_cast<uint64_t>(length) * h->aux;
+            if (span < limit)
+                limit = static_cast<uint32_t>(span);
+        }
+        for (uint32_t off = 16; off + 8 <= limit; off += 8) {
             void* child = nullptr;
             std::memcpy(&child, static_cast<uint8_t*>(obj) + off, sizeof(child));
             if (child && !ctx.work->push(child)) {
@@ -1776,7 +1781,10 @@ void Heap::scan_object(void* obj, MarkWorkerCtx& ctx) {
     // partially live lines keep a stale bit which is harmless.
     if (real_mode && generational)
         AtomicRef<uint8_t>(h->flags).fetch_and(static_cast<uint8_t>(~REMEMBERED),
-                                                std::memory_order_acq_rel);
+                                               std::memory_order_acq_rel);
+    // Everything marked here lives in an old block after the sweep.
+    if (real_mode && generational)
+        AtomicRef<uint8_t>(h->flags).fetch_or(OLD, std::memory_order_relaxed);
     if (!(header_flags & LARGE) && !large_object) {
         uint32_t b = block_index(obj);
         uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
@@ -1816,6 +1824,8 @@ void Heap::scan_object_young(void* obj, MarkWorkerCtx& ctx) {
         return;
     if (h->type_id >= ntypes)
         return;
+    if (real_mode && generational)
+        AtomicRef<uint8_t>(h->flags).fetch_or(OLD, std::memory_order_relaxed);
     uint32_t total = types[h->type_id].size;
     if (total == 0)
         return;
@@ -1825,8 +1835,7 @@ void Heap::scan_object_young(void* obj, MarkWorkerCtx& ctx) {
         static_cast<uint32_t>((static_cast<uint8_t*>(obj) + total - 1) - block) / LINE_SIZE;
     uint32_t base_line = b * LINES_PER_BLOCK;
     for (uint32_t line = first; line <= last; line++)
-        AtomicRef<uint8_t>(line_marks[base_line + line])
-            .store(epoch, std::memory_order_relaxed);
+        AtomicRef<uint8_t>(line_marks[base_line + line]).store(epoch, std::memory_order_relaxed);
     scan_fields_only(obj, ctx);
 }
 
@@ -2259,10 +2268,9 @@ void* Heap::evacuate_object(void* obj) {
     if (total == 0 || total > BLOCK_SIZE)
         return obj;
     uint8_t expected = flags;
-    if (!AtomicRef<uint8_t>(h->flags).compare_exchange_strong(expected,
-                                                              static_cast<uint8_t>(flags | BUSY),
-                                                              std::memory_order_acq_rel,
-                                                              std::memory_order_acquire)) {
+    if (!AtomicRef<uint8_t>(h->flags).compare_exchange_strong(
+            expected, static_cast<uint8_t>(flags | BUSY), std::memory_order_acq_rel,
+            std::memory_order_acquire)) {
         return resolve_forward(obj);
     }
     void* dest = evac_alloc(total);
@@ -2284,7 +2292,7 @@ void* Heap::evacuate_object(void* obj) {
         line_marks[base_line + line] = epoch;
     std::memcpy(reinterpret_cast<uint8_t*>(obj) + 8, &dest, sizeof(dest));
     AtomicRef<uint8_t>(h->flags).store(static_cast<uint8_t>(flags | FORWARDED),
-                                        std::memory_order_release);
+                                       std::memory_order_release);
     return dest;
 }
 
@@ -2302,8 +2310,7 @@ void* Heap::mark_or_evacuate(void* obj) {
         return resolve_forward(obj);
     if (in_heap(obj) && !large_object) {
         uint32_t b = block_index(obj);
-        if (meta[b].state == static_cast<uint8_t>(BlockState::EVAC_SOURCE) &&
-            !(flags & PINNED))
+        if (meta[b].state == static_cast<uint8_t>(BlockState::EVAC_SOURCE) && !(flags & PINNED))
             return evacuate_object(obj);
     }
     return obj;
@@ -2386,19 +2393,17 @@ void Heap::evacuate_mark() {
         if (!(flags & LARGE) && !large_object && total != 0) {
             uint32_t b = block_index(obj);
             uint8_t* block = base + static_cast<size_t>(b) * BLOCK_SIZE;
-            uint32_t first =
-                static_cast<uint32_t>(static_cast<uint8_t*>(obj) - block) / LINE_SIZE;
-            uint32_t last = static_cast<uint32_t>(
-                                (static_cast<uint8_t*>(obj) + total - 1) - block) /
-                            LINE_SIZE;
+            uint32_t first = static_cast<uint32_t>(static_cast<uint8_t*>(obj) - block) / LINE_SIZE;
+            uint32_t last =
+                static_cast<uint32_t>((static_cast<uint8_t*>(obj) + total - 1) - block) / LINE_SIZE;
             for (uint32_t line = first; line <= last; line++)
                 line_marks[b * LINES_PER_BLOCK + line] = epoch;
         }
         const TypeDesc& td = types[h->type_id];
         if (td.pointer_count && td.pointer_offsets) {
             for (uint32_t i = 0; i < td.pointer_count; i++) {
-                void** slot = reinterpret_cast<void**>(
-                    static_cast<uint8_t*>(obj) + td.pointer_offsets[i]);
+                void** slot =
+                    reinterpret_cast<void**>(static_cast<uint8_t*>(obj) + td.pointer_offsets[i]);
                 void* child = *slot;
                 void* resolved = mark_or_evacuate(child);
                 *slot = resolved;
@@ -2503,8 +2508,7 @@ void Heap::minor_collect_locked() {
             state == static_cast<uint8_t>(BlockState::LOS_RESERVED))
             continue;
         if (meta[b].generation == 0)
-            std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0,
-                        LINES_PER_BLOCK);
+            std::memset(line_marks + static_cast<size_t>(b) * LINES_PER_BLOCK, 0, LINES_PER_BLOCK);
     }
 
     spin_lock(mutator_lock);
@@ -2517,6 +2521,7 @@ void Heap::minor_collect_locked() {
     minor_sweep();
 
     nursery_bytes = 0;
+    large_since_gc = 0;
     bytes_since_gc.store(0, std::memory_order_relaxed);
     minors_since_full++;
     gc_requested.store(false, std::memory_order_release);
@@ -2524,7 +2529,7 @@ void Heap::minor_collect_locked() {
     if (log)
         report("minor #%llu epoch=%u promoted_lines=%llu old_bytes=%llu free=%u",
                static_cast<unsigned long long>(minor_collections), epoch,
-               static_cast<unsigned long long>(live_lines_last), 
+               static_cast<unsigned long long>(live_lines_last),
                static_cast<unsigned long long>(old_live_bytes), nfree);
 }
 
@@ -2571,6 +2576,7 @@ void Heap::collect_locked() {
 
     bytes_since_gc.store(0, std::memory_order_relaxed);
     nursery_bytes = 0;
+    large_since_gc = 0;
     minors_since_full = 0;
     if (real_mode && generational)
         old_live_bytes = live_lines_last * LINE_SIZE + live_large_last;
@@ -2641,10 +2647,12 @@ void Heap::collect(bool minor) {
 }
 
 void Heap::collect_minor() {
-    if (real_mode && generational)
-        collect(true);
-    else
+    if (!real_mode || !generational) {
         collect(false);
+        return;
+    }
+    // Dead large objects are only found by a full trace.
+    collect(large_since_gc < large_gc_threshold);
 }
 
 void Heap::verify(bool after) {
@@ -3141,8 +3149,7 @@ void haze_thread_sleep(int64_t milliseconds) {
         return;
     }
 #if defined(_WIN32)
-    DWORD amount = milliseconds > 0xffffffffll ? 0xffffffffu
-                                               : static_cast<DWORD>(milliseconds);
+    DWORD amount = milliseconds > 0xffffffffll ? 0xffffffffu : static_cast<DWORD>(milliseconds);
     Sleep(amount);
 #else
     struct timespec request;
@@ -3302,7 +3309,10 @@ void haze_wb(void* object, void** slot, void* value) {
     *slot = value;
     if (!g_heap.real_mode || !g_heap.generational)
         return;
-    if (g_heap.is_old(object))
+    if (!g_heap.in_heap(object) && !g_heap.is_large_object(object))
+        return;
+    Header* h = static_cast<Header*>(object);
+    if (AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire) & OLD)
         g_heap.remember(object);
 }
 
@@ -3341,8 +3351,7 @@ static const char* alloc_str(uint64_t len) {
         return empty_str();
     if (len > 0xffffffffull - 16)
         std::abort();
-    char* out = static_cast<char*>(
-        haze_alloc_slow(static_cast<uint32_t>(8 + len + 1), 0));
+    char* out = static_cast<char*>(haze_alloc_slow(static_cast<uint32_t>(8 + len + 1), 0));
     *reinterpret_cast<uint64_t*>(out + 8) = len;
     out[16 + len] = '\0';
     return out;
@@ -3394,8 +3403,7 @@ static size_t str_builder_capacity(size_t needed) {
 static const char* alloc_builder(uint64_t len, uint64_t cap) {
     if (cap > 0xffffffffull - 24)
         std::abort();
-    char* out = static_cast<char*>(
-        haze_alloc_slow(static_cast<uint32_t>(16 + cap), 0));
+    char* out = static_cast<char*>(haze_alloc_slow(static_cast<uint32_t>(16 + cap), 0));
     reinterpret_cast<Header*>(out)->flags |= STR_BUILDER;
     *reinterpret_cast<uint64_t*>(out + 8) = len;
     *reinterpret_cast<uint64_t*>(out + 16) = cap;
@@ -3408,8 +3416,7 @@ const char* haze_str_builder_new(const char* init) {
     size_t cap = str_builder_capacity(static_cast<size_t>(len) + 1);
     const char* out = alloc_builder(len, cap);
     if (len)
-        std::memcpy(str_data_mut(const_cast<char*>(out)), str_data(init),
-                    static_cast<size_t>(len));
+        std::memcpy(str_data_mut(const_cast<char*>(out)), str_data(init), static_cast<size_t>(len));
     return out;
 }
 
@@ -3465,25 +3472,31 @@ static uint8_t* haze_bytes_data(void* object) {
     return static_cast<uint8_t*>(object) + 24;
 }
 
-void* haze_bytes_new(uint64_t len) {
+static void* bytes_alloc(uint64_t len, bool zeroed) {
     if (len > 0xffffffffu)
         std::abort();
     uint8_t* object = static_cast<uint8_t*>(haze_alloc_slow(static_cast<uint32_t>(16 + len), 0));
     *reinterpret_cast<uint64_t*>(object + 8) = len;
     *reinterpret_cast<uint64_t*>(object + 16) = len;
+    if (zeroed && len)
+        std::memset(object + 24, 0, static_cast<size_t>(len));
     return object;
+}
+
+void* haze_bytes_new(uint64_t len) {
+    return bytes_alloc(len, true);
 }
 
 void* haze_bytes_from_str(const char* value) {
     uint64_t len = str_len(value);
-    uint8_t* object = static_cast<uint8_t*>(haze_bytes_new(len));
+    uint8_t* object = static_cast<uint8_t*>(bytes_alloc(len, false));
     if (len)
         std::memcpy(haze_bytes_data(object), str_data(value), static_cast<size_t>(len));
     return object;
 }
 
 void* haze_bytes_from_ptr(const void* value, uint64_t len) {
-    uint8_t* object = static_cast<uint8_t*>(haze_bytes_new(len));
+    uint8_t* object = static_cast<uint8_t*>(bytes_alloc(len, false));
     if (len && value)
         std::memcpy(haze_bytes_data(object), value, static_cast<size_t>(len));
     return object;
@@ -3568,7 +3581,7 @@ void* haze_bytes_append(void* object, uint32_t byte) {
         return object;
     }
     uint64_t next_cap = cap ? cap * 2 : 8;
-    uint8_t* grown = static_cast<uint8_t*>(haze_bytes_new(next_cap));
+    uint8_t* grown = static_cast<uint8_t*>(bytes_alloc(next_cap, false));
     if (len)
         std::memcpy(haze_bytes_data(grown), haze_bytes_data(object), static_cast<size_t>(len));
     haze_bytes_data(grown)[len] = static_cast<uint8_t>(byte);
@@ -3576,10 +3589,13 @@ void* haze_bytes_append(void* object, uint32_t byte) {
     return grown;
 }
 
-static void note_store(void* owner) {
+HAZE_ALWAYS_INLINE void note_store(void* owner) {
     if (!owner || !g_heap.real_mode || !g_heap.generational)
         return;
-    if (g_heap.is_old(owner))
+    if (!g_heap.in_heap(owner) && !g_heap.is_large_object(owner))
+        return;
+    Header* h = static_cast<Header*>(owner);
+    if (AtomicRef<uint8_t>(h->flags).load(std::memory_order_acquire) & OLD)
         g_heap.remember(owner);
 }
 
@@ -3591,8 +3607,11 @@ static void* haze_list_alloc(uint32_t capacity, uint32_t stride, int32_t scan) {
     uint8_t* list = static_cast<uint8_t*>(haze_alloc_slow(static_cast<uint32_t>(payload), 0));
     *reinterpret_cast<uint32_t*>(list + 8) = 0;
     *reinterpret_cast<uint32_t*>(list + 12) = capacity;
-    if (scan)
-        reinterpret_cast<Header*>(list)->flags |= LIST_PTR;
+    if (scan) {
+        Header* header = reinterpret_cast<Header*>(list);
+        header->flags |= LIST_PTR;
+        header->aux = stride == 8 ? 8 : 0;
+    }
     return list;
 }
 
@@ -3732,8 +3751,7 @@ void* haze_list_reserve(void* dest, uint64_t capacity, uint32_t stride, int32_t 
     return grown;
 }
 
-void* haze_list_resize(void* dest, uint64_t length, uint64_t bits, uint32_t stride,
-                       int32_t scan) {
+void* haze_list_resize(void* dest, uint64_t length, uint64_t bits, uint32_t stride, int32_t scan) {
     uint8_t* d = static_cast<uint8_t*>(dest);
     if (!d || length > 0x7fffffffu)
         return nullptr;
@@ -3775,7 +3793,7 @@ void* haze_bytes_slice(void* object, uint64_t start, uint64_t end) {
     if (end < start)
         end = start;
     uint64_t n = end - start;
-    uint8_t* out = static_cast<uint8_t*>(haze_bytes_new(n));
+    uint8_t* out = static_cast<uint8_t*>(bytes_alloc(n, false));
     if (n)
         std::memcpy(haze_bytes_data(out), haze_bytes_data(object) + start, static_cast<size_t>(n));
     return out;
@@ -4069,19 +4087,22 @@ void* haze_cstr_to_bytes(const char* value) {
     if (!value)
         return haze_result_error(0);
     size_t len = std::strlen(value);
-    uint8_t* object = static_cast<uint8_t*>(haze_bytes_new(len));
+    uint8_t* object = static_cast<uint8_t*>(bytes_alloc(len, false));
     if (len)
         std::memcpy(haze_bytes_data(object), value, len);
     return haze_result_ok_managed(object);
 }
 
 uint64_t haze_hash_u64(uint64_t value) {
-    uint64_t hash = 1469598103934665603ULL;
-    for (int i = 0; i < 8; i++) {
-        hash ^= (value >> (i * 8)) & 0xff;
-        hash *= 1099511628211ULL;
-    }
-    return hash;
+    // A 64-bit avalanche mix.  Unlike byte-at-a-time FNV this hashes an
+    // integer key in a handful of instructions, which matters because every
+    // map probe starts here.
+    value ^= value >> 33;
+    value *= 0xff51afd7ed558ccdULL;
+    value ^= value >> 33;
+    value *= 0xc4ceb9fe1a85ec53ULL;
+    value ^= value >> 33;
+    return value;
 }
 
 uint64_t haze_hash_str(const char* text) {
@@ -4157,9 +4178,16 @@ static void* map_alloc_slots(uint32_t capacity, uint32_t slot_size, bool scan) {
     if (payload > 0xffffffffull)
         std::abort();
     uint8_t* object = static_cast<uint8_t*>(haze_alloc_slow(static_cast<uint32_t>(payload), 0));
-    if (scan)
-        reinterpret_cast<Header*>(object)->flags |= LIST_PTR;
+    if (scan) {
+        Header* header = reinterpret_cast<Header*>(object);
+        header->flags |= LIST_PTR;
+        header->aux = slot_size == 8 ? 8 : 0;
+    }
     *reinterpret_cast<uint32_t*>(object + 8) = capacity;
+    // The index table must start zeroed to mean "empty".  Arrays that the
+    // collector traces are zeroed so their uninitialized tail is safe.
+    if (slot_size == 4 || scan)
+        std::memset(object + 16, 0, static_cast<size_t>(capacity) * slot_size);
     return object;
 }
 
@@ -4174,7 +4202,8 @@ static uint32_t map_trim(void* map) {
     return used;
 }
 
-static int32_t map_lookup(void* map, uint64_t key, uint32_t kind, uint64_t* hash_out) {
+HAZE_ALWAYS_INLINE int32_t map_lookup(void* map, uint64_t key, uint32_t kind, uint64_t* hash_out,
+                                      uint32_t* insert_out = nullptr) {
     uint64_t hash = map_hash_key(key, kind);
     if (hash == 0)
         hash = 1;
@@ -4188,20 +4217,35 @@ static int32_t map_lookup(void* map, uint64_t key, uint32_t kind, uint64_t* hash
     uint32_t pos = static_cast<uint32_t>(hash) & mask;
     int32_t* slots = map_table(table);
     uint32_t used = map_u32(map, MAP_USED_OFF);
+    // String keys need the hash filter to avoid comparing every probed key.
+    // Integer and float keys compare directly, which skips one random access.
+    bool hash_filter = kind == MAP_KEY_STR;
     uint64_t* keys = map_slots(map_ptr(map, MAP_KEYS_OFF));
-    uint64_t* hashes = map_slots(map_ptr(map, MAP_HASHES_OFF));
-    for (uint32_t probe = 0; probe < capacity; probe++) {
+    uint64_t* hashes = hash_filter ? map_slots(map_ptr(map, MAP_HASHES_OFF)) : nullptr;
+    // Remember the first reusable slot so an insertion does not have to walk
+    // the probe sequence a second time.
+    uint32_t reusable = UINT32_MAX;
+    // map_ensure_table keeps at least a quarter of the table empty, so an
+    // empty slot always terminates the probe sequence.
+    for (;;) {
         int32_t slot = slots[pos];
-        if (slot == 0)
+        if (slot == 0) {
+            if (insert_out)
+                *insert_out = reusable != UINT32_MAX ? reusable : pos;
             return -1;
-        if (slot > 0) {
-            uint32_t index = static_cast<uint32_t>(slot - 1);
-            if (index < used && hashes[index] == hash && map_key_equal(keys[index], key, kind))
-                return static_cast<int32_t>(index);
+        }
+        if (slot < 0) {
+            if (reusable == UINT32_MAX)
+                reusable = pos;
+        } else {
+            uint32_t entry = static_cast<uint32_t>(slot - 1);
+            if (entry < used &&
+                (hash_filter ? (hashes[entry] == hash && map_key_equal(keys[entry], key, kind))
+                             : map_key_equal(keys[entry], key, kind)))
+                return static_cast<int32_t>(entry);
         }
         pos = (pos + 1) & mask;
     }
-    return -1;
 }
 
 static void map_grow_entries(void* map, uint32_t needed) {
@@ -4271,28 +4315,30 @@ static void map_rehash(void* map, uint32_t capacity) {
     map_store_u32(map, MAP_TABLE_USED_OFF, count);
 }
 
-static void map_ensure_table(void* map, uint32_t extra) {
+static bool map_ensure_table(void* map, uint32_t extra) {
     uint32_t capacity = map_u32(map, MAP_TABLE_CAP_OFF);
     uint32_t used = map_u32(map, MAP_TABLE_USED_OFF);
     if (capacity == 0) {
         map_rehash(map, 8);
-        return;
+        return true;
     }
     uint64_t need = static_cast<uint64_t>(used + extra) * 4;
-    if (need < static_cast<uint64_t>(capacity) * 3)
-        return;
+    if (need < static_cast<uint64_t>(capacity))
+        return false;
     uint32_t next = capacity;
-    while (need >= static_cast<uint64_t>(next) * 3) {
+    while (need >= static_cast<uint64_t>(next)) {
         if (next > 0x3fffffffu)
             std::abort();
         next *= 2;
     }
     map_rehash(map, next);
+    return true;
 }
 
 void* haze_map_new(uint32_t value_scan, uint32_t key_scan) {
     static const uint32_t offsets[] = {MAP_KEYS_OFF, MAP_VALUES_OFF, MAP_HASHES_OFF, MAP_TABLE_OFF};
     uint8_t* map = static_cast<uint8_t*>(haze_alloc_typed(MAP_PAYLOAD, 4, offsets));
+    std::memset(map + 8, 0, MAP_PAYLOAD);
     uint32_t flags = 0;
     if (value_scan)
         flags |= MAP_VALUE_SCAN;
@@ -4307,11 +4353,13 @@ void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t kind) {
         return;
     uint32_t used = map_trim(map);
     uint64_t hash = 0;
-    int32_t existing = map_lookup(map, key, kind, &hash);
+    uint32_t insert_pos = UINT32_MAX;
+    int32_t existing = map_lookup(map, key, kind, &hash, &insert_pos);
+    uint32_t flags = map_u32(map, MAP_FLAGS_OFF);
     uint64_t* values = map_slots(map_ptr(map, MAP_VALUES_OFF));
     if (existing >= 0) {
         values[existing] = value;
-        if (map_u32(map, MAP_FLAGS_OFF) & MAP_VALUE_SCAN)
+        if (flags & MAP_VALUE_SCAN)
             note_store(map_ptr(map, MAP_VALUES_OFF));
         note_store(map);
         return;
@@ -4322,7 +4370,9 @@ void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t kind) {
         map_grow_entries(map, used + 1);
         used = map_u32(map, MAP_USED_OFF);
     }
-    map_ensure_table(map, 1);
+    // A rehash invalidates the probe position found above.
+    if (map_ensure_table(map, 1))
+        insert_pos = UINT32_MAX;
 
     uint64_t* keys = map_slots(map_ptr(map, MAP_KEYS_OFF));
     values = map_slots(map_ptr(map, MAP_VALUES_OFF));
@@ -4330,7 +4380,7 @@ void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t kind) {
     keys[used] = key;
     values[used] = value;
     hashes[used] = hash;
-    if ((map_u32(map, MAP_FLAGS_OFF) & MAP_KEY_SCAN) != 0)
+    if (flags & MAP_KEY_SCAN)
         note_store(map_ptr(map, MAP_KEYS_OFF));
     map_store_u32(map, MAP_USED_OFF, used + 1);
     map_store_u32(map, MAP_LEN_OFF, map_u32(map, MAP_LEN_OFF) + 1);
@@ -4338,28 +4388,34 @@ void haze_map_put(void* map, uint64_t key, uint64_t value, uint32_t kind) {
     uint32_t capacity = map_u32(map, MAP_TABLE_CAP_OFF);
     int32_t* slots = map_table(map_ptr(map, MAP_TABLE_OFF));
     uint32_t mask = capacity - 1;
-    uint32_t pos = static_cast<uint32_t>(hash) & mask;
-    int32_t tombstone = -1;
-    for (uint32_t probe = 0; probe < capacity; probe++) {
-        int32_t slot = slots[pos];
-        if (slot == 0) {
-            if (tombstone >= 0) {
-                slots[tombstone] = static_cast<int32_t>(used + 1);
-            } else {
-                slots[pos] = static_cast<int32_t>(used + 1);
-                map_store_u32(map, MAP_TABLE_USED_OFF,
-                              map_u32(map, MAP_TABLE_USED_OFF) + 1);
+    uint32_t pos;
+    if (insert_pos != UINT32_MAX) {
+        pos = insert_pos;
+        if (slots[pos] == 0)
+            map_store_u32(map, MAP_TABLE_USED_OFF, map_u32(map, MAP_TABLE_USED_OFF) + 1);
+        slots[pos] = static_cast<int32_t>(used + 1);
+    } else {
+        pos = static_cast<uint32_t>(hash) & mask;
+        int32_t tombstone = -1;
+        for (uint32_t probe = 0; probe < capacity; probe++) {
+            int32_t slot = slots[pos];
+            if (slot == 0) {
+                if (tombstone >= 0) {
+                    slots[tombstone] = static_cast<int32_t>(used + 1);
+                } else {
+                    slots[pos] = static_cast<int32_t>(used + 1);
+                    map_store_u32(map, MAP_TABLE_USED_OFF, map_u32(map, MAP_TABLE_USED_OFF) + 1);
+                }
+                break;
             }
-            if (map_u32(map, MAP_FLAGS_OFF) & MAP_VALUE_SCAN)
-                note_store(map_ptr(map, MAP_VALUES_OFF));
-            note_store(map);
-            return;
+            if (slot < 0 && tombstone < 0)
+                tombstone = static_cast<int32_t>(pos);
+            pos = (pos + 1) & mask;
         }
-        if (slot < 0 && tombstone < 0)
-            tombstone = static_cast<int32_t>(pos);
-        pos = (pos + 1) & mask;
     }
-    std::abort();
+    if (flags & MAP_VALUE_SCAN)
+        note_store(map_ptr(map, MAP_VALUES_OFF));
+    note_store(map);
 }
 
 uint64_t haze_map_get(void* map, uint64_t key, uint32_t kind, int32_t* found) {
@@ -4628,10 +4684,9 @@ int32_t haze_define_emit(const char* name, const char* value) {
         return 1;
     size_t name_len = std::strlen(name);
     size_t value_len = std::strlen(value);
-    bool ok = std::fwrite(name, 1, name_len, out) == name_len &&
-              std::fwrite("\0", 1, 1, out) == 1 &&
-              std::fwrite(value, 1, value_len, out) == value_len &&
-              std::fwrite("\0", 1, 1, out) == 1;
+    bool ok =
+        std::fwrite(name, 1, name_len, out) == name_len && std::fwrite("\0", 1, 1, out) == 1 &&
+        std::fwrite(value, 1, value_len, out) == value_len && std::fwrite("\0", 1, 1, out) == 1;
     if (std::fclose(out) != 0)
         ok = false;
     return ok ? 0 : 1;

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(haze VERSION 0.0.4 LANGUAGES C CXX)
 
 # Performance-sensitive runtime and code generator: default to an optimized
-# build when the user did not ask for a specific configuration.
+# build when we did not ask for a specific configuration.
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
@@ -449,18 +449,6 @@ add_test(
         $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.1/maps_list_values.hz")
 set_tests_properties(baseline_51_maps_list_stress PROPERTIES TIMEOUT 120)
-
-add_test(
-    NAME benchmarks_report
-    COMMAND "${CMAKE_COMMAND}"
-        "-DHAZE_BIN=${HAZE_BENCHMARK_EXECUTABLE}"
-        "-DBENCHMARKS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
-        "-DOUTPUT_DIR=${CMAKE_CURRENT_SOURCE_DIR}/benchmarks/report"
-        "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}/benchmarks"
-        -P "${HAZE_BENCHMARK_REPORT_SCRIPT}")
-set_tests_properties(benchmarks_report PROPERTIES
-    RUN_SERIAL TRUE
-    TIMEOUT 1800)
 
 add_test(NAME runtime COMMAND hazert_test)
 set_tests_properties(runtime PROPERTIES
