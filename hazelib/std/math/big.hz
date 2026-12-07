@@ -33,8 +33,8 @@ pub type BigInt {
 
 /// The result of a division: both quotient and remainder.
 pub type DivRem {
-    quotient  BigInt
-    remainder BigInt
+    quotient      BigInt
+    pub remainder BigInt
 }
 
 /// The result of dividing a magnitude by one 32-bit limb.
@@ -97,7 +97,11 @@ pure fn magnitude_zero(limbs List[u32]) bool => limbs.len == 0
 /// Compare two magnitudes, returning `-1`, `0`, or `1`.
 pure fn compare_magnitude(a List[u32], b List[u32]) i32 {
     if a.len != b.len
-        return if a.len < b.len { -1 } else { 1 }
+        return if a.len < b.len {
+                -1
+        } else {
+            1
+        }
     var i = a.len - 1
     for i >= 0 {
         if a[i] < b[i]
@@ -136,7 +140,11 @@ pure fn sub_magnitude(a List[u32], b List[u32]) List[u32]
     var borrow u64 = 0
     for i in 0..a.len {
         const ai = cast[u64](a[i])
-        const bi = if i < b.len { cast[u64](b[i]) } else { cast[u64](0) }
+        const bi = if i < b.len {
+            cast[u64](b[i])
+        } else {
+            cast[u64](0)
+        }
         const sub = bi + borrow
         if ai >= sub {
             out += [trunc[u32](ai - sub)]
@@ -292,7 +300,11 @@ pub pure fn is_positive(value BigInt) bool => !value.negative && value.limbs.len
 pub pure fn sign(value BigInt) i32 {
     if value.limbs.len == 0
         return 0
-    return if value.negative { -1 } else { 1 }
+    return if value.negative {
+            -1
+    } else {
+        1
+    }
 }
 
 /// Return the absolute value of `value`.
@@ -313,11 +325,19 @@ pub pure fn compare(a BigInt, b BigInt) i32
     const sa = sign(a)
     const sb = sign(b)
     if sa != sb
-        return if sa < sb { -1 } else { 1 }
+        return if sa < sb {
+                -1
+        } else {
+            1
+        }
     if sa == 0
         return 0
     const magnitude = compare_magnitude(a.limbs, b.limbs)
-    return if sa < 0 { -magnitude } else { magnitude }
+    return if sa < 0 {
+            -magnitude
+    } else {
+        magnitude
+    }
 }
 
 /// Return whether two values are numerically equal.
@@ -410,12 +430,12 @@ pub pure fn div_rem(a BigInt, b BigInt) DivRem
 /// Return the quotient of `a` and `b`, truncated toward zero.
 pub pure fn div(a BigInt, b BigInt) BigInt
     : pre !is_zero(b)
-=> div_rem(a, b).quotient
+    => div_rem(a, b).quotient
 
 /// Return the remainder of `a` and `b`, with the sign of `a`.
 pub pure fn rem(a BigInt, b BigInt) BigInt
     : pre !is_zero(b)
-=> div_rem(a, b).remainder
+    => div_rem(a, b).remainder
 
 /// Return the non-negative remainder of `a` modulo `b`.
 pub pure fn rem_positive(a BigInt, b BigInt) BigInt
@@ -664,7 +684,11 @@ pub pure fn to_str(value BigInt) str {
         magnitude = part.quotient
         chunks += [part.remainder]
     }
-    var out = if value.negative { "-" } else { "" }
+    var out = if value.negative {
+        "-"
+    } else {
+        ""
+    }
     out += format_u32(chunks[chunks.len - 1])
     var i = chunks.len - 2
     for i >= 0 {
@@ -767,9 +791,9 @@ test "division identities" {
                         assert eq(rebuilt, x)
                         assert compare(abs(result.remainder), abs(y)) < 0
                     }
-                    Error(_) => assert false
+                    Error(_)   => assert false
                 }
-                Error(_) => assert false
+                Error(_)   => assert false
             }
         }
     }
@@ -787,7 +811,7 @@ test "shifts and bit length" {
     const value = from_i64(1)
     assert to_str(shl(value, cast[u64](64))) == "18446744073709551616"
     assert to_str(shr(shl(value, cast[u64](65)), cast[u64](1))) ==
-        "18446744073709551616"
+    "18446744073709551616"
     assert to_str(shr(from_i64(255), cast[u64](4))) == "15"
     assert bit_length(from_i64(255)) == 8
     assert bit_length(zero()) == 0
@@ -809,7 +833,7 @@ test "factorial" {
     for i in 1..51
         result = mul(result, from_i64(cast[i64](i)))
     assert to_str(result) ==
-        "30414093201713378043612608166064768844377641568960512000000000000"
+    "30414093201713378043612608166064768844377641568960512000000000000"
 }
 
 test "radix parsing" {
@@ -831,6 +855,6 @@ test "radix parsing" {
             BigInvalid(offset) => offset == 2
             _                  => false
         }
-        _ => false
+        _             => false
     }
 }

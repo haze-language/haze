@@ -1,0 +1,8 @@
+// Writing a private field from another module is rejected.
+
+use lib/pub_fields_mod {Mixed, make}
+
+fn main() {
+    var mixed = make(1, 2)
+    mixed.hidden = 3
+}

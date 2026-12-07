@@ -528,7 +528,9 @@ public:
         scope_ = new Scope();
         current_fn_ = "<global>";
         current_ret_ = t_void();
+        std::string saved_module = current_module_;
         for (auto& g : program_.globals) {
+            current_module_ = g.module;
             TypePtr t;
             if (g.type && g.expr->kind == Expr::Kind::Embed && !g.expr->ty)
                 g.expr->ty = g.type;
@@ -550,6 +552,7 @@ public:
             }
             globals_[g.name] = g.type;
         }
+        current_module_ = saved_module;
         delete scope_;
         scope_ = nullptr;
 
@@ -618,6 +621,7 @@ private:
     int loop_depth_ = 0;
     int defer_depth_ = 0;
     std::string current_fn_;
+    std::string current_module_;
 
     void warn(Pos p, const std::string& message) {
         for (auto& w : program_.warnings)
@@ -1212,9 +1216,11 @@ private:
 
     void check_type_invariants() {
         Scope* saved = scope_;
+        std::string saved_module = current_module_;
         for (auto& t : program_.types) {
             if (t->invariants.empty())
                 continue;
+            current_module_ = t->module;
             scope_ = new Scope();
             if (t->refinement) {
                 TypePtr base = unrefined(t);
@@ -1233,6 +1239,7 @@ private:
             scope_ = nullptr;
         }
         scope_ = saved;
+        current_module_ = saved_module;
     }
 
     void validate_contract_expr(const Expr& e, const std::unordered_set<std::string>& allowed,
@@ -1418,7 +1425,9 @@ private:
         Scope* saved_scope = scope_;
         TypePtr saved_ret = current_ret_;
         std::string saved_fn = current_fn_;
+        std::string saved_module = current_module_;
         for (auto& decl : program_.contracts) {
+            current_module_ = decl->module;
             std::unordered_set<std::string> allowed;
             for (auto& p : decl->params)
                 allowed.insert(p.name);
@@ -1471,6 +1480,19 @@ private:
         scope_ = saved_scope;
         current_ret_ = saved_ret;
         current_fn_ = saved_fn;
+        current_module_ = saved_module;
+    }
+
+    void check_field_write(const TypePtr& base, const Field& field, Pos pos) {
+        if (base->kind != Type::Kind::Record)
+            return;
+        if (base->module.empty() || base->module == current_module_)
+            return;
+        if (field.pub)
+            return;
+        throw Error(pos, "cannot write field '" + field.name + "' of '" + type_name(base) +
+                             "' from outside module '" + base->module +
+                             "'; mark the field 'pub'");
     }
 
     void validate_type(const TypePtr& t, Pos p) {
@@ -1996,6 +2018,8 @@ private:
         if (!fn.type_params.empty())
             current_bounds_ = resolve_function_bounds(fn);
 
+        std::string saved_module = current_module_;
+        current_module_ = fn.module;
         scope_ = new Scope();
         current_ret_ = fn.ret;
         current_fn_ = fn.name;
@@ -2096,6 +2120,7 @@ private:
         delete scope_;
         scope_ = nullptr;
         current_bounds_ = std::move(saved_bounds);
+        current_module_ = saved_module;
     }
 
     static bool contains_return(const Block& b) {
@@ -2198,6 +2223,12 @@ private:
                         throw Error(s.pos, "cannot assign through const '" + root->text + "'");
                 }
                 TypePtr target = check_expr(*s.expr);
+                if (s.expr->kind == Expr::Kind::Field && s.expr->lhs->ty &&
+                    s.expr->lhs->ty->kind == Type::Kind::Record) {
+                    for (auto& f : s.expr->lhs->ty->fields)
+                        if (f.name == s.expr->text)
+                            check_field_write(s.expr->lhs->ty, f, s.expr->pos);
+                }
                 if (s.expr->kind == Expr::Kind::Field && s.expr->lhs->ty &&
                     s.expr->lhs->ty->kind == Type::Kind::Record &&
                     s.expr->lhs->ty->has_invariants())
@@ -3846,6 +3877,7 @@ private:
                 if (!field)
                     throw Error(e.args[i]->pos,
                                 "record '" + e.text + "' has no field '" + e.names[i] + "'");
+                check_field_write(rt, *field, e.args[i]->pos);
                 if (field->type &&
                     (field->type->kind == Type::Kind::List ||
                      field->type->kind == Type::Kind::Map) &&

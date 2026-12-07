@@ -1,0 +1,14 @@
+pub type Mixed{
+hidden i32
+pub open i32
+}
+
+pub type Open{
+pub left i32
+pub right i32
+}
+
+type Plain{
+alpha i32
+beta bool
+}

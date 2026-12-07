@@ -19,7 +19,7 @@ pub const STDERR i32 = 2
 
 /// Owned wrapper around a C `FILE` handle returned by `open`.
 pub type File {
-    handle ptr
+    pub handle ptr
 }
 
 /// Write bytes to a file descriptor on Unix.

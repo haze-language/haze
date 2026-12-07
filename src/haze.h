@@ -66,6 +66,7 @@ using TypePtr = std::shared_ptr<Type>;
 struct Field {
     std::string name;
     TypePtr type;
+    bool pub = false;
     Pos pos;
 };
 

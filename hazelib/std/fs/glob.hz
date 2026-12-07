@@ -102,13 +102,9 @@ fn windows_entries(directory str) Result[List[str], GlobError] {
     var names List[str] = []
     for {
         const name_pointer = ptr::add(bytes::ptr(buffer), FIND_DATA_NAME_OFFSET)
-        match cstr::to_str(cstr::from_ptr(name_pointer)) {
-            Success(name) => {
-                if name != "." && name != ".."
-                    names += [name]
-            }
-            Error(_) => {
-            }
+        if cstr::to_str(cstr::from_ptr(name_pointer)) is Success(name) {
+            if name != "." && name != ".."
+                names += [name]
         }
         if FindNextFileA(handle, bytes::ptr(buffer)) == 0
             break
@@ -514,7 +510,7 @@ test "invalid pattern" {
             GlobInvalid(_, position) => position == 1
             _                        => false
         }
-        _ => false
+        _             => false
     }
 }
 

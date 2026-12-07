@@ -1,0 +1,15 @@
+// Records with mixed field visibility shared across modules.
+
+pub type Mixed {
+    hidden   i32
+    pub open i32
+}
+
+pub type Open {
+    pub left  i32
+    pub right i32
+}
+
+pub fn make(hidden i32, open i32) Mixed => Mixed { hidden = hidden, open = open }
+
+pub fn hidden_of(value Mixed) i32 => value.hidden

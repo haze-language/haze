@@ -71,6 +71,19 @@ fn moved(point Point, dx i32, dy i32) Point =>
     Point { x = point.x + dx, y = point.y + dy }
 ```
 
+## Field Visibility
+
+Fields are readable from any module that can see their type. Writing a field, including constructing a record with a literal, is restricted to the module that declares the record. Mark a field `pub` to allow writes from other modules.
+
+```haze
+/// A set that preserves insertion order.
+pub type OrderedSet[T] {
+    pub items List[T]
+}
+```
+
+Here `items` may be assigned and used in record literals by other modules. A field without `pub` can still be read elsewhere, but only the declaring module may write it. See [Modules](../language/modules.md#visibility).
+
 ## Invariants
 
 A record invariant appears after the type name and before the opening brace. Field names are in scope; `self` is not introduced for records. Multiple invariants use repeated `: invariant` clauses.

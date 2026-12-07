@@ -133,19 +133,13 @@ pure fn list_contains_all[T](values List[T], other List[T]) bool {
 }
 
 /// A set that makes no ordering guarantee.
-///
-/// The `items` field is exposed for construction; mutate it only through the
-/// functions in this module so the no-duplicates invariant is preserved.
 pub type Set[T] {
-    items List[T]
+    pub items List[T]
 }
 
 /// A set that preserves insertion order.
-///
-/// The `items` field is exposed for construction; mutate it only through the
-/// functions in this module so the no-duplicates invariant is preserved.
 pub type OrderedSet[T] {
-    items List[T]
+    pub items List[T]
 }
 
 /// Create a set containing the single element `value`.
