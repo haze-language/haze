@@ -66,8 +66,6 @@ The evaluator has a recursion depth limit of 512 and a loop iteration limit of 1
 | Loop invariant                      | Constant true                            | Clause removed                   |
 | Loop invariant                      | Not decidable                            | Runtime check at the loop header |
 
-A clause that depends on parameters and survives folding may still be re-checked at runtime.
-
 ## Runtime Failures
 
 A failed runtime precondition, postcondition, or loop invariant aborts. It does not return an error value. Expected failure belongs in `Result`.
