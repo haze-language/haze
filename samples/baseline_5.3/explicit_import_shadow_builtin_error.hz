@@ -1,0 +1,6 @@
+// An explicit import still shadows the builtin `print`.
+use std/io {print}
+
+fn main() {
+    print(42)
+}
