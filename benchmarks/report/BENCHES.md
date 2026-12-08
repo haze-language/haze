@@ -1,10 +1,10 @@
 # Haze Benchmarks
 
-Benchmarked **2026-12-07 22:44:28 GMT** through **2026-12-07 22:48:09 GMT**.
+Benchmarked **2026-12-08 00:13:38 GMT** through **2026-12-08 00:17:22 GMT**.
 
 ## Machine
 
-| | |
+| Statistic | Value |
 | --- | --- |
 | Host | Resonance |
 | OS | Linux 6.14.0-37-generic |
@@ -19,7 +19,7 @@ Benchmarked **2026-12-07 22:44:28 GMT** through **2026-12-07 22:48:09 GMT**.
 ### Haze
 
 ```text
-haze v0.0.3 2f75736c170e (uqbe target amd64_sysv)
+haze v0.0.4 44efbe12b020 (uqbe target amd64_sysv)
 ```
 
 ### Go
@@ -122,18 +122,18 @@ Every program is built in release mode and timed with [hyperfine](https://github
 
 | Benchmark | Haze (ms) | Go (ms) | D (ms) | Goose (ms) | Fastest |
 | --- | ---: | ---: | ---: | ---: | :--- |
-| allocs | 8.692 | 15.462 | 36.299 | 2.531 | Goose |
-| arith | 10.841 | 12.804 | 13.464 | 11.189 | Haze |
-| calls | 2.864 | 3.518 | 1.919 | 3.101 | D |
-| fact | 0.341 | 0.987 | 1.785 | 0.585 | Haze |
-| fib | 0.349 | 39.657 | 24.870 | 0.760 | Haze |
-| fib_iter | 2.800 | 3.436 | 4.109 | 3.031 | Haze |
-| maps | 532.604 | 796.364 | 798.245 | 305.848 | Goose |
-| matrix | 1.872 | 3.433 | 2.236 | 1.376 | Goose |
-| primes | 4.507 | 5.910 | 5.976 | 5.223 | Haze |
-| sieve | 2.200 | 2.986 | 3.098 | 2.075 | Goose |
-| sort | 6.515 | 7.094 | 10.929 | 40.038 | Haze |
-| strings | 1.025 | 1550.531 | 2.277 | 0.864 | Goose |
+| allocs | 7.003 | 15.315 | 35.475 | 2.539 | Goose |
+| arith | 10.711 | 12.800 | 13.290 | 11.081 | Haze |
+| calls | 2.859 | 3.400 | 1.776 | 3.025 | D |
+| fact | 0.339 | 0.967 | 1.788 | 0.576 | Haze |
+| fib | 0.345 | 39.065 | 24.777 | 0.754 | Haze |
+| fib_iter | 2.794 | 3.467 | 4.137 | 3.069 | Haze |
+| maps | 361.630 | 913.562 | 1029.669 | 443.964 | Haze |
+| matrix | 1.959 | 3.629 | 2.511 | 1.483 | Goose |
+| primes | 4.554 | 6.042 | 5.940 | 5.276 | Haze |
+| sieve | 2.145 | 3.013 | 3.068 | 2.044 | Goose |
+| sort | 6.461 | 7.103 | 10.703 | 39.375 | Haze |
+| strings | 1.011 | 1489.949 | 2.232 | 0.862 | Goose |
 
 ### Relative to Haze
 
@@ -141,26 +141,26 @@ A value below 1.00× means that language was faster than Haze on that benchmark.
 
 | Benchmark | Go / Haze | D / Haze | Goose / Haze |
 | --- | ---: | ---: | ---: |
-| allocs | 1.78× | 4.18× | 0.29× |
-| arith | 1.18× | 1.24× | 1.03× |
-| calls | 1.23× | 0.67× | 1.08× |
-| fact | 2.89× | 5.23× | 1.72× |
-| fib | 113.63× | 71.26× | 2.18× |
-| fib_iter | 1.23× | 1.47× | 1.08× |
-| maps | 1.50× | 1.50× | 0.57× |
-| matrix | 1.83× | 1.19× | 0.74× |
-| primes | 1.31× | 1.33× | 1.16× |
-| sieve | 1.36× | 1.41× | 0.94× |
-| sort | 1.09× | 1.68× | 6.15× |
-| strings | 1512.71× | 2.22× | 0.84× |
+| allocs | 2.19× | 5.07× | 0.36× |
+| arith | 1.20× | 1.24× | 1.03× |
+| calls | 1.19× | 0.62× | 1.06× |
+| fact | 2.85× | 5.27× | 1.70× |
+| fib | 113.23× | 71.82× | 2.19× |
+| fib_iter | 1.24× | 1.48× | 1.10× |
+| maps | 2.53× | 2.85× | 1.23× |
+| matrix | 1.85× | 1.28× | 0.76× |
+| primes | 1.33× | 1.30× | 1.16× |
+| sieve | 1.40× | 1.43× | 0.95× |
+| sort | 1.10× | 1.66× | 6.09× |
+| strings | 1473.74× | 2.21× | 0.85× |
 
 ### Wins
 
 | Language | Fastest in |
 | --- | ---: |
-| Haze | 6 |
+| Haze | 7 |
 | Go | 0 |
 | D | 1 |
-| Goose | 5 |
+| Goose | 4 |
 
 Raw hyperfine data for each benchmark is written next to its sources as `benchmarks/<name>.json`.
