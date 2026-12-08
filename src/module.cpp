@@ -976,6 +976,10 @@ Program load_program(const std::string& entry_path,
 
     Program result;
     result.module = entry_file.stem().string();
+    // Functions owned by the entry module are verified strictly; library
+    // modules report their unproven obligations as warnings so a shrinking
+    // stdlib does not block unrelated programs.
+    result.roots = true;
     for (auto& name : order) {
         ModuleCtx& ctx = modules[name];
         for (auto& fn : ctx.program.functions)

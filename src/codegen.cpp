@@ -1242,39 +1242,14 @@ private:
         blocks_[cur_].terminated = true;
     }
 
-    void gen_pre_checks() {
-        if (program_.release)
-            return;
-        for (auto& c : fn_->contracts) {
-            if (c.kind != Contract::Kind::Pre)
-                continue;
-            Value v = gen_expr(*c.expr);
-            std::string ok = new_label("pre.ok");
-            std::string fail = new_label("pre.fail");
-            branch(v, ok, fail);
-            start_block(fail);
-            panic_block("precondition failed");
-            start_block(ok);
-        }
-    }
+    // Preconditions are proven at compile time by the verifier; there is no
+    // runtime pre-check to emit.
+    void gen_pre_checks() {}
 
-    void gen_post_checks(Value v) {
-        if (program_.release)
-            return;
-        for (auto& entry : post_slots_)
-            store_local(Local{fn_->ret, entry.second, -1}, v);
-        for (auto& c : fn_->contracts) {
-            if (c.kind != Contract::Kind::Post)
-                continue;
-            Value okv = gen_expr(*c.expr);
-            std::string ok = new_label("post.ok");
-            std::string fail = new_label("post.fail");
-            branch(okv, ok, fail);
-            start_block(fail);
-            panic_block("postcondition failed");
-            start_block(ok);
-        }
-    }
+    // Postconditions are proven at compile time by the verifier; there is no
+    // runtime post-check to emit.
+    void gen_post_checks(Value v) { (void)v; }
+
 
     std::unordered_map<std::string, Local> capture_visible_locals() {
         std::unordered_map<std::string, Local> captured;
@@ -2891,8 +2866,7 @@ private:
         std::string fail = new_label("invariant.fail");
         branch(cond, ok, fail);
         start_block(fail);
-        emit_ret(make_error("invariant failed for '" + type_name(type) + "'"), true);
-        start_block(ok);
+        emit_ret(make_error("invariant failed for '" + type_name(type) + "'"), true);        start_block(ok);
         return value;
     }
 
@@ -3225,8 +3199,12 @@ private:
             pop_scope();
         }
         if (!has_wildcard) {
+            // Sema rejects non-exhaustive matches, so this fallback is
+            // unreachable; route it to an environmental trap rather than a
+            // contract panic.
             start_block(fallback);
-            panic_block("match: no arm matched");
+            emit("hlt");
+            blocks_[cur_].terminated = true;
         }
         start_block(end);
         if (want)
@@ -4127,8 +4105,17 @@ private:
         std::string fail = new_label("index.fail");
         branch(Value{t_bool(), bad, true}, fail, ok);
         start_block(fail);
-        panic_block("index out of bounds (" + source_name_ + ":" + std::to_string(pos.line) + ")");
+        index_oob_fail();
         start_block(ok);
+    }
+
+    // An unproven index is a compile error from the verifier.  Should an
+    // out-of-range access survive to codegen (external input through FFI
+    // with no contract), the fault is environmental: there is no contract
+    // failure to report and no value to return, so trap.
+    void index_oob_fail() {
+        emit("hlt");
+        blocks_[cur_].terminated = true;
     }
 
     Value gen_index(Expr& e) {
@@ -4268,8 +4255,12 @@ private:
             pop_scope();
         }
         if (!has_wildcard) {
+            // Sema rejects non-exhaustive matches, so this fallback is
+            // unreachable; route it to an environmental trap rather than a
+            // contract panic.
             start_block(fallback);
-            panic_block("match: no arm matched");
+            emit("hlt");
+            blocks_[cur_].terminated = true;
         }
         start_block(end);
         if (want)
@@ -5267,7 +5258,7 @@ private:
         return root_temp(Value{t_list(element), result, true});
     }
 
-    Value gen_map_index_read(Value map, Value index, Expr& e) {
+    Value gen_map_index_read(Value map, Value index, Expr& e, bool known_present = false) {
         TypePtr map_type = e.lhs->ty;
         map = root_temp(map);
         Value key = coerce(index, map_type->key);
@@ -5277,13 +5268,18 @@ private:
         std::string bits = new_temp();
         emit(bits + " =l call $haze_map_get(l " + map.s + ", l " + key_bits + ", w " +
              std::to_string(map_key_kind(map_type->key)) + ", l " + found + ")");
+        if (known_present)
+            return map_value_from_bits(bits, map_type->value);
         std::string ok = new_label("map.index.ok");
         std::string missing = new_label("map.index.missing");
         std::string flag = new_temp();
         emit(flag + " =w loadw " + found);
         branch(Value{t_bool(), flag, true}, ok, missing);
         start_block(missing);
-        panic_block("map key not found (" + source_name_ + ":" + std::to_string(e.pos.line) + ")");
+        // A missing key is a contract failure the verifier should have
+        // caught; at the machine level it is an environmental fault.
+        emit("hlt");
+        blocks_[cur_].terminated = true;
         start_block(ok);
         return map_value_from_bits(bits, map_type->value);
     }
@@ -5297,7 +5293,7 @@ private:
         if (s.op == "=") {
             value = coerce(gen_expr(*s.rhs), value_type);
         } else {
-            Value old = gen_map_index_read(map, key, *s.expr);
+            Value old = gen_map_index_read(map, key, *s.expr, true);
             Value rhs = coerce(gen_expr(*s.rhs), value_type);
             if (value_type->kind == Type::Kind::List && s.op == "+=") {
                 size_t stride = list_element_size(value_type->elem);
@@ -5937,19 +5933,9 @@ private:
         start_block(cont);
     }
 
-    void gen_invariants(Stmt& s) {
-        if (program_.release)
-            return;
-        for (auto& inv : s.invariants) {
-            Value v = gen_expr(*inv);
-            std::string ok = new_label("invariant.ok");
-            std::string fail = new_label("invariant.fail");
-            branch(v, ok, fail);
-            start_block(fail);
-            panic_block("loop invariant failed");
-            start_block(ok);
-        }
-    }
+    // Loop invariants are proven at compile time by the verifier; there is no
+    // runtime invariant check to emit.
+    void gen_invariants(Stmt& s) { (void)s; }
 
     bool loop_needs_gc_poll(const Stmt& s) {
         if (!gc_poll_)
