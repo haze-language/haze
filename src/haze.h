@@ -357,6 +357,7 @@ struct Expr {
     bool checked_construction = false;
     bool needs_runtime_check = false;
     bool const_verified = false;
+    bool bounds_verified = false;
     // True for a leading-dot variant expression such as `.JsonNull`, whose
     // sum type must be inferred from the surrounding expected type.
     bool variant_literal = false;
@@ -541,6 +542,9 @@ struct Program {
     bool release = false;
     bool immix_real = true;
     bool profile = false;
+    // True for the module that owns `main`; only that module's incompleteness
+    // is a hard error, other modules report their obligations as warnings.
+    bool roots = false;
     std::string profile_output;
 };
 
@@ -552,6 +556,8 @@ void set_stdlib_root(const std::string& path);
 std::string stdlib_root();
 void check_program(Program& program);
 void fold_program(Program& program);
+void verify_program(Program& program);
+void verify_program(Program& program);
 std::string format_source(const std::string& source);
 std::string generate_qbe(Program& program, const std::string& source_name);
 std::string format_ast(const Program& program);

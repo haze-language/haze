@@ -4286,6 +4286,7 @@ void check_program(Program& program) {
     Checker c(program);
     c.run();
     fold_program(program);
+    verify_program(program);
 }
 
 } // namespace haze

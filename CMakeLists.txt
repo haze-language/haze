@@ -139,6 +139,7 @@ add_executable(haze
     src/project.cpp
     src/sema.cpp
     src/types.cpp
+    src/verify.cpp
     ${EMBEDDED_RUNTIME}
     ${EMBEDDED_HLR})
 add_dependencies(haze haze-version)
