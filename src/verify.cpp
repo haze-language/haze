@@ -206,6 +206,13 @@ Interval clamp_interval(const TypePtr& type, const Interval& in) {
 struct Form {
     std::map<std::string, long long> terms;
     long long offset = 0;
+    // Exactness: when denom > 1, the true value is (terms·keys + offset) /
+    // denom, valid because the numerator is divisible by denom (recorded as
+    // a divisibility fact on the originating path).
+    long long denom = 1;
+    std::string div_key;   // path whose value is divisible by div_mod
+    long long div_mod = 1;
+    long long div_rem = 0;
 
     static Form term(const std::string& key) {
         Form f;
@@ -219,9 +226,27 @@ struct Form {
     }
 
     void add(const Form& o) {
-        for (auto& t : o.terms)
+        Form rhs = o;
+        // Align denominators (one divides the other in practice).
+        if (rhs.denom != denom) {
+            if (rhs.denom % denom == 0) {
+                scale(rhs.denom / denom);
+                denom = rhs.denom;
+            } else if (denom % rhs.denom == 0) {
+                rhs.scale(denom / rhs.denom);
+                rhs.denom = denom;
+            } else {
+                // Incompatible: drop to unknown by clearing terms.
+                terms.clear();
+                offset = 0;
+                denom = 1;
+                return;
+            }
+        }
+        for (auto& t : rhs.terms)
             terms[t.first] += t.second;
-        offset += o.offset;
+        offset += rhs.offset;
+        prune();
     }
 
     void scale(long long coeff) {
@@ -230,14 +255,52 @@ struct Form {
         for (auto& t : terms)
             t.second *= coeff;
         offset *= coeff;
+        prune();
+    }
+
+    // Multiply by an integer.  When the current denominator divides the
+    // factor, the product is exact and the denominator cancels.
+    void multiply(long long coeff) {
+        if (coeff == 0) {
+            terms.clear();
+            offset = 0;
+            denom = 1;
+            return;
+        }
+        scale(coeff);
+        if (denom > 1 && coeff % denom == 0 && offset % 1 == 0) {
+            // terms and offset were scaled by coeff; dividing by denom is
+            // exact only when every coefficient is divisible by denom.
+            long long d = denom;
+            bool exact = (offset % d == 0);
+            for (auto& t : terms)
+                if (t.second % d != 0)
+                    exact = false;
+            if (exact) {
+                for (auto& t : terms)
+                    t.second /= d;
+                offset /= d;
+                denom = 1;
+                div_mod = 1;
+            }
+        }
     }
 
     void negate() { scale(-1); }
 
+    void prune() {
+        for (auto it = terms.begin(); it != terms.end();) {
+            if (it->second == 0)
+                it = terms.erase(it);
+            else
+                ++it;
+        }
+    }
+
     bool has_terms() const { return !terms.empty(); }
 
     bool same(const Form& o) const {
-        return offset == o.offset && terms == o.terms;
+        return denom == o.denom && offset == o.offset && terms == o.terms;
     }
 
     std::string text() const {
@@ -290,6 +353,10 @@ struct Info {
     Interval iv;          // integer value range
     bool has_iv = false;
 
+    // Exact affine identity of an integer value, when known symbolically.
+    bool has_form = false;
+    Form form;
+
     bool has_len = false; // container length
     Interval len_iv;
     bool has_len_form = false;
@@ -300,7 +367,24 @@ struct Info {
 
     std::optional<bool> truth; // boolean value
 
+    // Relational knowledge: value <= key + off (strict when strict_ub).
+    // Upper bounds: value <= ub.key + ub.off for each recorded relation.
+    struct UB {
+        std::string key;
+        long long off = 0;
+        bool strict = false;
+    };
+    std::vector<UB> ubs;
+
     std::vector<std::string> deps;
+
+    // Canonical key of the value this fact describes, when it is a path.
+    std::string id_key;
+
+    // Divisibility: value is known congruent to `mod_rem` modulo `mod`.  The
+    // default 1 means no constraint.
+    long long mod = 1;
+    long long mod_rem = 0;
 
     bool known() const { return set && kind != K::Unknown; }
 
@@ -323,16 +407,25 @@ struct Info {
         kind = K::Unknown;
         has_iv = false;
         iv = Interval::any();
+        has_form = false;
+        form = Form{};
         has_len = false;
         has_len_form = false;
         len_is_relation = false;
         len_iv = Interval::any();
         truth = std::nullopt;
+        ubs.clear();
         deps.clear();
+        id_key.clear();
+        mod = 1;
+        mod_rem = 0;
     }
 };
 
 using FactsMap = std::unordered_map<std::string, Info>;
+
+Info bool_known(const TypePtr& ty, bool v);
+bool e_is_constant(const Info& i);
 
 Info::K kind_of_type(const TypePtr& ty) {
     if (!ty)
@@ -378,6 +471,12 @@ bool is_container_kind(Info::K k) {
 }
 
 enum class Tri { Unknown, False, True };
+
+Tri negate_tri(Tri t) {
+    if (t == Tri::Unknown)
+        return Tri::Unknown;
+    return t == Tri::True ? Tri::False : Tri::True;
+}
 
 Tri join_tri(Tri a, Tri b) {
     if (a == Tri::Unknown || b == Tri::Unknown)
@@ -442,6 +541,7 @@ private:
     Info eval_record_lit(const Expr& e, FactsMap& facts);
     Info eval_call(const Expr& e, FactsMap& facts);
     Info eval_slice(const Expr& e, FactsMap& facts);
+    Info try_fold_pure(const Function& fn, const Expr& call, FactsMap& facts);
     Info eval_if(const Expr& e, FactsMap& facts);
     Info eval_match(const Expr& e, FactsMap& facts);
     Info eval_block_expr(const Expr& e, FactsMap& facts);
@@ -449,6 +549,12 @@ private:
     Info eval_is(const Expr& e, FactsMap& facts);
 
     Tri compare(const Info& a, const Info& b, const std::string& op) const;
+    // Builds the exact affine form of an integer-valued expression.  Returns
+    // false when the expression is not a linear combination of paths,
+    // lengths, and literals.
+    bool value_form_of(const Expr& e, const FactsMap& facts, Form& out) const;
+    // When comparing by path, returns whether `x - y` is a nonzero constant.
+    std::optional<long long> form_difference(const Form& a, const Form& b) const;
 
     // ---- contract checks ----
 
@@ -735,6 +841,8 @@ Info Engine::eval_int(const Expr& e) {
     long long v = e.unsigned_literal ? static_cast<long long>(e.uval) : e.ival;
     out.iv = clamp_interval(e.ty, Interval::point(v));
     out.has_iv = true;
+    out.has_form = true;
+    out.form = Form::constant(v);
     return out;
 }
 
@@ -762,9 +870,19 @@ Info Engine::eval(const Expr& e, FactsMap& facts) {
     }
     case Expr::Kind::Var: {
         std::string p = path_of(e);
-        if (const Info* info = p.empty() ? nullptr : find_info(facts, p))
-            return *info;
-        return unknown_with_type(e.ty);
+        if (const Info* info = p.empty() ? nullptr : find_info(facts, p)) {
+            Info copy = *info;
+            if (copy.id_key.empty() && !p.empty())
+                copy.id_key = key_of_path(p);
+            return copy;
+        }
+        Info out = unknown_with_type(e.ty);
+        if (!p.empty() && is_int_kind(out.kind)) {
+            out.has_form = true;
+            out.form = Form::term(key_of_path(p));
+            out.id_key = key_of_path(p);
+        }
+        return out;
     }
     case Expr::Kind::Field:
         return eval_field(e, facts);
@@ -844,12 +962,156 @@ Info Engine::eval_unary(const Expr& e, FactsMap& facts) {
     return out;
 }
 
+std::optional<long long> Engine::form_difference(const Form& a, const Form& b) const {
+    Form d = a;
+    Form neg = b;
+    neg.negate();
+    d.add(neg);
+    if (d.has_terms())
+        return std::nullopt;
+    return d.offset;
+}
+
+bool Engine::value_form_of(const Expr& e, const FactsMap& facts, Form& out) const {
+    switch (e.kind) {
+    case Expr::Kind::Int:
+        out = Form::constant(e.unsigned_literal ? static_cast<long long>(e.uval) : e.ival);
+        return true;
+    case Expr::Kind::Var:
+    case Expr::Kind::Field: {
+        if (e.kind == Expr::Kind::Field && e.text == "len") {
+            std::string base = e.lhs ? path_of(*e.lhs) : std::string();
+            if (base.empty())
+                return false;
+            out = Form::term(key_of_len(base));
+            return true;
+        }
+        std::string path = path_of(e);
+        if (path.empty())
+            return false;
+        // A path bound to an exact constant contributes that constant.
+        if (const Info* info = find_info(facts, path)) {
+            if (info->has_form && !info->form.has_terms()) {
+                out = Form::constant(info->form.offset);
+                return true;
+            }
+            if (info->has_form) {
+                out = info->form;
+                return true;
+            }
+        }
+        out = Form::term(key_of_path(path));
+        return true;
+    }
+    case Expr::Kind::Unary: {
+        if (!e.lhs)
+            return false;
+        Form inner;
+        if (!value_form_of(*e.lhs, facts, inner))
+            return false;
+        if (e.op == "-") {
+            inner.negate();
+            out = inner;
+            return true;
+        }
+        if (e.op == "~") {
+            inner.negate();
+            inner.offset -= 1;
+            out = inner;
+            return true;
+        }
+        return false;
+    }
+    case Expr::Kind::Binary: {
+        if (!e.lhs || !e.rhs)
+            return false;
+        Form lhs, rhs;
+        if (!value_form_of(*e.lhs, facts, lhs) || !value_form_of(*e.rhs, facts, rhs))
+            return false;
+        if (e.op == "+") {
+            lhs.add(rhs);
+            out = lhs;
+            return true;
+        }
+        if (e.op == "-") {
+            rhs.negate();
+            lhs.add(rhs);
+            out = lhs;
+            return true;
+        }
+        if (e.op == "*") {
+            if (!rhs.has_terms()) {
+                lhs.scale(rhs.offset);
+                out = lhs;
+                return true;
+            }
+            if (!lhs.has_terms()) {
+                rhs.scale(lhs.offset);
+                out = rhs;
+                return true;
+            }
+            return false;
+        }
+        return false;
+    }
+    case Expr::Kind::Cast:
+        if (e.lhs)
+            return value_form_of(*e.lhs, facts, out);
+        return false;
+    default:
+        return false;
+    }
+}
+
 Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
     TypePtr t = e.operand_type ? e.operand_type : e.ty;
     Info out = unknown_with_type(t);
     if (!is_int_kind(a.kind) || !is_int_kind(b.kind))
         return out;
     out.kind = Info::K::Int;
+    if (e.op == "+" || e.op == "-") {
+        if (a.has_form && b.has_form) {
+            Form r = a.form;
+            if (e.op == "+") {
+                r.add(b.form);
+            } else {
+                Form neg = b.form;
+                neg.negate();
+                r.add(neg);
+            }
+            out.has_form = true;
+            out.form = r;
+        }
+        // When the difference is a known constant, that is the strongest fact.
+        if (out.has_form && !out.form.has_terms() && e.op == "-") {
+            out.has_iv = true;
+            out.iv = clamp_interval(t, Interval::point(out.form.offset));
+            return out;
+        }
+    } else if (e.op == "*" && a.has_form && b.has_form) {
+        if (!b.form.has_terms() && b.form.denom == 1) {
+            Form r = a.form;
+            r.multiply(b.form.offset);
+            out.has_form = true;
+            out.form = r;
+        } else if (!a.form.has_terms() && a.form.denom == 1) {
+            Form r = b.form;
+            r.multiply(a.form.offset);
+            out.has_form = true;
+            out.form = r;
+        }
+    } else if (e.op == "/" && a.has_form && b.has_form && !b.form.has_terms() &&
+               b.form.denom == 1 && b.form.offset > 1) {
+        // n / k is n * (1/k); exact when n is known divisible by k.
+        Form r = a.form;
+        r.denom = r.denom * b.form.offset;
+        r.div_key = a.id_key;
+        r.div_mod = b.form.offset;
+        r.div_rem = 0;
+        out.has_form = true;
+        out.form = r;
+        return out;
+    }
     bool both = a.has_iv && b.has_iv && a.has_lower() && a.has_upper() &&
                 b.has_lower() && b.has_upper();
     if (e.op == "+" && both) {
@@ -871,37 +1133,72 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
             out.iv = clamp_interval(t, Interval::range(lo, hi));
             out.has_iv = true;
         }
+        if (out.has_form && !out.form.has_terms()) {
+            // A constant symbolic difference beats a wide interval.
+            out.iv = clamp_interval(t, Interval::point(out.form.offset));
+            out.has_iv = true;
+        }
         return out;
     }
-    if (e.op == "*" && both) {
-        bool a_point = a.iv.lo == a.iv.hi;
-        bool b_point = b.iv.lo == b.iv.hi;
-        if (a_point != b_point) {
-            long long factor = a_point ? a.iv.lo : b.iv.lo;
-            const Interval& other = a_point ? b.iv : a.iv;
-            if (factor >= -(1LL << 30) && factor <= (1LL << 30) &&
-                std::abs(other.lo) < (1LL << 30) && std::abs(other.hi) < (1LL << 30)) {
-                long long lo = factor * other.lo;
-                long long hi = factor * other.hi;
-                if (lo > hi)
-                    std::swap(lo, hi);
-                out.iv = clamp_interval(t, Interval::range(lo, hi));
-                out.has_iv = true;
+    if (e.op == "*") {
+        bool a_nonneg = a.has_iv && a.has_lower() && a.iv.lo >= 0;
+        bool b_nonneg = b.has_iv && b.has_lower() && b.iv.lo >= 0;
+        if (both) {
+            bool a_point = a.iv.lo == a.iv.hi;
+            bool b_point = b.iv.lo == b.iv.hi;
+            if (a_point != b_point) {
+                long long factor = a_point ? a.iv.lo : b.iv.lo;
+                const Interval& other = a_point ? b.iv : a.iv;
+                if (factor >= -(1LL << 30) && factor <= (1LL << 30) &&
+                    std::abs(other.lo) < (1LL << 30) && std::abs(other.hi) < (1LL << 30)) {
+                    long long lo = factor * other.lo;
+                    long long hi = factor * other.hi;
+                    if (lo > hi)
+                        std::swap(lo, hi);
+                    out.iv = clamp_interval(t, Interval::range(lo, hi));
+                    out.has_iv = true;
+                }
             }
+            return out;
+        }
+        // Non-negative operands with unknown upper edges: the product's lower
+        // edge is the product of the lower edges.
+        if (a_nonneg && b_nonneg && a.iv.lo < (1LL << 30) && b.iv.lo < (1LL << 30)) {
+            out.iv = clamp_interval(t, Interval::at_least(a.iv.lo * b.iv.lo));
+            out.has_iv = true;
         }
         return out;
     }
     if ((e.op == "/" || e.op == "%") && both) {
         long long divisor = b.iv.lo;
-        if (divisor == 0 || b.iv.lo != b.iv.hi || a.iv.lo < 0 || divisor < 0)
+        bool point_div = divisor != 0 && b.iv.lo == b.iv.hi && a.iv.lo >= 0 && divisor > 0;
+        if (point_div) {
+            if (a.iv.lo == a.iv.hi) {
+                out.iv = Interval::point(e.op == "/" ? a.iv.lo / divisor : a.iv.lo % divisor);
+                out.has_iv = true;
+                return out;
+            }
+            if (e.op == "/") {
+                out.iv = Interval::range(0, a.iv.hi / divisor);
+                out.has_iv = true;
+            } else {
+                out.iv = Interval::range(0, divisor - 1);
+                out.has_iv = true;
+            }
             return out;
-        if (e.op == "/") {
-            out.iv = Interval::range(0, a.iv.hi / divisor);
-            out.has_iv = true;
-        } else if (divisor > 0) {
-            out.iv = Interval::range(0, divisor - 1);
-            out.has_iv = true;
         }
+    }
+    // Non-negative dividend over a positively lower-bounded divisor.
+    if (e.op == "/" && a.has_iv && a.has_lower() && a.iv.lo >= 0 && b.has_iv &&
+        b.has_lower() && b.iv.lo >= 1) {
+        out.has_iv = true;
+        if (a.has_upper())
+            out.iv = clamp_interval(t, Interval::range(0, a.iv.hi / b.iv.lo));
+        else
+            out.iv = clamp_interval(t, Interval::at_least(0));
+        // a / b <= a for a >= 0 and b >= 1.
+        if (!a.id_key.empty())
+            out.ubs.push_back(Info::UB{a.id_key, 0, false});
         return out;
     }
     return out;
@@ -950,26 +1247,66 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
             return Tri::False;
         return Tri::Unknown;
     }
-    if (!a.has_iv || !b.has_iv)
+    if (!a.has_iv || !b.has_iv) {
+        // No intervals, but identical affine forms are still an identity.
+        if (a.has_form && b.has_form) {
+            if (auto diff = form_difference(a.form, b.form)) {
+                long long d = *diff;
+                if (op == "==")
+                    return d == 0 ? Tri::True : Tri::False;
+                if (op == "!=")
+                    return d != 0 ? Tri::True : Tri::False;
+                if (op == "<")
+                    return d < 0 ? Tri::True : Tri::False;
+                if (op == "<=")
+                    return d <= 0 ? Tri::True : Tri::False;
+                if (op == ">")
+                    return d > 0 ? Tri::True : Tri::False;
+                if (op == ">=")
+                    return d >= 0 ? Tri::True : Tri::False;
+            }
+        }
         return Tri::Unknown;
+    }
     bool a_point = a.iv.has_lower() && a.iv.has_upper() && a.iv.lo == a.iv.hi;
     bool b_point = b.iv.has_lower() && b.iv.has_upper() && b.iv.lo == b.iv.hi;
+    // A constant affine form is a known value even when the interval is wide.
+    long long a_const = 0, b_const = 0;
+    if (!a_point && a.has_form && !a.form.has_terms()) {
+        a_point = true;
+        a_const = a.form.offset;
+    }
+    if (!b_point && b.has_form && !b.form.has_terms()) {
+        b_point = true;
+        b_const = b.form.offset;
+    }
     if (a_point && b_point) {
-        long long x = a.iv.lo;
-        long long y = b.iv.lo;
+        long long x = (a.has_form && !a.form.has_terms()) ? a.form.offset : a.iv.lo;
+        long long y = (b.has_form && !b.form.has_terms()) ? b.form.offset : b.iv.lo;
         if (op == "==")
-            t = x == y ? Tri::True : Tri::False;
-        else if (op == "!=")
-            t = x != y ? Tri::True : Tri::False;
-        else if (op == "<")
-            t = x < y ? Tri::True : Tri::False;
-        else if (op == "<=")
-            t = x <= y ? Tri::True : Tri::False;
-        else if (op == ">")
-            t = x > y ? Tri::True : Tri::False;
-        else if (op == ">=")
-            t = x >= y ? Tri::True : Tri::False;
-        return t;
+            return x == y ? Tri::True : Tri::False;
+        if (op == "!=")
+            return x != y ? Tri::True : Tri::False;
+        if (op == "<")
+            return x < y ? Tri::True : Tri::False;
+        if (op == "<=")
+            return x <= y ? Tri::True : Tri::False;
+        if (op == ">")
+            return x > y ? Tri::True : Tri::False;
+        if (op == ">=")
+            return x >= y ? Tri::True : Tri::False;
+    }
+    // Structured forms can prove equality even when the intervals are wide.
+    if (!(a_point && b_point) && a.has_form && b.has_form) {
+        if (auto diff = form_difference(a.form, b.form)) {
+            long long d = *diff;
+            if (d == 0) {
+                if (op == "==" || op == "<=" || op == ">=")
+                    return Tri::True;
+                if (op == "!=" || op == "<" || op == ">")
+                    return Tri::False;
+            }
+        }
     }
     // Disjoint intervals decide the ordering.
     if (a.iv.has_upper() && b.iv.has_lower()) {
@@ -991,6 +1328,23 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
         }
         if (a.iv.lo == b.iv.hi && op == ">=")
             return Tri::True;
+    }
+    // Relational facts: each `a.ubs` entry records `a <= key + off`.
+    if (op == "<=" || op == "<" || op == ">=" || op == ">") {
+        bool strict = op == "<" || op == ">";
+        if (op == "<=" || op == "<") {
+            if (!b.id_key.empty()) {
+                for (auto& ub : a.ubs) {
+                    if (ub.key != b.id_key)
+                        continue;
+                    if (!ub.strict || (ub.off < 0))
+                        return Tri::True;
+                }
+            }
+            return Tri::Unknown;
+        }
+        // `a >= b` is `b <= a`; `a > b` is `b < a`.
+        return compare(b, a, strict ? "<" : "<=");
     }
     return Tri::Unknown;
 }
@@ -1081,6 +1435,14 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
                     if (src->has_len_form && !src->len_form.has_terms())
                         out.iv = Interval::point(src->len_iv.lo);
                 }
+                out.has_form = true;
+                if (src->has_len_form)
+                    out.form = src->len_form;
+                else if (src->has_len && src->len_iv.has_lower() &&
+                         src->len_iv.has_upper() && src->len_iv.lo == src->len_iv.hi)
+                    out.form = Form::constant(src->len_iv.lo);
+                else
+                    out.form = Form::term(key_of_len(base));
                 for (auto& d : src->deps)
                     out.mark_dep(d);
                 out.mark_dep(base);
@@ -1199,7 +1561,102 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
         callee = nullptr;
     if (callee && !callee->contracts.empty())
         check_call_contracts(*callee, e, facts);
-    return unknown_with_type(e.ty);
+    // Fold a pure function over constant arguments to a known truth/interval.
+    if (callee && callee->pure && !callee->body && callee->arrow) {
+        Info folded = try_fold_pure(*callee, e, facts);
+        if (folded.known()) {
+            if (e.ty)
+                folded.ty = e.ty;
+            return folded;
+        }
+    }
+    Info result = unknown_with_type(e.ty);
+    if (callee && result.kind == Info::K::Int) {
+        // The callee guarantees its postconditions; assume them for the
+        // result's facts so callers can discharge their own obligations.
+        for (auto& clause : callee->contracts) {
+            if (clause.kind != Contract::Kind::Post || !clause.expr || !clause.expr->lhs ||
+                !clause.expr->rhs)
+                continue;
+            if (!clause.result_name.empty() &&
+                !(clause.expr->lhs->kind == Expr::Kind::Var &&
+                  clause.expr->lhs->text == clause.result_name))
+                continue;
+            const Expr& cmp = *clause.expr;
+            const Expr& subject = *cmp.lhs;
+            const Expr& other = *cmp.rhs;
+            if (subject.kind != Expr::Kind::Var || subject.text != clause.result_name)
+                continue;
+            if (other.kind == Expr::Kind::Int) {
+                long long c = other.ival;
+                if (cmp.op == ">=") {
+                    result.has_iv = true;
+                    result.iv.meet(Interval::at_least(c));
+                } else if (cmp.op == ">") {
+                    result.has_iv = true;
+                    result.iv.meet(Interval::at_least(c + 1));
+                } else if (cmp.op == "<=") {
+                    result.has_iv = true;
+                    result.iv.meet(Interval::at_most(c));
+                } else if (cmp.op == "<") {
+                    result.has_iv = true;
+                    result.iv.meet(Interval::at_most(c - 1));
+                }
+            } else if (other.kind == Expr::Kind::Var) {
+                Info o = eval(other, facts);
+                if (cmp.op == ">=" && o.has_iv && o.has_lower()) {
+                    result.has_iv = true;
+                    result.iv.meet(Interval::at_least(o.iv.lo));
+                }
+            }
+        }
+    }
+    return result;
+}
+
+Info Engine::try_fold_pure(const Function& fn, const Expr& call, FactsMap& facts) {
+    // Evaluate the arrow body with parameter facts bound to the argument
+    // facts; only fully constant results are returned.
+    FactsMap local = facts;
+    for (size_t i = 0; i < fn.params.size() && i < call.args.size(); i++)
+        if (call.args[i])
+            local.insert_or_assign(fn.params[i].name, eval(*call.args[i], facts));
+    // All parameters must be exactly known to fold precisely.
+    for (auto& p : fn.params) {
+        auto it = local.find(p.name);
+        if (it == local.end())
+            return unknown_with_type(call.ty);
+        const Info& v = it->second;
+        bool const_int = is_int_kind(v.kind) && v.has_iv && v.has_lower() && v.has_upper() &&
+                         v.iv.lo == v.iv.hi;
+        bool const_bool = v.kind == Info::K::Bool && v.truth.has_value();
+        if (!const_int && !const_bool)
+            return unknown_with_type(call.ty);
+    }
+    if (!fn.arrow)
+        return unknown_with_type(call.ty);
+    if (fn.arrow->kind == Expr::Kind::Bool) {
+        return bool_known(call.ty, fn.arrow->bval);
+    }
+    Info r = eval(*fn.arrow, local);
+    if (e_is_constant(r))
+        return r;
+    return unknown_with_type(call.ty);
+}
+
+Info bool_known(const TypePtr& ty, bool v) {
+    Info out;
+    out.set = true;
+    out.kind = Info::K::Bool;
+    out.ty = ty ? ty : t_bool();
+    out.truth = v;
+    return out;
+}
+
+bool e_is_constant(const Info& i) {
+    return (is_int_kind(i.kind) && i.has_iv && i.has_lower() && i.has_upper() &&
+            i.iv.lo == i.iv.hi) ||
+           (i.kind == Info::K::Bool && i.truth.has_value());
 }
 
 Info Engine::eval_slice(const Expr& e, FactsMap& facts) {
@@ -1435,10 +1892,21 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
     if (!is_int_compare_op(op))
         return;
 
-    // `n % k == 0` records a divisibility fact used for exact slices.
+    // `n % k == rem` records a divisibility fact on n.
     if (wanted && cond.op == "==" && cond.lhs->kind == Expr::Kind::Binary &&
-        cond.lhs->op == "%" && cond.rhs->kind == Expr::Kind::Int)
-        return; // divisibility tracking is not part of this tier
+        cond.lhs->op == "%" && cond.lhs->rhs && cond.rhs->kind == Expr::Kind::Int) {
+        std::string base = path_of(*cond.lhs->lhs);
+        long long k = cond.lhs->rhs->kind == Expr::Kind::Int ? cond.lhs->rhs->ival : 0;
+        long long rem = cond.rhs->ival;
+        if (!base.empty() && k > 1) {
+            auto it = facts.find(base);
+            if (it != facts.end() && is_int_kind(it->second.kind)) {
+                it->second.mod = k;
+                it->second.mod_rem = ((rem % k) + k) % k;
+            }
+        }
+        return;
+    }
 
     auto literal_of = [](const Expr& e, long long& out) -> bool {
         if (e.kind != Expr::Kind::Int)
@@ -1448,22 +1916,64 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
     };
 
     long long literal = 0;
+    // When the condition is asserted false, use the complementary relation.
+    std::string eop = op;
+    if (!wanted) {
+        if (op == "<")
+            eop = ">=";
+        else if (op == "<=")
+            eop = ">";
+        else if (op == ">")
+            eop = "<=";
+        else if (op == ">=")
+            eop = "<";
+        else if (op == "==") {
+            // x != k: record that the interval excludes the point only when
+            // it is already a point (contradiction) — handled below.
+            eop = "!=";
+        } else if (op == "!=")
+            eop = "==";
+    }
     if (literal_of(*cond.rhs, literal)) {
         const Expr& subject = *cond.lhs;
         if (is_len_expr(subject))
-            narrow_len_literal(facts, subject, op, literal, dead);
+            narrow_len_literal(facts, subject, eop, literal, dead);
         else
-            narrow_int_literal(facts, subject, op, literal, dead);
+            narrow_int_literal(facts, subject, eop, literal, dead);
         return;
     }
     if (literal_of(*cond.lhs, literal)) {
         const Expr& subject = *cond.rhs;
-        std::string flipped = mirror_cmp(op);
+        std::string flipped = mirror_cmp(eop);
         if (is_len_expr(subject))
             narrow_len_literal(facts, subject, flipped, literal, dead);
         else
             narrow_int_literal(facts, subject, flipped, literal, dead);
         return;
+    }
+
+    // Path-vs-path relations become an upper bound on the lower value.
+    // `lower <= upper` records `lower.ub_key = upper`.
+    std::string lpath = path_of(*cond.lhs);
+    std::string rpath = path_of(*cond.rhs);
+    if (!lpath.empty() && !rpath.empty() &&
+        (op == "<=" || op == "<" || op == ">=" || op == ">")) {
+        bool wanted_le = (wanted && (op == "<" || op == "<=")) ||
+                         (!wanted && (op == ">" || op == ">="));
+        bool strict = wanted ? (op == "<" || op == ">") : (op == "<=" || op == ">=");
+        const std::string& lower = wanted_le ? lpath : rpath;
+        const std::string& upper = wanted_le ? rpath : lpath;
+        auto lit = facts.find(lower);
+        if (lit != facts.end() && is_int_kind(lit->second.kind)) {
+            std::string upperk = key_of_path(upper);
+            bool exists = false;
+            for (auto& ub : lit->second.ubs)
+                if (ub.key == upperk && ub.off == (strict ? -1 : 0) &&
+                    ub.strict == strict)
+                    exists = true;
+            if (!exists)
+                lit->second.ubs.push_back(Info::UB{upperk, strict ? -1 : 0, strict});
+        }
     }
 
     // Boolean-path atoms: `flag` compared against a boolean literal.
@@ -1636,15 +2146,13 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
         return;
     FactsMap local = facts;
     std::vector<std::pair<std::string, Info>> result_names;
-    // At a call site the clause reads parameters and the result names.
+    // Bind each callee parameter to the argument's facts.
     for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
-        Info arg = local.count(callee.params[i].name)
-                       ? local[callee.params[i].name]
-                       : Info{};
-        if (call.args[i] && call.args[i]->kind != Expr::Kind::Var)
+        Info arg;
+        if (call.args[i])
             arg = eval(*call.args[i], local);
         if (!arg.known() && call.args[i])
-            arg = eval(*call.args[i], local);
+            arg = unknown_with_type(callee.params[i].type);
         local.insert_or_assign(callee.params[i].name, arg);
     }
     if (definition && clause.kind == Contract::Kind::Post && clause.result_name.empty()) {
@@ -1762,25 +2270,55 @@ void Engine::check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMa
         }
     }
     Info index = eval(index_expr, facts);
-    if (!index.has_iv || !index.has_lower() || !index.has_upper()) {
-        return; // sema rejects list indexing without a provable index only
-                // when the index type is not an integer; unknown indices are
-                // left to the checked path at codegen when they come from
-                // data the verifier cannot see yet.
-    }
-    long long lo = index.iv.lo;
-    long long hi = index.iv.hi;
-    if (len_known) {
-        if (lo >= 0 && hi < 0)
-            ; // unreachable
-        if (lo >= 0 && hi <= upper_bound - 1)
-            return;
-        if (lo < 0 || hi >= upper_bound) {
-            // Partial coverage: continue to the guidance path.
+    bool lower_ok = index.has_iv && index.has_lower() && index.iv.lo >= 0;
+    // `len` as an Info to compare against.
+    Info len_info;
+    bool have_len = false;
+    if (container) {
+        if (container->has_len_form) {
+            len_info.set = true;
+            len_info.kind = Info::K::Int;
+            len_info.has_form = true;
+            len_info.form = container->len_form;
+            len_info.id_key = key_of_len(base_path);
+            have_len = true;
+        }
+        if (container->has_len && container->len_iv.has_lower()) {
+            len_info.set = true;
+            len_info.kind = Info::K::Int;
+            len_info.has_iv = true;
+            len_info.iv = container->len_iv;
+            have_len = true;
+            if (len_info.id_key.empty())
+                len_info.id_key = key_of_len(base_path);
         }
     }
-    // The index is not provably in `0 <= i < len`.  Descend into the index
-    // expression to find the most specific subterm that is unconstrained.
+    bool upper_ok = false;
+    if (have_len) {
+        // `i < len` recorded as a bound on `i` toward `l:xs` with off <= -1.
+        for (auto& ub : index.ubs)
+            if (ub.key == len_info.id_key && ub.off <= -1)
+                upper_ok = true;
+        // `len - i` positive: index form `c*i + k` with symbolic len term.
+        if (!upper_ok && index.has_form && len_info.has_form) {
+            Form diff = len_info.form;
+            Form neg = index.form;
+            neg.negate();
+            diff.add(neg);
+            if (diff.terms.size() == 1) {
+                // diff = c * len-or-key + off; positive when c>0 and off>0.
+                auto it = diff.terms.begin();
+                if (it->second > 0 && diff.offset > 0)
+                    upper_ok = true;
+            }
+        }
+        // Interval comparison when the length has a known edge.
+        if (!upper_ok && len_info.has_iv && len_info.iv.has_upper() &&
+            index.has_iv && index.has_upper())
+            upper_ok = index.iv.hi < len_info.iv.hi;
+    }
+    if (lower_ok && upper_ok)
+        return;
     check_bounds_detail(index_expr, base_path, facts, len_known, upper_bound, index);
 }
 
@@ -2142,29 +2680,47 @@ void Engine::derive_invariants(const Stmt& s, FactsMap& out, const Frame& body) 
         hi = eval(*s.hi, out);
     long long lo_const = lo.known() && lo.has_iv && lo.iv.points_at(lo.iv.lo) ? lo.iv.lo : 0;
     long long hi_const = hi.known() && hi.has_iv && hi.iv.points_at(hi.iv.lo) ? hi.iv.lo : 0;
-    bool iteration_known = lo.known() && hi.known() && lo.has_iv && hi.has_iv &&
-                           lo.iv.points_at(lo.iv.lo) && hi.iv.points_at(hi.iv.lo);
+    Form lo_form, hi_form;
+    bool lo_ok = s.lo && value_form_of(*s.lo, out, lo_form);
+    bool hi_ok = s.hi && value_form_of(*s.hi, out, hi_form);
     for (auto& push : pushes) {
         if (push.conditionally)
             continue;
         auto it = out.find(push.container);
         if (it == out.end())
             continue;
-        if (mutated.count(push.container) && !pushes.size())
-            continue;
         Info& info = it->second;
         info.kind = Info::K::List;
         info.has_len = true;
-        if (nested || breaks || !iteration_known) {
+        if (nested || breaks) {
             info.len_iv = Interval::at_least(0);
+            info.has_len_form = false;
             continue;
         }
-        long long count = hi_const - lo_const;
-        if (count < 0)
-            count = 0;
-        info.len_iv = Interval::point(count);
-        info.has_len_form = false;
-        info.len_is_relation = false;
+        // End length = entry length + one per iteration, expressed over the
+        // loop bounds when both reduce to affine forms.
+        Form entry_len = Form::constant(0);
+        if (info.has_len_form)
+            entry_len = info.len_form;
+        else if (info.has_len && info.len_iv.points_at(info.len_iv.lo))
+            entry_len = Form::constant(info.len_iv.lo);
+        if (lo_ok && hi_ok) {
+            Form axis = hi_form;
+            Form bank = lo_form;
+            bank.negate();
+            axis.add(bank);
+            Form total = entry_len;
+            total.add(axis);
+            info.has_len_form = true;
+            info.len_form = total;
+            info.len_is_relation = true;
+            if (hi_const > lo_const)
+                info.len_iv = clamp_interval(nullptr, Interval::at_least(0));
+        } else if (hi_const > lo_const) {
+            info.len_iv = Interval::point(entry_len.offset + (hi_const - lo_const));
+            info.has_len_form = false;
+            info.len_is_relation = false;
+        }
     }
 }
 
@@ -2180,20 +2736,57 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         hi = eval(*s.hi, fr.facts);
     TypePtr it = s.lo ? s.lo->ty : nullptr;
 
-    // Lower the block onto the first iteration, where the induction
-    // variable equals `lo`.
+    // The induction variable ranges over [lo, hi - 1].  `i` carries a
+    // symbolic form and an upper bound toward `hi`'s key so `i < hi` and
+    // `i >= lo` are provable in the body.
     if (s.lo) {
-        if (!lo.set)
-            lo = unknown_with_type(it);
-        if (lo.ty == nullptr)
-            lo.ty = it;
-        if (is_int_kind(lo.kind)) {
-            if (!lo.has_iv) {
-                lo.has_iv = true;
-                lo.iv = clamp_interval(it, Interval::any());
+        Info iter;
+        iter.set = true;
+        iter.kind = Info::K::Int;
+        iter.ty = it;
+        iter.has_form = true;
+        // At the header of the first iteration the induction variable equals
+        // `lo`, so its value is `lo`'s form; its identity for bounds is `i`.
+        if (lo.has_form)
+            iter.form = lo.form;
+        else
+            iter.form = Form::term(key_of_path(s.name));
+        iter.id_key = key_of_path(s.name);
+        // Lower edge from lo's facts.
+        long long llo = lo.known() && lo.has_iv && lo.has_lower() ? lo.iv.lo
+                                                                  : (is_unsigned_int(it) ? 0 : LLONG_MIN / 2);
+        iter.has_iv = true;
+        if (hi.known() && hi.has_iv && hi.has_upper())
+            iter.iv = clamp_interval(it, Interval::range(llo, hi.iv.hi - 1));
+        else
+            iter.iv = clamp_interval(it, Interval::at_least(llo));
+        // i >= lo as a relation toward lo's key when lo is a path.
+        if (s.hi && hi.has_form && !hi.form.has_terms()) {
+            // Upper edge is a constant; already covered by the interval.
+        } else if (s.hi) {
+            // Record `i < hi` as an upper bound on hi (hi >= i + 1).
+            Form hi_form;
+            if (value_form_of(*s.hi, pre, hi_form)) {
+                // Keep the interval lower edge; the upper relation is imprecise
+                // but i < hi is what bounds checks need.
+                iter.iv = Interval::any();
+                iter.iv.meet(clamp_interval(it, Interval::at_least(llo)));
             }
         }
-        pre.insert_or_assign(s.name, lo);
+        pre.insert_or_assign(s.name, iter);
+        // Record `i < hi` as a relational bound when `hi` reduces to a key.
+        Form hi_form;
+        if (s.hi && value_form_of(*s.hi, pre, hi_form) && hi_form.terms.size() == 1 &&
+            hi_form.offset == 0 && hi_form.terms.begin()->second == 1) {
+            Info& stored = pre[s.name];
+            stored.ubs.push_back(Info::UB{hi_form.terms.begin()->first, -1, false});
+        }
+        // `i >= lo` when lo is a path.
+        Form lo_form;
+        if (s.lo && value_form_of(*s.lo, pre, lo_form) && lo_form.terms.size() == 1 &&
+            lo_form.offset == 0 && lo_form.terms.begin()->second == 1) {
+            // Represented by the interval lower edge; keep as-is.
+        }
     }
 
     // Check the invariant on entry, then step it once over the first block
@@ -2418,6 +3011,19 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
             Info r = result;
             r.ty = fn_->ret;
             local.insert_or_assign(clause.result_name, r);
+            // When the returned expression is a plain path, alias the result
+            // name to it so `r.len` resolves against the same container.
+            if (result_expr) {
+                std::string rp = path_of(*result_expr);
+                if (!rp.empty()) {
+                    // The result name is a copy of the value; len(status) is
+                    // the same length.
+                    if (const Info* src = find_info(local, rp)) {
+                        Info aliased = *src;
+                        local.insert_or_assign(clause.result_name, aliased);
+                    }
+                }
+            }
         }
         std::vector<std::pair<std::string, Info>> names;
         if (!clause.result_name.empty())
@@ -2457,11 +3063,28 @@ void Engine::verify_function(Function& fn) {
         if (p.type && is_int(p.type)) {
             info.has_iv = true;
             info.iv = clamp_interval(p.type, Interval::any());
+            info.has_form = true;
+            info.form = Form::term(key_of_path(p.name));
+            info.id_key = key_of_path(p.name);
+        }
+        if (p.type && is_container_kind(info.kind)) {
+            info.has_len_form = true;
+            info.len_form = Form::term(key_of_len(p.name));
+            info.has_len = true;
+            info.len_iv = clamp_interval(nullptr, Interval::at_least(0));
+            info.len_is_relation = false;
         }
         fr.facts.insert_or_assign(p.name, info);
     }
     // Refinement parameters are the caller's obligation, so within the body
     // they carry the refined type and thus whatever its invariants prove.
+    // Preconditions are hypotheses the body may assume for its own proof.
+    for (auto& clause : fn.contracts) {
+        if (clause.kind != Contract::Kind::Pre || !clause.expr)
+            continue;
+        bool dead = false;
+        narrow(*clause.expr, fr.facts, true, &dead);
+    }
     if (fn.arrow) {
         Info result = eval(*fn.arrow, fr.facts);
         check_postconditions(fr, fn.arrow.get(), result);
