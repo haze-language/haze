@@ -237,6 +237,10 @@ private:
         return false;
     }
 
+    static bool reserved_builtin(const std::string& name) {
+        return name == "print" || name == "hash";
+    }
+
     static bool split_qualified(const std::string& name, std::string& module, std::string& symbol) {
         auto pos = name.find("::");
         if (pos == std::string::npos)
@@ -370,6 +374,9 @@ private:
             if (!found.empty())
                 return found;
         }
+
+        if (reserved_builtin(name))
+            return name;
 
         for (auto& mod_name : wildcards_) {
             ModuleCtx* mod = find_module(mod_name, p);
@@ -870,8 +877,7 @@ Program load_program(const std::string& entry_path,
                 bases.push_back(g_project_root / "lib");
                 std::error_code lib_ec;
                 fs::directory_iterator deps(g_project_root / "lib",
-                                            fs::directory_options::skip_permission_denied,
-                                            lib_ec);
+                                            fs::directory_options::skip_permission_denied, lib_ec);
                 if (!lib_ec) {
                     for (auto& entry : deps) {
                         if (!entry.is_directory())

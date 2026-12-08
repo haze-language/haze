@@ -1,0 +1,6 @@
+// A wildcard import must not shadow the builtin `print`.
+use std/io
+
+fn main() {
+    print(42)
+}

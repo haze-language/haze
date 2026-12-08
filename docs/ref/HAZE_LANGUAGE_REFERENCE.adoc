@@ -1922,6 +1922,8 @@ use orders
 
 An explicit import makes the selected names available unqualified. A wildcard import makes all public names available. An explicit name takes precedence if both forms are present. If two wildcard imports export the same name, the first module in declaration order wins.
 
+A wildcard import never shadows a compiler builtin such as `print` or `hash`. Use an explicit import to bind a same-named module function, or qualify it (`io::print`).
+
 Module paths use `/` separators. Qualified access after loading uses `::`, as in `seq::fold(...)`.
 
 ==== Relative Imports
