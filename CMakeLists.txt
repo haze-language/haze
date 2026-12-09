@@ -431,6 +431,15 @@ add_test(
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/smt_contracts.hz")
 
 add_test(
+    NAME smt_refuted
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:haze>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/smt_refuted.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/sample-tests/smt_refuted"
+        "-DEXPECT_FAIL=TRUE"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_sample_test.cmake")
+
+add_test(
     NAME baseline_5.3_api.hz_compile
     COMMAND $<TARGET_FILE:haze>
         "-o:${CMAKE_CURRENT_BINARY_DIR}/sample-tests/baseline_5.3_api.hz_compile"

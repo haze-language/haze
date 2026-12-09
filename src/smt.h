@@ -18,7 +18,7 @@ struct SmtAffine {
 
 class SmtProver {
 public:
-    enum class Result { Unsat, Sat, Unknown };
+    enum class Result { Unsat, Sat, Refuted, Unknown };
 
     SmtProver();
     ~SmtProver();

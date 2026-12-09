@@ -7,6 +7,7 @@
 #include <yices.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <string>
@@ -887,8 +888,17 @@ SmtProver::prove(const Expr& clause,
                  const std::string& result_name, const Expr* result_expr,
                  const std::vector<std::pair<std::string, const Expr*>>* bindings) {
     impl_->lookup = lookup;
+    auto finish = [&](Result result) {
+        if (std::getenv("HAZE_SMT_DEBUG")) {
+            const char* text = result == Result::Unsat     ? "proved"
+                               : result == Result::Refuted ? "refuted"
+                                                           : "unknown";
+            std::fprintf(stderr, "[smt] %d:%d %s\n", clause.pos.line, clause.pos.col, text);
+        }
+        return result;
+    };
     if (!impl_->ok || !impl_->ctx)
-        return Result::Unknown;
+        return finish(Result::Unknown);
     if (bindings) {
         for (auto& binding : *bindings) {
             if (binding.second)
@@ -899,17 +909,31 @@ SmtProver::prove(const Expr& clause,
         impl_->bind_value(result_name, *result_expr);
     auto encoded = impl_->encode(clause, nullptr);
     if (!encoded || !smt_bool_type(encoded->ty))
-        return Result::Unknown;
+        return finish(Result::Unknown);
+
+    auto check = [&]() {
+        SmtTimeout timeout(impl_->ctx);
+        return yices_check_context(impl_->ctx, nullptr);
+    };
+
+    if (yices_push(impl_->ctx) < 0)
+        return finish(Result::Unknown);
     term_t negated = yices_not(encoded->term);
     if (!impl_->assume(negated))
-        return Result::Unknown;
-    SmtTimeout timeout(impl_->ctx);
-    smt_status_t status = yices_check_context(impl_->ctx, nullptr);
+        return finish(Result::Unknown);
+    smt_status_t status = check();
     if (status == YICES_STATUS_UNSAT)
-        return Result::Unsat;
-    if (status == YICES_STATUS_SAT)
-        return Result::Sat;
-    return Result::Unknown;
+        return finish(Result::Unsat);
+    if (status != YICES_STATUS_SAT && status != YICES_STATUS_UNKNOWN &&
+        status != YICES_STATUS_INTERRUPTED)
+        return finish(Result::Unknown);
+    if (yices_pop(impl_->ctx) < 0)
+        return finish(Result::Unknown);
+    if (!impl_->assume(encoded->term))
+        return finish(Result::Unknown);
+    if (check() == YICES_STATUS_UNSAT)
+        return finish(Result::Refuted);
+    return finish(Result::Unknown);
 }
 
 } // namespace haze

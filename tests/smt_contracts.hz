@@ -53,6 +53,26 @@ type Box {
     value i32
 }
 
+type Positive = i32 : invariant self > 0
+
+pure fn balanced(a i32, b i32) bool => a == b && a > 0
+
+type Pair : invariant balanced(x, y) && y > 10 {
+    x Positive
+    y Positive
+}
+
+fn make_balanced(n i32) Pair
+    : pre n > 10
+=> Pair { x = n, y = n }
+
+fn make_balanced_if(n i32) Option[Pair] {
+    if n > 10 {
+        return Some(Pair { x = n, y = n })
+    }
+    return None
+}
+
 fn increment(b Box) Box
     : post r => r.value == b.value + 1
 => Box { value = b.value + 1 }
@@ -78,4 +98,9 @@ fn main() {
     print(call_range(4))
     print(increment(Box { value = 1 }).value)
     print(call_box(41).value)
+    print(make_balanced(11).x)
+    match make_balanced_if(11) {
+        Some(pair) => print(pair.y)
+        None => print(0)
+    }
 }

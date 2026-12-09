@@ -1116,30 +1116,9 @@ private:
                 }
                 if (check.result)
                     e.const_verified = true;
-                else if (!e.checked_construction) {
-                    const Expr& primary = e.args.size() == 1 ? *e.args[0] : e;
-                    Error err("cannot establish invariant", primary.pos);
-                    err.at(primary.end);
-                    std::string all = unknown_text(check.unknown);
-                    for (auto* inv : check.unknown)
-                        err.label(inv->pos, inv->end, "required by this invariant");
-                    err.primary_message = "cannot prove " + (all.empty() ? "the invariant" : all);
-                    for (auto& note : type_notes(e.ty, &e))
-                        err.note(note);
-                    err.hint("use checked construction: `" + expr_to_string(e) + "?`");
-                    throw err;
-                }
-            } else if (!e.checked_construction) {
-                if (!(e.args.size() == 1 && e.args[0]->ty && same_type(e.ty, e.args[0]->ty))) {
-                    const Expr& primary = e.args.size() == 1 ? *e.args[0] : e;
-                    throw Error(primary.pos, "normal construction of '" + type_name(e.ty) +
-                                                 "' requires a compile-time constant; use checked "
-                                                 "construction '?'")
-                        .at(primary.end);
-                }
-                e.const_verified = true;
-            } else if (e.args.size() == 1 && e.args[0]->ty && same_type(e.ty, e.args[0]->ty)) {
-                e.const_verified = true;
+            } else if (e.checked_construction) {
+                if (e.args.size() == 1 && e.args[0]->ty && same_type(e.ty, e.args[0]->ty))
+                    e.const_verified = true;
             }
             if (e.checked_construction && e.const_verified)
                 warn(e.pos, "redundant '?' check: construction can be verified at "
@@ -1178,27 +1157,8 @@ private:
                              : "invariant for field '" + field->name + "' does not hold";
                     throw err;
                 }
-                if (!check.result && !e.checked_construction && !already) {
-                    Error err("cannot establish invariant", e.args[i]->pos);
-                    err.at(e.args[i]->end);
-                    std::string all = unknown_text(check.unknown);
-                    for (auto* inv : check.unknown)
-                        err.label(inv->pos, inv->end, "required by this invariant");
-                    err.primary_message = "cannot prove invariant for field `" + field->name + "`" +
-                                          (all.empty() ? "" : " (" + all + ")");
-                    for (auto& note : type_notes(field->type, nullptr))
-                        err.note(note);
-                    if (e.args[i]->kind == Expr::Kind::RecordLit)
-                        err.hint("use checked construction: `" + expr_to_string(*e.args[i]) + "?`");
-                    throw err;
-                }
-                if (!check.result && e.checked_construction && !already)
+                if (!check.result && !already)
                     field_check_pending = true;
-            } else if (!already && !e.checked_construction) {
-                throw Error(e.args[i]->pos, "normal construction requires a "
-                                            "compile-time constant for field '" +
-                                                field->name + "'; use checked construction '?'")
-                    .at(e.args[i]->end);
             } else if (!already) {
                 field_check_pending = true;
             }
@@ -1206,21 +1166,7 @@ private:
 
         if (e.ty->has_invariants()) {
             if (!all_known) {
-                if (!e.checked_construction) {
-                    Error err("cannot establish invariant", e.pos);
-                    err.at(e.end);
-                    std::vector<const Expr*> unknown;
-                    for (auto& inv : e.ty->invariants) {
-                        unknown.push_back(inv.get());
-                        err.label(inv->pos, inv->end, "required by this invariant");
-                    }
-                    std::string all = unknown_text(unknown);
-                    err.primary_message = "cannot prove " + (all.empty() ? "the invariant" : all);
-                    for (auto& note : type_notes(e.ty, &e))
-                        err.note(note);
-                    err.hint("use checked construction: `" + expr_to_string(e) + "?`");
-                    throw err;
-                }
+                field_check_pending = true;
             } else {
                 Env inv_env = env;
                 for (auto& entry : field_values)
@@ -1258,17 +1204,8 @@ private:
                 }
                 if (check.result) {
                     e.const_verified = true;
-                } else if (!e.checked_construction) {
-                    Error err("cannot establish invariant", e.pos);
-                    err.at(e.end);
-                    std::string all = unknown_text(check.unknown);
-                    for (auto* inv : check.unknown)
-                        err.label(inv->pos, inv->end, "required by this invariant");
-                    err.primary_message = "cannot prove " + (all.empty() ? "the invariant" : all);
-                    for (auto& note : type_notes(e.ty, &e))
-                        err.note(note);
-                    err.hint("use checked construction: `" + expr_to_string(e) + "?`");
-                    throw err;
+                } else {
+                    field_check_pending = true;
                 }
             }
         } else if (!field_check_pending) {

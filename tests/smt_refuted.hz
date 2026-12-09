@@ -1,0 +1,7 @@
+fn impossible_post(x i32) i32
+    : post r => r > 0 && r < 0
+=> x
+
+fn main() {
+    print(impossible_post(1))
+}
