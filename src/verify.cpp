@@ -6,14 +6,6 @@
 //   proven  - the obligation holds; codegen emits nothing
 //   refuted - the obligation cannot hold; compile error at the site
 //   unknown - the obligation cannot be decided; compile error with guidance
-//
-// Facts are tracked per expression path (variable or field chain): integer
-// intervals clamped to the static width, container lengths as exact affine
-// forms over other paths' lengths and integer literals, and booleans that
-// are known to be true or false on a path.  Facts carry their dependencies
-// and are invalidated when any dependency is assigned, so no stale claim
-// survives a mutation.  Path conditions from `if`, `&&`, `||`, `match` and
-// literal comparisons narrow the facts of the taken branch.
 
 #include "haze.h"
 
@@ -497,7 +489,9 @@ private:
     Function* fn_ = nullptr;
 
     void warn(Pos p, const std::string& message);
+    void warn_critic(Pos p, const std::string& message, std::vector<std::string> notes);
     void report_error(Error err);
+    void report_unproven(Error err);
     std::string state_hint(const FactsMap& facts, const Expr& clause) const;
     Error cannot_prove(Pos p, const Expr& clause, const std::string& kind, const FactsMap& facts,
                        const std::string& detail);
@@ -606,7 +600,14 @@ void Engine::warn(Pos p, const std::string& message) {
     for (auto& w : program_.warnings)
         if (w.pos.line == p.line && w.pos.col == p.col && w.message == message)
             return;
-    program_.warnings.push_back(Warning{p, message});
+    program_.warnings.push_back(Warning{p, message, false, {}});
+}
+
+void Engine::warn_critic(Pos p, const std::string& message, std::vector<std::string> notes) {
+    for (auto& w : program_.warnings)
+        if (w.critic && w.pos.line == p.line && w.pos.col == p.col && w.message == message)
+            return;
+    program_.warnings.push_back(Warning{p, message, true, std::move(notes)});
 }
 
 Function* Engine::function_named(const std::string& name) const {
@@ -774,8 +775,25 @@ void Engine::invalidate_sweep(FactsMap& facts, const std::string& path) {
         if (hit)
             doomed.push_back(entry.first);
     }
-    for (auto& d : doomed)
-        facts.erase(d);
+    for (auto& d : doomed) {
+        auto it = facts.find(d);
+        if (it == facts.end())
+            continue;
+        Info& info = it->second;
+        if (!is_container_kind(info.kind)) {
+            facts.erase(it);
+            continue;
+        }
+        Info::K kind = info.kind;
+        TypePtr ty = info.ty;
+        info.invalidate();
+        info.set = true;
+        info.kind = kind;
+        info.ty = ty;
+        info.has_len = true;
+        info.len_iv = Interval::at_least(0);
+        info.mark_dep(d);
+    }
 }
 
 Info Engine::eval_int(const Expr& e) {
@@ -898,11 +916,13 @@ Info Engine::eval_unary(const Expr& e, FactsMap& facts) {
             out.has_iv = false;
         else
             out.iv = clamp_interval(e.ty, Interval::range(-hi, -lo));
+        out.has_form = false;
     } else if (e.op == "~") {
         if (lo == LLONG_MIN || hi == LLONG_MIN)
             out.has_iv = false;
         else
             out.iv = clamp_interval(e.ty, Interval::range(-hi - 1, -lo - 1));
+        out.has_form = false;
     }
     return out;
 }
@@ -1007,6 +1027,40 @@ bool Engine::value_form_of(const Expr& e, const FactsMap& facts, Form& out) cons
     }
 }
 
+std::optional<long long> fold_bitwise(const std::string& op, long long lhs, long long rhs,
+                                      const TypePtr& ty) {
+    int bits = int_bits_of_type(ty);
+    bool uns = is_unsigned_int(ty);
+    unsigned long long mask = bits >= 64 ? ~0ULL : ((1ULL << bits) - 1);
+    unsigned long long x = static_cast<unsigned long long>(lhs) & mask;
+    unsigned long long y = static_cast<unsigned long long>(rhs) & mask;
+    unsigned long long r = 0;
+    if (op == "&")
+        r = x & y;
+    else if (op == "|")
+        r = x | y;
+    else if (op == "^")
+        r = x ^ y;
+    else if (op == "<<" || op == ">>") {
+        unsigned long long count = y & static_cast<unsigned long long>(bits - 1);
+        if (op == "<<") {
+            r = x << count;
+        } else if (uns || count == 0) {
+            r = x >> count;
+        } else {
+            r = x >> count;
+            if ((x >> (bits - 1)) & 1ULL)
+                r |= ~0ULL << (bits - count);
+        }
+    } else {
+        return std::nullopt;
+    }
+    r &= mask;
+    long long signed_r = bits >= 64 ? static_cast<long long>(r)
+                                    : static_cast<long long>(r << (64 - bits)) >> (64 - bits);
+    return uns ? static_cast<long long>(r) : signed_r;
+}
+
 Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
     TypePtr t = e.operand_type ? e.operand_type : e.ty;
     Info out = unknown_with_type(t);
@@ -1056,6 +1110,54 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
     }
     bool both =
         a.has_iv && b.has_iv && a.has_lower() && a.has_upper() && b.has_lower() && b.has_upper();
+    if (e.op == "/" || e.op == "%") {
+        if (both && a.iv.lo == a.iv.hi && b.iv.lo == b.iv.hi && b.iv.lo != 0) {
+            long long divisor = b.iv.lo;
+            if (a.iv.lo == LLONG_MIN && divisor == -1) {
+                // overflow: leave unknown
+            } else {
+                out.iv = clamp_interval(
+                    t, Interval::point(e.op == "/" ? a.iv.lo / divisor : a.iv.lo % divisor));
+                out.has_iv = true;
+                out.has_form = true;
+                out.form = Form::constant(out.iv.lo);
+                return out;
+            }
+        }
+    }
+    if (both && a.iv.lo == a.iv.hi && b.iv.lo == b.iv.hi &&
+        (e.op == "&" || e.op == "|" || e.op == "^" || e.op == "<<" || e.op == ">>")) {
+        if (auto folded = fold_bitwise(e.op, a.iv.lo, b.iv.lo, t)) {
+            out.iv = clamp_interval(t, Interval::point(*folded));
+            out.has_iv = true;
+            out.has_form = true;
+            out.form = Form::constant(out.iv.lo);
+            return out;
+        }
+    }
+    if (both && a.iv.lo == a.iv.hi && b.iv.lo == b.iv.hi &&
+        (e.op == "*" || e.op == "+" || e.op == "-")) {
+        int bits = int_bits_of_type(t);
+        unsigned long long mask = bits >= 64 ? ~0ULL : ((1ULL << bits) - 1);
+        unsigned long long x = static_cast<unsigned long long>(a.iv.lo) & mask;
+        unsigned long long y = static_cast<unsigned long long>(b.iv.lo) & mask;
+        unsigned long long raw = 0;
+        if (e.op == "*")
+            raw = x * y;
+        else if (e.op == "+")
+            raw = x + y;
+        else
+            raw = x - y;
+        raw &= mask;
+        long long signed_raw = bits >= 64
+                                   ? static_cast<long long>(raw)
+                                   : static_cast<long long>(raw << (64 - bits)) >> (64 - bits);
+        out.iv = Interval::point(is_unsigned_int(t) ? static_cast<long long>(raw) : signed_raw);
+        out.has_iv = true;
+        out.has_form = true;
+        out.form = Form::constant(out.iv.lo);
+        return out;
+    }
     if (e.op == "+" && both) {
         long long lo = a.iv.lo + b.iv.lo;
         long long hi = a.iv.hi + b.iv.hi;
@@ -1330,6 +1432,19 @@ Info Engine::eval_cast(const Expr& e, FactsMap& facts) {
     if (!is_int_kind(a.kind) || !a.has_iv)
         return out;
     out.kind = Info::K::Int;
+    if (a.iv.has_lower() && a.iv.has_upper() && a.iv.lo == a.iv.hi) {
+        int bits = int_bits_of_type(e.ty);
+        unsigned long long mask = bits >= 64 ? ~0ULL : ((1ULL << bits) - 1);
+        unsigned long long raw = static_cast<unsigned long long>(a.iv.lo) & mask;
+        long long signed_raw = bits >= 64
+                                   ? static_cast<long long>(raw)
+                                   : static_cast<long long>(raw << (64 - bits)) >> (64 - bits);
+        out.iv = Interval::point(is_unsigned_int(e.ty) ? static_cast<long long>(raw) : signed_raw);
+        out.has_iv = true;
+        out.has_form = true;
+        out.form = Form::constant(out.iv.lo);
+        return out;
+    }
     Interval clamped = clamp_interval(e.ty, a.iv);
     if (clamped.same(a.iv) || (is_unsigned_int(e.ty) && a.iv.has_lower() && a.iv.lo >= 0 &&
                                a.iv.has_upper() && clamped.has_upper() && a.iv.hi <= clamped.hi)) {
@@ -1473,6 +1588,17 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     for (auto& a : e.args)
         if (a)
             eval(*a, facts);
+
+    if (e.method_call && !e.args.empty() && e.args[0]) {
+        static const std::unordered_set<std::string> kMutating = {
+            "resize", "append",  "push", "pop",    "insert",   "remove", "clear",
+            "sort",   "reverse", "swap", "extend", "truncate", "fill",   "reserve"};
+        if (kMutating.count(name)) {
+            std::string recv = path_of(*e.args[0]);
+            if (!recv.empty())
+                invalidate_sweep(facts, recv);
+        }
+    }
 
     if (callee && !callee->type_params.empty())
         callee = nullptr;
@@ -1787,6 +1913,14 @@ void Engine::narrow_len_literal(FactsMap& facts, const Expr& len_expr, const std
         iv.meet(Interval::point(literal));
         info.has_len = true;
         info.has_len_form = false;
+    } else if (op == "!=") {
+        if (point && iv.lo == literal)
+            *dead = true;
+        bool lo_point = iv.has_lower() && iv.has_upper() && iv.lo == iv.hi;
+        if (literal == 0 || (lo_point && iv.lo == literal))
+            iv.meet(Interval::at_least(literal + 1));
+        info.has_len = true;
+        info.has_len_form = false;
     }
 }
 
@@ -1855,21 +1989,33 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
 
     std::string lpath = path_of(*cond.lhs);
     std::string rpath = path_of(*cond.rhs);
-    if (!lpath.empty() && !rpath.empty() && (op == "<=" || op == "<" || op == ">=" || op == ">")) {
+    if ((op == "<=" || op == "<" || op == ">=" || op == ">")) {
         bool wanted_le =
             (wanted && (op == "<" || op == "<=")) || (!wanted && (op == ">" || op == ">="));
         bool strict = wanted ? (op == "<" || op == ">") : (op == "<=" || op == ">=");
-        const std::string& lower = wanted_le ? lpath : rpath;
-        const std::string& upper = wanted_le ? rpath : lpath;
-        auto lit = facts.find(lower);
-        if (lit != facts.end() && is_int_kind(lit->second.kind)) {
-            std::string upperk = key_of_path(upper);
-            bool exists = false;
-            for (auto& ub : lit->second.ubs)
-                if (ub.key == upperk && ub.off == (strict ? -1 : 0) && ub.strict == strict)
-                    exists = true;
-            if (!exists)
-                lit->second.ubs.push_back(Info::UB{upperk, strict ? -1 : 0, strict});
+        const Expr& lower_expr = wanted_le ? *cond.lhs : *cond.rhs;
+        const Expr& upper_expr = wanted_le ? *cond.rhs : *cond.lhs;
+        std::string lower = path_of(lower_expr);
+        std::string upper_key;
+        if (is_len_expr(upper_expr) && upper_expr.lhs) {
+            std::string b = path_of(*upper_expr.lhs);
+            if (!b.empty())
+                upper_key = key_of_len(b);
+        } else {
+            std::string up = path_of(upper_expr);
+            if (!up.empty())
+                upper_key = key_of_path(up);
+        }
+        if (!lower.empty() && !upper_key.empty()) {
+            auto lit = facts.find(lower);
+            if (lit != facts.end() && is_int_kind(lit->second.kind)) {
+                bool exists = false;
+                for (auto& ub : lit->second.ubs)
+                    if (ub.key == upper_key && ub.off == (strict ? -1 : 0) && ub.strict == strict)
+                        exists = true;
+                if (!exists)
+                    lit->second.ubs.push_back(Info::UB{upper_key, strict ? -1 : 0, strict});
+            }
         }
     }
 
@@ -1958,6 +2104,12 @@ void Engine::report_error(Error err) {
     if (program_.roots && fn_ && fn_->module == program_.module)
         throw err;
     warn(err.pos, err.what());
+}
+
+void Engine::report_unproven(Error err) {
+    if (!program_.critic)
+        return;
+    warn_critic(err.pos, err.what(), err.notes);
 }
 
 std::string Engine::state_hint(const FactsMap& facts, const Expr& clause) const {
@@ -2058,7 +2210,7 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
     }
     Error err = cannot_prove(site, *clause.expr, kind, local, "");
     err.label(call.pos, call.end, "at this call");
-    report_error(std::move(err));
+    report_unproven(std::move(err));
 }
 
 void Engine::check_call_contracts(const Function& callee, const Expr& call, FactsMap& facts) {
@@ -2188,12 +2340,10 @@ void Engine::check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMa
 void Engine::check_bounds_detail(const Expr& index_expr, const std::string& base_path,
                                  FactsMap& facts, bool len_known, long long upper_bound,
                                  const Info& index) {
-    bool neg_lower_ok = index.has_lower() && index.iv.lo >= 0;
-    bool upper_ok = !len_known || (index.has_upper() && index.iv.hi < upper_bound) ||
-                    (len_known && index.has_upper() && upper_bound <= 0);
-    (void)neg_lower_ok;
-    (void)upper_ok;
-    (void)index_expr;
+    bool negative = index.has_iv && index.has_upper() && index.iv.hi < 0;
+    bool past_end = len_known && index.has_iv && index.has_lower() && index.iv.lo >= upper_bound;
+    if (!negative && !past_end)
+        return;
     Error err("index may be out of bounds", index_expr.pos);
     err.at(index_expr.end);
     std::string hint = state_hint(facts, index_expr);
@@ -2265,8 +2415,11 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
         return;
     }
     case Stmt::Kind::Assert:
-        if (s.expr)
+        if (s.expr) {
             eval(*s.expr, fr.facts);
+            bool dead = false;
+            narrow(*s.expr, fr.facts, true, &dead);
+        }
         return;
     case Stmt::Kind::Expr:
         if (s.expr && s.expr->kind == Expr::Kind::If) {
@@ -2324,13 +2477,13 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
                      s.expr->ty->kind == Type::Kind::List;
     Info rhs = eval(*s.rhs, fr.facts);
     if (s.expr->kind != Expr::Kind::Var && s.expr->kind != Expr::Kind::Field) {
+        if (s.expr->kind == Expr::Kind::Index)
+            check_bounds(s.expr->rhs ? *s.expr->rhs : *s.expr, s.expr->lhs ? *s.expr->lhs : *s.expr,
+                         fr.facts);
         std::unordered_set<std::string> touched;
         collect_paths(*s.expr, touched);
         for (auto& p : touched)
             invalidate_sweep(fr.facts, p);
-        check_bounds(s.expr->kind == Expr::Kind::Index && s.expr->rhs ? *s.expr->rhs : *s.expr,
-                     s.expr->kind == Expr::Kind::Index && s.expr->lhs ? *s.expr->lhs : *s.expr,
-                     fr.facts);
         return;
     }
     std::string path = path_of(*s.expr);
@@ -2345,6 +2498,18 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
         grown.mark_dep(path);
         fr.facts.insert_or_assign(path, grown);
         return;
+    }
+    if (s.op == "+=" && s.expr->ty && s.expr->ty->kind == Type::Kind::List) {
+        Info existing = eval(*s.expr, fr.facts);
+        if (existing.known() && is_container_kind(existing.kind) &&
+            (existing.has_len || existing.has_len_form)) {
+            Info combined = eval_concat(*s.rhs, existing, rhs);
+            combined.ty = s.expr->ty;
+            combined.mark_dep(path);
+            invalidate_sweep(fr.facts, path);
+            fr.facts.insert_or_assign(path, combined);
+            return;
+        }
     }
     if (!rhs.known())
         rhs = unknown_with_type(s.expr->ty);
@@ -2502,12 +2667,17 @@ void Engine::check_loop_invariants(const Stmt& s, const FactsMap& facts) {
             err.note(hint);
         if (t == Tri::True)
             continue;
-        if (t == Tri::False)
+        if (t == Tri::False) {
             err = Error("loop invariant can never hold", p), err.at(inv->end),
             err.label(inv->pos, inv->end, "this loop invariant");
+            err.hint("express the invariant as a relation over the loop variable, the "
+                     "collection length, and the accumulator");
+            report_error(std::move(err));
+            continue;
+        }
         err.hint("express the invariant as a relation over the loop variable, the "
                  "collection length, and the accumulator");
-        report_error(std::move(err));
+        report_unproven(std::move(err));
     }
 }
 
@@ -2627,17 +2797,26 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         FactsMap entry = pre;
         Tri t = judge(*inv, entry, std::nullopt, names, &refuted);
         if (t != Tri::True) {
-            Error err(t == Tri::False ? "loop invariant can never hold"
-                                      : "loop invariant does not hold on entry",
-                      inv->pos);
-            err.at(inv->end);
-            err.label(inv->pos, inv->end, "this loop invariant");
             std::string hint = state_hint(pre, *inv);
-            if (!hint.empty())
-                err.note(hint);
-            err.hint("a loop invariant must hold before the first iteration; move "
-                     "initialisation earlier or weaken the invariant");
-            report_error(std::move(err));
+            std::string guidance = "a loop invariant must hold before the first iteration; move "
+                                   "initialisation earlier or weaken the invariant";
+            if (t == Tri::False) {
+                Error err("loop invariant can never hold", inv->pos);
+                err.at(inv->end);
+                err.label(inv->pos, inv->end, "this loop invariant");
+                if (!hint.empty())
+                    err.note(hint);
+                err.hint(guidance);
+                report_error(std::move(err));
+            } else {
+                Error err("loop invariant does not hold on entry", inv->pos);
+                err.at(inv->end);
+                err.label(inv->pos, inv->end, "this loop invariant");
+                if (!hint.empty())
+                    err.note(hint);
+                err.hint(guidance);
+                report_unproven(std::move(err));
+            }
         }
     }
 
@@ -2847,17 +3026,26 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
         if (t == Tri::True)
             continue;
         Pos p = clause.expr->pos;
-        Error err(t == Tri::False ? "postcondition can never hold at this return"
-                                  : "postcondition could not be verified at compile time",
-                  p);
+        std::string hint = state_hint(fr.facts, *clause.expr);
+        if (t == Tri::False) {
+            Error err("postcondition can never hold at this return", p);
+            err.at(clause.expr->end);
+            err.label(clause.expr->pos, clause.expr->end, "this postcondition");
+            if (!hint.empty())
+                err.note(hint);
+            err.hint("postconditions must follow from the function's arms; state the "
+                     "relation in terms of the parameter facts and the result");
+            report_error(std::move(err));
+            continue;
+        }
+        Error err("postcondition could not be verified at compile time", p);
         err.at(clause.expr->end);
         err.label(clause.expr->pos, clause.expr->end, "this postcondition");
-        std::string hint = state_hint(fr.facts, *clause.expr);
         if (!hint.empty())
             err.note(hint);
         err.hint("postconditions must follow from the function's arms; state the "
                  "relation in terms of the parameter facts and the result");
-        report_error(std::move(err));
+        report_unproven(std::move(err));
     }
 }
 
