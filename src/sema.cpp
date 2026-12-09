@@ -4288,6 +4288,77 @@ private:
 
 } // namespace
 
+ExprPtr clone_expr(const Expr& src) {
+    return clone_expr(src, {});
+}
+
+namespace {
+
+bool substitute_expr_walk(Expr& e,
+                          const std::unordered_map<std::string, const Expr*>& subs) {
+    if (e.kind == Expr::Kind::Var && subs.count(e.text)) {
+        ExprPtr replacement = clone_expr(*subs.at(e.text));
+        e = std::move(*replacement);
+        return true;
+    }
+    switch (e.kind) {
+    case Expr::Kind::Field:
+    case Expr::Kind::Unary:
+    case Expr::Kind::Cast:
+    case Expr::Kind::Is:
+    case Expr::Kind::Try:
+        return !e.lhs || substitute_expr_walk(*e.lhs, subs);
+    case Expr::Kind::Binary:
+    case Expr::Kind::Index:
+        return (!e.lhs || substitute_expr_walk(*e.lhs, subs)) &&
+               (!e.rhs || substitute_expr_walk(*e.rhs, subs));
+    case Expr::Kind::Call:
+        if (e.lhs && !substitute_expr_walk(*e.lhs, subs))
+            return false;
+        for (auto& arg : e.args)
+            if (arg && !substitute_expr_walk(*arg, subs))
+                return false;
+        return true;
+    case Expr::Kind::RecordLit:
+    case Expr::Kind::List:
+        for (auto& arg : e.args)
+            if (arg && !substitute_expr_walk(*arg, subs))
+                return false;
+        return true;
+    case Expr::Kind::If:
+        return (!e.cond || substitute_expr_walk(*e.cond, subs)) &&
+               (!e.then_e || substitute_expr_walk(*e.then_e, subs)) &&
+               (!e.else_e || substitute_expr_walk(*e.else_e, subs));
+    case Expr::Kind::Match:
+        if (e.lhs && !substitute_expr_walk(*e.lhs, subs))
+            return false;
+        for (auto& arm : e.arms)
+            if (arm.body && !substitute_expr_walk(*arm.body, subs))
+                return false;
+        return true;
+    case Expr::Kind::Interp:
+        for (auto& part : e.interp)
+            if (part.expr && !substitute_expr_walk(*part.expr, subs))
+                return false;
+        return true;
+    case Expr::Kind::Block:
+    case Expr::Kind::Lambda:
+        return false;
+    default:
+        return true;
+    }
+}
+
+} // namespace
+
+ExprPtr substitute_expr(const Expr& src,
+                        const std::unordered_map<std::string, const Expr*>& subs) {
+    ExprPtr e = clone_expr(src);
+    if (!substitute_expr_walk(*e, subs))
+        return nullptr;
+    return e;
+}
+
 void check_program(Program& program) {
     Checker c(program);
     c.run();

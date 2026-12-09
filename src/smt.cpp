@@ -174,6 +174,7 @@ struct SmtProver::Impl {
         int bits = 64;
         bool is_signed = true;
         bool is_bool = false;
+        bool is_arith = false;
     };
 
     struct Enc {
@@ -183,12 +184,13 @@ struct SmtProver::Impl {
 
     context_t* ctx = nullptr;
     bool ok = true;
+    Mode mode = Mode::Bitvector;
     std::unordered_map<std::string, Var> vars;
     std::function<const Function*(const std::string&)> lookup;
     std::unordered_set<std::string> inline_stack;
     int depth = 0;
 
-    Impl() {
+    explicit Impl(Mode selected) : mode(selected) {
         (void)yices_runtime();
         ctx_config_t* config = yices_new_config();
         if (config) {
@@ -222,16 +224,25 @@ struct SmtProver::Impl {
     }
 
     term_t const_signed(long long value, int bits) {
+        if (mode == Mode::Integer)
+            return yices_int64(value);
         return yices_bvconst_int64(static_cast<uint32_t>(bits), value);
     }
 
     term_t const_unsigned(unsigned long long value, int bits) {
+        if (mode == Mode::Integer) {
+            if (value > static_cast<unsigned long long>(LLONG_MAX))
+                return NULL_TERM;
+            return yices_int64(static_cast<long long>(value));
+        }
         return yices_bvconst_uint64(static_cast<uint32_t>(bits), value);
     }
 
     term_t coerce(term_t term, int from_bits, bool from_signed, int to_bits) {
         if (!good(term))
             return NULL_TERM;
+        if (mode == Mode::Integer)
+            return term;
         if (from_bits == to_bits)
             return term;
         if (to_bits > from_bits) {
@@ -242,9 +253,11 @@ struct SmtProver::Impl {
     }
 
     term_t coerce_enc(const Enc& value, const TypePtr& target) {
-        int to_bits = smt_width(target);
         if (!value.ty || smt_bool_type(value.ty))
             return NULL_TERM;
+        if (mode == Mode::Integer)
+            return smt_int_type(value.ty) ? value.term : NULL_TERM;
+        int to_bits = smt_width(target);
         return coerce(value.term, smt_width(value.ty), smt_signed(value.ty), to_bits);
     }
 
@@ -253,19 +266,23 @@ struct SmtProver::Impl {
         if (it != vars.end())
             return it->second;
         term_t term = NULL_TERM;
-        if (is_bool)
+        if (is_bool) {
             term = yices_new_uninterpreted_term(yices_bool_type());
-        else
+        } else if (mode == Mode::Integer) {
+            term = yices_new_uninterpreted_term(yices_int_type());
+        } else {
             term = yices_new_uninterpreted_term(yices_bv_type(static_cast<uint32_t>(bits)));
+        }
         if (!good(term)) {
             ok = false;
             return Var{};
         }
         Var var;
         var.term = term;
-        var.bits = bits;
+        var.bits = mode == Mode::Integer ? 0 : bits;
         var.is_signed = is_signed;
         var.is_bool = is_bool;
+        var.is_arith = mode == Mode::Integer && !is_bool;
         vars.insert_or_assign(key, var);
         return var;
     }
@@ -275,12 +292,12 @@ struct SmtProver::Impl {
         if (it != vars.end()) {
             if (it->second.is_bool)
                 return std::nullopt;
-            if (it->second.bits == bits)
+            if (it->second.is_arith || it->second.bits == bits)
                 return it->second;
             term_t term = coerce(it->second.term, it->second.bits, it->second.is_signed, bits);
             if (!good(term))
                 return std::nullopt;
-            return Var{term, bits, is_signed, false};
+            return Var{term, bits, is_signed, false, false};
         }
         return declare(key, bits, is_signed, false);
     }
@@ -335,10 +352,11 @@ struct SmtProver::Impl {
             term_t coeff = const_signed(term.second, bits);
             if (!good(coeff))
                 return std::nullopt;
-            term_t scaled = yices_bvmul(coeff, item);
+            term_t scaled =
+                mode == Mode::Integer ? yices_mul(coeff, item) : yices_bvmul(coeff, item);
             if (!good(scaled))
                 return std::nullopt;
-            acc = yices_bvadd(acc, scaled);
+            acc = mode == Mode::Integer ? yices_add(acc, scaled) : yices_bvadd(acc, scaled);
             if (!good(acc))
                 return std::nullopt;
         }
@@ -351,6 +369,13 @@ struct SmtProver::Impl {
         if (it == vars.end() || it->second.is_bool)
             return;
         const Var& var = it->second;
+        if (var.is_arith) {
+            if (has_lo)
+                assume(yices_arith_geq_atom(var.term, yices_int64(lo)));
+            if (has_hi)
+                assume(yices_arith_leq_atom(var.term, yices_int64(hi)));
+            return;
+        }
         if (has_lo) {
             if (var.is_signed) {
                 assume(yices_bvsge_atom(var.term, const_signed(lo, var.bits)));
@@ -386,6 +411,13 @@ struct SmtProver::Impl {
         auto upper = key_term(upper_key, 64, true);
         if (!upper)
             return;
+        if (mode == Mode::Integer) {
+            term_t rhs = yices_add(*upper, yices_int64(offset));
+            if (!good(rhs))
+                return;
+            assume(yices_arith_leq_atom(it->second.term, rhs));
+            return;
+        }
         term_t lhs = coerce(it->second.term, it->second.bits, it->second.is_signed, 64);
         if (!good(lhs))
             return;
@@ -615,7 +647,8 @@ struct SmtProver::Impl {
             auto right = encode_len(*container.rhs, ty, env);
             if (!left || !right)
                 return std::nullopt;
-            term_t sum = yices_bvadd(left->term, right->term);
+            term_t sum = mode == Mode::Integer ? yices_add(left->term, right->term)
+                                               : yices_bvadd(left->term, right->term);
             if (!good(sum))
                 return std::nullopt;
             return Enc{sum, ty};
@@ -652,6 +685,14 @@ struct SmtProver::Impl {
         term_t operand = coerce_enc(*value, ty);
         if (!good(operand))
             return std::nullopt;
+        if (mode == Mode::Integer) {
+            if (e.op != "-")
+                return std::nullopt;
+            term_t term = yices_neg(operand);
+            if (!good(term))
+                return std::nullopt;
+            return Enc{term, ty};
+        }
         term_t term = e.op == "-" ? yices_bvneg(operand) : yices_bvnot(operand);
         if (!good(term))
             return std::nullopt;
@@ -714,7 +755,16 @@ struct SmtProver::Impl {
                 term = yices_eq(lhs, rhs);
             else if (e.op == "!=")
                 term = yices_neq(lhs, rhs);
-            else if (is_signed) {
+            else if (mode == Mode::Integer) {
+                if (e.op == "<")
+                    term = yices_arith_lt_atom(lhs, rhs);
+                else if (e.op == "<=")
+                    term = yices_arith_leq_atom(lhs, rhs);
+                else if (e.op == ">")
+                    term = yices_arith_gt_atom(lhs, rhs);
+                else
+                    term = yices_arith_geq_atom(lhs, rhs);
+            } else if (is_signed) {
                 if (e.op == "<")
                     term = yices_bvslt_atom(lhs, rhs);
                 else if (e.op == "<=")
@@ -736,6 +786,21 @@ struct SmtProver::Impl {
             if (!good(term))
                 return std::nullopt;
             return Enc{term, t_bool()};
+        }
+
+        if (mode == Mode::Integer) {
+            term_t term = NULL_TERM;
+            if (e.op == "+")
+                term = yices_add(lhs, rhs);
+            else if (e.op == "-")
+                term = yices_sub(lhs, rhs);
+            else if (e.op == "*")
+                term = yices_mul(lhs, rhs);
+            else
+                return std::nullopt;
+            if (!good(term))
+                return std::nullopt;
+            return Enc{term, ty};
         }
 
         term_t term = NULL_TERM;
@@ -773,6 +838,15 @@ struct SmtProver::Impl {
         if (!value || !smt_int_type(value->ty))
             return std::nullopt;
         TypePtr ty = smt_base(e.ty);
+        if (mode == Mode::Integer) {
+            if (e.op == "trunc")
+                return std::nullopt;
+            bool src_signed = smt_signed(value->ty);
+            bool dst_signed = smt_signed(ty);
+            if (src_signed != dst_signed || smt_width(ty) < smt_width(value->ty))
+                return std::nullopt;
+            return Enc{value->term, ty};
+        }
         term_t term = coerce_enc(*value, ty);
         if (!good(term))
             return std::nullopt;
@@ -824,34 +898,46 @@ struct SmtProver::Impl {
                     break;
             }
         }
-        if (!fn || !fn->pure || !fn->arrow || !fn->type_params.empty())
+        if (!fn || !fn->pure || !fn->type_params.empty())
             return std::nullopt;
+        if (!fn->arrow) {
+            std::string key = "v:@bodycall:" + fn->name;
+            for (auto& arg : e.args)
+                if (arg)
+                    key += "|" + expr_to_string(*arg);
+            if (smt_bool_type(e.ty)) {
+                auto var = bool_var_for(key);
+                if (!var)
+                    return std::nullopt;
+                return Enc{var->term, smt_base(e.ty)};
+            }
+            if (!smt_int_type(e.ty))
+                return std::nullopt;
+            TypePtr base = smt_base(e.ty);
+            auto var = var_for(key, smt_width(base), smt_signed(base));
+            if (!var)
+                return std::nullopt;
+            return Enc{var->term, base};
+        }
         if (depth >= 16 || inline_stack.count(target))
             return std::nullopt;
-        Env inner;
-        if (env)
-            inner = *env;
-        for (size_t i = 0; i < fn->params.size() && i < e.args.size(); i++) {
-            if (!e.args[i] || !fn->params[i].type)
-                return std::nullopt;
-            auto arg = encode(*e.args[i], env);
-            if (!arg || !smt_int_type(fn->params[i].type))
-                return std::nullopt;
-            term_t term = coerce_enc(*arg, fn->params[i].type);
-            if (!good(term))
-                return std::nullopt;
-            inner.insert_or_assign(fn->params[i].name, Enc{term, smt_base(fn->params[i].type)});
-        }
+        std::unordered_map<std::string, const Expr*> subs;
+        for (size_t i = 0; i < fn->params.size() && i < e.args.size(); i++)
+            if (e.args[i])
+                subs[fn->params[i].name] = e.args[i].get();
+        ExprPtr body = substitute_expr(*fn->arrow, subs);
+        if (!body)
+            return std::nullopt;
         depth++;
         inline_stack.insert(target);
-        auto result = encode(*fn->arrow, &inner);
+        auto result = encode(*body, env);
         inline_stack.erase(target);
         depth--;
         return result;
     }
 };
 
-SmtProver::SmtProver() : impl_(new Impl()) {}
+SmtProver::SmtProver(Mode mode) : impl_(new Impl(mode)) {}
 
 SmtProver::~SmtProver() {
     delete impl_;
@@ -882,11 +968,11 @@ void SmtProver::assume_bool(const std::string& key, bool value) {
     impl_->assume_bool(key, value);
 }
 
-SmtProver::Result
-SmtProver::prove(const Expr& clause,
-                 const std::function<const Function*(const std::string&)>& lookup,
-                 const std::string& result_name, const Expr* result_expr,
-                 const std::vector<std::pair<std::string, const Expr*>>* bindings) {
+SmtProver::Result SmtProver::prove(const Expr& clause,
+                                   const std::function<const Function*(const std::string&)>& lookup,
+                                   const std::string& result_name, const Expr* result_expr,
+                                   const std::vector<std::pair<std::string, const Expr*>>* bindings,
+                                   const std::vector<std::pair<const Expr*, bool>>* assumptions) {
     impl_->lookup = lookup;
     auto finish = [&](Result result) {
         if (std::getenv("HAZE_SMT_DEBUG")) {
@@ -907,6 +993,19 @@ SmtProver::prove(const Expr& clause,
     }
     if (!result_name.empty() && result_expr)
         impl_->bind_value(result_name, *result_expr);
+    if (assumptions) {
+        for (auto& assumption : *assumptions) {
+            if (!assumption.first)
+                continue;
+            auto value = impl_->encode(*assumption.first, nullptr);
+            if (!value || !smt_bool_type(value->ty))
+                continue;
+            term_t term = assumption.second ? value->term : yices_not(value->term);
+            if (!impl_->good(term))
+                continue;
+            impl_->assume(term);
+        }
+    }
     auto encoded = impl_->encode(clause, nullptr);
     if (!encoded || !smt_bool_type(encoded->ty))
         return finish(Result::Unknown);
