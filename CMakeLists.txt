@@ -60,6 +60,89 @@ else()
     endif()
 endif()
 
+# Yices 2 is the SMT backend used by the contract verifier. The official
+# source release includes configure and the generated parser tables, so gperf
+# and autoconf are not required on the build host.
+set(YICES_VERSION "2.8.0" CACHE STRING "Yices release")
+set(YICES_URL
+    "https://github.com/SRI-CSL/yices2/releases/download/yices-${YICES_VERSION}/yices-${YICES_VERSION}-src.tar.gz")
+set(YICES_SHA256
+    "6cd12c21e684744c890ea071b070ad40f4ae9286621cbffc9633b6c75281033e"
+    CACHE STRING "Yices source archive SHA-256")
+set(YICES_ROOT "" CACHE PATH "Existing Yices installation prefix")
+
+if(YICES_ROOT)
+    find_library(YICES_LIBRARY NAMES yices
+        PATHS "${YICES_ROOT}/lib" "${YICES_ROOT}/lib64" NO_DEFAULT_PATH)
+    find_path(YICES_INCLUDE_DIR yices.h
+        PATHS "${YICES_ROOT}/include" NO_DEFAULT_PATH)
+    if(NOT YICES_LIBRARY OR NOT YICES_INCLUDE_DIR)
+        message(FATAL_ERROR
+            "YICES_ROOT does not contain libyices and yices.h: ${YICES_ROOT}")
+    endif()
+    add_library(yices STATIC IMPORTED GLOBAL)
+    set_target_properties(yices PROPERTIES
+        IMPORTED_LOCATION "${YICES_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${YICES_INCLUDE_DIR}")
+elseif(WIN32)
+    message(FATAL_ERROR
+        "Building Yices from source is supported on POSIX hosts. "
+        "Set YICES_ROOT to an installed Yices prefix on Windows.")
+else()
+    find_path(GMP_INCLUDE_DIR NAMES gmp.h)
+    find_library(GMP_LIBRARY NAMES gmp)
+    if(NOT GMP_INCLUDE_DIR OR NOT GMP_LIBRARY)
+        message(FATAL_ERROR
+            "GMP development headers and library are required to build Yices. "
+            "Install libgmp-dev (or the equivalent package) and reconfigure.")
+    endif()
+
+    include(ExternalProject)
+    include(ProcessorCount)
+    ProcessorCount(HAZE_YICES_JOBS)
+    if(HAZE_YICES_JOBS EQUAL 0)
+        set(HAZE_YICES_JOBS 1)
+    endif()
+    find_program(HAZE_GNU_MAKE NAMES gmake make REQUIRED)
+
+    set(YICES_PREFIX "${CMAKE_BINARY_DIR}/_deps/yices-install")
+    set(YICES_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/yices-src")
+    file(MAKE_DIRECTORY "${YICES_PREFIX}/lib" "${YICES_PREFIX}/include")
+    ExternalProject_Add(haze-yices
+        URL "${YICES_URL}"
+        URL_HASH "SHA256=${YICES_SHA256}"
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/_deps"
+        DOWNLOAD_NAME "yices-${YICES_VERSION}-src.tar.gz"
+        SOURCE_DIR "${YICES_SOURCE_DIR}"
+        PATCH_COMMAND "${CMAKE_COMMAND}" -E touch
+            "${YICES_SOURCE_DIR}/src/frontend/yices/yices_hash_keywords.h"
+            "${YICES_SOURCE_DIR}/src/frontend/smt1/smt_hash_keywords.h"
+            "${YICES_SOURCE_DIR}/src/frontend/smt2/smt2_hash_tokens.h"
+            "${YICES_SOURCE_DIR}/src/frontend/smt2/smt2_hash_keywords.h"
+            "${YICES_SOURCE_DIR}/src/frontend/smt2/smt2_hash_symbols.h"
+        CONFIGURE_COMMAND "${CMAKE_COMMAND}" -E env GPERF=true
+            sh ./configure --prefix=${YICES_PREFIX}
+        BUILD_COMMAND "${CMAKE_COMMAND}" -E env GPERF=true
+            "${HAZE_GNU_MAKE}" -j${HAZE_YICES_JOBS} lib
+        INSTALL_COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_DIR=${YICES_SOURCE_DIR}"
+            "-DINSTALL_DIR=${YICES_PREFIX}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/install_yices.cmake"
+        BUILD_IN_SOURCE TRUE
+        UPDATE_COMMAND ""
+        LOG_DOWNLOAD ON
+        LOG_CONFIGURE ON
+        LOG_BUILD ON
+        LOG_INSTALL ON)
+
+    add_library(yices STATIC IMPORTED GLOBAL)
+    set_target_properties(yices PROPERTIES
+        IMPORTED_LOCATION "${YICES_PREFIX}/lib/libyices.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${YICES_PREFIX}/include")
+    set(HAZE_YICES_DEPENDS haze-yices)
+endif()
+
 set(UQBE_SOURCE_NAMES
     libqbe.c abi.c alias.c cfg.c copy.c emit.c fold.c gcm.c getopt.c gvn.c
     ifopt.c live.c load.c mem.c parse.c rega.c simpl.c spill.c ssa.c util.c
@@ -138,11 +221,15 @@ add_executable(haze
     src/parser.cpp
     src/project.cpp
     src/sema.cpp
+    src/smt.cpp
     src/types.cpp
     src/verify.cpp
     ${EMBEDDED_RUNTIME}
     ${EMBEDDED_HLR})
 add_dependencies(haze haze-version)
+if(HAZE_YICES_DEPENDS)
+    add_dependencies(haze ${HAZE_YICES_DEPENDS})
+endif()
 target_compile_definitions(haze PRIVATE "HAZE_UQBE_REV=\"${UQBE_REV}\"")
 add_custom_target(haze-hazelib ALL
     COMMAND "${CMAKE_COMMAND}" -E remove_directory
@@ -155,7 +242,13 @@ add_dependencies(haze haze-hazelib)
 target_include_directories(haze PRIVATE
     src
     "${CMAKE_CURRENT_BINARY_DIR}")
-target_link_libraries(haze PRIVATE hazert qbe)
+target_link_libraries(haze PRIVATE hazert qbe yices)
+if(GMP_LIBRARY)
+    target_link_libraries(haze PRIVATE "${GMP_LIBRARY}")
+endif()
+if(UNIX)
+    target_link_libraries(haze PRIVATE m)
+endif()
 if(WIN32)
     target_link_libraries(haze PRIVATE advapi32 user32)
 endif()
@@ -331,6 +424,11 @@ add_test(
         "-DEXPECT_FAIL=TRUE"
         "-DSTRICT=TRUE"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_sample_test.cmake")
+
+add_test(
+    NAME smt_contracts
+    COMMAND $<TARGET_FILE:haze> -strict check
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/smt_contracts.hz")
 
 add_test(
     NAME baseline_5.3_api.hz_compile
