@@ -2012,6 +2012,8 @@ bool Engine::container_len_of(const Expr& e, const FactsMap& facts, Info& out) c
         out.form = Form::constant(src->len_iv.lo);
     else
         out.form = Form::term(key_of_len(base));
+    out.id_key = key_of_len(base);
+    out.ubs = src->ubs;
     for (auto& d : src->deps)
         out.mark_dep(d);
     out.mark_dep(base);
@@ -3101,6 +3103,23 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
                 info.len_iv.meet(Interval::at_least(other.iv.lo + 1));
             else if (lop == "==" && other.has_lower() && other.has_upper())
                 info.len_iv.meet(Interval::range(other.iv.lo, other.iv.hi));
+        }
+        if (lop == "<=" || lop == "<") {
+            std::string key = other.id_key;
+            if (key.empty() && other.has_form && other.form.denom == 1 &&
+                other.form.offset == 0 && other.form.terms.size() == 1 &&
+                other.form.terms.begin()->second == 1)
+                key = other.form.terms.begin()->first;
+            if (!key.empty()) {
+                bool strict = lop == "<";
+                long long off = strict ? -1 : 0;
+                bool exists = false;
+                for (auto& ub : info.ubs)
+                    if (ub.key == key && ub.off == off && ub.strict == strict)
+                        exists = true;
+                if (!exists)
+                    info.ubs.push_back(Info::UB{key, off, strict});
+            }
         }
         info.has_len = true;
         if (lop == "==" && other.has_form) {
@@ -4381,7 +4400,23 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
             reset.insert(m);
         }
         reset_loop_facts(after, pre, reset);
+        auto outer_loop_var = pre.find(s.name);
+        bool had_outer_loop_var = outer_loop_var != pre.end();
+        Info saved_outer_loop_var;
+        if (had_outer_loop_var)
+            saved_outer_loop_var = outer_loop_var->second;
+        if (s.hi) {
+            Info end = eval(*s.hi, header);
+            if (end.known() && is_int_kind(end.kind)) {
+                end.ty = it ? it : end.ty;
+                after.insert_or_assign(s.name, end);
+            }
+        }
         assume_loop_invariants(s, after);
+        if (had_outer_loop_var)
+            after.insert_or_assign(s.name, saved_outer_loop_var);
+        else
+            after.erase(s.name);
         fr.facts = std::move(after);
         fr.flow = Flow{};
         return;
