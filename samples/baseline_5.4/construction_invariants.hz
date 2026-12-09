@@ -1,0 +1,30 @@
+// Normal (non-`?`) construction is accepted when the prover establishes the
+// field and cross-field invariants from the facts in scope.
+
+type Positive = i32 : invariant self > 0
+
+pure fn balanced(a i32, b i32) bool => a == b && a > 0
+
+type Pair : invariant balanced(x, y) && y > 10 {
+    x Positive
+    y Positive
+}
+
+fn make_pair(n i32) Pair
+    : pre n > 10
+=> Pair { x = n, y = n }
+
+fn make_pair_if(n i32) Option[Pair] {
+    if n > 10 {
+        return Some(Pair { x = n, y = n })
+    }
+    return None
+}
+
+fn main() {
+    print(make_pair(11).x)
+    match make_pair_if(12) {
+        Some(pair) => print(pair.y)
+        None => print(0)
+    }
+}

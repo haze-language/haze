@@ -410,6 +410,8 @@ using FactsMap = std::unordered_map<std::string, Info>;
 
 Info bool_known(const TypePtr& ty, bool v);
 bool e_is_constant(const Info& i);
+Info join_infos(const Info& a, const Info& b);
+void apply_summary(Info& result, const Info& summary);
 
 Info::K kind_of_type(const TypePtr& ty) {
     if (!ty)
@@ -494,6 +496,10 @@ private:
     std::unordered_map<std::string, ContractDecl*> contracts_;
 
     Function* fn_ = nullptr;
+    std::unordered_map<const Function*, Info> summaries_;
+    std::unordered_set<const Function*> summary_stack_;
+    std::vector<Info> summary_returns_;
+    bool summarizing_ = false;
 
     void warn(Pos p, const std::string& message);
     void warn_critic(Pos p, const std::string& message, std::vector<std::string> notes);
@@ -525,6 +531,7 @@ private:
     Info eval_list_lit(const Expr& e, FactsMap& facts);
     Info eval_record_lit(const Expr& e, FactsMap& facts);
     Info eval_call(const Expr& e, FactsMap& facts);
+    Info function_summary(Function& fn);
     Info eval_slice(const Expr& e, FactsMap& facts);
     Info try_fold_pure(const Function& fn, const Expr& call, FactsMap& facts);
     Info eval_if(const Expr& e, FactsMap& facts);
@@ -1240,7 +1247,6 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b, const std::
 
     if ((op == "+" || op == "-" || op == "*") && a_finite && b_finite) {
         long long lo = 0, hi = 0;
-        unsigned long long mask = bits >= 64 ? ~0ULL : ((1ULL << bits) - 1);
         bool overflow = false;
         if (op == "*") {
             if (__builtin_mul_overflow(a.iv.lo, b.iv.lo, &lo) ||
@@ -1267,12 +1273,12 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b, const std::
                 __builtin_sub_overflow(a.iv.hi, b.iv.lo, &hi))
                 overflow = true;
         }
-        if (overflow) {
-            out.iv = Interval::range(0, static_cast<long long>(mask));
-        } else {
-            Interval clamped = clamp_interval(t, Interval::range(lo, hi));
-            out.iv = clamped;
-        }
+        Interval type_iv;
+        bool bounded = full_range(t, type_iv);
+        if (overflow || (bounded && (lo < type_iv.lo || hi > type_iv.hi)))
+            out.iv = bounded ? type_iv : Interval::any();
+        else
+            out.iv = clamp_interval(t, Interval::range(lo, hi));
         out.has_iv = true;
     } else if (op == "*") {
         bool a_nonneg = a.has_iv && a.has_lower() && a.iv.lo >= 0;
@@ -1829,6 +1835,70 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             }
         }
     }
+    if (callee && callee->pure) {
+        Info summary = function_summary(*callee);
+        apply_summary(result, summary);
+    }
+    return result;
+}
+
+Info Engine::function_summary(Function& fn) {
+    auto cached = summaries_.find(&fn);
+    if (cached != summaries_.end())
+        return cached->second;
+    if (summary_stack_.count(&fn))
+        return unknown_with_type(fn.ret);
+
+    summary_stack_.insert(&fn);
+    Frame fr;
+    for (auto& p : fn.params) {
+        Info info = unknown_with_type(p.type);
+        if (p.type && is_int(p.type)) {
+            info.has_iv = true;
+            info.iv = clamp_interval(p.type, Interval::any());
+            info.has_form = true;
+            info.form = Form::term(key_of_path(p.name));
+            info.id_key = key_of_path(p.name);
+        }
+        if (p.type && is_container_kind(info.kind)) {
+            info.has_len_form = true;
+            info.len_form = Form::term(key_of_len(p.name));
+            info.has_len = true;
+            info.len_iv = clamp_interval(nullptr, Interval::at_least(0));
+            info.len_is_relation = false;
+        }
+        fr.facts.insert_or_assign(p.name, info);
+    }
+
+    bool saved_summarizing = summarizing_;
+    std::vector<Info> saved_returns = std::move(summary_returns_);
+    Function* saved_fn = fn_;
+    summarizing_ = true;
+    summary_returns_.clear();
+    fn_ = nullptr;
+
+    if (fn.arrow)
+        summary_returns_.push_back(eval(*fn.arrow, fr.facts));
+    else if (fn.body)
+        walk_block(*fn.body, fr);
+
+    Info result;
+    for (size_t i = 0; i < summary_returns_.size(); i++) {
+        if (i == 0)
+            result = summary_returns_[i];
+        else
+            result = join_infos(result, summary_returns_[i]);
+    }
+    if (summary_returns_.empty())
+        result = unknown_with_type(fn.ret);
+    if (fn.ret)
+        result.ty = fn.ret;
+
+    summarizing_ = saved_summarizing;
+    summary_returns_ = std::move(saved_returns);
+    fn_ = saved_fn;
+    summary_stack_.erase(&fn);
+    summaries_.insert_or_assign(&fn, result);
     return result;
 }
 
@@ -1924,6 +1994,75 @@ bool e_is_constant(const Info& i) {
     return (is_int_kind(i.kind) && i.has_iv && i.has_lower() && i.has_upper() &&
             i.iv.lo == i.iv.hi) ||
            (i.kind == Info::K::Bool && i.truth.has_value());
+}
+
+Info join_infos(const Info& a, const Info& b) {
+    if (!a.known() || !b.known())
+        return unknown_with_type(a.ty ? a.ty : b.ty);
+    TypePtr ty = a.ty ? a.ty : b.ty;
+    if (a.kind != b.kind)
+        return unknown_with_type(ty);
+    Info out;
+    out.set = true;
+    out.kind = a.kind;
+    out.ty = ty;
+    if (is_int_kind(a.kind)) {
+        out.has_iv = true;
+        if (a.has_iv && b.has_iv)
+            out.iv = Interval::join(a.iv, b.iv);
+        else
+            out.iv = Interval::any();
+        out.iv = clamp_interval(ty, out.iv);
+        return out;
+    }
+    if (a.kind == Info::K::Bool) {
+        if (a.truth && b.truth && *a.truth == *b.truth)
+            out.truth = *a.truth;
+        return out;
+    }
+    if (!is_container_kind(a.kind))
+        return out;
+    if (a.has_len_form && b.has_len_form && a.len_form.same(b.len_form)) {
+        out.has_len_form = true;
+        out.len_form = a.len_form;
+        out.has_len = a.has_len || b.has_len;
+        if (a.has_len && b.has_len)
+            out.len_iv = Interval::join(a.len_iv, b.len_iv);
+        else
+            out.len_iv = a.has_len ? a.len_iv : b.len_iv;
+        return out;
+    }
+    if (a.has_len && b.has_len) {
+        out.has_len = true;
+        out.len_iv = Interval::join(a.len_iv, b.len_iv);
+    }
+    return out;
+}
+
+void apply_summary(Info& result, const Info& summary) {
+    if (is_int_kind(result.kind) && is_int_kind(summary.kind) && summary.has_iv) {
+        Interval iv = clamp_interval(result.ty, summary.iv);
+        if (!result.has_iv) {
+            result.has_iv = true;
+            result.iv = iv;
+        } else {
+            result.iv.meet(iv);
+            result.has_iv = true;
+        }
+    } else if (result.kind == Info::K::Bool && summary.kind == Info::K::Bool && summary.truth) {
+        if (!result.truth)
+            result.truth = summary.truth;
+        else if (*result.truth != *summary.truth)
+            result.truth.reset();
+    }
+    if (is_container_kind(result.kind) && is_container_kind(summary.kind) && summary.has_len) {
+        if (!result.has_len) {
+            result.has_len = true;
+            result.len_iv = summary.len_iv;
+        } else {
+            result.len_iv.meet(summary.len_iv);
+        }
+    }
 }
 
 bool smt_int_type(const TypePtr& ty) {
@@ -2078,8 +2217,15 @@ Info Engine::eval_if(const Expr& e, FactsMap& facts) {
     if (e.cond)
         narrow(*e.cond, right, false, &dead_right);
     Info b = (e.else_e && !dead_right) ? eval(*e.else_e, right) : unknown_with_type(e.ty);
-    Info out = unknown_with_type(e.ty);
-    out.kind = a.kind == b.kind ? a.kind : kind_of_type(e.ty);
+    Info out;
+    if (dead_left && !dead_right)
+        out = b;
+    else if (dead_right && !dead_left)
+        out = a;
+    else
+        out = join_infos(a, b);
+    if (e.ty)
+        out.ty = e.ty;
     if (dead_left)
         facts = right;
     else if (dead_right)
@@ -2106,8 +2252,28 @@ Info Engine::eval_block_expr(const Expr& e, FactsMap& facts) {
         return unknown_with_type(e.ty);
     Frame inner;
     inner.facts = facts;
-    walk_block(*e.block, inner);
-    return unknown_with_type(e.ty);
+    Info out = unknown_with_type(e.ty);
+    auto& stmts = e.block->stmts;
+    for (size_t i = 0; i < stmts.size(); i++) {
+        Stmt& stmt = *stmts[i];
+        bool last = i + 1 == stmts.size();
+        if (last && stmt.kind == Stmt::Kind::Expr) {
+            if (stmt.expr)
+                out = eval(*stmt.expr, inner.facts);
+            break;
+        }
+        if (last && stmt.kind == Stmt::Kind::Return) {
+            if (stmt.expr)
+                out = eval(*stmt.expr, inner.facts);
+            break;
+        }
+        walk_stmt(stmt, inner);
+        if (inner.flow.returned || inner.flow.broke || inner.flow.continued)
+            break;
+    }
+    if (e.ty)
+        out.ty = e.ty;
+    return out;
 }
 
 Info Engine::eval_try(const Expr& e, FactsMap& facts) {
@@ -2653,6 +2819,8 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
 }
 
 void Engine::check_call_contracts(const Function& callee, const Expr& call, FactsMap& facts) {
+    if (summarizing_)
+        return;
     for (auto& clause : callee.contracts) {
         if (clause.runtime || clause.kind == Contract::Kind::Post)
             continue;
@@ -2661,7 +2829,8 @@ void Engine::check_call_contracts(const Function& callee, const Expr& call, Fact
 }
 
 void Engine::check_construction(const Expr& e, const TypePtr& type, FactsMap& facts) {
-    if (!type || (!type->refinement && !type->has_invariants()) || e.const_verified)
+    if (summarizing_ || !type || (!type->refinement && !type->has_invariants()) ||
+        e.const_verified)
         return;
     bool checked = e.checked_construction || e.kind == Expr::Kind::Try;
     bool runtime_check = checked && e.needs_runtime_check;
@@ -2748,6 +2917,8 @@ void Engine::check_decl_invariant(const TypePtr& type, const Info& value, Pos po
 }
 
 void Engine::check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMap& facts) {
+    if (summarizing_)
+        return;
     TypePtr base_ty = base_expr.ty;
     if (!base_ty || base_ty->kind != Type::Kind::List)
         return;
@@ -2909,8 +3080,11 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
     case Stmt::Kind::Return: {
         if (s.expr) {
             Info result = eval(*s.expr, fr.facts);
-            check_postconditions(fr, s.expr.get(), result);
-        } else {
+            if (summarizing_)
+                summary_returns_.push_back(result);
+            else
+                check_postconditions(fr, s.expr.get(), result);
+        } else if (!summarizing_) {
             check_postconditions(fr, nullptr, Info{});
         }
         fr.flow.returned = true;
@@ -3010,13 +3184,27 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
         fr.facts.insert_or_assign(path, grown);
         return;
     }
-    if (!rhs.known())
-        rhs = unknown_with_type(s.expr->ty);
-    rhs.ty = s.expr->ty ? s.expr->ty : rhs.ty;
+    Info value = rhs;
+    bool compound = s.op == "+=" || s.op == "-=" || s.op == "*=" || s.op == "/=" || s.op == "%=";
+    if (compound) {
+        Info existing = eval(*s.expr, fr.facts);
+        std::string op = s.op.substr(0, s.op.size() - 1);
+        if (is_int_kind(existing.kind) && is_int_kind(rhs.kind)) {
+            value = eval_arith(*s.expr, existing, rhs, op);
+        } else {
+            value = unknown_with_type(s.expr->ty);
+        }
+    }
+    if (!value.known())
+        value = unknown_with_type(s.expr->ty);
+    value.ty = s.expr->ty ? s.expr->ty : value.ty;
     invalidate_sweep(fr.facts, path);
+    if (compound)
+        for (auto& d : deps_of(*s.expr, fr.facts))
+            value.mark_dep(d);
     for (auto& d : deps_of(*s.rhs, fr.facts))
-        rhs.mark_dep(d);
-    fr.facts.insert_or_assign(path, rhs);
+        value.mark_dep(d);
+    fr.facts.insert_or_assign(path, value);
 }
 
 void Engine::walk_if(const Expr& e, Frame& fr) {
@@ -3150,6 +3338,8 @@ void Engine::walk_match_stmt(const Expr& e, Frame& fr) {
 }
 
 void Engine::check_loop_invariants(const Stmt& s, const FactsMap& facts) {
+    if (summarizing_)
+        return;
     for (size_t i = 0; i < s.invariants.size(); i++) {
         auto& inv = s.invariants[i];
         if (!inv)
@@ -3224,6 +3414,8 @@ void Engine::check_loop_invariant_step(const Stmt& s, const FactsMap& facts,
                                        const std::vector<bool>& assumed,
                                        const std::string& loop_var, const std::string& phase,
                                        bool skip_stale) {
+    if (summarizing_)
+        return;
     for (size_t i = 0; i < s.invariants.size(); i++) {
         auto& inv = s.invariants[i];
         if (!inv || (i < s.invariants_runtime.size() && s.invariants_runtime[i]))

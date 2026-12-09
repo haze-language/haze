@@ -1,0 +1,26 @@
+// The prover links the result name to the returned record literal, including
+// field values and nested record fields.
+
+type Box {
+    value i32
+}
+
+fn increment(b Box) Box
+    : post r => r.value == b.value + 1
+=> Box { value = b.value + 1 }
+
+fn need_box(b Box) Box
+    : pre b.value == 42
+=> b
+
+fn call_box(x i32) Box {
+    if x == 41 {
+        return need_box(Box { value = x + 1 })
+    }
+    return Box { value = 0 }
+}
+
+fn main() {
+    print(increment(Box { value = 1 }).value)
+    print(call_box(41).value)
+}

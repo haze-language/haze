@@ -1,0 +1,10 @@
+// A postcondition that no value can satisfy must be rejected, even without
+// `-strict`.
+
+fn impossible(x i32) i32
+    : post r => r > 0 && r < 0
+=> x
+
+fn main() {
+    print(impossible(1))
+}

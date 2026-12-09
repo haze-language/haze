@@ -1,0 +1,51 @@
+// The prover derives return summaries for pure functions from their bodies.
+// `compare` only states its own postconditions; it relies on the inferred
+// summaries of `sign` and `compare_magnitude`.
+
+pure fn sign(a i32) i32 {
+    if a == 0
+        return 0
+    return if a < 0 {
+            -1
+    } else {
+        1
+    }
+}
+
+pure fn compare_magnitude(a i32, b i32) i32 {
+    if a != b
+        return if a < b {
+                -1
+        } else {
+            1
+        }
+    return 0
+}
+
+pure fn compare(a i32, b i32) i32
+    : post r => r >= -1
+    : post r => r <= 1
+{
+    const sa = sign(a)
+    const sb = sign(b)
+    if sa != sb
+        return if sa < sb {
+                -1
+        } else {
+            1
+        }
+    if sa == 0
+        return 0
+    const magnitude = compare_magnitude(a, b)
+    return if sa < 0 {
+            -magnitude
+    } else {
+        magnitude
+    }
+}
+
+fn main() {
+    print(compare(1, 2))
+    print(compare(2, 2))
+    print(compare(3, 2))
+}

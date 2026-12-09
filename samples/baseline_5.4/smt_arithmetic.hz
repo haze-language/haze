@@ -1,0 +1,33 @@
+// Obligations that need machine-width arithmetic, bitwise reasoning, and
+// path conditions rather than interval-only evaluation.
+
+fn half(n i32) i32
+    : pre n % 2 == 0
+    : post r => r * 2 == n
+=> n / 2
+
+fn square(n i32) i32
+    : post r => r == n * n
+=> n * n
+
+fn masked(x u32) u32
+    : post r => r <= 255
+=> trunc[u32](x & 255)
+
+fn outside(n i32) i32
+    : pre n > 10 || n < -10
+=> n
+
+fn call_outside(x i32) i32 {
+    if x > 10 {
+        return outside(x)
+    }
+    return x
+}
+
+fn main() {
+    print(half(10))
+    print(square(7))
+    print(masked(12345))
+    print(call_outside(20))
+}

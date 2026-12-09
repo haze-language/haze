@@ -374,6 +374,8 @@ file(GLOB baseline_52_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.2/*.hz")
 file(GLOB baseline_53_samples CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.3/*.hz")
+file(GLOB baseline_54_samples CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.4/*.hz")
 list(SORT baseline_samples)
 list(SORT baseline_21_samples)
 list(SORT baseline_22_samples)
@@ -398,9 +400,10 @@ list(SORT baseline_5_samples)
 list(SORT baseline_51_samples)
 list(SORT baseline_52_samples)
 list(SORT baseline_53_samples)
+list(SORT baseline_54_samples)
 
 # api.hz starts a blocking HTTP server, so it is compiled but not run
-# automatically. Run it by hand with `haze run samples/baseline_5.3/api.hz`.
+# automatically.
 list(REMOVE_ITEM baseline_53_samples
     "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.3/api.hz")
 
@@ -410,10 +413,23 @@ foreach(source IN LISTS baseline_samples baseline_21_samples baseline_22_samples
         baseline_3_language_samples baseline_31_samples baseline_32_samples
         baseline_33_samples baseline_34_samples baseline_35_samples baseline_36_samples
         baseline_37_samples baseline_38_samples baseline_39_samples baseline_5_samples
-        baseline_51_samples baseline_52_samples baseline_53_samples)
+        baseline_51_samples baseline_52_samples baseline_53_samples baseline_54_samples)
     add_haze_sample_test("${source}")
 endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
+
+# The 5.4 samples are prover regression tests: every file must pass
+# `-strict check`, and `_error` files must be rejected.
+foreach(source IN LISTS baseline_54_samples)
+    file(RELATIVE_PATH relative "${CMAKE_CURRENT_SOURCE_DIR}/samples" "${source}")
+    string(REPLACE "/" "_" prover_test "${relative}")
+    add_test(
+        NAME "${prover_test}_prover"
+        COMMAND $<TARGET_FILE:haze> -strict check "${source}")
+    if(relative MATCHES "_error\\.hz$")
+        set_tests_properties("${prover_test}_prover" PROPERTIES WILL_FAIL TRUE)
+    endif()
+endforeach()
 
 add_test(
     NAME contract_strict_unproven
