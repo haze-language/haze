@@ -34,16 +34,14 @@ namespace {
 
 constexpr long long kInf = 1LL << 62;
 
-// ===========================================================================
-// Intervals over the signed space.
-// ===========================================================================
-
 struct Interval {
     bool full = true;
     long long lo = LLONG_MIN;
     long long hi = LLONG_MAX;
 
-    static Interval any() { return Interval{}; }
+    static Interval any() {
+        return Interval{};
+    }
     static Interval point(long long v) {
         Interval i;
         i.full = false;
@@ -72,10 +70,16 @@ struct Interval {
         return i;
     }
 
-    bool has_lower() const { return !full && lo > -kInf; }
-    bool has_upper() const { return !full && hi < kInf; }
+    bool has_lower() const {
+        return !full && lo > -kInf;
+    }
+    bool has_upper() const {
+        return !full && hi < kInf;
+    }
 
-    bool points_at(long long v) const { return !full && lo == v && hi == v; }
+    bool points_at(long long v) const {
+        return !full && lo == v && hi == v;
+    }
 
     void meet(const Interval& o) {
         if (o.full)
@@ -115,9 +119,6 @@ struct Interval {
     }
 };
 
-// Clamp a fact to the range its static type can carry.  Runtime values always
-// fit their static width, so widening a narrow fact to the full type range
-// is sound; a fact past the signed space degrades to "any".
 int int_bits_of_type(const TypePtr& top);
 
 bool full_range(const TypePtr& type, Interval& out) {
@@ -197,20 +198,11 @@ Interval clamp_interval(const TypePtr& type, const Interval& in) {
     return out;
 }
 
-// ===========================================================================
-// Affine length forms over canonical keys ("v:path" for a value, "i:N" for
-// a literal).  A form is exact when the divisibility assumptions recorded on
-// its keys still hold.
-// ===========================================================================
-
 struct Form {
     std::map<std::string, long long> terms;
     long long offset = 0;
-    // Exactness: when denom > 1, the true value is (terms·keys + offset) /
-    // denom, valid because the numerator is divisible by denom (recorded as
-    // a divisibility fact on the originating path).
     long long denom = 1;
-    std::string div_key;   // path whose value is divisible by div_mod
+    std::string div_key;
     long long div_mod = 1;
     long long div_rem = 0;
 
@@ -227,7 +219,6 @@ struct Form {
 
     void add(const Form& o) {
         Form rhs = o;
-        // Align denominators (one divides the other in practice).
         if (rhs.denom != denom) {
             if (rhs.denom % denom == 0) {
                 scale(rhs.denom / denom);
@@ -236,7 +227,6 @@ struct Form {
                 rhs.scale(denom / rhs.denom);
                 rhs.denom = denom;
             } else {
-                // Incompatible: drop to unknown by clearing terms.
                 terms.clear();
                 offset = 0;
                 denom = 1;
@@ -258,8 +248,6 @@ struct Form {
         prune();
     }
 
-    // Multiply by an integer.  When the current denominator divides the
-    // factor, the product is exact and the denominator cancels.
     void multiply(long long coeff) {
         if (coeff == 0) {
             terms.clear();
@@ -269,8 +257,6 @@ struct Form {
         }
         scale(coeff);
         if (denom > 1 && coeff % denom == 0 && offset % 1 == 0) {
-            // terms and offset were scaled by coeff; dividing by denom is
-            // exact only when every coefficient is divisible by denom.
             long long d = denom;
             bool exact = (offset % d == 0);
             for (auto& t : terms)
@@ -286,7 +272,9 @@ struct Form {
         }
     }
 
-    void negate() { scale(-1); }
+    void negate() {
+        scale(-1);
+    }
 
     void prune() {
         for (auto it = terms.begin(); it != terms.end();) {
@@ -297,7 +285,9 @@ struct Form {
         }
     }
 
-    bool has_terms() const { return !terms.empty(); }
+    bool has_terms() const {
+        return !terms.empty();
+    }
 
     bool same(const Form& o) const {
         return denom == o.denom && offset == o.offset && terms == o.terms;
@@ -327,48 +317,36 @@ struct Form {
     }
 };
 
-std::string key_of_path(const std::string& p) { return "v:" + p; }
-std::string key_of_len(const std::string& p) { return "l:" + p; }
-std::string key_of_lit(long long v) { return "i:" + std::to_string(v); }
-
-// ===========================================================================
-// Facts per path.
-// ===========================================================================
+std::string key_of_path(const std::string& p) {
+    return "v:" + p;
+}
+std::string key_of_len(const std::string& p) {
+    return "l:" + p;
+}
+std::string key_of_lit(long long v) {
+    return "i:" + std::to_string(v);
+}
 
 struct Info {
-    enum class K {
-        Unknown,
-        Int,
-        Bool,
-        Str,
-        Bytes,
-        List,
-        Map,
-        Other
-    };
+    enum class K { Unknown, Int, Bool, Str, Bytes, List, Map, Other };
     K kind = K::Unknown;
     TypePtr ty;
     bool set = false;
 
-    Interval iv;          // integer value range
+    Interval iv;
     bool has_iv = false;
 
-    // Exact affine identity of an integer value, when known symbolically.
     bool has_form = false;
     Form form;
 
-    bool has_len = false; // container length
+    bool has_len = false;
     Interval len_iv;
     bool has_len_form = false;
     Form len_form;
-    // True when the length is a function of other values, so a scoped
-    // assignment to the container cannot reset it to a new length.
     bool len_is_relation = false;
 
-    std::optional<bool> truth; // boolean value
+    std::optional<bool> truth;
 
-    // Relational knowledge: value <= key + off (strict when strict_ub).
-    // Upper bounds: value <= ub.key + ub.off for each recorded relation.
     struct UB {
         std::string key;
         long long off = 0;
@@ -378,21 +356,28 @@ struct Info {
 
     std::vector<std::string> deps;
 
-    // Canonical key of the value this fact describes, when it is a path.
     std::string id_key;
 
-    // Divisibility: value is known congruent to `mod_rem` modulo `mod`.  The
-    // default 1 means no constraint.
     long long mod = 1;
     long long mod_rem = 0;
 
-    bool known() const { return set && kind != K::Unknown; }
+    bool known() const {
+        return set && kind != K::Unknown;
+    }
 
-    bool has_lower() const { return has_iv && iv.has_lower(); }
-    bool has_upper() const { return has_iv && iv.has_upper(); }
+    bool has_lower() const {
+        return has_iv && iv.has_lower();
+    }
+    bool has_upper() const {
+        return has_iv && iv.has_upper();
+    }
 
-    std::string iv_text_of(const Interval& in) const { return in.text(); }
-    std::string iv_text() const { return iv.text(); }
+    std::string iv_text_of(const Interval& in) const {
+        return in.text();
+    }
+    std::string iv_text() const {
+        return iv.text();
+    }
 
     void mark_dep(const std::string& p) {
         for (auto& d : deps)
@@ -464,10 +449,11 @@ Info unknown_with_type(const TypePtr& ty) {
     return f;
 }
 
-bool is_int_kind(Info::K k) { return k == Info::K::Int; }
+bool is_int_kind(Info::K k) {
+    return k == Info::K::Int;
+}
 bool is_container_kind(Info::K k) {
-    return k == Info::K::List || k == Info::K::Str || k == Info::K::Bytes ||
-           k == Info::K::Map;
+    return k == Info::K::List || k == Info::K::Str || k == Info::K::Bytes || k == Info::K::Map;
 }
 
 enum class Tri { Unknown, False, True };
@@ -510,23 +496,17 @@ private:
 
     Function* fn_ = nullptr;
 
-    // ---- bookkeeping ----
-
     void warn(Pos p, const std::string& message);
     void report_error(Error err);
     std::string state_hint(const FactsMap& facts, const Expr& clause) const;
-    Error cannot_prove(Pos p, const Expr& clause, const std::string& kind,
-                       const FactsMap& facts, const std::string& detail);
-
-    // ---- paths and facts ----
+    Error cannot_prove(Pos p, const Expr& clause, const std::string& kind, const FactsMap& facts,
+                       const std::string& detail);
 
     std::string path_of(const Expr& e) const;
     std::vector<std::string> deps_of(const Expr& e, const FactsMap& facts) const;
     const Info* find_info(const FactsMap& facts, const std::string& path) const;
     void put(FactsMap& facts, const std::string& path, Info info);
     void invalidate_sweep(FactsMap& facts, const std::string& path);
-
-    // ---- expression evaluation ----
 
     Info eval(const Expr& e, FactsMap& facts);
     Info eval_int(const Expr& e);
@@ -549,14 +529,8 @@ private:
     Info eval_is(const Expr& e, FactsMap& facts);
 
     Tri compare(const Info& a, const Info& b, const std::string& op) const;
-    // Builds the exact affine form of an integer-valued expression.  Returns
-    // false when the expression is not a linear combination of paths,
-    // lengths, and literals.
     bool value_form_of(const Expr& e, const FactsMap& facts, Form& out) const;
-    // When comparing by path, returns whether `x - y` is a nonzero constant.
     std::optional<long long> form_difference(const Form& a, const Form& b) const;
-
-    // ---- contract checks ----
 
     Tri judge(const Expr& clause, FactsMap& facts, const std::optional<Info>& result,
               std::vector<std::pair<std::string, Info>>& result_names, bool* refuted);
@@ -564,17 +538,11 @@ private:
                       FactsMap& facts, bool definition);
     void check_call_contracts(const Function& callee, const Expr& call, FactsMap& facts);
 
-    // ---- constructions and bounds ----
-
     void check_construction(const Expr& e, const TypePtr& type, FactsMap& facts);
-    void check_decl_invariant(const TypePtr& type, const Info& value, Pos pos,
-                              FactsMap& facts);
+    void check_decl_invariant(const TypePtr& type, const Info& value, Pos pos, FactsMap& facts);
     void check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMap& facts);
-    void check_bounds_detail(const Expr& index_expr, const std::string& base_path,
-                             FactsMap& facts, bool len_known, long long upper_bound,
-                             const Info& index);
-
-    // ---- narrowing ----
+    void check_bounds_detail(const Expr& index_expr, const std::string& base_path, FactsMap& facts,
+                             bool len_known, long long upper_bound, const Info& index);
 
     void narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead);
     void narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* dead);
@@ -582,8 +550,6 @@ private:
                             long long literal, bool* dead);
     void narrow_len_literal(FactsMap& facts, const Expr& len_expr, const std::string& op,
                             long long literal, bool* dead);
-
-    // ---- statements ----
 
     void walk_block(const Block& b, Frame& fr);
     void walk_stmt(const Stmt& s, Frame& fr);
@@ -596,8 +562,6 @@ private:
     void derive_invariants(const Stmt& s, FactsMap& out, const Frame& body);
     void check_postconditions(Frame& fr, const Expr* result_expr, const Info& result);
 
-    // ---- summary helpers ----
-
     struct LoopPush {
         std::string container;
         bool conditionally = false;
@@ -608,17 +572,11 @@ private:
     bool body_has_nested_loop(const Block& body);
     bool body_assigns(const Block& body, const std::string& path);
 
-    // ---- helpers ----
-
     Function* function_named(const std::string& name) const;
     TypePtr type_named(const std::string& name) const;
 
     void verify_function(Function& fn);
 };
-
-// ===========================================================================
-// Setup and bookkeeping.
-// ===========================================================================
 
 Engine::Engine(Program& program) : program_(program) {
     for (auto& t : program.types)
@@ -660,10 +618,6 @@ TypePtr Engine::type_named(const std::string& name) const {
     auto it = types_.find(name);
     return it == types_.end() ? nullptr : it->second;
 }
-
-// ===========================================================================
-// Paths and facts.
-// ===========================================================================
 
 std::string Engine::path_of(const Expr& e) const {
     switch (e.kind) {
@@ -754,7 +708,7 @@ void collect_paths(const Expr& e, std::unordered_set<std::string>& out) {
                 if (s->hi)
                     collect_paths(*s->hi, out);
                 if (s->block)
-                    ; // nested blocks collect when walked
+                    ;
             }
         return;
     case Expr::Kind::Interp:
@@ -772,8 +726,6 @@ std::vector<std::string> Engine::deps_of(const Expr& e, const FactsMap& facts) c
     collect_paths(e, gathered);
     std::vector<std::string> out;
     for (auto& p : gathered) {
-        // Expand through the dependency lists of the facts we read, so a
-        // value derived from a mutated source is invalidated with it.
         out.push_back(p);
         auto it = facts.find(p);
         if (it == facts.end())
@@ -798,8 +750,6 @@ const Info* Engine::find_info(const FactsMap& facts, const std::string& path) co
 }
 
 void Engine::invalidate_sweep(FactsMap& facts, const std::string& path) {
-    // A fact describes a value; anything computed from it beforehand may be
-    // stale the moment the value changes.
     std::vector<std::string> doomed;
     std::string vkey = key_of_path(path);
     for (auto& entry : facts) {
@@ -819,8 +769,7 @@ void Engine::invalidate_sweep(FactsMap& facts, const std::string& path) {
             if (t != info.len_form.terms.end())
                 hit = true;
         }
-        if (!hit && path.size() + 1 < entry.first.size() &&
-            entry.first.rfind(path + ".", 0) == 0)
+        if (!hit && path.size() + 1 < entry.first.size() && entry.first.rfind(path + ".", 0) == 0)
             hit = true;
         if (hit)
             doomed.push_back(entry.first);
@@ -828,10 +777,6 @@ void Engine::invalidate_sweep(FactsMap& facts, const std::string& path) {
     for (auto& d : doomed)
         facts.erase(d);
 }
-
-// ===========================================================================
-// Expression evaluation.
-// ===========================================================================
 
 Info Engine::eval_int(const Expr& e) {
     Info out;
@@ -989,7 +934,6 @@ bool Engine::value_form_of(const Expr& e, const FactsMap& facts, Form& out) cons
         std::string path = path_of(e);
         if (path.empty())
             return false;
-        // A path bound to an exact constant contributes that constant.
         if (const Info* info = find_info(facts, path)) {
             if (info->has_form && !info->form.has_terms()) {
                 out = Form::constant(info->form.offset);
@@ -1082,7 +1026,6 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
             out.has_form = true;
             out.form = r;
         }
-        // When the difference is a known constant, that is the strongest fact.
         if (out.has_form && !out.form.has_terms() && e.op == "-") {
             out.has_iv = true;
             out.iv = clamp_interval(t, Interval::point(out.form.offset));
@@ -1102,7 +1045,6 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
         }
     } else if (e.op == "/" && a.has_form && b.has_form && !b.form.has_terms() &&
                b.form.denom == 1 && b.form.offset > 1) {
-        // n / k is n * (1/k); exact when n is known divisible by k.
         Form r = a.form;
         r.denom = r.denom * b.form.offset;
         r.div_key = a.id_key;
@@ -1112,12 +1054,11 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
         out.form = r;
         return out;
     }
-    bool both = a.has_iv && b.has_iv && a.has_lower() && a.has_upper() &&
-                b.has_lower() && b.has_upper();
+    bool both =
+        a.has_iv && b.has_iv && a.has_lower() && a.has_upper() && b.has_lower() && b.has_upper();
     if (e.op == "+" && both) {
         long long lo = a.iv.lo + b.iv.lo;
         long long hi = a.iv.hi + b.iv.hi;
-        // Reject overflowed sums: a wrapped fact is wider, not narrower.
         bool wrapped = (b.iv.lo > 0 && lo < a.iv.lo) || (b.iv.lo < 0 && lo > a.iv.lo);
         if (!wrapped) {
             out.iv = clamp_interval(t, Interval::range(lo, hi));
@@ -1134,7 +1075,6 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
             out.has_iv = true;
         }
         if (out.has_form && !out.form.has_terms()) {
-            // A constant symbolic difference beats a wide interval.
             out.iv = clamp_interval(t, Interval::point(out.form.offset));
             out.has_iv = true;
         }
@@ -1161,8 +1101,6 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
             }
             return out;
         }
-        // Non-negative operands with unknown upper edges: the product's lower
-        // edge is the product of the lower edges.
         if (a_nonneg && b_nonneg && a.iv.lo < (1LL << 30) && b.iv.lo < (1LL << 30)) {
             out.iv = clamp_interval(t, Interval::at_least(a.iv.lo * b.iv.lo));
             out.has_iv = true;
@@ -1188,15 +1126,13 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
             return out;
         }
     }
-    // Non-negative dividend over a positively lower-bounded divisor.
-    if (e.op == "/" && a.has_iv && a.has_lower() && a.iv.lo >= 0 && b.has_iv &&
-        b.has_lower() && b.iv.lo >= 1) {
+    if (e.op == "/" && a.has_iv && a.has_lower() && a.iv.lo >= 0 && b.has_iv && b.has_lower() &&
+        b.iv.lo >= 1) {
         out.has_iv = true;
         if (a.has_upper())
             out.iv = clamp_interval(t, Interval::range(0, a.iv.hi / b.iv.lo));
         else
             out.iv = clamp_interval(t, Interval::at_least(0));
-        // a / b <= a for a >= 0 and b >= 1.
         if (!a.id_key.empty())
             out.ubs.push_back(Info::UB{a.id_key, 0, false});
         return out;
@@ -1230,7 +1166,6 @@ Info Engine::eval_concat(const Expr& e, const Info& a, const Info& b) {
 
 Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
     Tri t = Tri::Unknown;
-    // Boolean equality.
     if (a.kind == Info::K::Bool && b.kind == Info::K::Bool && a.truth && b.truth) {
         bool eq = *a.truth == *b.truth;
         if (op == "==")
@@ -1239,7 +1174,6 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
             return eq ? Tri::False : Tri::True;
         return Tri::Unknown;
     }
-    // Length forms compare exactly when they are the same expression.
     if (a.has_len_form && b.has_len_form && a.len_form.same(b.len_form)) {
         if (op == "==" || op == "<=" || op == ">=")
             return Tri::True;
@@ -1248,7 +1182,6 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
         return Tri::Unknown;
     }
     if (!a.has_iv || !b.has_iv) {
-        // No intervals, but identical affine forms are still an identity.
         if (a.has_form && b.has_form) {
             if (auto diff = form_difference(a.form, b.form)) {
                 long long d = *diff;
@@ -1270,7 +1203,6 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
     }
     bool a_point = a.iv.has_lower() && a.iv.has_upper() && a.iv.lo == a.iv.hi;
     bool b_point = b.iv.has_lower() && b.iv.has_upper() && b.iv.lo == b.iv.hi;
-    // A constant affine form is a known value even when the interval is wide.
     long long a_const = 0, b_const = 0;
     if (!a_point && a.has_form && !a.form.has_terms()) {
         a_point = true;
@@ -1296,7 +1228,6 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
         if (op == ">=")
             return x >= y ? Tri::True : Tri::False;
     }
-    // Structured forms can prove equality even when the intervals are wide.
     if (!(a_point && b_point) && a.has_form && b.has_form) {
         if (auto diff = form_difference(a.form, b.form)) {
             long long d = *diff;
@@ -1308,7 +1239,6 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
             }
         }
     }
-    // Disjoint intervals decide the ordering.
     if (a.iv.has_upper() && b.iv.has_lower()) {
         if (a.iv.hi < b.iv.lo) {
             if (op == "<" || op == "<=" || op == "!=")
@@ -1329,7 +1259,6 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
         if (a.iv.lo == b.iv.hi && op == ">=")
             return Tri::True;
     }
-    // Relational facts: each `a.ubs` entry records `a <= key + off`.
     if (op == "<=" || op == "<" || op == ">=" || op == ">") {
         bool strict = op == "<" || op == ">";
         if (op == "<=" || op == "<") {
@@ -1343,7 +1272,6 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
             }
             return Tri::Unknown;
         }
-        // `a >= b` is `b <= a`; `a > b` is `b < a`.
         return compare(b, a, strict ? "<" : "<=");
     }
     return Tri::Unknown;
@@ -1373,8 +1301,8 @@ Info Engine::eval_binary(const Expr& e, FactsMap& facts) {
     }
     Info a = eval(*e.lhs, facts);
     Info b = eval(*e.rhs, facts);
-    bool is_cmp = e.op == "==" || e.op == "!=" || e.op == "<" || e.op == "<=" ||
-                  e.op == ">" || e.op == ">=";
+    bool is_cmp =
+        e.op == "==" || e.op == "!=" || e.op == "<" || e.op == "<=" || e.op == ">" || e.op == ">=";
     if (is_cmp) {
         Info out;
         out.set = true;
@@ -1401,13 +1329,10 @@ Info Engine::eval_cast(const Expr& e, FactsMap& facts) {
     Info out = unknown_with_type(e.ty);
     if (!is_int_kind(a.kind) || !a.has_iv)
         return out;
-    // A widening cast keeps the fact; a narrowing one keeps it only when it
-    // already fits the destination range.
     out.kind = Info::K::Int;
     Interval clamped = clamp_interval(e.ty, a.iv);
     if (clamped.same(a.iv) || (is_unsigned_int(e.ty) && a.iv.has_lower() && a.iv.lo >= 0 &&
-                               a.iv.has_upper() &&
-                               clamped.has_upper() && a.iv.hi <= clamped.hi)) {
+                               a.iv.has_upper() && clamped.has_upper() && a.iv.hi <= clamped.hi)) {
         out.iv = clamped;
         out.has_iv = true;
     }
@@ -1430,16 +1355,14 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
                 if (src->has_len && src->len_iv.has_lower()) {
                     out.has_iv = true;
                     out.iv = clamp_interval(out.ty, src->len_iv);
-                    // A length form that mentions the container itself is
-                    // not a constant offset: keep the interval form only.
                     if (src->has_len_form && !src->len_form.has_terms())
                         out.iv = Interval::point(src->len_iv.lo);
                 }
                 out.has_form = true;
                 if (src->has_len_form)
                     out.form = src->len_form;
-                else if (src->has_len && src->len_iv.has_lower() &&
-                         src->len_iv.has_upper() && src->len_iv.lo == src->len_iv.hi)
+                else if (src->has_len && src->len_iv.has_lower() && src->len_iv.has_upper() &&
+                         src->len_iv.lo == src->len_iv.hi)
                     out.form = Form::constant(src->len_iv.lo);
                 else
                     out.form = Form::term(key_of_len(base));
@@ -1452,13 +1375,11 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
         return unknown_with_type(e.ty);
     }
 
-    // Record field: facts written on that field carry through.
     std::string path = path_of(e);
     if (!path.empty()) {
         if (const Info* info = find_info(facts, path))
             return *info;
     }
-    // Enum variant constants read as is-constructors.
     if (e.lhs->kind == Expr::Kind::Var) {
         TypePtr base_ty = type_named(e.lhs->text);
         if (base_ty && base_ty->kind == Type::Kind::Enum) {
@@ -1514,7 +1435,6 @@ Info Engine::eval_record_lit(const Expr& e, FactsMap& facts) {
     if (type->refinement || type->has_invariants())
         check_construction(e, type, facts);
     Info out = unknown_with_type(type);
-    // A record literal's fields each carry their own facts.
     for (size_t i = 0; i < e.args.size() && i < e.names.size(); i++)
         out.mark_dep(e.names[i]);
     return out;
@@ -1525,11 +1445,9 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
         return unknown_with_type(e.ty);
     const std::string& name = e.lhs->text;
 
-    // Builtin slice helpers with exact length forms.
     if (name == "str::slice" || name == "bytes::slice")
         return eval_slice(e, facts);
 
-    // Methods reach the free-function form: (receiver, args...).
     std::string target = !e.method_import.empty() ? e.method_import : name;
     if (e.method_call && !e.args.empty() && !e.method_import.empty())
         target = e.method_import;
@@ -1537,15 +1455,14 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     Function* callee = function_named(target);
     if (!callee && e.method_call && !e.args.empty() && e.args[0] && e.args[0]->ty) {
         TypePtr recv = e.args[0]->ty;
-        for (auto& cand : {std::string(name), type_name(recv) + "." + name,
-                           std::string("seq::") + name}) {
+        for (auto& cand :
+             {std::string(name), type_name(recv) + "." + name, std::string("seq::") + name}) {
             callee = function_named(cand);
             if (callee)
                 break;
         }
     }
 
-    // Builtin constructor calls.
     if (e.ctor_type) {
         for (auto& a : e.args)
             if (a)
@@ -1561,7 +1478,6 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
         callee = nullptr;
     if (callee && !callee->contracts.empty())
         check_call_contracts(*callee, e, facts);
-    // Fold a pure function over constant arguments to a known truth/interval.
     if (callee && callee->pure && !callee->body && callee->arrow) {
         Info folded = try_fold_pure(*callee, e, facts);
         if (folded.known()) {
@@ -1572,15 +1488,12 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     }
     Info result = unknown_with_type(e.ty);
     if (callee && result.kind == Info::K::Int) {
-        // The callee guarantees its postconditions; assume them for the
-        // result's facts so callers can discharge their own obligations.
         for (auto& clause : callee->contracts) {
             if (clause.kind != Contract::Kind::Post || !clause.expr || !clause.expr->lhs ||
                 !clause.expr->rhs)
                 continue;
-            if (!clause.result_name.empty() &&
-                !(clause.expr->lhs->kind == Expr::Kind::Var &&
-                  clause.expr->lhs->text == clause.result_name))
+            if (!clause.result_name.empty() && !(clause.expr->lhs->kind == Expr::Kind::Var &&
+                                                 clause.expr->lhs->text == clause.result_name))
                 continue;
             const Expr& cmp = *clause.expr;
             const Expr& subject = *cmp.lhs;
@@ -1615,20 +1528,17 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
 }
 
 Info Engine::try_fold_pure(const Function& fn, const Expr& call, FactsMap& facts) {
-    // Evaluate the arrow body with parameter facts bound to the argument
-    // facts; only fully constant results are returned.
     FactsMap local = facts;
     for (size_t i = 0; i < fn.params.size() && i < call.args.size(); i++)
         if (call.args[i])
             local.insert_or_assign(fn.params[i].name, eval(*call.args[i], facts));
-    // All parameters must be exactly known to fold precisely.
     for (auto& p : fn.params) {
         auto it = local.find(p.name);
         if (it == local.end())
             return unknown_with_type(call.ty);
         const Info& v = it->second;
-        bool const_int = is_int_kind(v.kind) && v.has_iv && v.has_lower() && v.has_upper() &&
-                         v.iv.lo == v.iv.hi;
+        bool const_int =
+            is_int_kind(v.kind) && v.has_iv && v.has_lower() && v.has_upper() && v.iv.lo == v.iv.hi;
         bool const_bool = v.kind == Info::K::Bool && v.truth.has_value();
         if (!const_int && !const_bool)
             return unknown_with_type(call.ty);
@@ -1729,7 +1639,6 @@ Info Engine::eval_if(const Expr& e, FactsMap& facts) {
     if (e.cond)
         narrow(*e.cond, right, false, &dead_right);
     Info b = (e.else_e && !dead_right) ? eval(*e.else_e, right) : unknown_with_type(e.ty);
-    // Facts learned on one side do not hold after the merge.
     Info out = unknown_with_type(e.ty);
     out.kind = a.kind == b.kind ? a.kind : kind_of_type(e.ty);
     if (dead_left)
@@ -1778,10 +1687,6 @@ Info Engine::eval_is(const Expr& e, FactsMap& facts) {
     out.ty = t_bool();
     return out;
 }
-
-// ===========================================================================
-// Narrowing: apply a path condition to the taken branch's facts.
-// ===========================================================================
 
 bool is_int_compare_op(const std::string& op) {
     return op == "<" || op == "<=" || op == ">" || op == ">=" || op == "==" || op == "!=";
@@ -1892,9 +1797,8 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
     if (!is_int_compare_op(op))
         return;
 
-    // `n % k == rem` records a divisibility fact on n.
-    if (wanted && cond.op == "==" && cond.lhs->kind == Expr::Kind::Binary &&
-        cond.lhs->op == "%" && cond.lhs->rhs && cond.rhs->kind == Expr::Kind::Int) {
+    if (wanted && cond.op == "==" && cond.lhs->kind == Expr::Kind::Binary && cond.lhs->op == "%" &&
+        cond.lhs->rhs && cond.rhs->kind == Expr::Kind::Int) {
         std::string base = path_of(*cond.lhs->lhs);
         long long k = cond.lhs->rhs->kind == Expr::Kind::Int ? cond.lhs->rhs->ival : 0;
         long long rem = cond.rhs->ival;
@@ -1916,7 +1820,6 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
     };
 
     long long literal = 0;
-    // When the condition is asserted false, use the complementary relation.
     std::string eop = op;
     if (!wanted) {
         if (op == "<")
@@ -1928,8 +1831,6 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
         else if (op == ">=")
             eop = "<";
         else if (op == "==") {
-            // x != k: record that the interval excludes the point only when
-            // it is already a point (contradiction) — handled below.
             eop = "!=";
         } else if (op == "!=")
             eop = "==";
@@ -1952,14 +1853,11 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
         return;
     }
 
-    // Path-vs-path relations become an upper bound on the lower value.
-    // `lower <= upper` records `lower.ub_key = upper`.
     std::string lpath = path_of(*cond.lhs);
     std::string rpath = path_of(*cond.rhs);
-    if (!lpath.empty() && !rpath.empty() &&
-        (op == "<=" || op == "<" || op == ">=" || op == ">")) {
-        bool wanted_le = (wanted && (op == "<" || op == "<=")) ||
-                         (!wanted && (op == ">" || op == ">="));
+    if (!lpath.empty() && !rpath.empty() && (op == "<=" || op == "<" || op == ">=" || op == ">")) {
+        bool wanted_le =
+            (wanted && (op == "<" || op == "<=")) || (!wanted && (op == ">" || op == ">="));
         bool strict = wanted ? (op == "<" || op == ">") : (op == "<=" || op == ">=");
         const std::string& lower = wanted_le ? lpath : rpath;
         const std::string& upper = wanted_le ? rpath : lpath;
@@ -1968,15 +1866,13 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
             std::string upperk = key_of_path(upper);
             bool exists = false;
             for (auto& ub : lit->second.ubs)
-                if (ub.key == upperk && ub.off == (strict ? -1 : 0) &&
-                    ub.strict == strict)
+                if (ub.key == upperk && ub.off == (strict ? -1 : 0) && ub.strict == strict)
                     exists = true;
             if (!exists)
                 lit->second.ubs.push_back(Info::UB{upperk, strict ? -1 : 0, strict});
         }
     }
 
-    // Boolean-path atoms: `flag` compared against a boolean literal.
     if (cond.lhs->kind == Expr::Kind::Var && cond.rhs->kind == Expr::Kind::Bool) {
         std::string path = path_of(*cond.lhs);
         if (path.empty())
@@ -2006,7 +1902,6 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
             *dead = true;
         return;
     case Expr::Kind::Var: {
-        // `if x { ... }` for a boolean x.
         std::string path = path_of(cond);
         if (path.empty())
             return;
@@ -2059,13 +1954,7 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
     }
 }
 
-// ===========================================================================
-// Diagnostics.
-// ===========================================================================
-
 void Engine::report_error(Error err) {
-    // The entry module is verified strictly; library modules report as
-    // warnings until they are migrated.
     if (program_.roots && fn_ && fn_->module == program_.module)
         throw err;
     warn(err.pos, err.what());
@@ -2122,10 +2011,6 @@ Error Engine::cannot_prove(Pos p, const Expr& clause, const std::string& kind,
     return err;
 }
 
-// ===========================================================================
-// Contract checks.
-// ===========================================================================
-
 Tri Engine::judge(const Expr& clause, FactsMap& facts, const std::optional<Info>& result,
                   std::vector<std::pair<std::string, Info>>& result_names, bool* refuted) {
     if (refuted)
@@ -2146,7 +2031,6 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
         return;
     FactsMap local = facts;
     std::vector<std::pair<std::string, Info>> result_names;
-    // Bind each callee parameter to the argument's facts.
     for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
         Info arg;
         if (call.args[i])
@@ -2156,7 +2040,6 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
         local.insert_or_assign(callee.params[i].name, arg);
     }
     if (definition && clause.kind == Contract::Kind::Post && clause.result_name.empty()) {
-        // Postconditions on definitions are proven through return sites.
         return;
     }
     bool refuted = false;
@@ -2186,27 +2069,18 @@ void Engine::check_call_contracts(const Function& callee, const Expr& call, Fact
     }
 }
 
-// ===========================================================================
-// Constructions.
-// ===========================================================================
-
 void Engine::check_construction(const Expr& e, const TypePtr& type, FactsMap& facts) {
     if (!type || (!type->refinement && !type->has_invariants()))
         return;
     bool checked = e.checked_construction || e.kind == Expr::Kind::Try;
     if (e.const_verified)
         return;
-    // Nested refinement construction with a literal argument: judgement is
-    // made on the argument's facts here rather than the runtime check.
     if (type->refinement && e.args.size() == 1) {
         Info value = eval(*e.args[0], facts);
         (void)checked;
         (void)value;
-        // Full invariant judgements are outside this tier; sema's constant
-        // folding and checked construction cover the literal cases.
     }
     if (e.ty && e.ty->refinement && e.kind == Expr::Kind::RecordLit) {
-        // Nothing to narrow: the value's facts already carry the type.
     }
 }
 
@@ -2217,10 +2091,6 @@ void Engine::check_decl_invariant(const TypePtr& type, const Info& value, Pos po
     (void)pos;
     (void)facts;
 }
-
-// ===========================================================================
-// Bounds.
-// ===========================================================================
 
 void Engine::check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMap& facts) {
     TypePtr base_ty = base_expr.ty;
@@ -2237,8 +2107,6 @@ void Engine::check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMa
             len_known = true;
             upper_bound = container->len_iv.hi;
         } else if (container->has_len_form) {
-            // Resolve an affine len form: any term that still has an unknown
-            // value makes exact bounds impossible here.
             Form form = container->len_form;
             bool resolved = true;
             long long offset = form.offset;
@@ -2271,7 +2139,6 @@ void Engine::check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMa
     }
     Info index = eval(index_expr, facts);
     bool lower_ok = index.has_iv && index.has_lower() && index.iv.lo >= 0;
-    // `len` as an Info to compare against.
     Info len_info;
     bool have_len = false;
     if (container) {
@@ -2295,26 +2162,22 @@ void Engine::check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMa
     }
     bool upper_ok = false;
     if (have_len) {
-        // `i < len` recorded as a bound on `i` toward `l:xs` with off <= -1.
         for (auto& ub : index.ubs)
             if (ub.key == len_info.id_key && ub.off <= -1)
                 upper_ok = true;
-        // `len - i` positive: index form `c*i + k` with symbolic len term.
         if (!upper_ok && index.has_form && len_info.has_form) {
             Form diff = len_info.form;
             Form neg = index.form;
             neg.negate();
             diff.add(neg);
             if (diff.terms.size() == 1) {
-                // diff = c * len-or-key + off; positive when c>0 and off>0.
                 auto it = diff.terms.begin();
                 if (it->second > 0 && diff.offset > 0)
                     upper_ok = true;
             }
         }
-        // Interval comparison when the length has a known edge.
-        if (!upper_ok && len_info.has_iv && len_info.iv.has_upper() &&
-            index.has_iv && index.has_upper())
+        if (!upper_ok && len_info.has_iv && len_info.iv.has_upper() && index.has_iv &&
+            index.has_upper())
             upper_ok = index.iv.hi < len_info.iv.hi;
     }
     if (lower_ok && upper_ok)
@@ -2340,10 +2203,6 @@ void Engine::check_bounds_detail(const Expr& index_expr, const std::string& base
              "`Option`-returning accessor");
     report_error(std::move(err));
 }
-
-// ===========================================================================
-// Statements.
-// ===========================================================================
 
 void Engine::walk_block(const Block& b, Frame& fr) {
     std::vector<std::pair<std::string, Info>> saved;
@@ -2410,8 +2269,6 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
             eval(*s.expr, fr.facts);
         return;
     case Stmt::Kind::Expr:
-        // `if` and `match` surface as expression statements; walking them
-        // must apply their path conditions rather than evaluating blindly.
         if (s.expr && s.expr->kind == Expr::Kind::If) {
             walk_if(*s.expr, fr);
             return;
@@ -2462,21 +2319,17 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
 void Engine::walk_assign(const Stmt& s, Frame& fr) {
     if (!s.expr || !s.rhs)
         return;
-    // `xs += [a]` appends: the length grows by one on the loop path.
     bool list_push = s.expr->kind == Expr::Kind::Var && s.op == "+=" &&
                      s.rhs->kind == Expr::Kind::List && s.expr->ty &&
                      s.expr->ty->kind == Type::Kind::List;
     Info rhs = eval(*s.rhs, fr.facts);
     if (s.expr->kind != Expr::Kind::Var && s.expr->kind != Expr::Kind::Field) {
-        // Indexed/member targets: invalidate the whole base.
         std::unordered_set<std::string> touched;
         collect_paths(*s.expr, touched);
         for (auto& p : touched)
             invalidate_sweep(fr.facts, p);
-        check_bounds(s.expr->kind == Expr::Kind::Index && s.expr->rhs ? *s.expr->rhs
-                                                                      : *s.expr,
-                     s.expr->kind == Expr::Kind::Index && s.expr->lhs ? *s.expr->lhs
-                                                                      : *s.expr,
+        check_bounds(s.expr->kind == Expr::Kind::Index && s.expr->rhs ? *s.expr->rhs : *s.expr,
+                     s.expr->kind == Expr::Kind::Index && s.expr->lhs ? *s.expr->lhs : *s.expr,
                      fr.facts);
         return;
     }
@@ -2484,7 +2337,6 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
     if (path.empty())
         return;
     if (list_push) {
-        // Grow the tracked length; the appended values are the literal.
         invalidate_sweep(fr.facts, path);
         Info grown = unknown_with_type(s.expr->ty);
         grown.kind = Info::K::List;
@@ -2575,7 +2427,6 @@ void Engine::walk_if(const Expr& e, Frame& fr) {
         fr.dead = true;
         return;
     }
-    // Both continue: keep only facts provable on both paths.
     FactsMap merged;
     for (auto& entry : left.facts) {
         auto it = right.facts.find(entry.first);
@@ -2660,11 +2511,6 @@ void Engine::check_loop_invariants(const Stmt& s, const FactsMap& facts) {
     }
 }
 
-// Fold the accumulator relation of a loop invariant.  Given
-// `invariant acc.len == i - lo` with `acc += [x]` executed once per
-// iteration (no early exit, no conditional append), the length after the
-// loop is `acc.len(entry) + (hi - lo)`, and at iteration `i` it is
-// `acc.len(entry) + (i - lo)`.  The entry length is an unknown affine term.
 void Engine::derive_invariants(const Stmt& s, FactsMap& out, const Frame& body) {
     (void)body;
     std::vector<LoopPush> pushes;
@@ -2697,8 +2543,6 @@ void Engine::derive_invariants(const Stmt& s, FactsMap& out, const Frame& body) 
             info.has_len_form = false;
             continue;
         }
-        // End length = entry length + one per iteration, expressed over the
-        // loop bounds when both reduce to affine forms.
         Form entry_len = Form::constant(0);
         if (info.has_len_form)
             entry_len = info.len_form;
@@ -2727,7 +2571,6 @@ void Engine::derive_invariants(const Stmt& s, FactsMap& out, const Frame& body) 
 void Engine::walk_for_range(const Stmt& s, Frame& fr) {
     if (!s.block)
         return;
-    // Facts established before the loop are hypotheses for the loop body.
     FactsMap pre = fr.facts;
     Info lo, hi;
     if (s.lo)
@@ -2736,61 +2579,46 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         hi = eval(*s.hi, fr.facts);
     TypePtr it = s.lo ? s.lo->ty : nullptr;
 
-    // The induction variable ranges over [lo, hi - 1].  `i` carries a
-    // symbolic form and an upper bound toward `hi`'s key so `i < hi` and
-    // `i >= lo` are provable in the body.
     if (s.lo) {
         Info iter;
         iter.set = true;
         iter.kind = Info::K::Int;
         iter.ty = it;
         iter.has_form = true;
-        // At the header of the first iteration the induction variable equals
-        // `lo`, so its value is `lo`'s form; its identity for bounds is `i`.
         if (lo.has_form)
             iter.form = lo.form;
         else
             iter.form = Form::term(key_of_path(s.name));
         iter.id_key = key_of_path(s.name);
-        // Lower edge from lo's facts.
-        long long llo = lo.known() && lo.has_iv && lo.has_lower() ? lo.iv.lo
-                                                                  : (is_unsigned_int(it) ? 0 : LLONG_MIN / 2);
+        long long llo = lo.known() && lo.has_iv && lo.has_lower()
+                            ? lo.iv.lo
+                            : (is_unsigned_int(it) ? 0 : LLONG_MIN / 2);
         iter.has_iv = true;
         if (hi.known() && hi.has_iv && hi.has_upper())
             iter.iv = clamp_interval(it, Interval::range(llo, hi.iv.hi - 1));
         else
             iter.iv = clamp_interval(it, Interval::at_least(llo));
-        // i >= lo as a relation toward lo's key when lo is a path.
         if (s.hi && hi.has_form && !hi.form.has_terms()) {
-            // Upper edge is a constant; already covered by the interval.
         } else if (s.hi) {
-            // Record `i < hi` as an upper bound on hi (hi >= i + 1).
             Form hi_form;
             if (value_form_of(*s.hi, pre, hi_form)) {
-                // Keep the interval lower edge; the upper relation is imprecise
-                // but i < hi is what bounds checks need.
                 iter.iv = Interval::any();
                 iter.iv.meet(clamp_interval(it, Interval::at_least(llo)));
             }
         }
         pre.insert_or_assign(s.name, iter);
-        // Record `i < hi` as a relational bound when `hi` reduces to a key.
         Form hi_form;
         if (s.hi && value_form_of(*s.hi, pre, hi_form) && hi_form.terms.size() == 1 &&
             hi_form.offset == 0 && hi_form.terms.begin()->second == 1) {
             Info& stored = pre[s.name];
             stored.ubs.push_back(Info::UB{hi_form.terms.begin()->first, -1, false});
         }
-        // `i >= lo` when lo is a path.
         Form lo_form;
         if (s.lo && value_form_of(*s.lo, pre, lo_form) && lo_form.terms.size() == 1 &&
             lo_form.offset == 0 && lo_form.terms.begin()->second == 1) {
-            // Represented by the interval lower edge; keep as-is.
         }
     }
 
-    // Check the invariant on entry, then step it once over the first block
-    // to keep facts from the previous iteration alive at the header.
     for (auto& inv : s.invariants) {
         if (!inv)
             continue;
@@ -2824,8 +2652,6 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         return;
     }
 
-    // Length relations (accumulator length expressed against the induction
-    // variable) survive scoped assignments to the container itself.
     if (!s.invariants.empty()) {
         FactsMap after = pre;
         derive_invariants(s, after, body);
@@ -2834,8 +2660,6 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         return;
     }
 
-    // Without an invariant the loop still runs; its writes and appends are
-    // summarised on the pre-loop state.
     std::vector<LoopPush> pushes;
     collect_pushes(*s.block, pushes, false);
     bool breaks = body_has_break(*s.block);
@@ -2853,8 +2677,8 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
             continue;
         long long before = info.len_iv.lo;
         long long iterations_hi = -1;
-        if (lo.known() && hi.known() && lo.has_iv && hi.has_iv &&
-            lo.iv.points_at(lo.iv.lo) && hi.iv.points_at(hi.iv.lo) && hi.iv.lo > lo.iv.lo)
+        if (lo.known() && hi.known() && lo.has_iv && hi.has_iv && lo.iv.points_at(lo.iv.lo) &&
+            hi.iv.points_at(hi.iv.lo) && hi.iv.lo > lo.iv.lo)
             iterations_hi = hi.iv.lo - lo.iv.lo;
         if (nested)
             continue;
@@ -2924,13 +2748,11 @@ void Engine::collect_assigned(const Block& b, std::unordered_set<std::string>& o
     }
 }
 
-void Engine::collect_pushes(const Block& body, std::vector<LoopPush>& out,
-                            bool conditional) {
+void Engine::collect_pushes(const Block& body, std::vector<LoopPush>& out, bool conditional) {
     for (auto& s : body.stmts) {
         if (s->kind == Stmt::Kind::Assign && s->op == "+=" && s->expr &&
-            s->expr->kind == Expr::Kind::Var && s->rhs &&
-            s->rhs->kind == Expr::Kind::List && s->expr->ty &&
-            s->expr->ty->kind == Type::Kind::List) {
+            s->expr->kind == Expr::Kind::Var && s->rhs && s->rhs->kind == Expr::Kind::List &&
+            s->expr->ty && s->expr->ty->kind == Type::Kind::List) {
             LoopPush push;
             push.container = s->expr->text;
             push.conditionally = conditional;
@@ -2994,10 +2816,6 @@ bool Engine::body_assigns(const Block& body, const std::string& path) {
     return assigned.count(path) != 0;
 }
 
-// ===========================================================================
-// Postconditions at return sites.
-// ===========================================================================
-
 void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info& result) {
     if (!fn_ || fn_->contracts.empty())
         return;
@@ -3011,13 +2829,9 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
             Info r = result;
             r.ty = fn_->ret;
             local.insert_or_assign(clause.result_name, r);
-            // When the returned expression is a plain path, alias the result
-            // name to it so `r.len` resolves against the same container.
             if (result_expr) {
                 std::string rp = path_of(*result_expr);
                 if (!rp.empty()) {
-                    // The result name is a copy of the value; len(status) is
-                    // the same length.
                     if (const Info* src = find_info(local, rp)) {
                         Info aliased = *src;
                         local.insert_or_assign(clause.result_name, aliased);
@@ -3047,17 +2861,12 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
     }
 }
 
-// ===========================================================================
-// Function entry.
-// ===========================================================================
-
 void Engine::verify_function(Function& fn) {
     if (fn.contracts.empty() && !fn.body)
         return;
     fn_ = &fn;
     Frame fr;
     fr.facts.clear();
-    // Parameters start with their static type's range.
     for (auto& p : fn.params) {
         Info info = unknown_with_type(p.type);
         if (p.type && is_int(p.type)) {
@@ -3076,9 +2885,6 @@ void Engine::verify_function(Function& fn) {
         }
         fr.facts.insert_or_assign(p.name, info);
     }
-    // Refinement parameters are the caller's obligation, so within the body
-    // they carry the refined type and thus whatever its invariants prove.
-    // Preconditions are hypotheses the body may assume for its own proof.
     for (auto& clause : fn.contracts) {
         if (clause.kind != Contract::Kind::Pre || !clause.expr)
             continue;
@@ -3090,8 +2896,6 @@ void Engine::verify_function(Function& fn) {
         check_postconditions(fr, fn.arrow.get(), result);
     } else if (fn.body) {
         walk_block(*fn.body, fr);
-        // A body that falls off its end returns void; postconditions over the
-        // result are only meaningful for value-returning functions.
     }
     fn_ = nullptr;
 }
