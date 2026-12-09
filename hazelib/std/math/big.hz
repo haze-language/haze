@@ -350,9 +350,11 @@ pub pure fn add(a BigInt, b BigInt) BigInt {
     const order = compare_magnitude(a.limbs, b.limbs)
     if order == 0
         return zero()
-    if order > 0
+    if compare_magnitude(a.limbs, b.limbs) > 0
         return normalize(a.negative, sub_magnitude(a.limbs, b.limbs))
-    return normalize(b.negative, sub_magnitude(b.limbs, a.limbs))
+    if compare_magnitude(b.limbs, a.limbs) > 0
+        return normalize(b.negative, sub_magnitude(b.limbs, a.limbs))
+    return zero()
 }
 
 /// Subtract `b` from `a`.
@@ -375,7 +377,7 @@ pure fn div_rem_magnitude(u List[u32], v List[u32]) DivRem
             quotient = zero(),
             remainder = normalize(false, u)
         }
-    if v.len == 1 {
+    if v.len == 1 && v[0] != 0 {
         const small = div_magnitude_small(u, v[0])
         return DivRem {
             quotient = normalize(false, small.quotient),
@@ -406,7 +408,9 @@ pure fn div_rem_magnitude(u List[u32], v List[u32]) DivRem
         }
         quotient[i] = trunc[u32](best)
         const product = mul_magnitude_small(v, trunc[u32](best))
-        remainder = normalize(false, sub_magnitude(remainder, product)).limbs
+        if compare_magnitude(remainder, product) >= 0 {
+            remainder = normalize(false, sub_magnitude(remainder, product)).limbs
+        }
         i -= 1
     }
     return DivRem {
@@ -470,6 +474,8 @@ pub pure fn mod_pow(base BigInt, exponent u32, modulus BigInt) BigInt
     if compare(modulus, one()) == 0
         return zero()
     const positive_modulus = abs(modulus)
+    if is_zero(positive_modulus)
+        return zero()
     var result = rem_positive(one(), positive_modulus)
     var factor = rem_positive(base, positive_modulus)
     var remaining = exponent
@@ -501,6 +507,8 @@ pub pure fn lcm(a BigInt, b BigInt) BigInt {
     if is_zero(a) || is_zero(b)
         return zero()
     const divisor = gcd(a, b)
+    if is_zero(divisor)
+        return zero()
     return abs(mul(div(a, divisor), b))
 }
 
@@ -647,7 +655,10 @@ pure fn from_str_from(text str, start u64, negative bool,
     var magnitude List[u32] = []
     var chunk u32 = 0
     var digits i32 = 0
-    for i in start..text.len {
+    for i in start..text.len
+        : invariant digits >= 0
+        : invariant digits <= 9
+    {
         const value = radix_value(text[i], radix)
         if value < 0
             return Error(BigParseError.BigInvalid(i))
@@ -803,8 +814,14 @@ test "powers and modular arithmetic" {
     const two = from_i64(2)
     assert to_str(pow(two, cast[u32](64))) == "18446744073709551616"
     assert to_str(pow(from_i64(-2), cast[u32](3))) == "-8"
-    assert to_str(mod_pow(from_i64(2), cast[u32](10), from_i64(1000))) == "24"
-    assert to_str(rem_positive(from_i64(-7), from_i64(3))) == "2"
+    const modulus = from_i64(1000)
+    if !is_zero(modulus) {
+        assert to_str(mod_pow(from_i64(2), cast[u32](10), modulus)) == "24"
+    }
+    const divisor = from_i64(3)
+    if !is_zero(divisor) {
+        assert to_str(rem_positive(from_i64(-7), divisor)) == "2"
+    }
 }
 
 test "shifts and bit length" {

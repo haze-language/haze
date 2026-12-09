@@ -19,8 +19,9 @@ struct SmtAffine {
 class SmtProver {
 public:
     enum class Result { Unsat, Sat, Refuted, Unknown };
+    enum class Mode { Bitvector, Integer };
 
-    SmtProver();
+    explicit SmtProver(Mode mode = Mode::Bitvector);
     ~SmtProver();
 
     SmtProver(const SmtProver&) = delete;
@@ -38,7 +39,8 @@ public:
     Result prove(const Expr& clause,
                  const std::function<const Function*(const std::string&)>& lookup,
                  const std::string& result_name = std::string(), const Expr* result_expr = nullptr,
-                 const std::vector<std::pair<std::string, const Expr*>>* bindings = nullptr);
+                 const std::vector<std::pair<std::string, const Expr*>>* bindings = nullptr,
+                 const std::vector<std::pair<const Expr*, bool>>* assumptions = nullptr);
 
 private:
     struct Impl;

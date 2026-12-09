@@ -575,6 +575,9 @@ std::string format_source(const std::string& source);
 std::string generate_qbe(Program& program, const std::string& source_name);
 std::string format_ast(const Program& program);
 std::string expr_to_string(const Expr& expr);
+ExprPtr clone_expr(const Expr& src);
+ExprPtr substitute_expr(const Expr& src,
+                        const std::unordered_map<std::string, const Expr*>& subs);
 bool color_enabled(FILE* stream);
 std::string format_source_error(const std::string& file, const std::string& source,
                                 const Error& error, bool color);

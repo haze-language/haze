@@ -739,6 +739,11 @@ add_test(
     COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib")
 
 add_test(
+    NAME big_strict
+    COMMAND $<TARGET_FILE:haze> -strict test
+        "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/math/big.hz")
+
+add_test(
     NAME thread_stress
     COMMAND ${CMAKE_COMMAND} -E env
         "HAZE_GC_STRESS=1" "HAZE_GC_VERIFY=1" "HAZE_GC_POISON=1" "HAZE_GC_WORKERS=4"
