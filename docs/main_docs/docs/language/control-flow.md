@@ -101,7 +101,7 @@ fn save(account Account, amount i64, months i64) Account
 }
 ```
 
-A constant invariant that is false is rejected during compilation. Other invariants become runtime checks unless the program is built with `-release`. See [Loop Invariants](../contracts/loop-invariants.md).
+Loop invariants are verified at compile time; a constant invariant that is false is rejected during compilation. An invariant marked `runtime` is checked when the loop runs and is removed by `-release`. See [Loop Invariants](../contracts/loop-invariants.md).
 
 ## Break and Continue
 

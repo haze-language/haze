@@ -94,6 +94,7 @@ Whitespace and newlines separate tokens. There are no semicolons. A control body
 | Condition loop        | `for condition { ... }`                  |
 | Infinite loop         | `for { ... }`                            |
 | Loop invariant        | `for ... : invariant expr { ... }`       |
+| Runtime clause        | `: runtime pre expr`, `: runtime post r => expr`, `: runtime invariant expr` |
 | Break / continue      | `break`, `continue`                      |
 | Defer call            | `defer call(...)`                        |
 | Defer block           | `defer { ... }`                          |
@@ -199,6 +200,6 @@ The condition language supports `os`, `arch`, `family`, `endian`, `ptr_width`, b
 
 A record literal is recognized when an identifier is followed by `{` and the identifier is a known record, is uppercase-initial, has explicit type arguments, or was imported. A refinement literal is recognized only when the type is already known as a refinement at parse time, so declare a refinement before using its value-style constructor.
 
-A function contract clause is `: pre expr`, `: post expr`, `: post name => expr`, or `: Name(args)`. A braced clause after `pre` or `post` is a sequence of separate conjunctive clauses.
+A function contract clause is `: pre expr`, `: post expr`, `: post name => expr`, or `: Name(args)`. A braced clause after `pre` or `post` is a sequence of separate conjunctive clauses. Prefix a clause with `runtime` (`: runtime pre expr`) to check it when the program runs instead of at compile time; the same prefix applies to loop invariants (`: runtime invariant expr`).
 
 A match arm is `Pattern => Expr`, with no comma. Patterns are a wildcard, a constructor, or a constructor with binders. There are no nested patterns, guards, literal patterns, or `as` bindings.

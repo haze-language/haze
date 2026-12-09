@@ -84,7 +84,7 @@ test "range length includes the terminal check" {
 
 ## Refinements and Checked Construction
 
-The compiler rejects constant violations, so a test that exercises the runtime path must use a value the compiler cannot fold. A checked construction that needs a runtime check must be in a helper that returns `Result`.
+By default the compiler rejects a constant violation, so a test that reaches the failing path uses a clause marked `runtime` (which is never verified at compile time) and a value the compiler cannot fold. A checked construction that needs a runtime check must be in a helper that returns `Result`.
 
 ```haze
 fn build(n i32) Result[Positive, str] => Success(Positive { n }?)
@@ -97,7 +97,7 @@ test "checked construction boundary" {
 
 ## Avoiding Duplication
 
-Do not rewrite every precondition as a test assertion. The compiler checks constant calls and emits runtime checks for the rest. A test that calls a function with an invalid constant will not compile; a test that calls it with an invalid runtime value will abort at the contract.
+Do not rewrite every precondition as a test assertion. The compiler proves contracts at compile time, and a `runtime` clause is checked when the program runs. A test that calls a function with an invalid constant will not compile unless the clause is `runtime`; a test that reaches a failing `runtime` clause aborts at the contract.
 
 Use tests for behaviour the contract does not state: an error message, a match branch, deferred cleanup order, or a property too complex for a contract expression. Use contracts for properties that must hold across every call.
 

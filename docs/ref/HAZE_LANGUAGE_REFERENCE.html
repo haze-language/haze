@@ -668,6 +668,7 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <li><a href="#_declaring_a_record">Declaring a Record</a></li>
 <li><a href="#_constructing_a_record">Constructing a Record</a></li>
 <li><a href="#_field_access">Field Access</a></li>
+<li><a href="#_field_visibility">Field Visibility</a></li>
 <li><a href="#_invariants">Invariants</a></li>
 <li><a href="#_construction_and_constant_checking">Construction and Constant Checking</a></li>
 <li><a href="#_mutation">Mutation</a></li>
@@ -794,7 +795,7 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <ul class="sectlevel3">
 <li><a href="#_syntax">Syntax</a></li>
 <li><a href="#_boundaries">Boundaries</a></li>
-<li><a href="#_runtime_and_compile_time_checks">Runtime and Compile-Time Checks</a></li>
+<li><a href="#_compile_time_proofs_and_runtime_checks">Compile-Time Proofs and Runtime Checks</a></li>
 <li><a href="#_checking_not_assuming">Checking, Not Assuming</a></li>
 <li><a href="#_writing_an_invariant">Writing an Invariant</a></li>
 <li><a href="#_defer_2">Defer</a></li>
@@ -819,11 +820,11 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <li><a href="#hlr-contracts-compile-time-and-runtime">Compile Time and Runtime</a>
 <ul class="sectlevel3">
 <li><a href="#_pipeline">Pipeline</a></li>
-<li><a href="#_evaluator_support">Evaluator Support</a></li>
+<li><a href="#_what_the_verifier_decides">What the Verifier Decides</a></li>
 <li><a href="#_decision_matrix">Decision Matrix</a></li>
 <li><a href="#_runtime_failures">Runtime Failures</a></li>
 <li><a href="#_release_mode_3">Release Mode</a></li>
-<li><a href="#_why_the_evaluator_is_concrete">Why the Evaluator Is Concrete</a></li>
+<li><a href="#_why_clauses_are_proven_not_just_checked">Why Clauses Are Proven, Not Just Checked</a></li>
 <li><a href="#_placement">Placement</a></li>
 <li><a href="#_debugging">Debugging</a></li>
 </ul>
@@ -971,6 +972,8 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <ul class="sectlevel3">
 <li><a href="#_commands">Commands</a></li>
 <li><a href="#_flags">Flags</a></li>
+<li><a href="#_project_manifest">Project Manifest</a></li>
+<li><a href="#_build_scripts_and_defines">Build Scripts and Defines</a></li>
 <li><a href="#_targets">Targets</a></li>
 <li><a href="#_output_defaults">Output Defaults</a></li>
 <li><a href="#_release_mode_4">Release Mode</a></li>
@@ -1048,7 +1051,7 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <h2 id="hlr-index"><a class="anchor" href="#hlr-index"></a>Introduction</h2>
 <div class="sectionbody">
 <div class="paragraph">
-<p>Haze is a statically typed, compiled programming language built around DbC. It was born out of a frustration with existing DbC solutions such as Dafny, and semi-solutions such as those offered by D and the recent C++26 proposal. Contracts are written by the programmer into function signatures and type headers, and are evaluated at compile-time by the Haze compiler.</p>
+<p><a href="https://haze-lang.cc">Haze</a> is a statically typed, compiled programming language built around DbC. It was born out of a frustration with existing DbC solutions such as Dafny, and semi-solutions such as those offered by D and the recent C++26 proposal. Contracts are written by the programmer into function signatures and type headers, and are evaluated at compile-time by the Haze compiler.</p>
 </div>
 <div class="paragraph">
 <p>It uses a custom fork of QBE as its compiler backend, namely UQBE. UQBE aims to cover more targets such as Windows/arm64 and apply optimizations on top of the existing QBE optimizations, while maintaining lightness and ease of use relative to LLVM. UQBE can also be used as a library where QBE cannot.</p>
@@ -1117,7 +1120,7 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Contracts are executable</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>pre</code>, <code>post</code>, named contracts, type invariants, and loop invariants are checked by the compiler where possible and by runtime checks otherwise. A failed contract is either a compile-time error or a runtime abort; only checked construction returns a value.</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>pre</code>, <code>post</code>, named contracts, type invariants, and loop invariants are verified by the compiler. A clause marked <code>runtime</code> is checked when the program runs instead. A failed contract is either a compile-time error or a runtime abort; only checked construction returns a value.</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Invalid states are unrepresentable</p></td>
@@ -1137,7 +1140,7 @@ body.book #toc,body.book #preamble,body.book h1.sect0,body.book .sect1>h2{page-b
 <div class="sect3">
 <h4 id="_contracts"><a class="anchor" href="#_contracts"></a>Contracts</h4>
 <div class="paragraph">
-<p>A contract is a boolean expression over a function’s parameters and result. The compiler evaluates contracts with constant arguments, rejects violations it can prove, and emits runtime checks for the rest. A public function should state its domain: a division function requires a nonzero divisor, an indexing function requires an in-range index.</p>
+<p>A contract is a boolean expression over a function’s parameters and result. The compiler proves contracts with interval and relational reasoning, rejects violations it can prove, and rejects what it cannot prove unless the clause is marked <code>runtime</code>. A public function should state its domain: a division function requires a nonzero divisor, an indexing function requires an in-range index.</p>
 </div>
 </div>
 <div class="sect3">
@@ -1322,7 +1325,7 @@ haze run /tmp/hello.hz</code></pre>
 </tbody>
 </table>
 <div class="paragraph">
-<p>Use <code>haze fmt</code> for formatting. <code>haze fmt -w file.hz</code> rewrites in place; <code>haze fmt -fcheck file.hz</code> verifies formatting.</p>
+<p>Use <code>haze fmt</code> for formatting. <code>haze fmt -w file.hz</code> rewrites in place; <code>haze fmt -fcheck file.hz</code> verifies formatting. Both accept a directory, in which case every <code>.hz</code> file beneath it is processed recursively.</p>
 </div>
 </div>
 <div class="sect3">
@@ -1447,7 +1450,7 @@ fn main() {
 </div>
 </div>
 <div class="paragraph">
-<p>A precondition becomes a runtime check when the argument is not known at compile time. <code>-release</code> removes runtime contract checks but does not disable compile-time evaluation.</p>
+<p>A precondition is verified at compile time from the argument facts the verifier can track. Mark it <code>runtime</code> to check it while the program runs instead; <code>-release</code> removes those checks but does not disable compile-time verification.</p>
 </div>
 </div>
 <div class="sect3">
@@ -1542,7 +1545,7 @@ fn main() {
 </div>
 </div>
 <div class="paragraph">
-<p><code>curve(scores[0])</code> is accepted because <code>scores[0]</code> is a constant record whose <code>value</code> is 72, so <code>passing</code> folds to <code>true</code> at compile time. If the argument were a runtime value, the precondition would become a runtime check, and the caller would have to know that the value satisfies it or handle the failure.</p>
+<p><code>curve(scores[0])</code> is accepted because <code>scores[0]</code> is a constant record whose <code>value</code> is 72, so the verifier proves <code>passing</code> is <code>true</code>. If the argument were a value the verifier cannot track, the precondition would be a compile error unless it is marked <code>runtime</code>, in which case the program checks it at run time.</p>
 </div>
 </div>
 </div>
@@ -1611,7 +1614,7 @@ fn withdraw(account Account, amount i64) Account
 </div>
 </div>
 <div class="paragraph">
-<p>Contracts are evaluated at compile time when the arguments are constant and become runtime checks otherwise. A failed runtime precondition or postcondition aborts; only checked construction returns an error value. See <a href="#hlr-contracts-overview">Contracts</a> and <a href="#hlr-contracts-loop-invariants">Loop Invariants</a>.</p>
+<p>Contracts are verified at compile time. A clause prefixed with <code>runtime</code> is instead checked when the program runs, and a failed <code>runtime</code> clause aborts; only checked construction returns an error value. See <a href="#hlr-contracts-overview">Contracts</a> and <a href="#hlr-contracts-loop-invariants">Loop Invariants</a>.</p>
 </div>
 </div>
 <div class="sect3">
@@ -2835,7 +2838,7 @@ fn forever() {
 </div>
 </div>
 <div class="paragraph">
-<p>A constant invariant that is false is rejected during compilation. Other invariants become runtime checks unless the program is built with <code>-release</code>. See <a href="#hlr-contracts-loop-invariants">Loop Invariants</a>.</p>
+<p>Loop invariants are verified at compile time; a constant invariant that is false is rejected during compilation. An invariant marked <code>runtime</code> is checked when the loop runs and is removed by <code>-release</code>. See <a href="#hlr-contracts-loop-invariants">Loop Invariants</a>.</p>
 </div>
 </div>
 <div class="sect3">
@@ -2878,7 +2881,7 @@ fn area(shape Shape) f64 =&gt; match shape {
 </div>
 </div>
 <div class="paragraph">
-<p>An enum pattern is qualified with the enum type, as in <code>Color.Red</code>. A sum type pattern uses the variant name directly. Bindings in an arm are immutable.</p>
+<p>An enum pattern may use the bare variant name, as in <code>Red</code>, or be qualified as in <code>Color.Red</code>. A sum type pattern uses the variant name directly. Bindings in an arm are immutable.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -3012,7 +3015,7 @@ fn add(a i32, b i32) i32 =&gt; a + b</code></pre>
 <p>A type invariant may call only pure functions. Only pure functions are folded at compile time. A pure function may not call an impure function or an impure builtin such as <code>print</code>. Purity of indirect calls through function values is not tracked.</p>
 </div>
 <div class="paragraph">
-<p><code>extern</code> functions have no Haze body and no contracts. They cannot be pure and cannot be used as values. See <a href="#hlr-reference-extern-and-ffi">Extern and C FFI</a>.</p>
+<p>A symbol-only <code>extern</code> function has no Haze body and no contracts. It cannot be pure and cannot be used as values. Declaring the same <code>extern &#169;</code> form with a body defines a C callback instead. See <a href="#hlr-reference-extern-and-ffi">Extern and C FFI</a>.</p>
 </div>
 </div>
 <div class="sect3">
@@ -3078,6 +3081,24 @@ fn main() {
     .map(fn(person) =&gt; person.name)</code></pre>
 </div>
 </div>
+<div class="paragraph">
+<p>Method-call syntax is exclusively UFCS: it never calls a function-valued field. A field such as <code>handler fn(Request) Response</code> is a value, not a method. Bind it to a local and call the local instead.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">type Handler {
+    callback fn(i32) i32
+}
+
+fn run(handler Handler) i32 {
+    const callback = handler.callback
+    return callback(3)
+}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Writing <code>handler.callback(3)</code> asks for a free function or trait method named <code>callback</code>. If none exists and the receiver has a function-valued field with that name, the compiler reports that field calls require a local binding. If a same-named free function does exist, ordinary UFCS wins; bind the field when that is not what you meant. A field can still be passed directly as a function value, for example <code>seq::map(values, handler.callback)</code>.</p>
+</div>
 </div>
 <div class="sect3">
 <h4 id="_lambdas"><a class="anchor" href="#_lambdas"></a>Lambdas</h4>
@@ -3103,7 +3124,7 @@ fn main() {
 </div>
 </div>
 <div class="paragraph">
-<p>The function type syntax is <code>fn(T, U) R</code>. A function value may be stored in a <code>const</code>, passed to another function, or returned. Generic and extern functions cannot be used as values.</p>
+<p>The function type syntax is <code>fn(T, U) R</code>. A function value may be stored in a <code>const</code>, passed to another function, or returned. Generic and symbol-only extern functions cannot be used as values.</p>
 </div>
 </div>
 <div class="sect3">
@@ -3246,7 +3267,7 @@ fn sum(tree Tree) i32 =&gt; match tree {
 <div class="sect3">
 <h4 id="_enum_patterns"><a class="anchor" href="#_enum_patterns"></a>Enum Patterns</h4>
 <div class="paragraph">
-<p>Enum variants are qualified by the enum type in patterns.</p>
+<p>Enum variants may be written with the bare name or qualified by the enum type in patterns.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -3257,9 +3278,9 @@ fn sum(tree Tree) i32 =&gt; match tree {
 }
 
 fn code(colour Color) i32 =&gt; match colour {
-    Color.Red =&gt; 1
-    Color.Green =&gt; 2
-    Color.Blue =&gt; 3
+    Red =&gt; 1
+    Green =&gt; 2
+    Blue =&gt; 3
 }</code></pre>
 </div>
 </div>
@@ -3692,6 +3713,9 @@ use orders</code></pre>
 <p>An explicit import makes the selected names available unqualified. A wildcard import makes all public names available. An explicit name takes precedence if both forms are present. If two wildcard imports export the same name, the first module in declaration order wins.</p>
 </div>
 <div class="paragraph">
+<p>A wildcard import never shadows a compiler builtin such as <code>print</code> or <code>hash</code>. Use an explicit import to bind a same-named module function, or qualify it (<code>io::print</code>).</p>
+</div>
+<div class="paragraph">
 <p>Module paths use <code>/</code> separators. Qualified access after loading uses <code>::</code>, as in <code>seq::fold(&#8230;&#8203;)</code>.</p>
 </div>
 </div>
@@ -3743,6 +3767,20 @@ pub pure fn total(order Order) i32 =&gt; order.qty * order.price</code></pre>
 </div>
 <div class="paragraph">
 <p>Importing or qualifying a private name is an error. A wildcard import skips private names.</p>
+</div>
+<div class="paragraph">
+<p>Record fields are readable from other modules, but they are writable only inside the module that declares the record. Mark a field <code>pub</code> to allow other modules to assign it or to construct the record with a literal.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">pub type DivRem {
+    quotient      BigInt
+    pub remainder BigInt
+}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Another module can read both fields, but it can only write <code>remainder</code>. Constructing a record from another module requires every field in the literal to be <code>pub</code>.</p>
 </div>
 </div>
 <div class="sect3">
@@ -4597,7 +4635,7 @@ print(bytes::to_str(buffer))</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p><code>bytes::from_str</code>, <code>bytes::to_str</code>, <code>bytes::slice</code>, and <code>bytes::ptr</code> convert and expose the buffer. Conversion to <code>str</code> does not validate UTF-8.</p>
+<p><code>bytes::from_str</code>, <code>bytes::from_ptr</code>, <code>bytes::to_str</code>, <code>bytes::slice</code>, and <code>bytes::ptr</code> convert and expose the buffer. <code>bytes::from_ptr</code> copies <code>length</code> bytes from a raw pointer. Conversion to <code>str</code> does not validate UTF-8.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -5405,6 +5443,23 @@ const box = Box[i32] { value = 10 }</code></pre>
 </div>
 </div>
 <div class="sect3">
+<h4 id="_field_visibility"><a class="anchor" href="#_field_visibility"></a>Field Visibility</h4>
+<div class="paragraph">
+<p>Fields are readable from any module that can see their type. Writing a field, including constructing a record with a literal, is restricted to the module that declares the record. Mark a field <code>pub</code> to allow writes from other modules.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">/// A set that preserves insertion order.
+pub type OrderedSet[T] {
+    pub items List[T]
+}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Here <code>items</code> may be assigned and used in record literals by other modules. A field without <code>pub</code> can still be read elsewhere, but only the declaring module may write it. See <a href="../language/modules.md#visibility">Modules</a>.</p>
+</div>
+</div>
+<div class="sect3">
 <h4 id="_invariants"><a class="anchor" href="#_invariants"></a>Invariants</h4>
 <div class="paragraph">
 <p>A record invariant appears after the type name and before the opening brace. Field names are in scope; <code>self</code> is not introduced for records. Multiple invariants use repeated <code>: invariant</code> clauses.</p>
@@ -5659,20 +5714,34 @@ type Tree[T] =
 <div class="paragraph">
 <p>A variant with fields uses call syntax. A variant without fields is a bare expression. Type arguments are inferred from the fields when possible.</p>
 </div>
+<div class="paragraph">
+<p>A variant is written with the sum type as qualifier, as in <code>Shape.Circle(2.0)</code>. When the expected type is already known, a leading dot is accepted instead, as in <code>.Circle(2.0)</code>.</p>
+</div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlight"><code class="language-haze" data-lang="haze">const circle = Circle(2.0)
-const tree = Node(Leaf, 2, Node(Leaf, 3, Leaf))
-const maybe = Just(7)</code></pre>
+<pre class="highlight"><code class="language-haze" data-lang="haze">const circle = Shape.Circle(2.0)
+const tree = Tree.Node(Tree.Leaf, 2, Tree.Node(Tree.Leaf, 3, Tree.Leaf))
+const maybe = Maybe.Just(7)</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>Annotate the binding when the type argument cannot be inferred.</p>
+<p>A leading dot is accepted only when the expected type is known, as in a typed declaration.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlight"><code class="language-haze" data-lang="haze">const nothing Maybe[i32] = Nothing
-const text Maybe[str] = Just("hello")</code></pre>
+<pre class="highlight"><code class="language-haze" data-lang="haze">const circle Shape = .Circle(2.0)
+const tree Tree = .Node(.Leaf, 2, .Leaf)
+const nothing Maybe[i32] = .Nothing
+const text Maybe[str] = .Just("hello")</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>If the expected type cannot be determined, qualify the variant explicitly.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">const dot = Shape.Dot
+const empty = Json.JsonNull</code></pre>
 </div>
 </div>
 <div class="paragraph">
@@ -5779,20 +5848,20 @@ const direction = Direction.North</code></pre>
 <div class="sect3">
 <h4 id="_matching_an_enum"><a class="anchor" href="#_matching_an_enum"></a>Matching an Enum</h4>
 <div class="paragraph">
-<p>An enum pattern is qualified by the enum type.</p>
+<p>An enum pattern may use the bare variant name or the qualified form.</p>
 </div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlight"><code class="language-haze" data-lang="haze">fn code(colour Color) i32 =&gt; match colour {
-    Color.Red =&gt; 1
-    Color.Green =&gt; 2
-    Color.Blue =&gt; 3
+    Red =&gt; 1
+    Green =&gt; 2
+    Blue =&gt; 3
 }</code></pre>
 </div>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlight"><code class="language-haze" data-lang="haze">if colour is Color.Green {
+<pre class="highlight"><code class="language-haze" data-lang="haze">if colour is Green {
     print("go")
 }</code></pre>
 </div>
@@ -6844,7 +6913,7 @@ type Small = i32 : invariant self &gt; 0 &amp;&amp; self &lt; LIMIT</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>Preconditions and postconditions may call impure helpers, at the cost of runtime evaluation. A type invariant cannot.</p>
+<p>Preconditions and postconditions may call impure helpers only when the clause is marked <code>runtime</code>, because the verifier cannot reason about them. A type invariant cannot call an impure helper.</p>
 </div>
 </div>
 <div class="sect3">
@@ -7025,7 +7094,7 @@ impl Positive of Ord {
 <div class="sect2">
 <h3 id="hlr-contracts-overview"><a class="anchor" href="#hlr-contracts-overview"></a>Contracts</h3>
 <div class="paragraph">
-<p>A contract is a boolean expression stating an obligation or guarantee, written next to the code it describes. Contracts are evaluated at compile time when the compiler has enough information, at runtime otherwise, and are removed by <code>-release</code>.</p>
+<p>A contract is a boolean expression stating an obligation or guarantee, written next to the code it describes. Contracts are verified at compile time. A clause is only checked when the program runs if it is prefixed with the <code>runtime</code> keyword; those runtime checks are removed by <code>-release</code>.</p>
 </div>
 <div class="sect3">
 <h4 id="_contract_forms"><a class="anchor" href="#_contract_forms"></a>Contract Forms</h4>
@@ -7102,7 +7171,7 @@ fn withdraw(account Account, amount i64) Account
 <div class="sect3">
 <h4 id="_compile_time_and_runtime"><a class="anchor" href="#_compile_time_and_runtime"></a>Compile Time and Runtime</h4>
 <div class="paragraph">
-<p>The compiler contains a constant evaluator that runs after type checking. It folds module constants, evaluates pure functions with constant arguments, and checks every contract it can decide. A contract that evaluates to <code>false</code> is an error. One that evaluates to <code>true</code> is discharged. One that cannot be decided becomes a runtime check.</p>
+<p>The verifier runs after type checking and proves contracts with interval arithmetic, path conditions, and function summaries. A clause that is proven true is discharged. A clause that is proven false is a compile error. A clause that cannot be proven is accepted and reported by <code>-critic</code>; it is never turned into a runtime check unless marked <code>runtime</code>.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -7112,35 +7181,38 @@ fn withdraw(account Account, amount i64) Account
 =&gt; n / 2
 
 fn main() {
-    print(half(10))      // checked at compile time
+    print(half(10))      // proven at compile time
     print(half(7))       // compile-time error: precondition fails
 }</code></pre>
 </div>
 </div>
+<div class="paragraph">
+<p>If a property depends on a value the verifier cannot track, mark the clause <code>runtime</code>. It is then checked when the program runs and removed by <code>-release</code>:</p>
+</div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlight"><code class="language-haze" data-lang="haze">fn show(n i32) {
-    print(half(n))       // runtime check
-}</code></pre>
+<pre class="highlight"><code class="language-haze" data-lang="haze">fn half(n i32) i32
+    : runtime pre n % 2 == 0
+=&gt; n / 2</code></pre>
 </div>
 </div>
 <div class="paragraph">
-<p>The evaluator does not perform range analysis, relational reasoning, or symbolic algebra. It evaluates constants, pure function calls, arithmetic, comparisons, short-circuit logic, and a few control-flow expressions. Anything else remains a runtime check. See <a href="#hlr-contracts-compile-time-and-runtime">Compile Time and Runtime</a>.</p>
+<p>See <a href="#hlr-contracts-compile-time-and-runtime">Compile Time and Runtime</a>.</p>
 </div>
 </div>
 <div class="sect3">
 <h4 id="_failure_2"><a class="anchor" href="#_failure_2"></a>Failure</h4>
 <div class="paragraph">
-<p>A failed runtime precondition, postcondition, or loop invariant aborts the program. A contract violation is a programming error and is not modelled as a value.</p>
+<p>A contract violation that is caught at compile time is a compile error. A failed <code>runtime</code> precondition, postcondition, or loop invariant aborts the program when it runs. A contract violation is a programming error and is not modelled as a value.</p>
 </div>
 <div class="paragraph">
 <p>Expected failure is modelled with <code>Result</code>. Checked construction <code>T { &#8230;&#8203; }?</code> returns an error value when an invariant does not hold.</p>
 </div>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
-<col style="width: 52%;">
-<col style="width: 17%;">
-<col style="width: 31%;">
+<col style="width: 44%;">
+<col style="width: 14%;">
+<col style="width: 42%;">
 </colgroup>
 <thead>
 <tr>
@@ -7153,17 +7225,17 @@ fn main() {
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Input outside the function’s domain</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Precondition</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Abort (caller bug)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compile error; <code>runtime</code> aborts at run time</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Callee breaks its guarantee</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Postcondition</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Abort (implementation bug)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compile error; <code>runtime</code> aborts at run time</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Loop does not maintain its invariant</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Loop invariant</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Abort (implementation bug)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compile error; <code>runtime</code> aborts at run time</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Expected operation failure</p></td>
@@ -7209,7 +7281,7 @@ fn main() {
 <p><code>: FactorialCond(n)</code> applies a named contract. The compiler expands its clauses with the supplied arguments and checks them as if written inline. Expansion is capture-safe; recursive composition is rejected.</p>
 </div>
 <div class="paragraph">
-<p>There is no separate conformance proof. The function receives the clauses, and the ordinary compile-time and runtime checks decide whether they hold.</p>
+<p>There is no separate conformance proof. The function receives the clauses, and the ordinary compile-time verification decides whether they hold (or, for <code>runtime</code> clauses, the runtime check does).</p>
 </div>
 </div>
 <div class="sect3">
@@ -7252,7 +7324,7 @@ fn main() {
 </div>
 </div>
 <div class="paragraph">
-<p>A precondition may call a pure helper, which is evaluated at compile time when its arguments are known.</p>
+<p>A precondition may call a pure helper, which the verifier reasons about like any other expression.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -7265,7 +7337,7 @@ fn half(n i32) i32
 </div>
 </div>
 <div class="paragraph">
-<p>An impure helper makes the clause a runtime check.</p>
+<p>An impure helper cannot be reasoned about at compile time, so the verifier will not prove a clause that calls one. Mark the clause <code>runtime</code> to check it while the program runs, or use a pure predicate instead.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -7275,7 +7347,7 @@ fn half(n i32) i32
 }
 
 fn need_positive(n i32) i32
-    : pre check(n)
+    : runtime pre check(n)
 =&gt; n</code></pre>
 </div>
 </div>
@@ -7416,7 +7488,7 @@ fn need_positive(n i32) i32
 </div>
 </div>
 <div class="paragraph">
-<p>A contract that depends on parameters is checked at each call or at runtime. The compiler does not reject a function merely because it cannot prove the postcondition for all inputs.</p>
+<p>A contract that depends on parameters is proven at each call from the argument facts, and at the callee’s own returns from the body. If the verifier cannot prove it, the clause is accepted and reported by <code>-critic</code>; mark it <code>runtime</code> to check it while the program runs instead.</p>
 </div>
 </div>
 <div class="sect3">
@@ -7436,7 +7508,7 @@ fn main() {
 </div>
 </div>
 <div class="paragraph">
-<p>With non-constant arguments, the precondition remains in the callee and is checked at runtime.</p>
+<p>With non-constant arguments, the verifier uses the argument facts it has. If it cannot prove the precondition at the call site, the clause is accepted and reported by <code>-critic</code>; mark the precondition <code>runtime</code> to check it while the program runs.</p>
 </div>
 </div>
 <div class="sect3">
@@ -7463,7 +7535,7 @@ fn deposit(account Account, amount i64) Account
 </div>
 </div>
 <div class="paragraph">
-<p>The postcondition above refers to fields and a record literal, so it is a runtime check even when every argument is constant. See <a href="#hlr-contracts-compile-time-and-runtime">Compile Time and Runtime</a>.</p>
+<p>The verifier tracks field facts for record literals, so this postcondition is proven for the fields it can follow. See <a href="#hlr-contracts-compile-time-and-runtime">Compile Time and Runtime</a>.</p>
 </div>
 </div>
 <div class="sect3">
@@ -7540,8 +7612,8 @@ impl Pos of Number {
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Calling an impure helper</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Clause becomes a runtime check</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Use a pure predicate</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Clause cannot be proven</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Use a pure predicate, or mark it <code>runtime</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Duplicating a type invariant in every precondition</p></td>
@@ -7554,7 +7626,7 @@ impl Pos of Number {
 <td class="tableblock halign-left valign-top"><p class="tableblock">State a relationship between input and output</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Using <code>-release</code> to hide a violated contract</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Using <code>-release</code> to hide a violated <code>runtime</code> clause</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Undefined behaviour in optimized builds</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Fix the contract or the implementation</p></td>
 </tr>
@@ -7911,9 +7983,9 @@ for i in 0..n
 </div>
 </div>
 <div class="sect3">
-<h4 id="_runtime_and_compile_time_checks"><a class="anchor" href="#_runtime_and_compile_time_checks"></a>Runtime and Compile-Time Checks</h4>
+<h4 id="_compile_time_proofs_and_runtime_checks"><a class="anchor" href="#_compile_time_proofs_and_runtime_checks"></a>Compile-Time Proofs and Runtime Checks</h4>
 <div class="paragraph">
-<p>A constant-false invariant is rejected during compile-time folding. Other invariants become runtime checks. A failure aborts with <code>loop invariant failed</code>.</p>
+<p>Loop invariants are proven at compile time by default. The verifier establishes the invariant at the loop header; a constant-false invariant is a compile error, and an invariant it cannot prove is reported by <code>-critic</code> but accepted.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -7926,16 +7998,28 @@ for i in 0..4
 </div>
 </div>
 <div class="paragraph">
-<p>In a pure function with known bounds, the evaluator can execute the loop and check the invariant on each iteration. The evaluator has a depth limit of 512 and an iteration limit of 100,000; a loop beyond those limits remains a runtime check.</p>
+<p>To check an invariant while the program runs instead, prefix it with <code>runtime</code>. A <code>runtime</code> invariant is never evaluated at compile time, so a constant violation is deferred to the loop:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">fn main() {
+    const lower = 1
+    for i in 0..4
+        : runtime invariant lower &gt; 3     // aborts when the loop runs
+    {
+        print(i)
+    }
+}</code></pre>
+</div>
 </div>
 <div class="paragraph">
-<p>A for-in loop is not executed by the compile-time evaluator. Its invariants are always runtime checks.</p>
+<p>A failed <code>runtime</code> invariant aborts with <code>loop invariant failed</code>. <code>-release</code> removes these runtime checks; compile-time verification is unchanged.</p>
 </div>
 </div>
 <div class="sect3">
 <h4 id="_checking_not_assuming"><a class="anchor" href="#_checking_not_assuming"></a>Checking, Not Assuming</h4>
 <div class="paragraph">
-<p>Loop invariants are checked, not assumed when proving a postcondition or another invariant. An invariant cannot make a postcondition compile under <code>-release</code>. If a postcondition depends on a property that holds because of the loop invariant, state the property in the postcondition as well or factor the loop into a function with its own contract.</p>
+<p>Loop invariants are checked, not assumed when proving a postcondition or another invariant. If a postcondition depends on a property that holds because of the loop invariant, state the property in the postcondition as well or factor the loop into a function with its own contract.</p>
 </div>
 </div>
 <div class="sect3">
@@ -7986,7 +8070,7 @@ for i in 0..4
 <div class="sect3">
 <h4 id="_release_mode"><a class="anchor" href="#_release_mode"></a>Release Mode</h4>
 <div class="paragraph">
-<p><code>-release</code> removes runtime loop-invariant checks. Compile-time folding remains, so a constant-false invariant is still rejected. Removing runtime checks is safe only when the invariant has been established by reasoning or testing.</p>
+<p><code>-release</code> removes <code>runtime</code> loop-invariant checks. Compile-time verification remains, so a clause that is proven false is still rejected and a clause that is not proven is still reported by <code>-critic</code>.</p>
 </div>
 </div>
 <div class="sect3">
@@ -8001,36 +8085,36 @@ for i in 0..4
 <tr>
 <th class="tableblock halign-left valign-top">Loop form</th>
 <th class="tableblock halign-left valign-top">Invariant scope</th>
-<th class="tableblock halign-left valign-top">Compile-time evaluation</th>
+<th class="tableblock halign-left valign-top">Compile-time verification</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>for i in lo..hi</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>i</code>, outer names</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Pure loops with known bounds may be folded</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven from the loop range and body</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>for x in list</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>x</code>, outer names</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Not executed by the evaluator</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven from the collection length</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>for condition</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Outer names</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Pure loops with known bounds may be folded</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven from narrowed condition facts</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Bare <code>for</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Outer names</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Not normally foldable</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven from facts at the header</p></td>
 </tr>
 </tbody>
 </table>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
-<col style="width: 36%;">
-<col style="width: 64%;">
+<col style="width: 35%;">
+<col style="width: 65%;">
 </colgroup>
 <thead>
 <tr>
@@ -8056,12 +8140,16 @@ for i in 0..4
 <td class="tableblock halign-left valign-top"><p class="tableblock">All conjunctive</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Failure</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Abort at runtime; compile error when folded false</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Default</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven at compile time</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>runtime</code> clause</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Aborts at run time when false</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>-release</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime checks removed; compile-time checks remain</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>runtime</code> checks removed; compile-time proofs remain</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Used to prove postconditions</p></td>
@@ -8321,118 +8409,128 @@ const payload = result?            // Result propagation</code></pre>
 <div class="sect2">
 <h3 id="hlr-contracts-compile-time-and-runtime"><a class="anchor" href="#hlr-contracts-compile-time-and-runtime"></a>Compile Time and Runtime</h3>
 <div class="paragraph">
-<p>The compile-time evaluator runs after type checking and folds what it can. Generated programs contain runtime checks for everything the evaluator could not decide.</p>
-</div>
-<div class="sect3">
-<h4 id="_pipeline"><a class="anchor" href="#_pipeline"></a>Pipeline</h4>
-<div class="paragraph">
-<p>The compiler parses, resolves modules, checks types, and folds the checked program. Folding evaluates module constants to a fixed point, checks definition-time contracts, and evaluates pure function bodies where possible. A contract that evaluates to <code>false</code> is a compile error; <code>true</code> is discharged; anything else is emitted as a runtime check.</p>
+<p>Contracts are verified at <strong>compile time</strong> by default. The verifier proves a clause or rejects it when the facts show it is false. A clause it cannot prove is left alone (and reported by <code>-critic</code>). A clause is only checked when the program runs if it is explicitly prefixed with the <code>runtime</code> keyword.</p>
 </div>
 <div class="listingblock">
 <div class="content">
-<pre class="highlight"><code class="language-haze" data-lang="haze">const LIMIT i32 = 10
-
-fn below(n i32) i32
-    : pre n &lt; LIMIT
+<pre class="highlight"><code class="language-haze" data-lang="haze">fn below(n i32) i32
+    : pre n &lt; 10
 =&gt; n
 
 fn main() {
-    print(below(3))      // folded and accepted
+    print(below(3))      // proven
     print(below(12))     // compile-time error
 }</code></pre>
 </div>
 </div>
+<div class="paragraph">
+<p>Add <code>runtime</code> to keep a check that depends on values the verifier cannot reason about, or that you want to enforce on real inputs:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">fn below(n i32) i32
+    : runtime pre n &lt; 10
+=&gt; n</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>The keyword is accepted on <code>pre</code>, <code>post</code>, and loop <code>invariant</code> clauses. A <code>runtime</code> clause is never evaluated at compile time, so even a constant violation is deferred to the running program:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">fn main() {
+    const lower = 1
+    for i in 0..4
+        : runtime invariant lower &gt; 3
+    {
+        print(i)
+    }
+}</code></pre>
+</div>
 </div>
 <div class="sect3">
-<h4 id="_evaluator_support"><a class="anchor" href="#_evaluator_support"></a>Evaluator Support</h4>
+<h4 id="_pipeline"><a class="anchor" href="#_pipeline"></a>Pipeline</h4>
+<div class="paragraph">
+<p>The compiler parses, resolves modules, checks types, and verifies the checked program. Verification folds module constants to a fixed point and then proves each contract using interval arithmetic, path conditions, and small function summaries:</p>
+</div>
+<div class="ulist">
+<ul>
+<li>
+<p>A clause that is provably true is discharged and disappears from codegen.</p>
+</li>
+<li>
+<p>A clause that is provably false is a compile error at the clause and, for call-site obligations, at the call.</p>
+</li>
+<li>
+<p>A clause that cannot be proven is accepted. Passing <code>-critic</code> prints these obligations as warnings, so an incomplete proof is visible without blocking a build. Such a clause is never checked at run time unless it is marked <code>runtime</code>.</p>
+</li>
+</ul>
+</div>
+<div class="paragraph">
+<p><code>runtime</code> clauses are left untouched by the verifier and are emitted as checks by codegen.</p>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_what_the_verifier_decides"><a class="anchor" href="#_what_the_verifier_decides"></a>What the Verifier Decides</h4>
+<div class="paragraph">
+<p>The verifier tracks, for every expression, an integer interval, a linear form, and a container length (as a constant or a relation such as <code>xs.len - i</code>). It narrows those facts along <code>if</code>/<code>else</code> conditions and loop invariants and uses them to prove obligations.</p>
+</div>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
-<col style="width: 37%;">
-<col style="width: 30%;">
-<col style="width: 33%;">
+<col style="width: 49%;">
+<col style="width: 51%;">
 </colgroup>
 <thead>
 <tr>
 <th class="tableblock halign-left valign-top">Construct</th>
-<th class="tableblock halign-left valign-top">Evaluated at compile time</th>
-<th class="tableblock halign-left valign-top">Note</th>
+<th class="tableblock halign-left valign-top">Verified at compile time</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Integer, float, boolean, string literals</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Fixed-width arithmetic</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Variables in the constant environment</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Parameters are unknown unless constant</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Unary <code>-</code>, <code>~</code>, <code>!</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Type-aware</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Binary arithmetic, comparison, bitwise, shifts</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Wrapping at the operand width</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>&amp;&amp;</code>, <code>||</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Short-circuit</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>if</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>if</code>, block expression</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Only the selected branch</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Block expression</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Final expression is the value</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>cast</code>, <code>trunc</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Fixed-width conversion</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Calls to non-generic functions with known arguments</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Preconditions checked; pure body evaluated</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Impure body not evaluated</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Calls to non-generic functions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes, using preconditions and result summaries</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Field access, indexing</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Field access <code>.len</code>, indexing</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes, from container-length facts and bounds reasoning</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Record literal, list literal</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Record literal</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Yes, for field facts used by postconditions</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>match</code>, <code>is</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Interpolation, lambda</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Generic function body</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Checked per instantiation</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Only bounded bodies are checked at declaration</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>match</code>, <code>is</code>, interpolation, lambda</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Limited</p></td>
 </tr>
 </tbody>
 </table>
 <div class="paragraph">
-<p>The evaluator has a recursion depth limit of 512 and a loop iteration limit of 100,000. A computation beyond those limits remains a runtime check.</p>
+<p>For a call, the verifier checks the callee’s preconditions against the arguments, then records the callee’s postconditions as facts about the result. This is how a chain such as <code>decode_u64(encode_u64(0), 0)</code> is proven: <code>encode_u64(0).len</code> is known to be at least <code>1</code> from its <code>post r &#8658; r.len &gt; 0</code>, and <code>0</code> is compared against that length.</p>
 </div>
 </div>
 <div class="sect3">
@@ -8453,48 +8551,68 @@ fn main() {
 <tbody>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Precondition at a call site</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">All arguments known and true</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Accepted</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Precondition at a call site</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">All arguments known and false</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven false</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Compile error at the call site</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Precondition at a call site</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Not evaluable</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Not proven</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Accepted; reported by <code>-critic</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Precondition marked <code>runtime</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">—</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check before the body</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Precondition at definition</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Constant false independent of parameters</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Compile error</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Precondition at definition</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Constant true independent of parameters</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Clause removed</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Postcondition on a pure function</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Body and result known and false</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Compile error</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Postcondition on a pure function</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Not evaluable</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check at each return</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Postcondition on an impure function</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Never body-evaluated</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Postcondition</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Accepted</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Postcondition</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Constant false independent of the result</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven false</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Compile error</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Postcondition</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Not proven</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Accepted; reported by <code>-critic</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Postcondition marked <code>runtime</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">—</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check at each return</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Loop invariant</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Accepted</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Loop invariant</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Proven false</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compile error</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Loop invariant</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Not proven</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Accepted; reported by <code>-critic</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Loop invariant marked <code>runtime</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">—</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check each iteration</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Normal construction</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Constants and invariant proven</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Accepted</p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Normal construction</p></td>
@@ -8502,61 +8620,23 @@ fn main() {
 <td class="tableblock halign-left valign-top"><p class="tableblock">Compile error</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Normal construction</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Constants and invariant true</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Accepted, no runtime check</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Normal construction</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime value</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Compile error; use <code>?</code></p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Checked construction</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Provable</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Warning: redundant check</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Checked construction</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Known false</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Compile error</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Checked construction</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime value</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check; error on failure</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Loop invariant</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Constant false</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Compile error</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Loop invariant</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Constant true</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Clause removed</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Loop invariant</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Not decidable</p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime check at the loop header</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Checked construction <code>T { .. }?</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Invariant may fail</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Returns <code>Error</code> at runtime</p></td>
 </tr>
 </tbody>
 </table>
-<div class="paragraph">
-<p>A clause that depends on parameters and survives folding may still be re-checked at runtime.</p>
-</div>
 </div>
 <div class="sect3">
 <h4 id="_runtime_failures"><a class="anchor" href="#_runtime_failures"></a>Runtime Failures</h4>
 <div class="paragraph">
-<p>A failed runtime precondition, postcondition, or loop invariant aborts. It does not return an error value. Expected failure belongs in <code>Result</code>.</p>
+<p>A failed <code>runtime</code> precondition, postcondition, or loop invariant aborts the program; it does not return an error value. Expected failure belongs in <code>Result</code>, or in checked construction.</p>
 </div>
 </div>
 <div class="sect3">
 <h4 id="_release_mode_3"><a class="anchor" href="#_release_mode_3"></a>Release Mode</h4>
 <div class="paragraph">
-<p><code>-release</code> removes runtime preconditions, postconditions, loop invariants, and checked-construction invariant checks. It does not disable compile-time folding and does not remove index bounds checks.</p>
+<p><code>-release</code> removes every <code>runtime</code> check. Compile-time verification is unchanged, so a clause that is proven false is still rejected and a clause that is not proven is still left alone (and still reported by <code>-critic</code>).</p>
 </div>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
@@ -8573,32 +8653,32 @@ fn main() {
 </thead>
 <tbody>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Compile-time contract folding</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compile-time contract verification</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Compile-time definition checks</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compile-time construction checks</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime preconditions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>runtime</code> preconditions</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime postconditions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>runtime</code> postconditions</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime loop invariants</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>runtime</code> loop invariants</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime checked-construction invariants</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Checked-construction invariant checks</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
 </tr>
@@ -8616,9 +8696,9 @@ fn main() {
 </table>
 </div>
 <div class="sect3">
-<h4 id="_why_the_evaluator_is_concrete"><a class="anchor" href="#_why_the_evaluator_is_concrete"></a>Why the Evaluator Is Concrete</h4>
+<h4 id="_why_clauses_are_proven_not_just_checked"><a class="anchor" href="#_why_clauses_are_proven_not_just_checked"></a>Why Clauses Are Proven, Not Just Checked</h4>
 <div class="paragraph">
-<p>The evaluator does not perform range analysis or symbolic reasoning. A contract such as <code>r &gt;= 0 &amp;&amp; r &#8656; n</code> is checked by evaluating <code>r</code> and <code>n</code> when both are known. It is not used to prove that a multiplication cannot overflow. A contract should state a property the evaluator can decide when the inputs are constants, and remain meaningful as a runtime check otherwise.</p>
+<p>The verifier is a static analyzer, not a concrete evaluator. It reasons over ranges and relations: <code>r &gt;= 0 &amp;&amp; r &#8656; n</code> is proven from the facts tracked for <code>r</code> and <code>n</code>, not by running the function. The verifier never turns an unproven clause into a runtime check; use <code>runtime</code> to check a specific clause while the program runs, and <code>-release</code> to drop those checks in production builds.</p>
 </div>
 </div>
 <div class="sect3">
@@ -8630,10 +8710,10 @@ fn main() {
 <div class="sect3">
 <h4 id="_debugging"><a class="anchor" href="#_debugging"></a>Debugging</h4>
 <div class="paragraph">
-<p>A compile-time failure points at the clause and, when relevant, the call site. The message names the failing comparison and the values that made it false. A runtime failure names the kind of check. The usual causes are an argument outside the documented domain, a parameter mutated after the precondition was checked, or a postcondition that refers to a field the implementation did not set as expected.</p>
+<p>A compile-time failure points at the clause and, when relevant, the call site. The message names the failing comparison and the facts known at that point. Add <code>-critic</code> to see every obligation the verifier could not discharge. The usual causes are an argument outside the documented domain, a fact the verifier cannot track (such as a value returned by an impure helper), or a postcondition over a value the verifier does not summarise.</p>
 </div>
 <div class="paragraph">
-<p>If the caller can legitimately pass the value, the precondition is too strong. If the callee can legitimately return the value, the postcondition is too strong. If neither is true, the implementation is wrong.</p>
+<p>If the caller can legitimately pass the value, the precondition is too strong. If the callee can legitimately return the value, the postcondition is too strong. If neither is true, the implementation is wrong. If the property genuinely depends on runtime input, mark the clause <code>runtime</code>.</p>
 </div>
 </div>
 </div>
@@ -8775,7 +8855,7 @@ haze test tests</code></pre>
 <div class="sect3">
 <h4 id="_refinements_and_checked_construction"><a class="anchor" href="#_refinements_and_checked_construction"></a>Refinements and Checked Construction</h4>
 <div class="paragraph">
-<p>The compiler rejects constant violations, so a test that exercises the runtime path must use a value the compiler cannot fold. A checked construction that needs a runtime check must be in a helper that returns <code>Result</code>.</p>
+<p>By default the compiler rejects a constant violation, so a test that reaches the failing path uses a clause marked <code>runtime</code> (which is never verified at compile time) and a value the compiler cannot fold. A checked construction that needs a runtime check must be in a helper that returns <code>Result</code>.</p>
 </div>
 <div class="listingblock">
 <div class="content">
@@ -8791,7 +8871,7 @@ test "checked construction boundary" {
 <div class="sect3">
 <h4 id="_avoiding_duplication"><a class="anchor" href="#_avoiding_duplication"></a>Avoiding Duplication</h4>
 <div class="paragraph">
-<p>Do not rewrite every precondition as a test assertion. The compiler checks constant calls and emits runtime checks for the rest. A test that calls a function with an invalid constant will not compile; a test that calls it with an invalid runtime value will abort at the contract.</p>
+<p>Do not rewrite every precondition as a test assertion. The compiler proves contracts at compile time, and a <code>runtime</code> clause is checked when the program runs. A test that calls a function with an invalid constant will not compile unless the clause is <code>runtime</code>; a test that reaches a failing <code>runtime</code> clause aborts at the contract.</p>
 </div>
 <div class="paragraph">
 <p>Use tests for behaviour the contract does not state: an error message, a match branch, deferred cleanup order, or a property too complex for a contract expression. Use contracts for properties that must hold across every call.</p>
@@ -9338,7 +9418,7 @@ fn transfer(source Account, target Account, amount i64) Transfer
 </div>
 </div>
 <div class="paragraph">
-<p>A pure predicate can be folded when its arguments are constant. An impure helper forces a runtime check.</p>
+<p>A pure predicate can be verified when its arguments are known. An impure helper cannot be reasoned about, so a clause that calls one must be marked <code>runtime</code>.</p>
 </div>
 </div>
 <div class="sect3">
@@ -10819,9 +10899,6 @@ fn sum(pair Pair) i32 =&gt; pair.left + pair.right</code></pre>
 <div class="paragraph">
 <p><code>cstr</code> is a nullable pointer to a null-terminated byte sequence. <code>cstr::from_str</code> creates a view of a Haze string, <code>cstr::to_str</code> returns <code>Result[str, CStrError]</code>, and <code>cstr::is_null</code> tests for null.</p>
 </div>
-<div class="paragraph">
-<p><code>cstr::from_str</code> returns a view into the string&#8217;s managed storage. It remains valid only while the original <code>str</code> is still reachable; do not retain it across a collection point or after the source binding is gone.</p>
-</div>
 <div class="listingblock">
 <div class="content">
 <pre class="highlight"><code class="language-haze" data-lang="haze">const value = getenv(cstr::from_str("HOME"))
@@ -11711,8 +11788,8 @@ fn withdraw(account Account, amount i64) Account
 <h4 id="_statements"><a class="anchor" href="#_statements"></a>Statements</h4>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
-<col style="width: 50%;">
-<col style="width: 50%;">
+<col style="width: 35%;">
+<col style="width: 65%;">
 </colgroup>
 <thead>
 <tr>
@@ -11768,6 +11845,10 @@ fn withdraw(account Account, amount i64) Account
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Loop invariant</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>for &#8230;&#8203; : invariant expr { &#8230;&#8203; }</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime clause</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>: runtime pre expr</code>, <code>: runtime post r &#8658; expr</code>, <code>: runtime invariant expr</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Break / continue</p></td>
@@ -12176,7 +12257,7 @@ fn withdraw(account Account, amount i64) Account
 <p>A record literal is recognized when an identifier is followed by <code>{</code> and the identifier is a known record, is uppercase-initial, has explicit type arguments, or was imported. A refinement literal is recognized only when the type is already known as a refinement at parse time, so declare a refinement before using its value-style constructor.</p>
 </div>
 <div class="paragraph">
-<p>A function contract clause is <code>: pre expr</code>, <code>: post expr</code>, <code>: post name &#8658; expr</code>, or <code>: Name(args)</code>. A braced clause after <code>pre</code> or <code>post</code> is a sequence of separate conjunctive clauses.</p>
+<p>A function contract clause is <code>: pre expr</code>, <code>: post expr</code>, <code>: post name &#8658; expr</code>, or <code>: Name(args)</code>. A braced clause after <code>pre</code> or <code>post</code> is a sequence of separate conjunctive clauses. Prefix a clause with <code>runtime</code> (<code>: runtime pre expr</code>) to check it when the program runs instead of at compile time; the same prefix applies to loop invariants (<code>: runtime invariant expr</code>).</p>
 </div>
 <div class="paragraph">
 <p>A match arm is <code>Pattern &#8658; Expr</code>, with no comma. Patterns are a wildcard, a constructor, or a constructor with binders. There are no nested patterns, guards, literal patterns, or <code>as</code> bindings.</p>
@@ -12192,8 +12273,8 @@ fn withdraw(account Account, amount i64) Account
 <h4 id="_commands"><a class="anchor" href="#_commands"></a>Commands</h4>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
-<col style="width: 31%;">
-<col style="width: 69%;">
+<col style="width: 25%;">
+<col style="width: 75%;">
 </colgroup>
 <thead>
 <tr>
@@ -12207,15 +12288,19 @@ fn withdraw(account Account, amount i64) Account
 <td class="tableblock halign-left valign-top"><p class="tableblock">Compile and link an executable</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze run file.hz</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze build [file.hz]</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compile an executable; with no file, build the <code>haze.toml</code> entry point</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze</code> (no file)</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Build the entry point configured in <code>haze.toml</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze run [file.hz]</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Compile and run the executable</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze build file.hz</code></p></td>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Alias for ordinary compilation</p></td>
-</tr>
-<tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze check file.hz</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze check [file.hz]</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Parse and type-check without generating output</p></td>
 </tr>
 <tr>
@@ -12243,6 +12328,14 @@ fn withdraw(account Account, amount i64) Account
 <td class="tableblock halign-left valign-top"><p class="tableblock">Fail if the file is not formatted</p></td>
 </tr>
 <tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze fmt -w dir</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Format every <code>.hz</code> file under a directory recursively, in place</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze fmt -fcheck dir</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Fail if any <code>.hz</code> file under a directory is not formatted</p></td>
+</tr>
+<tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze fmt -stdin</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Read source from standard input and write formatted source</p></td>
 </tr>
@@ -12266,6 +12359,10 @@ fn withdraw(account Account, amount i64) Account
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze ref</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Write <code>HAZE_LANGUAGE_REFERENCE.adoc</code> to the current directory</p></td>
 </tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>haze doctor</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Print installation, toolchain, VCS, CPU, memory, runtime, and project diagnostics</p></td>
+</tr>
 </tbody>
 </table>
 </div>
@@ -12273,8 +12370,8 @@ fn withdraw(account Account, amount i64) Account
 <h4 id="_flags"><a class="anchor" href="#_flags"></a>Flags</h4>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
-<col style="width: 50%;">
-<col style="width: 50%;">
+<col style="width: 33%;">
+<col style="width: 67%;">
 </colgroup>
 <thead>
 <tr>
@@ -12318,6 +12415,10 @@ fn withdraw(account Account, amount i64) Account
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>-immix:ms</code></p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Use the parallel mark-and-sweep collector</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-D:NAME=value</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Define a compile-time value for <code>env.get_def</code></p></td>
 </tr>
 <tr>
 <td class="tableblock halign-left valign-top"><p class="tableblock"><code>-d</code></p></td>
@@ -12371,6 +12472,152 @@ fn withdraw(account Account, amount i64) Account
 </table>
 <div class="paragraph">
 <p>GNU-style long flags such as <code>--help</code> are rejected. Use single-dash forms.</p>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_project_manifest"><a class="anchor" href="#_project_manifest"></a>Project Manifest</h4>
+<div class="paragraph">
+<p>A directory containing <code>haze.toml</code> is a project root. When no source file is given, <code>haze</code>, <code>haze run</code>, <code>haze build</code>, <code>haze check</code>, and the emit commands use the entry point from the manifest. If an explicit file is given, the manifest’s build settings for that project still apply.</p>
+</div>
+<div class="paragraph">
+<p>The manifest is validated on every build. Syntax errors, unknown keys, duplicate keys, and wrong value types are reported with the same caret diagnostics as source errors.</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-toml" data-lang="toml">[package]
+name = "hello"
+version = "0.1.0"
+haze = "0.0.3"
+license = "GPL-3.0-only"
+entry = "src/main.hz"
+
+[build]
+target = "amd64_sysv"
+release = true
+dynamic = false
+cc = "clang"
+runtime = "vendor/libhazert.a"
+automation = "build.hz"
+libs = ["m"]
+lib-dirs = ["vendor/lib"]
+cc-flags = ["-Wl,--as-needed"]
+
+[dependencies]
+example = { vcs = "git", url = "https://example.com/example.git", rev = "v1.2.0" }</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p><code>[package]</code> accepts <code>name</code> (required when the table is present), <code>version</code>, <code>haze</code>, <code>license</code>, and <code>entry</code>. <code>entry</code> must be a <code>.hz</code> file relative to the project root. If it is omitted, <code>src/main.hz</code> and then <code>main.hz</code> are tried. A build with no file and no matching entry point fails with a hint.</p>
+</div>
+<div class="paragraph">
+<p><code>[build]</code> keys mirror the compiler flags:</p>
+</div>
+<table class="tableblock frame-all grid-all stretch">
+<colgroup>
+<col style="width: 15%;">
+<col style="width: 85%;">
+</colgroup>
+<thead>
+<tr>
+<th class="tableblock halign-left valign-top">Key</th>
+<th class="tableblock halign-left valign-top">Equivalent flag</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>target</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-target:name</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>release</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-release</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>dynamic</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-d</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cc</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-cc:path</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>runtime</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-runtime:path</code></p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>automation</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Runs a Haze build script before compiling (relative to the project root)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>libs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-l:lib</code> (array)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>lib-dirs</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>-L:dir</code> (array)</p></td>
+</tr>
+<tr>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>cc-flags</code></p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Extra flags for the C compiler and linker</p></td>
+</tr>
+</tbody>
+</table>
+<div class="paragraph">
+<p>Command-line flags take precedence over manifest values. <code>libs</code>, <code>lib-dirs</code>, and <code>cc-flags</code> are combined with flags given on the command line. Relative <code>runtime</code> and <code>lib-dirs</code> paths are resolved against the project root.</p>
+</div>
+<div class="paragraph">
+<p><code>[dependencies]</code> maps a package name to either a URL string or an inline table with <code>vcs</code> (<code>git</code>, <code>vn</code>, or <code>svn</code>), <code>url</code>, and <code>rev</code>.</p>
+</div>
+</div>
+<div class="sect3">
+<h4 id="_build_scripts_and_defines"><a class="anchor" href="#_build_scripts_and_defines"></a>Build Scripts and Defines</h4>
+<div class="paragraph">
+<p>Values can be embedded into the compiled program and read back with <code>env.get_def</code>, which returns <code>Option[str]</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">use std/env {get_def}
+
+fn main() {
+    match get_def("GIT_HASH") {
+        Some(hash) =&gt; print(hash)
+        None       =&gt; print("unknown")
+    }
+}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Define values from the command line with a repeatable <code>-D:NAME=value</code> flag:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-sh" data-lang="sh">haze build -D:GIT_HASH="$(git rev-parse HEAD)"</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>For values that should be computed on every build, point <code>[build]</code> at a Haze build script with <code>automation = "build.hz"</code>. The script runs from the project root before the program is compiled and defines values with <code>std/build::define</code>:</p>
+</div>
+<div class="listingblock">
+<div class="content">
+<pre class="highlight"><code class="language-haze" data-lang="haze">use std/build {define}
+use std/process {output}
+
+fn main() {
+    const rev = match output("git rev-parse HEAD") {
+        Success(text) =&gt; text
+        Error(_)      =&gt; "unknown"
+    }
+    match define("GIT_HASH", rev) {
+        Success(ok) =&gt; {
+        }
+        Error(_) =&gt; {
+        }
+    }
+}</code></pre>
+</div>
+</div>
+<div class="paragraph">
+<p>Command-line <code>-D</code> values take precedence over values defined by the script. The script runs for commands that produce a program (<code>build</code>, <code>run</code>, <code>compile</code>, <code>asm</code>, and <code>uqbe</code>); <code>check</code>, <code>fmt</code>, and <code>test</code> do not run it. Defines are generic name/value pairs, so a build script can compute anything (VCS revisions, timestamps, feature flags) with <code>std/process</code> and the rest of the standard library.</p>
 </div>
 </div>
 <div class="sect3">
@@ -12473,7 +12720,7 @@ fn withdraw(account Account, amount i64) Account
 <div class="sect3">
 <h4 id="_release_mode_4"><a class="anchor" href="#_release_mode_4"></a>Release Mode</h4>
 <div class="paragraph">
-<p><code>-release</code> removes generated runtime checks. It does not disable compile-time evaluation or remove test assertions.</p>
+<p><code>-release</code> removes <code>runtime</code> contract checks. It does not disable compile-time verification or remove test assertions.</p>
 </div>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
@@ -12490,37 +12737,37 @@ fn withdraw(account Account, amount i64) Account
 </thead>
 <tbody>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Compile-time contract folding</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compile-time contract verification</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Constant-false contract rejection</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Compile-time construction checks</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime preconditions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>runtime</code> preconditions</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime postconditions</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>runtime</code> postconditions</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime loop invariants</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock"><code>runtime</code> loop invariants</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime checked-construction invariants</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Checked-construction invariant checks</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">No</p></td>
 </tr>
 <tr>
-<td class="tableblock halign-left valign-top"><p class="tableblock">Runtime index bounds checks</p></td>
+<td class="tableblock halign-left valign-top"><p class="tableblock">Index bounds checks</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 <td class="tableblock halign-left valign-top"><p class="tableblock">Yes</p></td>
 </tr>
@@ -12535,7 +12782,7 @@ fn withdraw(account Account, amount i64) Account
 <div class="sect3">
 <h4 id="_formatting"><a class="anchor" href="#_formatting"></a>Formatting</h4>
 <div class="paragraph">
-<p><code>haze fmt</code> uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into <code>&#8658;</code> bodies. It also rewrites an exhaustive two-arm <code>match</code> with an empty <code>Success</code>/<code>Error</code> or <code>Some</code>/<code>None</code> arm into an equivalent <code>if &#8230;&#8203; is &#8230;&#8203;</code> expression. <code>-w</code> writes the result back; <code>-fcheck</code> exits non-zero when the file is not formatted.</p>
+<p><code>haze fmt</code> uses four spaces per indentation level, a target line width of 100 columns, and a token-based layout that normalizes operator spacing, contract colons, braces, and alignment. It preserves blank-line groups and collapses some single-return blocks into <code>&#8658;</code> bodies. It also rewrites an exhaustive two-arm <code>match</code> with an empty <code>Success</code>/<code>Error</code> or <code>Some</code>/<code>None</code> arm into an equivalent <code>if &#8230;&#8203; is &#8230;&#8203;</code> expression. <code>-w</code> writes the result back; <code>-fcheck</code> exits non-zero when the file is not formatted. When given a directory, <code>haze fmt</code> processes every <code>.hz</code> file beneath it recursively.</p>
 </div>
 <div class="paragraph">
 <p>The formatter does not type-check and does not evaluate <code>@cfg</code>. A malformed token stream fails to format.</p>
@@ -12545,8 +12792,8 @@ fn withdraw(account Account, amount i64) Account
 <h4 id="_environment_variables"><a class="anchor" href="#_environment_variables"></a>Environment Variables</h4>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
-<col style="width: 24%;">
-<col style="width: 76%;">
+<col style="width: 27%;">
+<col style="width: 73%;">
 </colgroup>
 <thead>
 <tr>
@@ -12645,9 +12892,9 @@ fn withdraw(account Account, amount i64) Account
 <h4 id="_managed_and_unmanaged_values_2"><a class="anchor" href="#_managed_and_unmanaged_values_2"></a>Managed and Unmanaged Values</h4>
 <table class="tableblock frame-all grid-all stretch">
 <colgroup>
-<col style="width: 12%;">
-<col style="width: 44%;">
-<col style="width: 44%;">
+<col style="width: 11%;">
+<col style="width: 48%;">
+<col style="width: 41%;">
 </colgroup>
 <thead>
 <tr>
@@ -12885,7 +13132,7 @@ fn sort(data bytes) {
 <p>A callback parameter or return type must be a C-compatible scalar, <code>ptr</code>, or <code>cstr</code>. Callbacks are top-level functions: they cannot capture values or be generic. The callback is emitted with the C ABI, and its name has a C function pointer type that may be passed anywhere a <code>ptr</code> is expected or stored as a raw function pointer.</p>
 </div>
 <div class="paragraph">
-<p>A callback runs without a Haze call frame on the C side. Keep the callback free of managed state unless that state is reachable from the caller&#8217;s roots, and do not retain foreign pointers after the call returns.</p>
+<p>A callback runs without a Haze call frame on the C side. Keep the callback free of managed state unless that state is reachable from the caller’s roots, and do not retain foreign pointers after the call returns.</p>
 </div>
 </div>
 <div class="sect3">
@@ -13017,6 +13264,9 @@ extern (C) div(num i32, den i32) DivResult = "div"</code></pre>
 </table>
 <div class="paragraph">
 <p><code>CStrError</code> has <code>NullPointer</code> and <code>InvalidUtf8</code>. Comparing <code>cstr</code> values with <code>==</code> compares addresses; convert to <code>str</code> for content equality.</p>
+</div>
+<div class="paragraph">
+<p><code>cstr::from_str</code> returns a view into the string’s managed storage. It remains valid only while the original <code>str</code> is still reachable; do not retain it across a collection point or after the source binding is gone.</p>
 </div>
 </div>
 <div class="sect3">
@@ -13751,7 +14001,7 @@ test "checked construction boundary" {
 </div>
 <div id="footer">
 <div id="footer-text">
-Last updated 2026-12-06 20:24:03 UTC
+Last updated 2026-12-09 02:12:54 UTC
 </div>
 </div>
 </body>

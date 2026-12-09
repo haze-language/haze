@@ -9,14 +9,14 @@ Most programs state their important rules in comments, validation code, and test
 
 | Principle                                           | Consequence                                                                                                                                                                                                                                                      |
 | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Contracts are executable                            | `pre`, `post`, named contracts, type invariants, and loop invariants are checked by the compiler where possible and by runtime checks otherwise. A failed contract is either a compile-time error or a runtime abort; only checked construction returns a value. |
+| Contracts are executable                            | `pre`, `post`, named contracts, type invariants, and loop invariants are verified by the compiler. A clause marked `runtime` is checked when the program runs instead. A failed contract is either a compile-time error or a runtime abort; only checked construction returns a value. |
 | Invalid states are unrepresentable                  | Refinement types, sum types, `Option`, and `Result` make invalid values impossible to construct.                                                                                                                                                                 |
 | Memory is automatic                                 | Lists, records, sum values, closures, and byte buffers are reclaimed by a tracing collector. There is no manual `free`, reference counting, or borrow checker.                                                                                                   |
 | Functional composition with imperative control flow | Haze has `for`, mutation, and early return, along with first-class functions, method-call syntax, pattern matching, and collection pipelines.                                                                                                                    |
 
 ## Contracts
 
-A contract is a boolean expression over a function's parameters and result. The compiler evaluates contracts with constant arguments, rejects violations it can prove, and emits runtime checks for the rest. A public function should state its domain: a division function requires a nonzero divisor, an indexing function requires an in-range index.
+A contract is a boolean expression over a function's parameters and result. The compiler proves contracts with interval and relational reasoning, rejects violations it can prove, and rejects what it cannot prove unless the clause is marked `runtime`. A public function should state its domain: a division function requires a nonzero divisor, an indexing function requires an in-range index.
 
 ## Failure
 

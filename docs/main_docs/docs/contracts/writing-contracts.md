@@ -25,7 +25,7 @@ fn narrow(n i32) i32
 => n
 ```
 
-A precondition may call a pure helper, which is evaluated at compile time when its arguments are known.
+A precondition may call a pure helper, which the verifier reasons about like any other expression.
 
 ```haze
 pure fn even(n i32) bool => n % 2 == 0
@@ -36,7 +36,7 @@ fn half(n i32) i32
 => n / 2
 ```
 
-An impure helper makes the clause a runtime check.
+An impure helper cannot be reasoned about at compile time, so the verifier will not prove a clause that calls one. Mark the clause `runtime` to check it while the program runs, or use a pure predicate instead.
 
 ```haze
 fn check(n i32) bool {
@@ -45,7 +45,7 @@ fn check(n i32) bool {
 }
 
 fn need_positive(n i32) i32
-    : pre check(n)
+    : runtime pre check(n)
 => n
 ```
 
@@ -158,7 +158,7 @@ pure fn also_impossible() i32
 => 1
 ```
 
-A contract that depends on parameters is checked at each call or at runtime. The compiler does not reject a function merely because it cannot prove the postcondition for all inputs.
+A contract that depends on parameters is proven at each call from the argument facts, and at the callee's own returns from the body. If the verifier cannot prove it, the clause is accepted and reported by `-critic`; mark it `runtime` to check it while the program runs instead.
 
 ## Call-Site Checks
 
@@ -174,7 +174,7 @@ fn main() {
 }
 ```
 
-With non-constant arguments, the precondition remains in the callee and is checked at runtime.
+With non-constant arguments, the verifier uses the argument facts it has. If it cannot prove the precondition at the call site, the clause is accepted and reported by `-critic`; mark the precondition `runtime` to check it while the program runs.
 
 ## Purity and Folding
 
@@ -196,7 +196,7 @@ fn deposit(account Account, amount i64) Account
 => Account { id = account.id, balance = account.balance + amount }
 ```
 
-The postcondition above refers to fields and a record literal, so it is a runtime check even when every argument is constant. See [Compile Time and Runtime](compile-time-and-runtime.md).
+The verifier tracks field facts for record literals, so this postcondition is proven for the fields it can follow. See [Compile Time and Runtime](compile-time-and-runtime.md).
 
 ## Generic Functions
 
@@ -239,7 +239,7 @@ impl Pos of Number {
 | Writing a block when one predicate is intended        | Each expression becomes a separate conjunct | Use `&&` inside one expression                 |
 | Referring to `old`                                    | No such expression exists                   | Describe the result or use a separate function |
 | Mutating a parameter                                  | Postconditions see the mutated value        | Return a new value instead                     |
-| Calling an impure helper                              | Clause becomes a runtime check              | Use a pure predicate                           |
+| Calling an impure helper                              | Clause cannot be proven                     | Use a pure predicate, or mark it `runtime`     |
 | Duplicating a type invariant in every precondition    | Noise and drift                             | Let the type carry the property                |
 | Writing a postcondition that restates the return type | Little value                                | State a relationship between input and output  |
-| Using `-release` to hide a violated contract          | Undefined behaviour in optimized builds     | Fix the contract or the implementation         |
+| Using `-release` to hide a violated `runtime` clause  | Undefined behaviour in optimized builds     | Fix the contract or the implementation         |

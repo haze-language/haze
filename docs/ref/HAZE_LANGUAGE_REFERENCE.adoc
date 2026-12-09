@@ -38,7 +38,7 @@ Most programs state their important rules in comments, validation code, and test
 [width="100%",cols="17%,83%",options="header",]
 |===
 |Principle |Consequence
-|Contracts are executable |`pre`, `post`, named contracts, type invariants, and loop invariants are checked by the compiler where possible and by runtime checks otherwise. A failed contract is either a compile-time error or a runtime abort; only checked construction returns a value.
+|Contracts are executable |`pre`, `post`, named contracts, type invariants, and loop invariants are verified by the compiler. A clause marked `runtime` is checked when the program runs instead. A failed contract is either a compile-time error or a runtime abort; only checked construction returns a value.
 |Invalid states are unrepresentable |Refinement types, sum types, `Option`, and `Result` make invalid values impossible to construct.
 |Memory is automatic |Lists, records, sum values, closures, and byte buffers are reclaimed by a tracing collector. There is no manual `free`, reference counting, or borrow checker.
 |Functional composition with imperative control flow |Haze has `for`, mutation, and early return, along with first-class functions, method-call syntax, pattern matching, and collection pipelines.
@@ -46,7 +46,7 @@ Most programs state their important rules in comments, validation code, and test
 
 ==== Contracts
 
-A contract is a boolean expression over a function’s parameters and result. The compiler evaluates contracts with constant arguments, rejects violations it can prove, and emits runtime checks for the rest. A public function should state its domain: a division function requires a nonzero divisor, an indexing function requires an in-range index.
+A contract is a boolean expression over a function’s parameters and result. The compiler proves contracts with interval and relational reasoning, rejects violations it can prove, and rejects what it cannot prove unless the clause is marked `runtime`. A public function should state its domain: a division function requires a nonzero divisor, an indexing function requires an in-range index.
 
 ==== Failure
 
@@ -218,7 +218,7 @@ The compiler evaluates the precondition for `half(10)` and accepts it. `half(7)`
 error: precondition failed at compile time
 ----
 
-A precondition becomes a runtime check when the argument is not known at compile time. `-release` removes runtime contract checks but does not disable compile-time evaluation.
+A precondition is verified at compile time from the argument facts the verifier can track. Mark it `runtime` to check it while the program runs instead; `-release` removes those checks but does not disable compile-time verification.
 
 ==== Bindings
 
@@ -305,7 +305,7 @@ fn main() {
 }
 ----
 
-`curve(scores[0])` is accepted because `scores[0]` is a constant record whose `value` is 72, so `passing` folds to `true` at compile time. If the argument were a runtime value, the precondition would become a runtime check, and the caller would have to know that the value satisfies it or handle the failure.
+`curve(scores[0])` is accepted because `scores[0]` is a constant record whose `value` is 72, so the verifier proves `passing` is `true`. If the argument were a value the verifier cannot track, the precondition would be a compile error unless it is marked `runtime`, in which case the program checks it at run time.
 
 [[hlr-getting-started-language-tour]]
 === Language Tour
@@ -366,7 +366,7 @@ fn withdraw(account Account, amount i64) Account
 => Account { id = account.id, balance = account.balance - amount }
 ----
 
-Contracts are evaluated at compile time when the arguments are constant and become runtime checks otherwise. A failed runtime precondition or postcondition aborts; only checked construction returns an error value. See <<hlr-contracts-overview,Contracts>> and <<hlr-contracts-loop-invariants,Loop Invariants>>.
+Contracts are verified at compile time. A clause prefixed with `runtime` is instead checked when the program runs, and a failed `runtime` clause aborts; only checked construction returns an error value. See <<hlr-contracts-overview,Contracts>> and <<hlr-contracts-loop-invariants,Loop Invariants>>.
 
 ==== Sum Types
 
@@ -1185,7 +1185,7 @@ fn save(account Account, amount i64, months i64) Account
 }
 ----
 
-A constant invariant that is false is rejected during compilation. Other invariants become runtime checks unless the program is built with `-release`. See <<hlr-contracts-loop-invariants,Loop Invariants>>.
+Loop invariants are verified at compile time; a constant invariant that is false is rejected during compilation. An invariant marked `runtime` is checked when the loop runs and is removed by `-release`. See <<hlr-contracts-loop-invariants,Loop Invariants>>.
 
 ==== Break and Continue
 
@@ -4125,7 +4125,7 @@ const LIMIT i32 = 100
 type Small = i32 : invariant self > 0 && self < LIMIT
 ----
 
-Preconditions and postconditions may call impure helpers, at the cost of runtime evaluation. A type invariant cannot.
+Preconditions and postconditions may call impure helpers only when the clause is marked `runtime`, because the verifier cannot reason about them. A type invariant cannot call an impure helper.
 
 ==== Construction
 
@@ -4277,7 +4277,7 @@ Prefer small, pure invariants that are cheap to evaluate. Complex invariants mak
 [[hlr-contracts-overview]]
 === Contracts
 
-A contract is a boolean expression stating an obligation or guarantee, written next to the code it describes. Contracts are evaluated at compile time when the compiler has enough information, at runtime otherwise, and are removed by `-release`.
+A contract is a boolean expression stating an obligation or guarantee, written next to the code it describes. Contracts are verified at compile time. A clause is only checked when the program runs if it is prefixed with the `runtime` keyword; those runtime checks are removed by `-release`.
 
 ==== Contract Forms
 
@@ -4318,7 +4318,7 @@ fn withdraw(account Account, amount i64) Account
 
 ==== Compile Time and Runtime
 
-The compiler contains a constant evaluator that runs after type checking. It folds module constants, evaluates pure functions with constant arguments, and checks every contract it can decide. A contract that evaluates to `false` is an error. One that evaluates to `true` is discharged. One that cannot be decided becomes a runtime check.
+The verifier runs after type checking and proves contracts with interval arithmetic, path conditions, and function summaries. A clause that is proven true is discharged. A clause that is proven false is a compile error. A clause that cannot be proven is accepted and reported by `-critic`; it is never turned into a runtime check unless marked `runtime`.
 
 [source,haze]
 ----
@@ -4328,32 +4328,34 @@ fn half(n i32) i32
 => n / 2
 
 fn main() {
-    print(half(10))      // checked at compile time
+    print(half(10))      // proven at compile time
     print(half(7))       // compile-time error: precondition fails
 }
 ----
 
+If a property depends on a value the verifier cannot track, mark the clause `runtime`. It is then checked when the program runs and removed by `-release`:
+
 [source,haze]
 ----
-fn show(n i32) {
-    print(half(n))       // runtime check
-}
+fn half(n i32) i32
+    : runtime pre n % 2 == 0
+=> n / 2
 ----
 
-The evaluator does not perform range analysis, relational reasoning, or symbolic algebra. It evaluates constants, pure function calls, arithmetic, comparisons, short-circuit logic, and a few control-flow expressions. Anything else remains a runtime check. See <<hlr-contracts-compile-time-and-runtime,Compile Time and Runtime>>.
+See <<hlr-contracts-compile-time-and-runtime,Compile Time and Runtime>>.
 
 ==== Failure
 
-A failed runtime precondition, postcondition, or loop invariant aborts the program. A contract violation is a programming error and is not modelled as a value.
+A contract violation that is caught at compile time is a compile error. A failed `runtime` precondition, postcondition, or loop invariant aborts the program when it runs. A contract violation is a programming error and is not modelled as a value.
 
 Expected failure is modelled with `Result`. Checked construction `T { ... }?` returns an error value when an invariant does not hold.
 
-[width="100%",cols="52%,17%,31%",options="header",]
+[width="100%",cols="44%,14%,42%",options="header",]
 |===
 |Situation |Mechanism |Failure behaviour
-|Input outside the function’s domain |Precondition |Abort (caller bug)
-|Callee breaks its guarantee |Postcondition |Abort (implementation bug)
-|Loop does not maintain its invariant |Loop invariant |Abort (implementation bug)
+|Input outside the function’s domain |Precondition |Compile error; `runtime` aborts at run time
+|Callee breaks its guarantee |Postcondition |Compile error; `runtime` aborts at run time
+|Loop does not maintain its invariant |Loop invariant |Compile error; `runtime` aborts at run time
 |Expected operation failure |`Result[T, E]` |Returned as `Error`
 |Expected absence |`Option[T]` |Returned as `None`
 |Runtime value may violate a type invariant |`T { ... }?` |Returned as `Error`
@@ -4379,7 +4381,7 @@ A type invariant uses `self` for a refinement and field names for a record. A lo
 
 `: FactorialCond(n)` applies a named contract. The compiler expands its clauses with the supplied arguments and checks them as if written inline. Expansion is capture-safe; recursive composition is rejected.
 
-There is no separate conformance proof. The function receives the clauses, and the ordinary compile-time and runtime checks decide whether they hold.
+There is no separate conformance proof. The function receives the clauses, and the ordinary compile-time verification decides whether they hold (or, for `runtime` clauses, the runtime check does).
 
 ==== Contracts and Types
 
@@ -4414,7 +4416,7 @@ fn narrow(n i32) i32
 => n
 ----
 
-A precondition may call a pure helper, which is evaluated at compile time when its arguments are known.
+A precondition may call a pure helper, which the verifier reasons about like any other expression.
 
 [source,haze]
 ----
@@ -4426,7 +4428,7 @@ fn half(n i32) i32
 => n / 2
 ----
 
-An impure helper makes the clause a runtime check.
+An impure helper cannot be reasoned about at compile time, so the verifier will not prove a clause that calls one. Mark the clause `runtime` to check it while the program runs, or use a pure predicate instead.
 
 [source,haze]
 ----
@@ -4436,7 +4438,7 @@ fn check(n i32) bool {
 }
 
 fn need_positive(n i32) i32
-    : pre check(n)
+    : runtime pre check(n)
 => n
 ----
 
@@ -4559,7 +4561,7 @@ pure fn also_impossible() i32
 => 1
 ----
 
-A contract that depends on parameters is checked at each call or at runtime. The compiler does not reject a function merely because it cannot prove the postcondition for all inputs.
+A contract that depends on parameters is proven at each call from the argument facts, and at the callee’s own returns from the body. If the verifier cannot prove it, the clause is accepted and reported by `-critic`; mark it `runtime` to check it while the program runs instead.
 
 ==== Call-Site Checks
 
@@ -4576,7 +4578,7 @@ fn main() {
 }
 ----
 
-With non-constant arguments, the precondition remains in the callee and is checked at runtime.
+With non-constant arguments, the verifier uses the argument facts it has. If it cannot prove the precondition at the call site, the clause is accepted and reported by `-critic`; mark the precondition `runtime` to check it while the program runs.
 
 ==== Purity and Folding
 
@@ -4599,7 +4601,7 @@ fn deposit(account Account, amount i64) Account
 => Account { id = account.id, balance = account.balance + amount }
 ----
 
-The postcondition above refers to fields and a record literal, so it is a runtime check even when every argument is constant. See <<hlr-contracts-compile-time-and-runtime,Compile Time and Runtime>>.
+The verifier tracks field facts for record literals, so this postcondition is proven for the fields it can follow. See <<hlr-contracts-compile-time-and-runtime,Compile Time and Runtime>>.
 
 ==== Generic Functions
 
@@ -4645,10 +4647,10 @@ impl Pos of Number {
 |Writing a block when one predicate is intended |Each expression becomes a separate conjunct |Use `&&` inside one expression
 |Referring to `old` |No such expression exists |Describe the result or use a separate function
 |Mutating a parameter |Postconditions see the mutated value |Return a new value instead
-|Calling an impure helper |Clause becomes a runtime check |Use a pure predicate
+|Calling an impure helper |Clause cannot be proven |Use a pure predicate, or mark it `runtime`
 |Duplicating a type invariant in every precondition |Noise and drift |Let the type carry the property
 |Writing a postcondition that restates the return type |Little value |State a relationship between input and output
-|Using `-release` to hide a violated contract |Undefined behaviour in optimized builds |Fix the contract or the implementation
+|Using `-release` to hide a violated `runtime` clause |Undefined behaviour in optimized builds |Fix the contract or the implementation
 |===
 
 [[hlr-contracts-named-contracts]]
@@ -4892,9 +4894,9 @@ A `break` can leave the loop before a later header check.
 
 A for-in loop captures the list length at entry. The length is not re-read, so appending during iteration does not change the number of visits.
 
-==== Runtime and Compile-Time Checks
+==== Compile-Time Proofs and Runtime Checks
 
-A constant-false invariant is rejected during compile-time folding. Other invariants become runtime checks. A failure aborts with `loop invariant failed`.
+Loop invariants are proven at compile time by default. The verifier establishes the invariant at the loop header; a constant-false invariant is a compile error, and an invariant it cannot prove is reported by `-critic` but accepted.
 
 [source,haze]
 ----
@@ -4906,13 +4908,25 @@ for i in 0..4
 }
 ----
 
-In a pure function with known bounds, the evaluator can execute the loop and check the invariant on each iteration. The evaluator has a depth limit of 512 and an iteration limit of 100,000; a loop beyond those limits remains a runtime check.
+To check an invariant while the program runs instead, prefix it with `runtime`. A `runtime` invariant is never evaluated at compile time, so a constant violation is deferred to the loop:
 
-A for-in loop is not executed by the compile-time evaluator. Its invariants are always runtime checks.
+[source,haze]
+----
+fn main() {
+    const lower = 1
+    for i in 0..4
+        : runtime invariant lower > 3     // aborts when the loop runs
+    {
+        print(i)
+    }
+}
+----
+
+A failed `runtime` invariant aborts with `loop invariant failed`. `-release` removes these runtime checks; compile-time verification is unchanged.
 
 ==== Checking, Not Assuming
 
-Loop invariants are checked, not assumed when proving a postcondition or another invariant. An invariant cannot make a postcondition compile under `-release`. If a postcondition depends on a property that holds because of the loop invariant, state the property in the postcondition as well or factor the loop into a function with its own contract.
+Loop invariants are checked, not assumed when proving a postcondition or another invariant. If a postcondition depends on a property that holds because of the loop invariant, state the property in the postcondition as well or factor the loop into a function with its own contract.
 
 ==== Writing an Invariant
 
@@ -4956,28 +4970,29 @@ A defer inside a loop body runs at the end of each iteration. The next header ch
 
 ==== Release Mode
 
-`-release` removes runtime loop-invariant checks. Compile-time folding remains, so a constant-false invariant is still rejected. Removing runtime checks is safe only when the invariant has been established by reasoning or testing.
+`-release` removes `runtime` loop-invariant checks. Compile-time verification remains, so a clause that is proven false is still rejected and a clause that is not proven is still reported by `-critic`.
 
 ==== Summary
 
 [width="100%",cols="23%,21%,56%",options="header",]
 |===
-|Loop form |Invariant scope |Compile-time evaluation
-|`for i in lo..hi` |`i`, outer names |Pure loops with known bounds may be folded
-|`for x in list` |`x`, outer names |Not executed by the evaluator
-|`for condition` |Outer names |Pure loops with known bounds may be folded
-|Bare `for` |Outer names |Not normally foldable
+|Loop form |Invariant scope |Compile-time verification
+|`for i in lo..hi` |`i`, outer names |Proven from the loop range and body
+|`for x in list` |`x`, outer names |Proven from the collection length
+|`for condition` |Outer names |Proven from narrowed condition facts
+|Bare `for` |Outer names |Proven from facts at the header
 |===
 
-[width="100%",cols="36%,64%",options="header",]
+[width="100%",cols="35%,65%",options="header",]
 |===
 |Property |Rule
 |Checked when |At the loop header, before the condition
 |Initial check |Yes, before the first body execution
 |Terminal check |Yes for range and for-in loops
 |Multiple clauses |All conjunctive
-|Failure |Abort at runtime; compile error when folded false
-|`-release` |Runtime checks removed; compile-time checks remain
+|Default |Proven at compile time
+|`runtime` clause |Aborts at run time when false
+|`-release` |`runtime` checks removed; compile-time proofs remain
 |Used to prove postconditions |No
 |===
 
@@ -5129,100 +5144,120 @@ A plain record with no invariants does not need checked construction.
 [[hlr-contracts-compile-time-and-runtime]]
 === Compile Time and Runtime
 
-The compile-time evaluator runs after type checking and folds what it can. Generated programs contain runtime checks for everything the evaluator could not decide.
-
-==== Pipeline
-
-The compiler parses, resolves modules, checks types, and folds the checked program. Folding evaluates module constants to a fixed point, checks definition-time contracts, and evaluates pure function bodies where possible. A contract that evaluates to `false` is a compile error; `true` is discharged; anything else is emitted as a runtime check.
+Contracts are verified at *compile time* by default. The verifier proves a clause or rejects it when the facts show it is false. A clause it cannot prove is left alone (and reported by `-critic`). A clause is only checked when the program runs if it is explicitly prefixed with the `runtime` keyword.
 
 [source,haze]
 ----
-const LIMIT i32 = 10
-
 fn below(n i32) i32
-    : pre n < LIMIT
+    : pre n < 10
 => n
 
 fn main() {
-    print(below(3))      // folded and accepted
+    print(below(3))      // proven
     print(below(12))     // compile-time error
 }
 ----
 
-==== Evaluator Support
+Add `runtime` to keep a check that depends on values the verifier cannot reason about, or that you want to enforce on real inputs:
 
-[width="100%",cols="37%,30%,33%",options="header",]
+[source,haze]
+----
+fn below(n i32) i32
+    : runtime pre n < 10
+=> n
+----
+
+The keyword is accepted on `pre`, `post`, and loop `invariant` clauses. A `runtime` clause is never evaluated at compile time, so even a constant violation is deferred to the running program:
+
+[source,haze]
+----
+fn main() {
+    const lower = 1
+    for i in 0..4
+        : runtime invariant lower > 3
+    {
+        print(i)
+    }
+}
+----
+
+==== Pipeline
+
+The compiler parses, resolves modules, checks types, and verifies the checked program. Verification folds module constants to a fixed point and then proves each contract using interval arithmetic, path conditions, and small function summaries:
+
+* A clause that is provably true is discharged and disappears from codegen.
+* A clause that is provably false is a compile error at the clause and, for call-site obligations, at the call.
+* A clause that cannot be proven is accepted. Passing `-critic` prints these obligations as warnings, so an incomplete proof is visible without blocking a build. Such a clause is never checked at run time unless it is marked `runtime`.
+
+`runtime` clauses are left untouched by the verifier and are emitted as checks by codegen.
+
+==== What the Verifier Decides
+
+The verifier tracks, for every expression, an integer interval, a linear form, and a container length (as a constant or a relation such as `xs.len - i`). It narrows those facts along `if`/`else` conditions and loop invariants and uses them to prove obligations.
+
+[width="100%",cols="49%,51%",options="header",]
 |===
-|Construct |Evaluated at compile time |Note
-|Integer, float, boolean, string literals |Yes |Fixed-width arithmetic
-|Variables in the constant environment |Yes |Parameters are unknown unless constant
-|Unary `-`, `~`, `!` |Yes |Type-aware
-|Binary arithmetic, comparison, bitwise, shifts |Yes |Wrapping at the operand width
-|`&&`, `\|\|` |Yes |Short-circuit
-|`if` |Yes |Only the selected branch
-|Block expression |Yes |Final expression is the value
-|`cast`, `trunc` |Yes |Fixed-width conversion
-|Calls to non-generic functions with known arguments |Preconditions checked; pure body evaluated |Impure body not evaluated
-|Field access, indexing |No |Runtime check
-|Record literal, list literal |No |Runtime check
-|`match`, `is` |No |Runtime check
-|Interpolation, lambda |No |Runtime check
-|Generic function body |Checked per instantiation |Only bounded bodies are checked at declaration
+|Construct |Verified at compile time
+|Integer, float, boolean, string literals |Yes
+|Unary `-`, `~`, `!` |Yes
+|Binary arithmetic, comparison, bitwise, shifts |Yes
+|`&&`, `\|\|` |Yes
+|`if`, block expression |Yes
+|`cast`, `trunc` |Yes
+|Calls to non-generic functions |Yes, using preconditions and result summaries
+|Field access `.len`, indexing |Yes, from container-length facts and bounds reasoning
+|Record literal |Yes, for field facts used by postconditions
+|`match`, `is`, interpolation, lambda |Limited
 |===
 
-The evaluator has a recursion depth limit of 512 and a loop iteration limit of 100,000. A computation beyond those limits remains a runtime check.
+For a call, the verifier checks the callee’s preconditions against the arguments, then records the callee’s postconditions as facts about the result. This is how a chain such as `decode_u64(encode_u64(0), 0)` is proven: `encode_u64(0).len` is known to be at least `1` from its `post r => r.len > 0`, and `0` is compared against that length.
 
 ==== Decision Matrix
 
 [width="100%",cols="34%,37%,29%",options="header",]
 |===
 |Contract |Compile-time result |What happens
-|Precondition at a call site |All arguments known and true |Accepted
-|Precondition at a call site |All arguments known and false |Compile error at the call site
-|Precondition at a call site |Not evaluable |Runtime check before the body
-|Precondition at definition |Constant false independent of parameters |Compile error
-|Precondition at definition |Constant true independent of parameters |Clause removed
-|Postcondition on a pure function |Body and result known and false |Compile error
-|Postcondition on a pure function |Not evaluable |Runtime check at each return
-|Postcondition on an impure function |Never body-evaluated |Runtime check
-|Postcondition |Constant false independent of the result |Compile error
+|Precondition at a call site |Proven |Accepted
+|Precondition at a call site |Proven false |Compile error at the call site
+|Precondition at a call site |Not proven |Accepted; reported by `-critic`
+|Precondition marked `runtime` |— |Runtime check before the body
+|Postcondition |Proven |Accepted
+|Postcondition |Proven false |Compile error
+|Postcondition |Not proven |Accepted; reported by `-critic`
+|Postcondition marked `runtime` |— |Runtime check at each return
+|Loop invariant |Proven |Accepted
+|Loop invariant |Proven false |Compile error
+|Loop invariant |Not proven |Accepted; reported by `-critic`
+|Loop invariant marked `runtime` |— |Runtime check each iteration
+|Normal construction |Constants and invariant proven |Accepted
 |Normal construction |Constants and invariant false |Compile error
-|Normal construction |Constants and invariant true |Accepted, no runtime check
-|Normal construction |Runtime value |Compile error; use `?`
-|Checked construction |Provable |Warning: redundant check
-|Checked construction |Known false |Compile error
-|Checked construction |Runtime value |Runtime check; error on failure
-|Loop invariant |Constant false |Compile error
-|Loop invariant |Constant true |Clause removed
-|Loop invariant |Not decidable |Runtime check at the loop header
+|Checked construction `T { .. }?` |Invariant may fail |Returns `Error` at runtime
 |===
-
-A clause that depends on parameters and survives folding may still be re-checked at runtime.
 
 ==== Runtime Failures
 
-A failed runtime precondition, postcondition, or loop invariant aborts. It does not return an error value. Expected failure belongs in `Result`.
+A failed `runtime` precondition, postcondition, or loop invariant aborts the program; it does not return an error value. Expected failure belongs in `Result`, or in checked construction.
 
 ==== Release Mode
 
-`-release` removes runtime preconditions, postconditions, loop invariants, and checked-construction invariant checks. It does not disable compile-time folding and does not remove index bounds checks.
+`-release` removes every `runtime` check. Compile-time verification is unchanged, so a clause that is proven false is still rejected and a clause that is not proven is still left alone (and still reported by `-critic`).
 
 [cols=",,",options="header",]
 |===
 |Check |Debug build |`-release`
-|Compile-time contract folding |Yes |Yes
-|Compile-time definition checks |Yes |Yes
-|Runtime preconditions |Yes |No
-|Runtime postconditions |Yes |No
-|Runtime loop invariants |Yes |No
-|Runtime checked-construction invariants |Yes |No
+|Compile-time contract verification |Yes |Yes
+|Compile-time construction checks |Yes |Yes
+|`runtime` preconditions |Yes |No
+|`runtime` postconditions |Yes |No
+|`runtime` loop invariants |Yes |No
+|Checked-construction invariant checks |Yes |No
 |Index bounds checks |Yes |Yes
 |`assert` in tests |Yes |Yes
 |===
 
-==== Why the Evaluator Is Concrete
+==== Why Clauses Are Proven, Not Just Checked
 
-The evaluator does not perform range analysis or symbolic reasoning. A contract such as `r >= 0 && r <= n` is checked by evaluating `r` and `n` when both are known. It is not used to prove that a multiplication cannot overflow. A contract should state a property the evaluator can decide when the inputs are constants, and remain meaningful as a runtime check otherwise.
+The verifier is a static analyzer, not a concrete evaluator. It reasons over ranges and relations: `r >= 0 && r <= n` is proven from the facts tracked for `r` and `n`, not by running the function. The verifier never turns an unproven clause into a runtime check; use `runtime` to check a specific clause while the program runs, and `-release` to drop those checks in production builds.
 
 ==== Placement
 
@@ -5230,9 +5265,9 @@ Place a precondition where the obligation belongs to the caller and a postcondit
 
 ==== Debugging
 
-A compile-time failure points at the clause and, when relevant, the call site. The message names the failing comparison and the values that made it false. A runtime failure names the kind of check. The usual causes are an argument outside the documented domain, a parameter mutated after the precondition was checked, or a postcondition that refers to a field the implementation did not set as expected.
+A compile-time failure points at the clause and, when relevant, the call site. The message names the failing comparison and the facts known at that point. Add `-critic` to see every obligation the verifier could not discharge. The usual causes are an argument outside the documented domain, a fact the verifier cannot track (such as a value returned by an impure helper), or a postcondition over a value the verifier does not summarise.
 
-If the caller can legitimately pass the value, the precondition is too strong. If the callee can legitimately return the value, the postcondition is too strong. If neither is true, the implementation is wrong.
+If the caller can legitimately pass the value, the precondition is too strong. If the callee can legitimately return the value, the postcondition is too strong. If neither is true, the implementation is wrong. If the property genuinely depends on runtime input, mark the clause `runtime`.
 
 [[hlr-contracts-testing-contracts]]
 === Testing Contracts
@@ -5325,7 +5360,7 @@ test "range length includes the terminal check" {
 
 ==== Refinements and Checked Construction
 
-The compiler rejects constant violations, so a test that exercises the runtime path must use a value the compiler cannot fold. A checked construction that needs a runtime check must be in a helper that returns `Result`.
+By default the compiler rejects a constant violation, so a test that reaches the failing path uses a clause marked `runtime` (which is never verified at compile time) and a value the compiler cannot fold. A checked construction that needs a runtime check must be in a helper that returns `Result`.
 
 [source,haze]
 ----
@@ -5339,7 +5374,7 @@ test "checked construction boundary" {
 
 ==== Avoiding Duplication
 
-Do not rewrite every precondition as a test assertion. The compiler checks constant calls and emits runtime checks for the rest. A test that calls a function with an invalid constant will not compile; a test that calls it with an invalid runtime value will abort at the contract.
+Do not rewrite every precondition as a test assertion. The compiler proves contracts at compile time, and a `runtime` clause is checked when the program runs. A test that calls a function with an invalid constant will not compile unless the clause is `runtime`; a test that reaches a failing `runtime` clause aborts at the contract.
 
 Use tests for behaviour the contract does not state: an error message, a match branch, deferred cleanup order, or a property too complex for a contract expression. Use contracts for properties that must hold across every call.
 
@@ -5637,7 +5672,7 @@ fn transfer(source Account, target Account, amount i64) Transfer
 => Transfer { src = source, dst = target }
 ----
 
-A pure predicate can be folded when its arguments are constant. An impure helper forces a runtime check.
+A pure predicate can be verified when its arguments are known. An impure helper cannot be reasoned about, so a clause that calls one must be marked `runtime`.
 
 ==== Do Not Repeat Type Invariants
 
@@ -6983,7 +7018,7 @@ Whitespace and newlines separate tokens. There are no semicolons. A control body
 
 ==== Statements
 
-[cols=",",options="header",]
+[width="100%",cols="35%,65%",options="header",]
 |===
 |Statement |Form
 |Immutable local |`const name [Type] = expr`
@@ -6998,6 +7033,7 @@ Whitespace and newlines separate tokens. There are no semicolons. A control body
 |Condition loop |`for condition { ... }`
 |Infinite loop |`for { ... }`
 |Loop invariant |`for ... : invariant expr { ... }`
+|Runtime clause |`: runtime pre expr`, `: runtime post r => expr`, `: runtime invariant expr`
 |Break / continue |`break`, `continue`
 |Defer call |`defer call(...)`
 |Defer block |`defer { ... }`
@@ -7114,7 +7150,7 @@ The condition language supports `os`, `arch`, `family`, `endian`, `ptr_width`, b
 
 A record literal is recognized when an identifier is followed by `{` and the identifier is a known record, is uppercase-initial, has explicit type arguments, or was imported. A refinement literal is recognized only when the type is already known as a refinement at parse time, so declare a refinement before using its value-style constructor.
 
-A function contract clause is `: pre expr`, `: post expr`, `: post name => expr`, or `: Name(args)`. A braced clause after `pre` or `post` is a sequence of separate conjunctive clauses.
+A function contract clause is `: pre expr`, `: post expr`, `: post name => expr`, or `: Name(args)`. A braced clause after `pre` or `post` is a sequence of separate conjunctive clauses. Prefix a clause with `runtime` (`: runtime pre expr`) to check it when the program runs instead of at compile time; the same prefix applies to loop invariants (`: runtime invariant expr`).
 
 A match arm is `Pattern => Expr`, with no comma. Patterns are a wildcard, a constructor, or a constructor with binders. There are no nested patterns, guards, literal patterns, or `as` bindings.
 
@@ -7311,18 +7347,18 @@ Platform aliases such as `linux/amd64`, `darwin/arm64`, and `windows/amd64` are 
 
 ==== Release Mode
 
-`-release` removes generated runtime checks. It does not disable compile-time evaluation or remove test assertions.
+`-release` removes `runtime` contract checks. It does not disable compile-time verification or remove test assertions.
 
 [cols=",,",options="header",]
 |===
 |Check |Debug |Release
-|Compile-time contract folding |Yes |Yes
-|Constant-false contract rejection |Yes |Yes
-|Runtime preconditions |Yes |No
-|Runtime postconditions |Yes |No
-|Runtime loop invariants |Yes |No
-|Runtime checked-construction invariants |Yes |No
-|Runtime index bounds checks |Yes |Yes
+|Compile-time contract verification |Yes |Yes
+|Compile-time construction checks |Yes |Yes
+|`runtime` preconditions |Yes |No
+|`runtime` postconditions |Yes |No
+|`runtime` loop invariants |Yes |No
+|Checked-construction invariant checks |Yes |No
+|Index bounds checks |Yes |Yes
 |`assert` in tests |Yes |Yes
 |===
 

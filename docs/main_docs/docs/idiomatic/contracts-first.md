@@ -106,7 +106,7 @@ fn transfer(source Account, target Account, amount i64) Transfer
 => Transfer { src = source, dst = target }
 ```
 
-A pure predicate can be folded when its arguments are constant. An impure helper forces a runtime check.
+A pure predicate can be verified when its arguments are known. An impure helper cannot be reasoned about, so a clause that calls one must be marked `runtime`.
 
 ## Do Not Repeat Type Invariants
 

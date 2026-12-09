@@ -179,17 +179,17 @@ Platform aliases such as `linux/amd64`, `darwin/arm64`, and `windows/amd64` are 
 
 ## Release Mode
 
-`-release` removes generated runtime checks. It does not disable compile-time evaluation or remove test assertions.
+`-release` removes `runtime` contract checks. It does not disable compile-time verification or remove test assertions.
 
 | Check                                   | Debug | Release |
 | --------------------------------------- | ----- | ------- |
-| Compile-time contract folding           | Yes   | Yes     |
-| Constant-false contract rejection       | Yes   | Yes     |
-| Runtime preconditions                   | Yes   | No      |
-| Runtime postconditions                  | Yes   | No      |
-| Runtime loop invariants                 | Yes   | No      |
-| Runtime checked-construction invariants | Yes   | No      |
-| Runtime index bounds checks             | Yes   | Yes     |
+| Compile-time contract verification      | Yes   | Yes     |
+| Compile-time construction checks        | Yes   | Yes     |
+| `runtime` preconditions                 | Yes   | No      |
+| `runtime` postconditions                | Yes   | No      |
+| `runtime` loop invariants               | Yes   | No      |
+| Checked-construction invariant checks   | Yes   | No      |
+| Index bounds checks                     | Yes   | Yes     |
 | `assert` in tests                       | Yes   | Yes     |
 
 ## Formatting

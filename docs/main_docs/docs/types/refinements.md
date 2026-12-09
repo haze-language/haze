@@ -1,6 +1,6 @@
 ---
 title: Refinement Types
-description: Invariants on scalar types, composition, construction, patterns, assignment, and runtime checks.
+description: Invariants on scalar types, composition, construction, patterns, assignment, and checked construction.
 ---
 
 A refinement type has the same representation as a base type plus one or more invariants. The invariant is a boolean predicate over `self`. A value of the refinement type is guaranteed to satisfy it.
@@ -41,7 +41,7 @@ const LIMIT i32 = 100
 type Small = i32 : invariant self > 0 && self < LIMIT
 ```
 
-Preconditions and postconditions may call impure helpers, at the cost of runtime evaluation. A type invariant cannot.
+Preconditions and postconditions may call impure helpers only when the clause is marked `runtime`, because the verifier cannot reason about them. A type invariant cannot call an impure helper.
 
 ## Construction
 

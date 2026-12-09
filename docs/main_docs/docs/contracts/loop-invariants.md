@@ -1,6 +1,6 @@
 ---
 title: Loop Invariants
-description: Loop header invariants, boundaries, compile-time folding, and proof obligations.
+description: Loop header invariants, boundaries, compile-time proofs, and runtime checks.
 ---
 
 A loop invariant is a boolean predicate that must hold every time the loop reaches its header. Invariants are checked before the loop condition on each iteration, including before the first.
@@ -58,9 +58,9 @@ A `break` can leave the loop before a later header check.
 
 A for-in loop captures the list length at entry. The length is not re-read, so appending during iteration does not change the number of visits.
 
-## Runtime and Compile-Time Checks
+## Compile-Time Proofs and Runtime Checks
 
-A constant-false invariant is rejected during compile-time folding. Other invariants become runtime checks. A failure aborts with `loop invariant failed`.
+Loop invariants are proven at compile time by default. The verifier establishes the invariant at the loop header; a constant-false invariant is a compile error, and an invariant it cannot prove is reported by `-critic` but accepted.
 
 ```haze
 const floor = 1
@@ -71,13 +71,24 @@ for i in 0..4
 }
 ```
 
-In a pure function with known bounds, the evaluator can execute the loop and check the invariant on each iteration. The evaluator has a depth limit of 512 and an iteration limit of 100,000; a loop beyond those limits remains a runtime check.
+To check an invariant while the program runs instead, prefix it with `runtime`. A `runtime` invariant is never evaluated at compile time, so a constant violation is deferred to the loop:
 
-A for-in loop is not executed by the compile-time evaluator. Its invariants are always runtime checks.
+```haze
+fn main() {
+    const lower = 1
+    for i in 0..4
+        : runtime invariant lower > 3     // aborts when the loop runs
+    {
+        print(i)
+    }
+}
+```
+
+A failed `runtime` invariant aborts with `loop invariant failed`. `-release` removes these runtime checks; compile-time verification is unchanged.
 
 ## Checking, Not Assuming
 
-Loop invariants are checked, not assumed when proving a postcondition or another invariant. An invariant cannot make a postcondition compile under `-release`. If a postcondition depends on a property that holds because of the loop invariant, state the property in the postcondition as well or factor the loop into a function with its own contract.
+Loop invariants are checked, not assumed when proving a postcondition or another invariant. If a postcondition depends on a property that holds because of the loop invariant, state the property in the postcondition as well or factor the loop into a function with its own contract.
 
 ## Writing an Invariant
 
@@ -119,23 +130,24 @@ A defer inside a loop body runs at the end of each iteration. The next header ch
 
 ## Release Mode
 
-`-release` removes runtime loop-invariant checks. Compile-time folding remains, so a constant-false invariant is still rejected. Removing runtime checks is safe only when the invariant has been established by reasoning or testing.
+`-release` removes `runtime` loop-invariant checks. Compile-time verification remains, so a clause that is proven false is still rejected and a clause that is not proven is still reported by `-critic`.
 
 ## Summary
 
-| Loop form         | Invariant scope  | Compile-time evaluation                    |
+| Loop form         | Invariant scope  | Compile-time verification                  |
 | ----------------- | ---------------- | ------------------------------------------ |
-| `for i in lo..hi` | `i`, outer names | Pure loops with known bounds may be folded |
-| `for x in list`   | `x`, outer names | Not executed by the evaluator              |
-| `for condition`   | Outer names      | Pure loops with known bounds may be folded |
-| Bare `for`        | Outer names      | Not normally foldable                      |
+| `for i in lo..hi` | `i`, outer names | Proven from the loop range and body        |
+| `for x in list`   | `x`, outer names | Proven from the collection length          |
+| `for condition`   | Outer names      | Proven from narrowed condition facts       |
+| Bare `for`        | Outer names      | Proven from facts at the header            |
 
-| Property                     | Rule                                               |
-| ---------------------------- | -------------------------------------------------- |
-| Checked when                 | At the loop header, before the condition           |
-| Initial check                | Yes, before the first body execution               |
-| Terminal check               | Yes for range and for-in loops                     |
-| Multiple clauses             | All conjunctive                                    |
-| Failure                      | Abort at runtime; compile error when folded false  |
-| `-release`                   | Runtime checks removed; compile-time checks remain |
-| Used to prove postconditions | No                                                 |
+| Property                     | Rule                                                 |
+| ---------------------------- | ---------------------------------------------------- |
+| Checked when                 | At the loop header, before the condition             |
+| Initial check                | Yes, before the first body execution                 |
+| Terminal check               | Yes for range and for-in loops                       |
+| Multiple clauses             | All conjunctive                                      |
+| Default                      | Proven at compile time                               |
+| `runtime` clause             | Aborts at run time when false                        |
+| `-release`                   | `runtime` checks removed; compile-time proofs remain |
+| Used to prove postconditions | No                                                   |

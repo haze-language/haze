@@ -1,93 +1,113 @@
 ---
 title: Compile Time and Runtime
-description: What the evaluator proves, what becomes a runtime check, and release mode.
+description: How contracts are verified at compile time, and how to opt into runtime checks.
 ---
 
-The compile-time evaluator runs after type checking and folds what it can. Generated programs contain runtime checks for everything the evaluator could not decide.
-
-## Pipeline
-
-The compiler parses, resolves modules, checks types, and folds the checked program. Folding evaluates module constants to a fixed point, checks definition-time contracts, and evaluates pure function bodies where possible. A contract that evaluates to `false` is a compile error; `true` is discharged; anything else is emitted as a runtime check.
+Contracts are verified at **compile time** by default. The verifier proves a clause or rejects it when the facts show it is false. A clause it cannot prove is left alone (and reported by `-critic`). A clause is only checked when the program runs if it is explicitly prefixed with the `runtime` keyword.
 
 ```haze
-const LIMIT i32 = 10
-
 fn below(n i32) i32
-    : pre n < LIMIT
+    : pre n < 10
 => n
 
 fn main() {
-    print(below(3))      // folded and accepted
+    print(below(3))      // proven
     print(below(12))     // compile-time error
 }
 ```
 
-## Evaluator Support
+Add `runtime` to keep a check that depends on values the verifier cannot reason about, or that you want to enforce on real inputs:
 
-| Construct                                           | Evaluated at compile time                  | Note                                           |
-| --------------------------------------------------- | ------------------------------------------ | ---------------------------------------------- |
-| Integer, float, boolean, string literals            | Yes                                        | Fixed-width arithmetic                         |
-| Variables in the constant environment               | Yes                                        | Parameters are unknown unless constant         |
-| Unary `-`, `~`, `!`                                 | Yes                                        | Type-aware                                     |
-| Binary arithmetic, comparison, bitwise, shifts      | Yes                                        | Wrapping at the operand width                  |
-| `&&`, `\|\|`                                        | Yes                                        | Short-circuit                                  |
-| `if`                                                | Yes                                        | Only the selected branch                       |
-| Block expression                                    | Yes                                        | Final expression is the value                  |
-| `cast`, `trunc`                                     | Yes                                        | Fixed-width conversion                         |
-| Calls to non-generic functions with known arguments | Preconditions checked; pure body evaluated | Impure body not evaluated                      |
-| Field access, indexing                              | No                                         | Runtime check                                  |
-| Record literal, list literal                        | No                                         | Runtime check                                  |
-| `match`, `is`                                       | No                                         | Runtime check                                  |
-| Interpolation, lambda                               | No                                         | Runtime check                                  |
-| Generic function body                               | Checked per instantiation                  | Only bounded bodies are checked at declaration |
+```haze
+fn below(n i32) i32
+    : runtime pre n < 10
+=> n
+```
 
-The evaluator has a recursion depth limit of 512 and a loop iteration limit of 100,000. A computation beyond those limits remains a runtime check.
+The keyword is accepted on `pre`, `post`, and loop `invariant` clauses. A `runtime` clause is never evaluated at compile time, so even a constant violation is deferred to the running program:
+
+```haze
+fn main() {
+    const lower = 1
+    for i in 0..4
+        : runtime invariant lower > 3
+    {
+        print(i)
+    }
+}
+```
+
+## Pipeline
+
+The compiler parses, resolves modules, checks types, and verifies the checked program. Verification folds module constants to a fixed point and then proves each contract using interval arithmetic, path conditions, and small function summaries:
+
+- A clause that is provably true is discharged and disappears from codegen.
+- A clause that is provably false is a compile error at the clause and, for call-site obligations, at the call.
+- A clause that cannot be proven is accepted. Passing `-critic` prints these obligations as warnings, so an incomplete proof is visible without blocking a build. Such a clause is never checked at run time unless it is marked `runtime`.
+
+`runtime` clauses are left untouched by the verifier and are emitted as checks by codegen.
+
+## What the Verifier Decides
+
+The verifier tracks, for every expression, an integer interval, a linear form, and a container length (as a constant or a relation such as `xs.len - i`). It narrows those facts along `if`/`else` conditions and loop invariants and uses them to prove obligations.
+
+| Construct                                              | Verified at compile time                                  |
+| ------------------------------------------------------ | --------------------------------------------------------- |
+| Integer, float, boolean, string literals               | Yes                                                        |
+| Unary `-`, `~`, `!`                                    | Yes                                                        |
+| Binary arithmetic, comparison, bitwise, shifts         | Yes                                                        |
+| `&&`, `\|\|`                                            | Yes                                                        |
+| `if`, block expression                                 | Yes                                                        |
+| `cast`, `trunc`                                        | Yes                                                        |
+| Calls to non-generic functions                         | Yes, using preconditions and result summaries              |
+| Field access `.len`, indexing                          | Yes, from container-length facts and bounds reasoning      |
+| Record literal                                         | Yes, for field facts used by postconditions                |
+| `match`, `is`, interpolation, lambda                   | Limited                                                    |
+
+For a call, the verifier checks the callee's preconditions against the arguments, then records the callee's postconditions as facts about the result. This is how a chain such as `decode_u64(encode_u64(0), 0)` is proven: `encode_u64(0).len` is known to be at least `1` from its `post r => r.len > 0`, and `0` is compared against that length.
 
 ## Decision Matrix
 
 | Contract                            | Compile-time result                      | What happens                     |
 | ----------------------------------- | ---------------------------------------- | -------------------------------- |
-| Precondition at a call site         | All arguments known and true             | Accepted                         |
-| Precondition at a call site         | All arguments known and false            | Compile error at the call site   |
-| Precondition at a call site         | Not evaluable                            | Runtime check before the body    |
-| Precondition at definition          | Constant false independent of parameters | Compile error                    |
-| Precondition at definition          | Constant true independent of parameters  | Clause removed                   |
-| Postcondition on a pure function    | Body and result known and false          | Compile error                    |
-| Postcondition on a pure function    | Not evaluable                            | Runtime check at each return     |
-| Postcondition on an impure function | Never body-evaluated                     | Runtime check                    |
-| Postcondition                       | Constant false independent of the result | Compile error                    |
+| Precondition at a call site         | Proven                                   | Accepted                         |
+| Precondition at a call site         | Proven false                             | Compile error at the call site   |
+| Precondition at a call site         | Not proven                               | Accepted; reported by `-critic`   |
+| Precondition marked `runtime`       | —                                        | Runtime check before the body    |
+| Postcondition                       | Proven                                   | Accepted                         |
+| Postcondition                       | Proven false                             | Compile error                    |
+| Postcondition                       | Not proven                               | Accepted; reported by `-critic`   |
+| Postcondition marked `runtime`      | —                                        | Runtime check at each return     |
+| Loop invariant                      | Proven                                   | Accepted                         |
+| Loop invariant                      | Proven false                             | Compile error                    |
+| Loop invariant                      | Not proven                               | Accepted; reported by `-critic`   |
+| Loop invariant marked `runtime`     | —                                        | Runtime check each iteration     |
+| Normal construction                 | Constants and invariant proven           | Accepted                         |
 | Normal construction                 | Constants and invariant false            | Compile error                    |
-| Normal construction                 | Constants and invariant true             | Accepted, no runtime check       |
-| Normal construction                 | Runtime value                            | Compile error; use `?`           |
-| Checked construction                | Provable                                 | Warning: redundant check         |
-| Checked construction                | Known false                              | Compile error                    |
-| Checked construction                | Runtime value                            | Runtime check; error on failure  |
-| Loop invariant                      | Constant false                           | Compile error                    |
-| Loop invariant                      | Constant true                            | Clause removed                   |
-| Loop invariant                      | Not decidable                            | Runtime check at the loop header |
+| Checked construction `T { .. }?`    | Invariant may fail                       | Returns `Error` at runtime       |
 
 ## Runtime Failures
 
-A failed runtime precondition, postcondition, or loop invariant aborts. It does not return an error value. Expected failure belongs in `Result`.
+A failed `runtime` precondition, postcondition, or loop invariant aborts the program; it does not return an error value. Expected failure belongs in `Result`, or in checked construction.
 
 ## Release Mode
 
-`-release` removes runtime preconditions, postconditions, loop invariants, and checked-construction invariant checks. It does not disable compile-time folding and does not remove index bounds checks.
+`-release` removes every `runtime` check. Compile-time verification is unchanged, so a clause that is proven false is still rejected and a clause that is not proven is still left alone (and still reported by `-critic`).
 
 | Check                                   | Debug build | `-release` |
 | --------------------------------------- | ----------- | ---------- |
-| Compile-time contract folding           | Yes         | Yes        |
-| Compile-time definition checks          | Yes         | Yes        |
-| Runtime preconditions                   | Yes         | No         |
-| Runtime postconditions                  | Yes         | No         |
-| Runtime loop invariants                 | Yes         | No         |
-| Runtime checked-construction invariants | Yes         | No         |
+| Compile-time contract verification      | Yes         | Yes        |
+| Compile-time construction checks         | Yes         | Yes        |
+| `runtime` preconditions                 | Yes         | No         |
+| `runtime` postconditions                | Yes         | No         |
+| `runtime` loop invariants               | Yes         | No         |
+| Checked-construction invariant checks   | Yes         | No         |
 | Index bounds checks                     | Yes         | Yes        |
 | `assert` in tests                       | Yes         | Yes        |
 
-## Why the Evaluator Is Concrete
+## Why Clauses Are Proven, Not Just Checked
 
-The evaluator does not perform range analysis or symbolic reasoning. A contract such as `r >= 0 && r <= n` is checked by evaluating `r` and `n` when both are known. It is not used to prove that a multiplication cannot overflow. A contract should state a property the evaluator can decide when the inputs are constants, and remain meaningful as a runtime check otherwise.
+The verifier is a static analyzer, not a concrete evaluator. It reasons over ranges and relations: `r >= 0 && r <= n` is proven from the facts tracked for `r` and `n`, not by running the function. The verifier never turns an unproven clause into a runtime check; use `runtime` to check a specific clause while the program runs, and `-release` to drop those checks in production builds.
 
 ## Placement
 
@@ -95,6 +115,6 @@ Place a precondition where the obligation belongs to the caller and a postcondit
 
 ## Debugging
 
-A compile-time failure points at the clause and, when relevant, the call site. The message names the failing comparison and the values that made it false. A runtime failure names the kind of check. The usual causes are an argument outside the documented domain, a parameter mutated after the precondition was checked, or a postcondition that refers to a field the implementation did not set as expected.
+A compile-time failure points at the clause and, when relevant, the call site. The message names the failing comparison and the facts known at that point. Add `-critic` to see every obligation the verifier could not discharge. The usual causes are an argument outside the documented domain, a fact the verifier cannot track (such as a value returned by an impure helper), or a postcondition over a value the verifier does not summarise.
 
-If the caller can legitimately pass the value, the precondition is too strong. If the callee can legitimately return the value, the postcondition is too strong. If neither is true, the implementation is wrong.
+If the caller can legitimately pass the value, the precondition is too strong. If the callee can legitimately return the value, the postcondition is too strong. If neither is true, the implementation is wrong. If the property genuinely depends on runtime input, mark the clause `runtime`.

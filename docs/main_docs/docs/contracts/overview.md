@@ -3,7 +3,7 @@ title: Contracts
 description: The design-by-contract model, clause kinds, and compiler guarantees.
 ---
 
-A contract is a boolean expression stating an obligation or guarantee, written next to the code it describes. Contracts are evaluated at compile time when the compiler has enough information, at runtime otherwise, and are removed by `-release`.
+A contract is a boolean expression stating an obligation or guarantee, written next to the code it describes. Contracts are verified at compile time. A clause is only checked when the program runs if it is prefixed with the `runtime` keyword; those runtime checks are removed by `-release`.
 
 ## Contract Forms
 
@@ -41,7 +41,7 @@ fn withdraw(account Account, amount i64) Account
 
 ## Compile Time and Runtime
 
-The compiler contains a constant evaluator that runs after type checking. It folds module constants, evaluates pure functions with constant arguments, and checks every contract it can decide. A contract that evaluates to `false` is an error. One that evaluates to `true` is discharged. One that cannot be decided becomes a runtime check.
+The verifier runs after type checking and proves contracts with interval arithmetic, path conditions, and function summaries. A clause that is proven true is discharged. A clause that is proven false is a compile error. A clause that cannot be proven is accepted and reported by `-critic`; it is never turned into a runtime check unless marked `runtime`.
 
 ```haze
 fn half(n i32) i32
@@ -50,33 +50,35 @@ fn half(n i32) i32
 => n / 2
 
 fn main() {
-    print(half(10))      // checked at compile time
+    print(half(10))      // proven at compile time
     print(half(7))       // compile-time error: precondition fails
 }
 ```
 
+If a property depends on a value the verifier cannot track, mark the clause `runtime`. It is then checked when the program runs and removed by `-release`:
+
 ```haze
-fn show(n i32) {
-    print(half(n))       // runtime check
-}
+fn half(n i32) i32
+    : runtime pre n % 2 == 0
+=> n / 2
 ```
 
-The evaluator does not perform range analysis, relational reasoning, or symbolic algebra. It evaluates constants, pure function calls, arithmetic, comparisons, short-circuit logic, and a few control-flow expressions. Anything else remains a runtime check. See [Compile Time and Runtime](compile-time-and-runtime.md).
+See [Compile Time and Runtime](compile-time-and-runtime.md).
 
 ## Failure
 
-A failed runtime precondition, postcondition, or loop invariant aborts the program. A contract violation is a programming error and is not modelled as a value.
+A contract violation that is caught at compile time is a compile error. A failed `runtime` precondition, postcondition, or loop invariant aborts the program when it runs. A contract violation is a programming error and is not modelled as a value.
 
 Expected failure is modelled with `Result`. Checked construction `T { ... }?` returns an error value when an invariant does not hold.
 
-| Situation                                  | Mechanism      | Failure behaviour          |
-| ------------------------------------------ | -------------- | -------------------------- |
-| Input outside the function's domain        | Precondition   | Abort (caller bug)         |
-| Callee breaks its guarantee                | Postcondition  | Abort (implementation bug) |
-| Loop does not maintain its invariant       | Loop invariant | Abort (implementation bug) |
-| Expected operation failure                 | `Result[T, E]` | Returned as `Error`        |
-| Expected absence                           | `Option[T]`    | Returned as `None`         |
-| Runtime value may violate a type invariant | `T { ... }?`   | Returned as `Error`        |
+| Situation                                  | Mechanism      | Failure behaviour                          |
+| ------------------------------------------ | -------------- | ------------------------------------------ |
+| Input outside the function's domain        | Precondition   | Compile error; `runtime` aborts at run time |
+| Callee breaks its guarantee                | Postcondition  | Compile error; `runtime` aborts at run time |
+| Loop does not maintain its invariant       | Loop invariant | Compile error; `runtime` aborts at run time |
+| Expected operation failure                 | `Result[T, E]` | Returned as `Error`                        |
+| Expected absence                           | `Option[T]`    | Returned as `None`                         |
+| Runtime value may violate a type invariant | `T { ... }?`   | Returned as `Error`                        |
 
 ## Scope
 
@@ -97,7 +99,7 @@ A type invariant uses `self` for a refinement and field names for a record. A lo
 
 `: FactorialCond(n)` applies a named contract. The compiler expands its clauses with the supplied arguments and checks them as if written inline. Expansion is capture-safe; recursive composition is rejected.
 
-There is no separate conformance proof. The function receives the clauses, and the ordinary compile-time and runtime checks decide whether they hold.
+There is no separate conformance proof. The function receives the clauses, and the ordinary compile-time verification decides whether they hold (or, for `runtime` clauses, the runtime check does).
 
 ## Contracts and Types
 
