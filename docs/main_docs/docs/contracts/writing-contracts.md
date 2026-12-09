@@ -174,7 +174,7 @@ fn main() {
 }
 ```
 
-With non-constant arguments, the verifier uses the argument facts it has. If it cannot prove the precondition at the call site, the clause is accepted and reported by `-critic`; mark the precondition `runtime` to check it while the program runs.
+With non-constant arguments, the verifier uses the argument facts it has. If it cannot prove the precondition at the call site, the clause is accepted and reported by `-critic` (`-strict` makes it an error); mark the precondition `runtime` to check it while the program runs.
 
 ## Purity and Folding
 
@@ -183,20 +183,13 @@ A pure function is evaluated during compile-time folding when its arguments are 
 The evaluator supports literals, variables, unary and binary operators, casts, short-circuit logic, `if`, block expressions, and calls to non-generic functions with known arguments. It does not evaluate field access, indexing, record literals, list literals, `match`, `is`, interpolation, or lambdas.
 
 ```haze
-type Account {
-    id      i32
-    balance i64
-}
-
-pure fn solvent(account Account) bool => account.balance >= 0
-
-fn deposit(account Account, amount i64) Account
+fn deposit(balance i64, amount i64) i64
     : pre amount > 0
-    : post r => r.balance == account.balance + amount
-=> Account { id = account.id, balance = account.balance + amount }
+    : post r => r == balance + amount
+=> balance + amount
 ```
 
-The verifier tracks field facts for record literals, so this postcondition is proven for the fields it can follow. See [Compile Time and Runtime](compile-time-and-runtime.md).
+The verifier follows integer and container-length facts. It does not yet decompose record fields, so a postcondition such as `r.balance == account.balance + amount` is left unproved. Encode that property as a record invariant, or return the field value from a scalar helper with its own contract. See [Compile Time and Runtime](compile-time-and-runtime.md).
 
 ## Generic Functions
 

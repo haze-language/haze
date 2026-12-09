@@ -60,7 +60,7 @@ A for-in loop captures the list length at entry. The length is not re-read, so a
 
 ## Compile-Time Proofs and Runtime Checks
 
-Loop invariants are proven at compile time by default. The verifier establishes the invariant at the loop header; a constant-false invariant is a compile error, and an invariant it cannot prove is reported by `-critic` but accepted.
+Loop invariants are proven at compile time by default. For a range loop the verifier checks three things: the invariant holds at the first header, it is re-established by one arbitrary iteration of the body, and it still holds at the final header when that header is reachable. A constant-false invariant is a compile error, and an invariant it cannot prove is reported by `-critic` but accepted. `-strict` turns those unproven invariants into compile errors.
 
 ```haze
 const floor = 1
@@ -88,7 +88,7 @@ A failed `runtime` invariant aborts with `loop invariant failed`. `-release` rem
 
 ## Checking, Not Assuming
 
-Loop invariants are checked, not assumed when proving a postcondition or another invariant. If a postcondition depends on a property that holds because of the loop invariant, state the property in the postcondition as well or factor the loop into a function with its own contract.
+An invariant is assumed only while proving that the loop body re-establishes it. It is not assumed when proving a postcondition or another invariant after the loop. If a postcondition depends on a property that holds because of the loop invariant, state the property in the postcondition as well or factor the loop into a function with its own contract.
 
 ## Writing an Invariant
 
@@ -136,18 +136,20 @@ A defer inside a loop body runs at the end of each iteration. The next header ch
 
 | Loop form         | Invariant scope  | Compile-time verification                  |
 | ----------------- | ---------------- | ------------------------------------------ |
-| `for i in lo..hi` | `i`, outer names | Proven from the loop range and body        |
-| `for x in list`   | `x`, outer names | Proven from the collection length          |
-| `for condition`   | Outer names      | Proven from narrowed condition facts       |
-| Bare `for`        | Outer names      | Proven from facts at the header            |
+| `for i in lo..hi` | `i`, outer names | Entry, body preservation, and reachable boundary |
+| `for x in list`   | `x`, outer names | Entry and body preservation                      |
+| `for condition`   | Outer names      | Entry and body preservation                      |
+| Bare `for`        | Outer names      | Entry and body preservation                      |
 
 | Property                     | Rule                                                 |
 | ---------------------------- | ---------------------------------------------------- |
 | Checked when                 | At the loop header, before the condition             |
 | Initial check                | Yes, before the first body execution                 |
-| Terminal check               | Yes for range and for-in loops                       |
+| Preservation check           | Yes, after an arbitrary iteration of the body        |
+| Terminal check               | Yes for range loops when the final header is reachable |
 | Multiple clauses             | All conjunctive                                      |
 | Default                      | Proven at compile time                               |
+| Unproven clause              | `-critic` warns; `-strict` makes it an error         |
 | `runtime` clause             | Aborts at run time when false                        |
 | `-release`                   | `runtime` checks removed; compile-time proofs remain |
 | Used to prove postconditions | No                                                   |

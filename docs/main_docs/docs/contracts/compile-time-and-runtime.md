@@ -3,7 +3,7 @@ title: Compile Time and Runtime
 description: How contracts are verified at compile time, and how to opt into runtime checks.
 ---
 
-Contracts are verified at **compile time** by default. The verifier proves a clause or rejects it when the facts show it is false. A clause it cannot prove is left alone (and reported by `-critic`). A clause is only checked when the program runs if it is explicitly prefixed with the `runtime` keyword.
+Contracts are verified at **compile time** by default. The verifier proves a clause or rejects it when the facts show it is false. A clause it cannot prove is left alone (reported by `-critic`, and a compile error with `-strict`). A clause is only checked when the program runs if it is explicitly prefixed with the `runtime` keyword.
 
 ```haze
 fn below(n i32) i32
@@ -43,7 +43,7 @@ The compiler parses, resolves modules, checks types, and verifies the checked pr
 
 - A clause that is provably true is discharged and disappears from codegen.
 - A clause that is provably false is a compile error at the clause and, for call-site obligations, at the call.
-- A clause that cannot be proven is accepted. Passing `-critic` prints these obligations as warnings, so an incomplete proof is visible without blocking a build. Such a clause is never checked at run time unless it is marked `runtime`.
+- A clause that cannot be proven is accepted. Passing `-critic` prints these obligations as warnings, so an incomplete proof is visible without blocking a build. Passing `-strict` promotes them to compile errors, so a build succeeds only when every obligation was discharged. Such a clause is never checked at run time unless it is marked `runtime`.
 
 `runtime` clauses are left untouched by the verifier and are emitted as checks by codegen.
 
@@ -61,7 +61,7 @@ The verifier tracks, for every expression, an integer interval, a linear form, a
 | `cast`, `trunc`                                        | Yes                                                        |
 | Calls to non-generic functions                         | Yes, using preconditions and result summaries              |
 | Field access `.len`, indexing                          | Yes, from container-length facts and bounds reasoning      |
-| Record literal                                         | Yes, for field facts used by postconditions                |
+| Record literal                                         | Yes, for construction checks; field facts are not yet propagated to postconditions |
 | `match`, `is`, interpolation, lambda                   | Limited                                                    |
 
 For a call, the verifier checks the callee's preconditions against the arguments, then records the callee's postconditions as facts about the result. This is how a chain such as `decode_u64(encode_u64(0), 0)` is proven: `encode_u64(0).len` is known to be at least `1` from its `post r => r.len > 0`, and `0` is compared against that length.
@@ -72,15 +72,15 @@ For a call, the verifier checks the callee's preconditions against the arguments
 | ----------------------------------- | ---------------------------------------- | -------------------------------- |
 | Precondition at a call site         | Proven                                   | Accepted                         |
 | Precondition at a call site         | Proven false                             | Compile error at the call site   |
-| Precondition at a call site         | Not proven                               | Accepted; reported by `-critic`   |
+| Precondition at a call site         | Not proven                               | Accepted; `-critic` warns; `-strict` errors |
 | Precondition marked `runtime`       | —                                        | Runtime check before the body    |
 | Postcondition                       | Proven                                   | Accepted                         |
 | Postcondition                       | Proven false                             | Compile error                    |
-| Postcondition                       | Not proven                               | Accepted; reported by `-critic`   |
+| Postcondition                       | Not proven                               | Accepted; `-critic` warns; `-strict` errors |
 | Postcondition marked `runtime`      | —                                        | Runtime check at each return     |
 | Loop invariant                      | Proven                                   | Accepted                         |
 | Loop invariant                      | Proven false                             | Compile error                    |
-| Loop invariant                      | Not proven                               | Accepted; reported by `-critic`   |
+| Loop invariant                      | Not proven                               | Accepted; `-critic` warns; `-strict` errors |
 | Loop invariant marked `runtime`     | —                                        | Runtime check each iteration     |
 | Normal construction                 | Constants and invariant proven           | Accepted                         |
 | Normal construction                 | Constants and invariant false            | Compile error                    |
@@ -92,7 +92,7 @@ A failed `runtime` precondition, postcondition, or loop invariant aborts the pro
 
 ## Release Mode
 
-`-release` removes every `runtime` check. Compile-time verification is unchanged, so a clause that is proven false is still rejected and a clause that is not proven is still left alone (and still reported by `-critic`).
+`-release` removes every `runtime` check. Compile-time verification is unchanged, so a clause that is proven false is still rejected and a clause that is not proven is still left alone (reported by `-critic`, and a compile error with `-strict`).
 
 | Check                                   | Debug build | `-release` |
 | --------------------------------------- | ----------- | ---------- |
@@ -104,6 +104,10 @@ A failed `runtime` precondition, postcondition, or loop invariant aborts the pro
 | Checked-construction invariant checks   | Yes         | No         |
 | Index bounds checks                     | Yes         | Yes        |
 | `assert` in tests                       | Yes         | Yes        |
+
+## Strict Mode
+
+`-strict` runs the same verifier but treats every clause it cannot discharge as a compile error. It does not add reasoning power; it makes the proof boundary explicit. Use it in CI when "accepted but unproved" is not acceptable, and use `runtime` for clauses that genuinely depend on values outside the verifier's domain.
 
 ## Why Clauses Are Proven, Not Just Checked
 
