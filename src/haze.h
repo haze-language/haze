@@ -525,6 +525,8 @@ struct ImplDecl {
 struct Warning {
     Pos pos;
     std::string message;
+    bool critic = false;
+    std::vector<std::string> notes;
 };
 
 struct Program {
@@ -542,6 +544,9 @@ struct Program {
     bool release = false;
     bool immix_real = true;
     bool profile = false;
+    // Report obligations the solver could not discharge. Off by default so an
+    // unprovable (but not provably false) contract never blocks a build.
+    bool critic = false;
     // True for the module that owns `main`; only that module's incompleteness
     // is a hard error, other modules report their obligations as warnings.
     bool roots = false;
