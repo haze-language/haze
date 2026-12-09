@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(haze VERSION 0.0.4 LANGUAGES C CXX)
 
+option(HAZE_STATIC "Link the haze executable statically" ON)
+
 # Performance-sensitive runtime and code generator: default to an optimized
 # build when we did not ask for a specific configuration.
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -243,14 +245,35 @@ target_include_directories(haze PRIVATE
     src
     "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(haze PRIVATE hazert qbe yices)
-if(GMP_LIBRARY)
-    target_link_libraries(haze PRIVATE "${GMP_LIBRARY}")
+set(HAZE_GMP_LIBRARY "${GMP_LIBRARY}")
+if(HAZE_STATIC AND HAZE_GMP_LIBRARY MATCHES "\\.(so|dylib)")
+    string(REGEX REPLACE "\\.(so|dylib).*$" ".a" HAZE_GMP_STATIC "${HAZE_GMP_LIBRARY}")
+    if(EXISTS "${HAZE_GMP_STATIC}")
+        set(HAZE_GMP_LIBRARY "${HAZE_GMP_STATIC}")
+    else()
+        message(FATAL_ERROR
+            "HAZE_STATIC requires a static GMP library, but only found "
+            "${HAZE_GMP_LIBRARY}")
+    endif()
+endif()
+if(HAZE_GMP_LIBRARY)
+    target_link_libraries(haze PRIVATE "${HAZE_GMP_LIBRARY}")
 endif()
 if(UNIX)
     target_link_libraries(haze PRIVATE m)
 endif()
 if(WIN32)
     target_link_libraries(haze PRIVATE advapi32 user32)
+endif()
+if(HAZE_STATIC)
+    if(MSVC)
+        set_property(TARGET haze PROPERTY MSVC_RUNTIME_LIBRARY
+            "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    elseif(APPLE)
+        message(WARNING "HAZE_STATIC is not supported on macOS; linking dynamically")
+    else()
+        target_link_options(haze PRIVATE -static)
+    endif()
 endif()
 
 find_package(Threads REQUIRED)
