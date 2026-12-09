@@ -5,7 +5,8 @@
 //
 //   proven  - the obligation holds; codegen emits nothing
 //   refuted - the obligation cannot hold; compile error at the site
-//   unknown - the obligation cannot be decided; compile error with guidance
+//   unknown - the obligation cannot be decided; accepted by default,
+//             reported by `-critic`, and a compile error under `-strict`
 
 #include "haze.h"
 
@@ -560,8 +561,18 @@ private:
     void walk_if(const Expr& e, Frame& fr);
     void walk_match_stmt(const Expr& e, Frame& fr);
     void walk_for_range(const Stmt& s, Frame& fr);
+    void walk_for_in(const Stmt& s, Frame& fr);
     void walk_for_cond(const Stmt& s, Frame& fr);
     void check_loop_invariants(const Stmt& s, const FactsMap& facts);
+    void check_loop_invariant_step(const Stmt& s, const FactsMap& facts,
+                                   const std::unordered_set<std::string>& mutated,
+                                   const std::vector<bool>& assumed, const std::string& loop_var,
+                                   const std::string& phase, bool skip_stale);
+    void assume_loop_invariants(const Stmt& s, FactsMap& facts,
+                                std::vector<bool>* assumed = nullptr);
+    bool invariant_touches_assigned(const Expr& inv, const std::unordered_set<std::string>& mutated,
+                                    const std::string& loop_var) const;
+    bool body_has_early_exit(const Block& body);
     void derive_invariants(const Stmt& s, FactsMap& out, const Frame& body);
     void check_postconditions(Frame& fr, const Expr* result_expr, const Info& result);
 
@@ -1307,10 +1318,24 @@ Info Engine::eval_concat(const Expr& e, const Info& a, const Info& b) {
     out.set = true;
     out.kind = a.kind;
     out.ty = e.ty ? e.ty : a.ty;
-    if (a.has_len_form && b.has_len_form) {
+    auto length_form = [](const Info& value, Form& form) {
+        if (value.has_len_form) {
+            form = value.len_form;
+            return true;
+        }
+        if (value.has_len && value.len_iv.points_at(value.len_iv.lo)) {
+            form = Form::constant(value.len_iv.lo);
+            return true;
+        }
+        return false;
+    };
+    Form left_form, right_form;
+    bool left_known = length_form(a, left_form);
+    bool right_known = length_form(b, right_form);
+    if (left_known && right_known) {
         out.has_len_form = true;
-        out.len_form = a.len_form;
-        out.len_form.add(b.len_form);
+        out.len_form = left_form;
+        out.len_form.add(right_form);
     } else if (a.has_len && a.len_iv.has_lower() && b.has_len && b.len_iv.has_lower()) {
         out.has_len = true;
         long long lo = a.len_iv.lo + b.len_iv.lo;
@@ -1428,7 +1453,7 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
                 for (auto& ub : a.ubs) {
                     if (ub.key != b.id_key)
                         continue;
-                    if (!ub.strict || (ub.off < 0))
+                    if (op == "<=" || ub.strict || ub.off < 0)
                         return Tri::True;
                 }
             }
@@ -1457,8 +1482,17 @@ Info Engine::eval_binary(const Expr& e, FactsMap& facts) {
             return out;
         }
         Info b = eval(*e.rhs, facts);
-        if (a.truth && b.truth)
-            out.truth = e.op == "&&" ? (*a.truth && *b.truth) : (*a.truth || *b.truth);
+        if (e.op == "&&") {
+            if ((a.truth && !*a.truth) || (b.truth && !*b.truth))
+                out.truth = false;
+            else if (a.truth && b.truth)
+                out.truth = true;
+        } else {
+            if ((a.truth && *a.truth) || (b.truth && *b.truth))
+                out.truth = true;
+            else if (a.truth && b.truth)
+                out.truth = false;
+        }
         return out;
     }
     Info a = eval(*e.lhs, facts);
@@ -2102,7 +2136,8 @@ void Engine::narrow_len_literal(FactsMap& facts, const Expr& len_expr, const std
             *dead = true;
         iv.meet(Interval::point(literal));
         info.has_len = true;
-        info.has_len_form = false;
+        info.has_len_form = true;
+        info.len_form = Form::constant(literal);
     } else if (op == "!=") {
         if (point && iv.lo == literal)
             *dead = true;
@@ -2177,6 +2212,32 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
         return;
     }
 
+    if (wanted && op == "==") {
+        std::string lpath = path_of(*cond.lhs);
+        std::string rpath = path_of(*cond.rhs);
+        if (!lpath.empty() && !rpath.empty() && lpath != rpath) {
+            auto lit = facts.find(lpath);
+            auto rit = facts.find(rpath);
+            if (lit != facts.end() && rit != facts.end() && is_int_kind(lit->second.kind) &&
+                is_int_kind(rit->second.kind)) {
+                auto self_form = [](const Info& info, const std::string& path) {
+                    return info.has_form && info.form.denom == 1 && info.form.offset == 0 &&
+                           info.form.terms.size() == 1 &&
+                           info.form.terms.begin()->first == key_of_path(path) &&
+                           info.form.terms.begin()->second == 1;
+                };
+                bool prefer_rhs = self_form(rit->second, rpath) && !self_form(lit->second, lpath);
+                const std::string& rep_path = prefer_rhs ? rpath : lpath;
+                const std::string& other_path = prefer_rhs ? lpath : rpath;
+                Info rep = prefer_rhs ? rit->second : lit->second;
+                invalidate_sweep(facts, other_path);
+                rep.mark_dep(rep_path);
+                facts.insert_or_assign(other_path, std::move(rep));
+                return;
+            }
+        }
+    }
+
     if (is_len_expr(*cond.lhs) || is_len_expr(*cond.rhs)) {
         const Expr& len_side = is_len_expr(*cond.lhs) ? *cond.lhs : *cond.rhs;
         const Expr& other_side = is_len_expr(*cond.lhs) ? *cond.rhs : *cond.lhs;
@@ -2206,7 +2267,12 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
                 info.len_iv.meet(Interval::range(other.iv.lo, other.iv.hi));
         }
         info.has_len = true;
-        info.has_len_form = false;
+        if (lop == "==" && other.has_form) {
+            info.has_len_form = true;
+            info.len_form = other.form;
+        } else {
+            info.has_len_form = false;
+        }
         info.len_iv.meet(Interval::at_least(0));
     }
 
@@ -2330,6 +2396,10 @@ void Engine::report_error(Error err) {
 }
 
 void Engine::report_unproven(Error err) {
+    if (program_.strict) {
+        report_error(std::move(err));
+        return;
+    }
     if (!program_.critic)
         return;
     warn_critic(err.pos, err.what(), err.notes);
@@ -2696,8 +2766,7 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
         walk_for_cond(s, fr);
         return;
     case Stmt::Kind::ForIn:
-        if (s.expr)
-            eval(*s.expr, fr.facts);
+        walk_for_in(s, fr);
         return;
     case Stmt::Kind::Break:
         fr.flow.broke = true;
@@ -2717,9 +2786,6 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
 void Engine::walk_assign(const Stmt& s, Frame& fr) {
     if (!s.expr || !s.rhs)
         return;
-    bool list_push = s.expr->kind == Expr::Kind::Var && s.op == "+=" &&
-                     s.rhs->kind == Expr::Kind::List && s.expr->ty &&
-                     s.expr->ty->kind == Type::Kind::List;
     Info rhs = eval(*s.rhs, fr.facts);
     if (s.expr->kind != Expr::Kind::Var && s.expr->kind != Expr::Kind::Field) {
         if (s.expr->kind == Expr::Kind::Index)
@@ -2734,16 +2800,6 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
     std::string path = path_of(*s.expr);
     if (path.empty())
         return;
-    if (list_push) {
-        invalidate_sweep(fr.facts, path);
-        Info grown = unknown_with_type(s.expr->ty);
-        grown.kind = Info::K::List;
-        grown.has_len = true;
-        grown.len_iv = Interval::at_least(1);
-        grown.mark_dep(path);
-        fr.facts.insert_or_assign(path, grown);
-        return;
-    }
     if (s.op == "+=" && s.expr->ty && s.expr->ty->kind == Type::Kind::List) {
         Info existing = eval(*s.expr, fr.facts);
         if (existing.known() && is_container_kind(existing.kind) &&
@@ -2755,6 +2811,16 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
             fr.facts.insert_or_assign(path, combined);
             return;
         }
+        Info grown = unknown_with_type(s.expr->ty);
+        grown.kind = Info::K::List;
+        grown.has_len = true;
+        grown.len_iv = Interval::at_least(1);
+        if (rhs.known() && rhs.has_len && rhs.len_iv.has_lower())
+            grown.len_iv = Interval::at_least(std::max(1LL, rhs.len_iv.lo));
+        grown.mark_dep(path);
+        invalidate_sweep(fr.facts, path);
+        fr.facts.insert_or_assign(path, grown);
+        return;
     }
     if (!rhs.known())
         rhs = unknown_with_type(s.expr->ty);
@@ -2929,6 +2995,110 @@ void Engine::check_loop_invariants(const Stmt& s, const FactsMap& facts) {
     }
 }
 
+void Engine::assume_loop_invariants(const Stmt& s, FactsMap& facts, std::vector<bool>* assumed) {
+    if (assumed)
+        assumed->assign(s.invariants.size(), false);
+    for (size_t i = 0; i < s.invariants.size(); i++) {
+        auto& inv = s.invariants[i];
+        if (!inv || (i < s.invariants_runtime.size() && s.invariants_runtime[i]))
+            continue;
+        bool dead = false;
+        narrow(*inv, facts, true, &dead);
+        if (assumed) {
+            FactsMap check = facts;
+            std::vector<std::pair<std::string, Info>> names;
+            bool refuted = false;
+            (*assumed)[i] = judge(*inv, check, std::nullopt, names, &refuted) == Tri::True;
+        }
+    }
+}
+
+bool Engine::invariant_touches_assigned(const Expr& inv,
+                                        const std::unordered_set<std::string>& mutated,
+                                        const std::string& loop_var) const {
+    std::unordered_set<std::string> mentioned;
+    collect_paths(inv, mentioned);
+    for (auto& name : mentioned) {
+        if (!loop_var.empty() && name == loop_var)
+            continue;
+        if (mutated.count(name))
+            return true;
+        for (auto& path : mutated)
+            if (path.size() > name.size() && path.compare(0, name.size(), name) == 0 &&
+                path[name.size()] == '.')
+                return true;
+    }
+    return false;
+}
+
+void Engine::check_loop_invariant_step(const Stmt& s, const FactsMap& facts,
+                                       const std::unordered_set<std::string>& mutated,
+                                       const std::vector<bool>& assumed,
+                                       const std::string& loop_var, const std::string& phase,
+                                       bool skip_stale) {
+    for (size_t i = 0; i < s.invariants.size(); i++) {
+        auto& inv = s.invariants[i];
+        if (!inv || (i < s.invariants_runtime.size() && s.invariants_runtime[i]))
+            continue;
+        if (skip_stale && invariant_touches_assigned(*inv, mutated, loop_var))
+            continue;
+        FactsMap local = facts;
+        std::vector<std::pair<std::string, Info>> result_names;
+        bool refuted = false;
+        Tri t = judge(*inv, local, std::nullopt, result_names, &refuted);
+        if (t == Tri::True)
+            continue;
+        bool may_refute = (i < assumed.size() && assumed[i]) ||
+                          !invariant_touches_assigned(*inv, mutated, loop_var);
+        std::string hint = state_hint(facts, *inv);
+        if (t == Tri::False && may_refute) {
+            Error err("loop invariant does not hold " + phase, inv->pos);
+            err.at(inv->end);
+            err.label(inv->pos, inv->end, "this loop invariant");
+            if (!hint.empty())
+                err.note(hint);
+            err.hint("the body must re-establish the invariant on every iteration");
+            report_error(std::move(err));
+            continue;
+        }
+        Error err("loop invariant could not be verified " + phase, inv->pos);
+        err.at(inv->end);
+        err.label(inv->pos, inv->end, "this loop invariant");
+        if (!hint.empty())
+            err.note(hint);
+        err.hint("the body must re-establish the invariant on every iteration");
+        report_unproven(std::move(err));
+    }
+}
+
+bool Engine::body_has_early_exit(const Block& body) {
+    for (auto& s : body.stmts) {
+        if (s->kind == Stmt::Kind::Break || s->kind == Stmt::Kind::Continue ||
+            s->kind == Stmt::Kind::Return)
+            return true;
+        if (s->kind == Stmt::Kind::ForRange || s->kind == Stmt::Kind::ForCond ||
+            s->kind == Stmt::Kind::ForIn)
+            continue;
+        if (s->block && body_has_early_exit(*s->block))
+            return true;
+        if (s->expr && s->expr->kind == Expr::Kind::If) {
+            if (s->expr->then_e && s->expr->then_e->kind == Expr::Kind::Block &&
+                s->expr->then_e->block && body_has_early_exit(*s->expr->then_e->block))
+                return true;
+            if (s->expr->else_e && s->expr->else_e->kind == Expr::Kind::Block &&
+                s->expr->else_e->block && body_has_early_exit(*s->expr->else_e->block))
+                return true;
+        }
+        if (s->expr && s->expr->kind == Expr::Kind::Match) {
+            for (auto& arm : s->expr->arms)
+                if (arm.body && arm.body->kind == Expr::Kind::Block && arm.body->block &&
+                    body_has_early_exit(*arm.body->block))
+                    return true;
+        }
+    }
+    return false;
+}
+
 void Engine::derive_invariants(const Stmt& s, FactsMap& out, const Frame& body) {
     (void)body;
     std::vector<LoopPush> pushes;
@@ -2997,88 +3167,86 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         hi = eval(*s.hi, fr.facts);
     TypePtr it = s.lo ? s.lo->ty : nullptr;
 
+    FactsMap header = pre;
+    long long lo_point = 0;
+    bool lo_is_point =
+        lo.known() && lo.has_iv && lo.iv.has_lower() && lo.iv.has_upper() && lo.iv.lo == lo.iv.hi;
+    if (lo_is_point) {
+        lo_point = lo.iv.lo;
+        if (s.hi) {
+            bool dead = false;
+            if (is_len_expr(*s.hi))
+                narrow_len_literal(header, *s.hi, ">=", lo_point, &dead);
+            else
+                narrow_int_literal(header, *s.hi, ">=", lo_point, &dead);
+            if (!dead)
+                hi = eval(*s.hi, header);
+        }
+    }
+
+    bool empty = false;
+    if (s.lo && s.hi && lo.has_iv && lo.has_lower() && hi.has_iv && hi.has_upper() &&
+        hi.iv.hi <= lo.iv.lo)
+        empty = true;
+
+    FactsMap entry_facts = pre;
+    FactsMap body_facts = pre;
     if (s.lo) {
+        long long llo = lo.known() && lo.has_iv && lo.has_lower()
+                            ? lo.iv.lo
+                            : (is_unsigned_int(it) ? 0 : LLONG_MIN / 2);
         Info iter;
         iter.set = true;
         iter.kind = Info::K::Int;
         iter.ty = it;
         iter.has_form = true;
-        if (lo.has_form)
-            iter.form = lo.form;
-        else
-            iter.form = Form::term(key_of_path(s.name));
+        iter.form = Form::term(key_of_path(s.name));
         iter.id_key = key_of_path(s.name);
-        long long llo = lo.known() && lo.has_iv && lo.has_lower()
-                            ? lo.iv.lo
-                            : (is_unsigned_int(it) ? 0 : LLONG_MIN / 2);
         iter.has_iv = true;
         if (hi.known() && hi.has_iv && hi.has_upper())
             iter.iv = clamp_interval(it, Interval::range(llo, hi.iv.hi - 1));
         else
             iter.iv = clamp_interval(it, Interval::at_least(llo));
-        if (s.hi && hi.has_form && !hi.form.has_terms()) {
-        } else if (s.hi) {
-            Form hi_form;
-            if (value_form_of(*s.hi, pre, hi_form)) {
-                iter.iv = Interval::any();
-                iter.iv.meet(clamp_interval(it, Interval::at_least(llo)));
-            }
-        }
-        pre.insert_or_assign(s.name, iter);
-        Form hi_form;
-        if (s.hi && value_form_of(*s.hi, pre, hi_form) && hi_form.terms.size() == 1 &&
-            hi_form.offset == 0 && hi_form.terms.begin()->second == 1) {
-            Info& stored = pre[s.name];
-            stored.ubs.push_back(Info::UB{hi_form.terms.begin()->first, -1, false});
-        }
-        Form lo_form;
-        if (s.lo && value_form_of(*s.lo, pre, lo_form) && lo_form.terms.size() == 1 &&
-            lo_form.offset == 0 && lo_form.terms.begin()->second == 1) {
-        }
+        if (iter.has_iv && iter.iv.has_lower() && iter.iv.has_upper() && iter.iv.lo > iter.iv.hi)
+            empty = true;
+        if (hi.has_form && hi.form.denom == 1 && hi.form.offset == 0 && hi.form.terms.size() == 1 &&
+            hi.form.terms.begin()->second == 1)
+            iter.ubs.push_back(Info::UB{hi.form.terms.begin()->first, -1, false});
+
+        Info first = iter;
+        if (lo.known() && lo.has_form)
+            first.form = lo.form;
+        if (lo.known() && lo.has_iv)
+            first.iv = clamp_interval(it, lo.iv);
+        else
+            first.iv = clamp_interval(it, Interval::at_least(llo));
+        first.ubs = iter.ubs;
+
+        body_facts.insert_or_assign(s.name, iter);
+        entry_facts.insert_or_assign(s.name, first);
     }
 
-    for (size_t i = 0; i < s.invariants.size(); i++) {
-        auto& inv = s.invariants[i];
-        if (!inv)
-            continue;
-        if (i < s.invariants_runtime.size() && s.invariants_runtime[i])
-            continue;
-        bool refuted = false;
-        std::vector<std::pair<std::string, Info>> names;
-        FactsMap entry = pre;
-        Tri t = judge(*inv, entry, std::nullopt, names, &refuted);
-        if (t != Tri::True) {
-            std::string hint = state_hint(pre, *inv);
-            std::string guidance = "a loop invariant must hold before the first iteration; move "
-                                   "initialisation earlier or weaken the invariant";
-            if (t == Tri::False) {
-                Error err("loop invariant can never hold", inv->pos);
-                err.at(inv->end);
-                err.label(inv->pos, inv->end, "this loop invariant");
-                if (!hint.empty())
-                    err.note(hint);
-                err.hint(guidance);
-                report_error(std::move(err));
-            } else {
-                Error err("loop invariant does not hold on entry", inv->pos);
-                err.at(inv->end);
-                err.label(inv->pos, inv->end, "this loop invariant");
-                if (!hint.empty())
-                    err.note(hint);
-                err.hint(guidance);
-                report_unproven(std::move(err));
-            }
-        }
+    check_loop_invariants(s, entry_facts);
+
+    if (empty) {
+        fr.facts = std::move(pre);
+        fr.flow = Flow{};
+        return;
     }
 
     bool has_compile_invariants = false;
     for (size_t i = 0; i < s.invariants.size(); i++)
-        if (s.invariants[i] &&
-            !(i < s.invariants_runtime.size() && s.invariants_runtime[i]))
+        if (s.invariants[i] && !(i < s.invariants_runtime.size() && s.invariants_runtime[i]))
             has_compile_invariants = true;
 
+    std::unordered_set<std::string> mutated;
+    collect_assigned(*s.block, mutated);
+    bool early_exit = body_has_early_exit(*s.block);
+
     Frame body;
-    body.facts = pre;
+    body.facts = body_facts;
+    std::vector<bool> assumed;
+    assume_loop_invariants(s, body.facts, &assumed);
     if (has_compile_invariants || s.hi) {
         walk_block(*s.block, body);
     }
@@ -3088,9 +3256,66 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         return;
     }
 
+    bool loop_var_assigned = mutated.count(s.name) != 0;
+    if (has_compile_invariants && !early_exit && s.lo && !loop_var_assigned) {
+        auto current = body.facts.find(s.name);
+        if (current != body.facts.end()) {
+            FactsMap next = body.facts;
+            Info advanced = current->second;
+            if (advanced.has_form) {
+                Form one = Form::constant(1);
+                advanced.form.add(one);
+            }
+            if (advanced.has_iv && !advanced.iv.full) {
+                if (advanced.iv.has_lower())
+                    advanced.iv.lo += 1;
+                if (advanced.iv.has_upper() && advanced.iv.hi < LLONG_MAX)
+                    advanced.iv.hi += 1;
+                advanced.iv = clamp_interval(it, advanced.iv);
+            }
+            advanced.ubs.clear();
+            if (hi.has_form && hi.form.denom == 1 && hi.form.offset == 0 &&
+                hi.form.terms.size() == 1 && hi.form.terms.begin()->second == 1)
+                advanced.ubs.push_back(Info::UB{hi.form.terms.begin()->first, 0, false});
+            next.insert_or_assign(s.name, advanced);
+            check_loop_invariant_step(s, next, mutated, assumed, s.name, "after the loop body",
+                                      false);
+        }
+    }
+
+    bool boundary_reachable = s.lo && s.hi && lo.has_iv && lo.has_upper() && hi.has_iv &&
+                              hi.has_lower() && hi.iv.lo >= lo.iv.hi;
+    if (has_compile_invariants && !early_exit && s.hi && boundary_reachable) {
+        Info end = eval(*s.hi, header);
+        if (end.known() && is_int_kind(end.kind)) {
+            end.ty = it ? it : end.ty;
+            FactsMap term = header;
+            term.insert_or_assign(s.name, end);
+            std::vector<bool> boundary_assumed;
+            check_loop_invariant_step(s, term, mutated, boundary_assumed, s.name,
+                                      "at the loop boundary", true);
+        }
+    }
+
     if (has_compile_invariants) {
         FactsMap after = pre;
         derive_invariants(s, after, body);
+
+        std::vector<LoopPush> pushes;
+        collect_pushes(*s.block, pushes, false);
+        std::unordered_set<std::string> unconditional;
+        std::unordered_set<std::string> conditional;
+        for (auto& push : pushes) {
+            if (push.conditionally)
+                conditional.insert(push.container);
+            else
+                unconditional.insert(push.container);
+        }
+        for (auto& m : mutated) {
+            if (unconditional.count(m) && !conditional.count(m))
+                continue;
+            invalidate_sweep(after, m);
+        }
         fr.facts = std::move(after);
         fr.flow = Flow{};
         return;
@@ -3128,11 +3353,53 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
             info.len_is_relation = false;
         }
     }
-    std::unordered_set<std::string> mutated;
-    collect_assigned(*s.block, mutated);
     for (auto& m : mutated)
         invalidate_sweep(after, m);
     fr.facts = std::move(after);
+    fr.flow = Flow{};
+}
+
+void Engine::walk_for_in(const Stmt& s, Frame& fr) {
+    if (!s.block)
+        return;
+    FactsMap pre = fr.facts;
+    TypePtr elem = nullptr;
+    if (s.expr) {
+        eval(*s.expr, fr.facts);
+        if (s.expr->ty) {
+            if (s.expr->ty->kind == Type::Kind::List)
+                elem = s.expr->ty->elem;
+            else if (s.expr->ty->kind == Type::Kind::Map)
+                elem = s.expr->ty->key;
+        }
+    }
+
+    FactsMap header = pre;
+    if (!s.name.empty())
+        header.insert_or_assign(s.name, unknown_with_type(elem));
+
+    check_loop_invariants(s, header);
+
+    Frame body;
+    body.facts = header;
+    std::vector<bool> assumed;
+    assume_loop_invariants(s, body.facts, &assumed);
+    walk_block(*s.block, body);
+    if (body.flow.returned) {
+        fr.flow.returned = true;
+        fr.dead = true;
+        return;
+    }
+
+    std::unordered_set<std::string> mutated;
+    collect_assigned(*s.block, mutated);
+    if (!body_has_early_exit(*s.block))
+        check_loop_invariant_step(s, body.facts, mutated, assumed, s.name, "after the loop body",
+                                  false);
+
+    fr.facts = std::move(pre);
+    for (auto& m : mutated)
+        invalidate_sweep(fr.facts, m);
     fr.flow = Flow{};
 }
 
@@ -3150,6 +3417,8 @@ void Engine::walk_for_cond(const Stmt& s, Frame& fr) {
     check_loop_invariants(s, pre);
     Frame body;
     body.facts = pre;
+    std::vector<bool> assumed;
+    assume_loop_invariants(s, body.facts, &assumed);
     walk_block(*s.block, body);
     if (body.flow.returned) {
         fr.flow.returned = true;
@@ -3158,6 +3427,9 @@ void Engine::walk_for_cond(const Stmt& s, Frame& fr) {
     }
     std::unordered_set<std::string> mutated;
     collect_assigned(*s.block, mutated);
+    if (!body_has_early_exit(*s.block))
+        check_loop_invariant_step(s, body.facts, mutated, assumed, "", "after the loop body",
+                                  false);
     for (auto& m : mutated)
         invalidate_sweep(fr.facts, m);
     fr.flow = Flow{};

@@ -323,6 +323,16 @@ endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
 
 add_test(
+    NAME contract_strict_unproven
+    COMMAND "${CMAKE_COMMAND}"
+        "-DHZ=$<TARGET_FILE:haze>"
+        "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/contract_strict_unproven.hz"
+        "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/sample-tests/contract_strict_unproven"
+        "-DEXPECT_FAIL=TRUE"
+        "-DSTRICT=TRUE"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_sample_test.cmake")
+
+add_test(
     NAME baseline_5.3_api.hz_compile
     COMMAND $<TARGET_FILE:haze>
         "-o:${CMAKE_CURRENT_BINARY_DIR}/sample-tests/baseline_5.3_api.hz_compile"

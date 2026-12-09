@@ -1,0 +1,13 @@
+fn broken(n i32) i32 {
+    var t = 0
+    for i in 0..n
+        : invariant t == 0
+    {
+        t += 1
+    }
+    return t
+}
+
+fn main() {
+    print(broken(3))
+}

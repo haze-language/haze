@@ -1,0 +1,16 @@
+fn build(n i32) List[i32]
+    : pre n >= 0
+    : post r => r.len == n
+{
+    var out List[i32] = []
+    for i in 0..n
+        : invariant out.len == i
+    {
+        out += [i]
+    }
+    return out
+}
+
+fn main() {
+    print(build(4).len)
+}

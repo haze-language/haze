@@ -14,6 +14,9 @@ endif()
 if(RELEASE)
     list(APPEND command -release)
 endif()
+if(STRICT)
+    list(APPEND command -strict)
+endif()
 
 if(EXPECT_FAIL)
     execute_process(
