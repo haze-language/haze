@@ -53,6 +53,7 @@ StmtPtr clone_stmt(const Stmt& src, const Subst& subst) {
         s->hi = clone_expr(*src.hi, subst);
     for (auto& inv : src.invariants)
         s->invariants.push_back(clone_expr(*inv, subst));
+    s->invariants_runtime = src.invariants_runtime;
     if (src.block)
         s->block = clone_block(*src.block, subst);
     return s;
@@ -284,6 +285,7 @@ std::unique_ptr<Function> instantiate_function_ast(const Function& src, const Ty
     for (auto& c : src.contracts) {
         Contract copy;
         copy.kind = c.kind;
+        copy.runtime = c.runtime;
         copy.result_name = c.result_name;
         copy.name = c.name;
         copy.pos = c.pos;
@@ -857,6 +859,7 @@ private:
         for (auto& c : decl.contracts) {
             Contract copy;
             copy.kind = c.kind;
+            copy.runtime = c.runtime;
             copy.pos = c.pos;
             copy.name = c.name;
             auto renamed = renamed_results.find(c.result_name);
@@ -1073,6 +1076,7 @@ private:
         for (auto& c : method.contracts) {
             Contract copy;
             copy.kind = c.kind;
+            copy.runtime = c.runtime;
             copy.result_name = c.result_name;
             copy.name = c.name;
             copy.pos = c.pos;
@@ -1609,6 +1613,7 @@ private:
             for (auto& clause : contract_clauses(base_decl, stack)) {
                 Contract nc;
                 nc.kind = clause.kind;
+                nc.runtime = clause.runtime;
                 nc.pos = base.pos;
                 nc.result_name = clause.result_name;
                 nc.expr = clone_expr(*clause.expr, subst);
@@ -1656,6 +1661,7 @@ private:
             for (auto& clause : contract_clauses(decl, stack)) {
                 Contract nc;
                 nc.kind = clause.kind;
+                nc.runtime = clause.runtime;
                 nc.pos = c.pos;
                 nc.result_name = clause.result_name;
                 nc.expr = clone_expr(*clause.expr, subst);

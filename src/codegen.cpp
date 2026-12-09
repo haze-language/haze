@@ -1242,13 +1242,52 @@ private:
         blocks_[cur_].terminated = true;
     }
 
-    // Preconditions are proven at compile time by the verifier; there is no
-    // runtime pre-check to emit.
-    void gen_pre_checks() {}
+    // Emit an abort when `cond` is false. Contracts are compile-time proofs by
+    // default; only clauses marked `runtime` reach codegen and are checked
+    // here. `-release` removes these runtime checks.
+    void guard_runtime_contract(Expr& cond, const char* kind, const Pos& pos) {
+        std::string ok = new_label("contract.ok");
+        std::string fail = new_label("contract.fail");
+        Value c = gen_expr(cond);
+        branch(c, ok, fail);
+        start_block(fail);
+        std::string message = std::string(kind) + " failed (" + source_name_ + ":" +
+                              std::to_string(pos.line) + ")";
+        panic_block(message);
+        start_block(ok);
+    }
 
-    // Postconditions are proven at compile time by the verifier; there is no
-    // runtime post-check to emit.
-    void gen_post_checks(Value v) { (void)v; }
+    // Preconditions are proven at compile time by the verifier; only clauses
+    // prefixed with `runtime` are checked here.
+    void gen_pre_checks() {
+        if (program_.release)
+            return;
+        for (auto& c : fn_->contracts) {
+            if (!c.runtime || c.kind != Contract::Kind::Pre || !c.expr)
+                continue;
+            guard_runtime_contract(*c.expr, "precondition", c.expr->pos);
+        }
+    }
+
+    // Postconditions are proven at compile time by the verifier; only clauses
+    // prefixed with `runtime` are checked here.
+    void gen_post_checks(Value v) {
+        if (program_.release)
+            return;
+        bool any = false;
+        for (auto& c : fn_->contracts)
+            if (c.runtime && c.kind == Contract::Kind::Post && c.expr)
+                any = true;
+        if (!any)
+            return;
+        for (auto& entry : post_slots_)
+            emit("store" + store_suffix(fn_->ret) + " " + v.s + ", " + entry.second);
+        for (auto& c : fn_->contracts) {
+            if (!c.runtime || c.kind != Contract::Kind::Post || !c.expr)
+                continue;
+            guard_runtime_contract(*c.expr, "postcondition", c.expr->pos);
+        }
+    }
 
 
     std::unordered_map<std::string, Local> capture_visible_locals() {
@@ -2408,6 +2447,10 @@ private:
 
         for (auto& c : fn.contracts) {
             if (c.kind != Contract::Kind::Post)
+                continue;
+            // Only `runtime` postconditions need the result bound to a slot;
+            // compile-time ones are discharged by the verifier.
+            if (!c.runtime || c.result_name.empty())
                 continue;
             has_post_ = true;
             if (!c.result_name.empty() && !post_slots_.count(c.result_name)) {
@@ -5933,9 +5976,20 @@ private:
         start_block(cont);
     }
 
-    // Loop invariants are proven at compile time by the verifier; there is no
-    // runtime invariant check to emit.
-    void gen_invariants(Stmt& s) { (void)s; }
+    // Loop invariants are proven at compile time by the verifier; only ones
+    // prefixed with `runtime` are checked here, once per iteration.
+    void gen_invariants(Stmt& s) {
+        if (program_.release)
+            return;
+        for (size_t i = 0; i < s.invariants.size(); i++) {
+            if (!s.invariants[i])
+                continue;
+            bool runtime = i < s.invariants_runtime.size() && s.invariants_runtime[i];
+            if (!runtime)
+                continue;
+            guard_runtime_contract(*s.invariants[i], "loop invariant", s.invariants[i]->pos);
+        }
+    }
 
     bool loop_needs_gc_poll(const Stmt& s) {
         if (!gc_poll_)

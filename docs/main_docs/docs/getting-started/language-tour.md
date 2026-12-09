@@ -56,7 +56,7 @@ fn withdraw(account Account, amount i64) Account
 => Account { id = account.id, balance = account.balance - amount }
 ```
 
-Contracts are evaluated at compile time when the arguments are constant and become runtime checks otherwise. A failed runtime precondition or postcondition aborts; only checked construction returns an error value. See [Contracts](../contracts/overview.md) and [Loop Invariants](../contracts/loop-invariants.md).
+Contracts are verified at compile time. A clause prefixed with `runtime` is instead checked when the program runs, and a failed `runtime` clause aborts; only checked construction returns an error value. See [Contracts](../contracts/overview.md) and [Loop Invariants](../contracts/loop-invariants.md).
 
 ## Sum Types
 

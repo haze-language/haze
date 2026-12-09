@@ -909,6 +909,7 @@ private:
             Pos p = cur().pos;
             Contract c;
             c.pos = p;
+            c.runtime = match_ident("runtime");
             if (match_ident("pre")) {
                 c.kind = Contract::Kind::Pre;
             } else if (match_ident("post")) {
@@ -930,6 +931,7 @@ private:
                         throw Error(cur().pos, "unterminated contract block");
                     Contract item;
                     item.kind = c.kind;
+                    item.runtime = c.runtime;
                     item.pos = c.pos;
                     item.result_name = c.result_name;
                     item.expr = parse_expr();
@@ -951,6 +953,7 @@ private:
                     throw Error(cur().pos, "unterminated contract block");
                 Contract item;
                 item.kind = c.kind;
+                item.runtime = c.runtime;
                 item.pos = c.pos;
                 item.result_name = c.result_name;
                 item.expr = parse_expr();
@@ -965,14 +968,17 @@ private:
 
     void parse_function_contracts(std::vector<Contract>& clauses, Pos p) {
         while (match(Tok::Colon)) {
+            bool runtime = match_ident("runtime");
             if (match_ident("pre")) {
                 Contract c;
                 c.kind = Contract::Kind::Pre;
+                c.runtime = runtime;
                 c.pos = p;
                 parse_inline_contract_value(clauses, std::move(c));
             } else if (match_ident("post")) {
                 Contract c;
                 c.kind = Contract::Kind::Post;
+                c.runtime = runtime;
                 c.pos = p;
                 if (cur().kind == Tok::Ident && at(1).kind == Tok::Arrow) {
                     c.result_name = cur().text;
@@ -980,12 +986,14 @@ private:
                     advance();
                 }
                 parse_inline_contract_value(clauses, std::move(c));
-            } else if (cur().kind == Tok::Ident) {
+            } else if (cur().kind == Tok::Ident && !runtime) {
                 Contract c;
                 c.pos = p;
                 c.name = expect_ident("contract name");
                 c.args = parse_args();
                 clauses.push_back(std::move(c));
+            } else if (runtime) {
+                throw Error(cur().pos, "'runtime' must be followed by 'pre' or 'post'");
             } else {
                 throw Error(cur().pos, "expected a contract name after ':'");
             }
@@ -1540,6 +1548,7 @@ private:
             }
             limit_ = saved_limit;
             while (match(Tok::Colon)) {
+                bool runtime = match_ident("runtime");
                 if (!match_ident("invariant"))
                     throw Error(cur().pos, "expected 'invariant' after ':'");
                 size_t block = find_block_start();
@@ -1547,6 +1556,7 @@ private:
                 if (block != kNoLimit)
                     limit_ = block;
                 s->invariants.push_back(parse_expr());
+                s->invariants_runtime.push_back(runtime);
                 limit_ = invariant_limit;
             }
             record_lit_stop_ = saved_stop;

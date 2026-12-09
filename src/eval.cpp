@@ -773,7 +773,7 @@ private:
     bool check_contracts(const Function& fn, Contract::Kind kind, Env& env,
                          const std::optional<ConstValue>& result, int depth) {
         for (auto& c : fn.contracts) {
-            if (c.kind != kind)
+            if (c.runtime || c.kind != kind)
                 continue;
             Env clause_env = env;
             if (kind == Contract::Kind::Post && !c.result_name.empty() && result)
@@ -797,7 +797,7 @@ private:
 
     void check_postconditions(Function& fn, Env env, const std::optional<ConstValue>& result) {
         for (auto& c : fn.contracts)
-            if (c.kind == Contract::Kind::Post) {
+            if (c.kind == Contract::Kind::Post && !c.runtime) {
                 check_contracts(fn, Contract::Kind::Post, env, result, 0);
                 return;
             }
@@ -806,7 +806,7 @@ private:
     void check_definition_postconditions(Function& fn, Env env) {
         bool has_post = false;
         for (auto& c : fn.contracts)
-            if (c.kind == Contract::Kind::Post)
+            if (c.kind == Contract::Kind::Post && !c.runtime)
                 has_post = true;
         if (!has_post || !fn.body)
             return;
@@ -827,6 +827,11 @@ private:
             env.erase(p.name);
         std::vector<Contract> kept;
         for (auto& c : fn.contracts) {
+            if (c.runtime) {
+                // Checked when the program runs; keep for codegen.
+                kept.push_back(std::move(c));
+                continue;
+            }
             Env clause_env = env;
             if (!c.result_name.empty())
                 clause_env.erase(c.result_name);
@@ -855,7 +860,17 @@ private:
 
     void check_invariants(Stmt& s, const Env& env) {
         std::vector<ExprPtr> kept;
-        for (auto& inv : s.invariants) {
+        std::vector<bool> kept_runtime;
+        for (size_t i = 0; i < s.invariants.size(); i++) {
+            ExprPtr& inv = s.invariants[i];
+            bool runtime = i < s.invariants_runtime.size() && s.invariants_runtime[i];
+            if (runtime) {
+                // A `runtime` invariant is checked when the loop runs; it is
+                // neither folded away nor rejected here.
+                kept.push_back(std::move(inv));
+                kept_runtime.push_back(true);
+                continue;
+            }
             Env local = env;
             auto v = eval_expr(*inv, local);
             if (!v || !is_bool(*v)) {
@@ -873,8 +888,10 @@ private:
                 continue;
             }
             kept.push_back(std::move(inv));
+            kept_runtime.push_back(false);
         }
         s.invariants = std::move(kept);
+        s.invariants_runtime = std::move(kept_runtime);
     }
 
     void warn(Pos p, const std::string& message) {

@@ -407,6 +407,9 @@ struct Stmt {
     ExprPtr lo;
     ExprPtr hi;
     std::vector<ExprPtr> invariants;
+    // Parallel to `invariants`: true when the clause is marked `runtime`, so it
+    // is checked when the loop runs instead of at compile time.
+    std::vector<bool> invariants_runtime;
     BlockPtr block;
 };
 
@@ -419,6 +422,9 @@ struct Block {
 struct Contract {
     enum class Kind { Pre, Post };
     Kind kind = Kind::Pre;
+    // When true the clause is prefixed with `runtime` and is checked when the
+    // program runs; otherwise it must be discharged at compile time.
+    bool runtime = false;
     std::string result_name;
     std::string name;
     std::vector<ExprPtr> args;

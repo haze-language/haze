@@ -63,7 +63,7 @@ The compiler evaluates the precondition for `half(10)` and accepts it. `half(7)`
 error: precondition failed at compile time
 ```
 
-A precondition becomes a runtime check when the argument is not known at compile time. `-release` removes runtime contract checks but does not disable compile-time evaluation.
+A precondition is verified at compile time from the argument facts the verifier can track. Mark it `runtime` to check it while the program runs instead; `-release` removes those checks but does not disable compile-time verification.
 
 ## Bindings
 
@@ -146,4 +146,4 @@ fn main() {
 }
 ```
 
-`curve(scores[0])` is accepted because `scores[0]` is a constant record whose `value` is 72, so `passing` folds to `true` at compile time. If the argument were a runtime value, the precondition would become a runtime check, and the caller would have to know that the value satisfies it or handle the failure.
+`curve(scores[0])` is accepted because `scores[0]` is a constant record whose `value` is 72, so the verifier proves `passing` is `true`. If the argument were a value the verifier cannot track, the precondition would be a compile error unless it is marked `runtime`, in which case the program checks it at run time.

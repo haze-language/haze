@@ -399,9 +399,10 @@ Node stmt_node(const Stmt& s) {
         child.label = "hi " + child.label;
         node.children.push_back(std::move(child));
     }
-    for (auto& inv : s.invariants) {
-        Node child = expr_node(*inv);
-        child.label = "invariant " + child.label;
+    for (size_t i = 0; i < s.invariants.size(); i++) {
+        Node child = expr_node(*s.invariants[i]);
+        bool runtime = i < s.invariants_runtime.size() && s.invariants_runtime[i];
+        child.label = std::string(runtime ? "runtime invariant " : "invariant ") + child.label;
         node.children.push_back(std::move(child));
     }
     if (s.block) {
@@ -453,7 +454,10 @@ Node type_node(const Type& t) {
 }
 
 Node contract_node(const Contract& c) {
-    Node node{"Contract " + (c.name.empty() ? contract_kind_name(c.kind) : c.name), "", kMagenta};
+    std::string label =
+        std::string(c.runtime ? "runtime " : "") +
+        (c.name.empty() ? contract_kind_name(c.kind) : c.name);
+    Node node{"Contract " + label, "", kMagenta};
     for (auto& arg : c.args) {
         Node child = expr_node(*arg);
         child.label = "arg " + child.label;

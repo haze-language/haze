@@ -1757,8 +1757,8 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
 
     if (callee && result.kind == Info::K::Int) {
         for (auto& clause : callee->contracts) {
-            if (clause.kind != Contract::Kind::Post || !clause.expr || !clause.expr->lhs ||
-                !clause.expr->rhs)
+            if (clause.runtime || clause.kind != Contract::Kind::Post || !clause.expr ||
+                !clause.expr->lhs || !clause.expr->rhs)
                 continue;
             if (!clause.result_name.empty() && !(clause.expr->lhs->kind == Expr::Kind::Var &&
                                                  clause.expr->lhs->text == clause.result_name))
@@ -1803,7 +1803,8 @@ void Engine::apply_result_len_summaries(const Function& callee, const Expr& call
     long long hi = LLONG_MAX;
     bool changed = false;
     for (auto& clause : callee.contracts) {
-        if (clause.kind != Contract::Kind::Post || !clause.expr || clause.result_name.empty())
+        if (clause.runtime || clause.kind != Contract::Kind::Post || !clause.expr ||
+            clause.result_name.empty())
             continue;
         const Expr* cmp = clause.expr.get();
         if (!cmp->lhs || !cmp->rhs || !is_len_expr(*cmp->lhs) || !cmp->lhs->lhs)
@@ -2406,7 +2407,7 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
     FactsMap local = facts;
     {
         for (auto& pre_clause : callee.contracts) {
-            if (pre_clause.kind != Contract::Kind::Pre || !pre_clause.expr)
+            if (pre_clause.runtime || pre_clause.kind != Contract::Kind::Pre || !pre_clause.expr)
                 continue;
             FactsMap args;
             for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
@@ -2459,7 +2460,7 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
 
 void Engine::check_call_contracts(const Function& callee, const Expr& call, FactsMap& facts) {
     for (auto& clause : callee.contracts) {
-        if (clause.kind == Contract::Kind::Post)
+        if (clause.runtime || clause.kind == Contract::Kind::Post)
             continue;
         check_clause(callee, clause, call, facts, false);
     }
@@ -2895,8 +2896,11 @@ void Engine::walk_match_stmt(const Expr& e, Frame& fr) {
 }
 
 void Engine::check_loop_invariants(const Stmt& s, const FactsMap& facts) {
-    for (auto& inv : s.invariants) {
+    for (size_t i = 0; i < s.invariants.size(); i++) {
+        auto& inv = s.invariants[i];
         if (!inv)
+            continue;
+        if (i < s.invariants_runtime.size() && s.invariants_runtime[i])
             continue;
         FactsMap local = facts;
         std::vector<std::pair<std::string, Info>> result_names;
@@ -3033,8 +3037,11 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         }
     }
 
-    for (auto& inv : s.invariants) {
+    for (size_t i = 0; i < s.invariants.size(); i++) {
+        auto& inv = s.invariants[i];
         if (!inv)
+            continue;
+        if (i < s.invariants_runtime.size() && s.invariants_runtime[i])
             continue;
         bool refuted = false;
         std::vector<std::pair<std::string, Info>> names;
@@ -3064,9 +3071,15 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         }
     }
 
+    bool has_compile_invariants = false;
+    for (size_t i = 0; i < s.invariants.size(); i++)
+        if (s.invariants[i] &&
+            !(i < s.invariants_runtime.size() && s.invariants_runtime[i]))
+            has_compile_invariants = true;
+
     Frame body;
     body.facts = pre;
-    if (!s.invariants.empty() || s.hi) {
+    if (has_compile_invariants || s.hi) {
         walk_block(*s.block, body);
     }
     if (body.flow.returned) {
@@ -3075,7 +3088,7 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         return;
     }
 
-    if (!s.invariants.empty()) {
+    if (has_compile_invariants) {
         FactsMap after = pre;
         derive_invariants(s, after, body);
         fr.facts = std::move(after);
@@ -3243,7 +3256,7 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
     if (!fn_ || fn_->contracts.empty())
         return;
     for (auto& clause : fn_->contracts) {
-        if (clause.kind != Contract::Kind::Post || !clause.expr)
+        if (clause.runtime || clause.kind != Contract::Kind::Post || !clause.expr)
             continue;
         FactsMap local = fr.facts;
         if (!clause.result_name.empty()) {
@@ -3316,7 +3329,7 @@ void Engine::verify_function(Function& fn) {
         fr.facts.insert_or_assign(p.name, info);
     }
     for (auto& clause : fn.contracts) {
-        if (clause.kind != Contract::Kind::Pre || !clause.expr)
+        if (clause.runtime || clause.kind != Contract::Kind::Pre || !clause.expr)
             continue;
         bool dead = false;
         narrow(*clause.expr, fr.facts, true, &dead);
