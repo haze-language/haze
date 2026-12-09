@@ -12,7 +12,9 @@
 #include "smt.h"
 
 #include <algorithm>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -102,6 +104,85 @@ struct Interval {
         if (full != o.full)
             return false;
         return full || (lo == o.lo && hi == o.hi);
+    }
+
+    std::string text() const {
+        if (full)
+            return "any";
+        std::string l = has_lower() ? std::to_string(lo) : "-inf";
+        std::string h = has_upper() ? std::to_string(hi) : "+inf";
+        return "[" + l + ", " + h + "]";
+    }
+};
+
+struct FloatInterval {
+    bool full = true;
+    double lo = -std::numeric_limits<double>::infinity();
+    double hi = std::numeric_limits<double>::infinity();
+
+    static FloatInterval any() {
+        return FloatInterval{};
+    }
+    static FloatInterval point(double v) {
+        FloatInterval i;
+        i.full = false;
+        i.lo = i.hi = v;
+        return i;
+    }
+    static FloatInterval range(double l, double h) {
+        FloatInterval i;
+        i.full = false;
+        i.lo = l;
+        i.hi = h;
+        return i;
+    }
+    static FloatInterval at_least(double v) {
+        FloatInterval i;
+        i.full = false;
+        i.lo = v;
+        i.hi = std::numeric_limits<double>::infinity();
+        return i;
+    }
+    static FloatInterval at_most(double v) {
+        FloatInterval i;
+        i.full = false;
+        i.lo = -std::numeric_limits<double>::infinity();
+        i.hi = v;
+        return i;
+    }
+
+    bool has_lower() const {
+        return !full && lo > -std::numeric_limits<double>::infinity();
+    }
+    bool has_upper() const {
+        return !full && hi < std::numeric_limits<double>::infinity();
+    }
+
+    bool points_at(double v) const {
+        return !full && lo == v && hi == v;
+    }
+
+    void meet(const FloatInterval& o) {
+        if (o.full)
+            return;
+        if (full) {
+            *this = o;
+            return;
+        }
+        lo = std::max(lo, o.lo);
+        hi = std::min(hi, o.hi);
+        if (lo > hi)
+            *this = any();
+    }
+
+    static FloatInterval join(const FloatInterval& a, const FloatInterval& b) {
+        if (a.full || b.full)
+            return any();
+        FloatInterval out;
+        out.full = false;
+        out.lo = std::min(a.lo, b.lo);
+        out.hi = std::max(a.hi, b.hi);
+        return out;
     }
 
     std::string text() const {
@@ -327,13 +408,16 @@ bool is_len_expr(const Expr& e) {
 }
 
 struct Info {
-    enum class K { Unknown, Int, Bool, Str, Bytes, List, Map, Other };
+    enum class K { Unknown, Int, Float, Bool, Str, Bytes, List, Map, Other };
     K kind = K::Unknown;
     TypePtr ty;
     bool set = false;
 
     Interval iv;
     bool has_iv = false;
+
+    FloatInterval fiv;
+    bool has_fiv = false;
 
     bool has_form = false;
     Form form;
@@ -391,6 +475,8 @@ struct Info {
         kind = K::Unknown;
         has_iv = false;
         iv = Interval::any();
+        has_fiv = false;
+        fiv = FloatInterval::any();
         has_form = false;
         form = Form{};
         has_len = false;
@@ -429,6 +515,8 @@ Info::K kind_of_type(const TypePtr& ty) {
     case Type::Kind::U64:
     case Type::Kind::Rune:
         return Info::K::Int;
+    case Type::Kind::F64:
+        return Info::K::Float;
     case Type::Kind::Bool:
         return Info::K::Bool;
     case Type::Kind::Str:
@@ -449,7 +537,37 @@ Info unknown_with_type(const TypePtr& ty) {
     f.set = true;
     f.ty = ty;
     f.kind = kind_of_type(ty);
+    if (f.kind == Info::K::Float) {
+        f.has_fiv = true;
+        f.fiv = FloatInterval::any();
+    }
     return f;
+}
+
+bool float_constant_of(const Info& info, double& out) {
+    if (!info.has_fiv || info.fiv.full || !info.fiv.has_lower() || !info.fiv.has_upper() ||
+        info.fiv.lo != info.fiv.hi)
+        return false;
+    if (std::isnan(info.fiv.lo))
+        return false;
+    out = info.fiv.lo;
+    return true;
+}
+
+bool numeric_constant_of(const Info& info, double& out) {
+    if (info.kind == Info::K::Float)
+        return float_constant_of(info, out);
+    if (info.kind != Info::K::Int)
+        return false;
+    if (info.has_form && !info.form.has_terms() && info.form.denom == 1) {
+        out = static_cast<double>(info.form.offset);
+        return true;
+    }
+    if (info.has_iv && info.iv.has_lower() && info.iv.has_upper() && info.iv.lo == info.iv.hi) {
+        out = static_cast<double>(info.iv.lo);
+        return true;
+    }
+    return false;
 }
 
 bool is_int_kind(Info::K k) {
@@ -566,6 +684,8 @@ private:
     void narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* dead);
     void narrow_int_literal(FactsMap& facts, const Expr& path_expr, const std::string& op,
                             long long literal, bool* dead);
+    void narrow_float_literal(FactsMap& facts, const Expr& path_expr, const std::string& op,
+                              double literal, bool* dead);
     void narrow_len_literal(FactsMap& facts, const Expr& len_expr, const std::string& op,
                             long long literal, bool* dead);
 
@@ -1019,14 +1139,18 @@ Info Engine::eval(const Expr& e, FactsMap& facts) {
         out.truth = e.bval;
         return out;
     }
-    case Expr::Kind::Float:
+    case Expr::Kind::Float: {
+        Info out = unknown_with_type(e.ty ? e.ty : t_f64());
+        out.kind = Info::K::Float;
+        out.has_fiv = true;
+        out.fiv = FloatInterval::point(e.fval);
+        return out;
+    }
     case Expr::Kind::String: {
         Info out = unknown_with_type(e.ty);
-        if (e.kind == Expr::Kind::String) {
-            out.kind = Info::K::Str;
-            out.has_len = true;
-            out.len_iv = Interval::point(static_cast<long long>(e.text.size()));
-        }
+        out.kind = Info::K::Str;
+        out.has_len = true;
+        out.len_iv = Interval::point(static_cast<long long>(e.text.size()));
         return out;
     }
     case Expr::Kind::Var: {
@@ -1097,6 +1221,25 @@ Info Engine::eval_unary(const Expr& e, FactsMap& facts) {
         out.ty = t_bool();
         if (a.truth)
             out.truth = !*a.truth;
+        return out;
+    }
+    if (a.kind == Info::K::Float) {
+        Info out = a;
+        out.ty = e.ty ? e.ty : a.ty;
+        if (e.op == "-" && a.has_fiv) {
+            if (!a.fiv.full)
+                out.fiv = FloatInterval::range(-a.fiv.hi, -a.fiv.lo);
+            else
+                out.fiv = FloatInterval::any();
+            out.has_fiv = true;
+        } else if (e.op != "-") {
+            out.invalidate();
+            out.set = true;
+            out.ty = e.ty ? e.ty : a.ty;
+            out.kind = Info::K::Float;
+            out.has_fiv = true;
+            out.fiv = FloatInterval::any();
+        }
         return out;
     }
     if (!is_int_kind(a.kind))
@@ -1293,6 +1436,29 @@ bool interval_shrink(const Interval& in, int bits, long long& lo, long long& hi)
 Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b, const std::string& op) {
     TypePtr t = e.operand_type ? e.operand_type : e.ty;
     Info out = unknown_with_type(t);
+    if (a.kind == Info::K::Float || b.kind == Info::K::Float) {
+        out.kind = Info::K::Float;
+        out.has_fiv = true;
+        out.fiv = FloatInterval::any();
+        if (op != "+" && op != "-" && op != "*" && op != "/")
+            return out;
+        double x = 0.0, y = 0.0;
+        if (!numeric_constant_of(a, x) || !numeric_constant_of(b, y))
+            return out;
+        double r = 0.0;
+        if (op == "+")
+            r = x + y;
+        else if (op == "-")
+            r = x - y;
+        else if (op == "*")
+            r = x * y;
+        else
+            r = x / y;
+        if (std::isnan(r))
+            return out;
+        out.fiv = FloatInterval::point(r);
+        return out;
+    }
     if (!is_int_kind(a.kind) || !is_int_kind(b.kind))
         return out;
     out.kind = Info::K::Int;
@@ -1524,6 +1690,59 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
             return eq ? Tri::False : Tri::True;
         return Tri::Unknown;
     }
+    if (a.kind == Info::K::Float || b.kind == Info::K::Float) {
+        auto exact_compare = [&](double x, double y) -> Tri {
+            if (op == "==")
+                return x == y ? Tri::True : Tri::False;
+            if (op == "!=")
+                return x != y ? Tri::True : Tri::False;
+            if (op == "<")
+                return x < y ? Tri::True : Tri::False;
+            if (op == "<=")
+                return x <= y ? Tri::True : Tri::False;
+            if (op == ">")
+                return x > y ? Tri::True : Tri::False;
+            if (op == ">=")
+                return x >= y ? Tri::True : Tri::False;
+            return Tri::Unknown;
+        };
+        double x = 0.0, y = 0.0;
+        if (numeric_constant_of(a, x) && numeric_constant_of(b, y))
+            return exact_compare(x, y);
+        if (a.has_fiv && b.has_fiv) {
+            const FloatInterval& ai = a.fiv;
+            const FloatInterval& bi = b.fiv;
+            if (ai.has_upper() && bi.has_lower()) {
+                if (ai.hi < bi.lo) {
+                    if (op == "<" || op == "<=" || op == "!=")
+                        return Tri::True;
+                    if (op == ">" || op == ">=" || op == "==")
+                        return Tri::False;
+                }
+                if (ai.hi <= bi.lo) {
+                    if (op == "<=")
+                        return Tri::True;
+                    if (op == ">")
+                        return Tri::False;
+                }
+            }
+            if (ai.has_lower() && bi.has_upper()) {
+                if (ai.lo > bi.hi) {
+                    if (op == ">" || op == ">=" || op == "!=")
+                        return Tri::True;
+                    if (op == "<" || op == "<=" || op == "==")
+                        return Tri::False;
+                }
+                if (ai.lo >= bi.hi) {
+                    if (op == ">=")
+                        return Tri::True;
+                    if (op == "<")
+                        return Tri::False;
+                }
+            }
+        }
+        return Tri::Unknown;
+    }
     if (a.has_len_form && b.has_len_form && a.len_form.same(b.len_form)) {
         if (op == "==" || op == "<=" || op == ">=")
             return Tri::True;
@@ -1682,9 +1901,21 @@ Info Engine::eval_binary(const Expr& e, FactsMap& facts) {
 }
 
 Info Engine::eval_cast(const Expr& e, FactsMap& facts) {
-    if (!e.lhs || !e.ty || !is_int(e.ty))
+    if (!e.lhs || !e.ty)
         return unknown_with_type(e.ty);
     Info a = eval(*e.lhs, facts);
+    if (is_float(e.ty)) {
+        Info out = unknown_with_type(e.ty);
+        out.kind = Info::K::Float;
+        double v = 0.0;
+        if (numeric_constant_of(a, v)) {
+            out.has_fiv = true;
+            out.fiv = FloatInterval::point(v);
+        }
+        return out;
+    }
+    if (!is_int(e.ty))
+        return unknown_with_type(e.ty);
     Info out = unknown_with_type(e.ty);
     if (!is_int_kind(a.kind) || !a.has_iv)
         return out;
@@ -1867,6 +2098,9 @@ Info Engine::eval_record_lit(const Expr& e, FactsMap& facts) {
                 }
             } else if (value.kind == Info::K::Bool && value.truth) {
                 stored.truth = value.truth;
+            } else if (value.kind == Info::K::Float && value.has_fiv) {
+                stored.has_fiv = true;
+                stored.fiv = value.fiv;
             } else {
                 continue;
             }
@@ -2196,8 +2430,10 @@ Info Engine::try_fold_pure(const Function& fn, const Expr& call, FactsMap& facts
         const Info& v = it->second;
         bool const_int =
             is_int_kind(v.kind) && v.has_iv && v.has_lower() && v.has_upper() && v.iv.lo == v.iv.hi;
+        double const_float_value = 0.0;
+        bool const_float = float_constant_of(v, const_float_value);
         bool const_bool = v.kind == Info::K::Bool && v.truth.has_value();
-        if (!const_int && !const_bool)
+        if (!const_int && !const_float && !const_bool)
             return unknown_with_type(call.ty);
     }
     if (!fn.arrow)
@@ -2221,8 +2457,10 @@ Info bool_known(const TypePtr& ty, bool v) {
 }
 
 bool e_is_constant(const Info& i) {
+    double f = 0.0;
     return (is_int_kind(i.kind) && i.has_iv && i.has_lower() && i.has_upper() &&
             i.iv.lo == i.iv.hi) ||
+           (i.kind == Info::K::Float && float_constant_of(i, f)) ||
            (i.kind == Info::K::Bool && i.truth.has_value());
 }
 
@@ -2248,6 +2486,13 @@ Info join_infos(const Info& a, const Info& b) {
     if (a.kind == Info::K::Bool) {
         if (a.truth && b.truth && *a.truth == *b.truth)
             out.truth = *a.truth;
+        return out;
+    }
+    if (a.kind == Info::K::Float) {
+        if (a.has_fiv && b.has_fiv) {
+            out.has_fiv = true;
+            out.fiv = FloatInterval::join(a.fiv, b.fiv);
+        }
         return out;
     }
     if (!is_container_kind(a.kind))
@@ -2284,6 +2529,13 @@ void apply_summary(Info& result, const Info& summary) {
             result.truth = summary.truth;
         else if (*result.truth != *summary.truth)
             result.truth.reset();
+    } else if (result.kind == Info::K::Float && summary.kind == Info::K::Float && summary.has_fiv) {
+        if (!result.has_fiv) {
+            result.has_fiv = true;
+            result.fiv = summary.fiv;
+        } else {
+            result.fiv.meet(summary.fiv);
+        }
     }
 }
 
@@ -2602,6 +2854,63 @@ void Engine::narrow_int_literal(FactsMap& facts, const Expr& path_expr, const st
     info->has_iv = true;
 }
 
+void Engine::narrow_float_literal(FactsMap& facts, const Expr& path_expr, const std::string& op,
+                                  double literal, bool* dead) {
+    std::string path = path_of(path_expr);
+    Info* info = nullptr;
+    if (!path.empty()) {
+        auto it = facts.find(path);
+        if (it != facts.end() && it->second.kind == Info::K::Float)
+            info = &it->second;
+    } else {
+        Info subject = eval(path_expr, facts);
+        if (!subject.id_key.empty()) {
+            for (auto& entry : facts) {
+                if (entry.second.id_key == subject.id_key &&
+                    entry.second.kind == Info::K::Float) {
+                    info = &entry.second;
+                    break;
+                }
+            }
+        }
+    }
+    if (!info)
+        return;
+    if (!info->has_fiv)
+        info->fiv = FloatInterval::any();
+    FloatInterval& iv = info->fiv;
+    const double inf = std::numeric_limits<double>::infinity();
+    if (op == "<") {
+        double bound = std::nextafter(literal, -inf);
+        if (iv.has_lower() && iv.lo > bound)
+            *dead = true;
+        iv.meet(FloatInterval::at_most(bound));
+    } else if (op == "<=") {
+        if (iv.has_lower() && iv.lo > literal)
+            *dead = true;
+        iv.meet(FloatInterval::at_most(literal));
+    } else if (op == ">") {
+        double bound = std::nextafter(literal, inf);
+        if (iv.has_upper() && iv.hi < bound)
+            *dead = true;
+        iv.meet(FloatInterval::at_least(bound));
+    } else if (op == ">=") {
+        if (iv.has_upper() && iv.hi < literal)
+            *dead = true;
+        iv.meet(FloatInterval::at_least(literal));
+    } else if (op == "==") {
+        if (iv.has_lower() && literal < iv.lo)
+            *dead = true;
+        if (iv.has_upper() && literal > iv.hi)
+            *dead = true;
+        iv.meet(FloatInterval::point(literal));
+    } else if (op == "!=") {
+        if (iv.points_at(literal))
+            *dead = true;
+    }
+    info->has_fiv = true;
+}
+
 void Engine::narrow_len_literal(FactsMap& facts, const Expr& len_expr, const std::string& op,
                                 long long literal, bool* dead) {
     if (!len_expr.lhs)
@@ -2704,6 +3013,23 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
         } else if (op == "!=")
             eop = "==";
     }
+
+    auto float_literal_of = [](const Expr& e, double& out) -> bool {
+        if (e.kind != Expr::Kind::Float)
+            return false;
+        out = e.fval;
+        return true;
+    };
+    double float_literal = 0.0;
+    if (float_literal_of(*cond.rhs, float_literal)) {
+        narrow_float_literal(facts, *cond.lhs, eop, float_literal, dead);
+        return;
+    }
+    if (float_literal_of(*cond.lhs, float_literal)) {
+        narrow_float_literal(facts, *cond.rhs, mirror_cmp(eop), float_literal, dead);
+        return;
+    }
+
     if (literal_of(*cond.rhs, literal)) {
         const Expr& subject = *cond.lhs;
         if (is_len_expr(subject))
@@ -2936,6 +3262,10 @@ std::string Engine::state_hint(const FactsMap& facts, const Expr& clause) const 
             if (!info.has_iv)
                 continue;
             text = info.iv.text();
+        } else if (info.kind == Info::K::Float) {
+            if (!info.has_fiv)
+                continue;
+            text = info.fiv.text();
         } else if (info.kind == Info::K::Bool && info.truth) {
             text = *info.truth ? "true" : "false";
         } else {

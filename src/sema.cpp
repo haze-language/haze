@@ -78,6 +78,9 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
     e->end = src.end;
     e->ty = src.ty;
     e->ival = src.ival;
+    e->uval = src.uval;
+    e->fval = src.fval;
+    e->unsigned_literal = src.unsigned_literal;
     e->bval = src.bval;
     e->text = src.text;
     e->embedded = src.embedded;

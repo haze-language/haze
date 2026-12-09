@@ -1,0 +1,25 @@
+// Floating-point literal and interval reasoning in contract checks.
+
+pure fn nonneg(x f64) bool => x >= 0.0
+
+fn tolerance(epsilon f64) f64
+    : pre epsilon >= 0.0
+=> epsilon
+
+fn span(lo f64, hi f64) f64
+    : pre lo <= hi
+=> hi - lo
+
+fn narrow(x f64) f64 {
+    if x >= 0.0 {
+        return tolerance(x)
+    }
+    return 0.0
+}
+
+fn main() {
+    print(tolerance(0.0000001))
+    print(span(0.0, 2.0))
+    print(narrow(1.5))
+    print(if nonneg(1.5) { 1 } else { 0 })
+}
