@@ -2567,6 +2567,11 @@ Tri Engine::judge(const Expr& clause, FactsMap& facts, const std::optional<Info>
         result_name, result_expr, bindings);
     if (smt_result == SmtProver::Result::Unsat)
         return Tri::True;
+    if (smt_result == SmtProver::Result::Refuted) {
+        if (refuted)
+            *refuted = true;
+        return Tri::False;
+    }
     return Tri::Unknown;
 }
 
@@ -2599,14 +2604,29 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
     }
     std::vector<std::pair<std::string, Info>> result_names;
     std::vector<std::pair<std::string, const Expr*>> bindings;
+    std::vector<Info> arg_infos(callee.params.size());
     for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
-        Info arg;
         if (call.args[i])
-            arg = eval(*call.args[i], local);
-        if (!arg.known() && call.args[i])
-            arg = unknown_with_type(callee.params[i].type);
-        local.insert_or_assign(callee.params[i].name, arg);
-        if (call.args[i])
+            arg_infos[i] = eval(*call.args[i], local);
+        if (!arg_infos[i].known() && call.args[i])
+            arg_infos[i] = unknown_with_type(callee.params[i].type);
+    }
+    std::unordered_set<std::string> param_names;
+    for (auto& param : callee.params)
+        param_names.insert(param.name);
+    auto mentions_param = [&](const Expr& e) {
+        std::unordered_set<std::string> paths;
+        collect_paths(e, paths);
+        for (auto& path : paths) {
+            std::string base = path.substr(0, path.find('.'));
+            if (param_names.count(base))
+                return true;
+        }
+        return false;
+    };
+    for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
+        local.insert_or_assign(callee.params[i].name, arg_infos[i]);
+        if (call.args[i] && !mentions_param(*call.args[i]))
             bindings.emplace_back(callee.params[i].name, call.args[i].get());
     }
     if (definition && clause.kind == Contract::Kind::Post && clause.result_name.empty()) {
@@ -2641,18 +2661,82 @@ void Engine::check_call_contracts(const Function& callee, const Expr& call, Fact
 }
 
 void Engine::check_construction(const Expr& e, const TypePtr& type, FactsMap& facts) {
-    if (!type || (!type->refinement && !type->has_invariants()))
+    if (!type || (!type->refinement && !type->has_invariants()) || e.const_verified)
         return;
     bool checked = e.checked_construction || e.kind == Expr::Kind::Try;
-    if (e.const_verified)
+    bool runtime_check = checked && e.needs_runtime_check;
+
+    auto check_invariant = [&](const Expr& inv, FactsMap& scope, const std::string& what) {
+        FactsMap local = scope;
+        std::vector<std::pair<std::string, Info>> names;
+        bool refuted = false;
+        Tri t = judge(inv, local, std::nullopt, names, &refuted);
+        if (t == Tri::True)
+            return;
+        if (t == Tri::False) {
+            Error err("invariant cannot hold for " + what, inv.pos);
+            err.at(inv.end);
+            err.label(inv.pos, inv.end, "required by this invariant");
+            std::string hint = state_hint(scope, inv);
+            if (!hint.empty())
+                err.note(hint);
+            err.hint("the value must satisfy the invariant where it is constructed");
+            report_error(std::move(err));
+            return;
+        }
+        if (runtime_check)
+            return;
+        Error err = cannot_prove(inv.pos, inv, "invariant", scope, what);
+        err.label(inv.pos, inv.end, "required by this invariant");
+        report_error(std::move(err));
+    };
+
+    if (type->refinement) {
+        if (e.args.size() == 1 && e.args[0]) {
+            FactsMap local = facts;
+            local.insert_or_assign("self", eval(*e.args[0], facts));
+            for (auto& inv : type->invariants)
+                check_invariant(*inv, local, "this construction");
+        }
         return;
-    if (type->refinement && e.args.size() == 1) {
-        Info value = eval(*e.args[0], facts);
-        (void)checked;
-        (void)value;
     }
-    if (e.ty && e.ty->refinement && e.kind == Expr::Kind::RecordLit) {
+
+    if (type->kind != Type::Kind::Record)
+        return;
+
+    FactsMap local = facts;
+    for (size_t i = 0; i < e.args.size() && i < e.names.size(); i++) {
+        if (!e.args[i])
+            continue;
+        const Field* field = nullptr;
+        for (auto& f : type->fields)
+            if (f.name == e.names[i])
+                field = &f;
+        if (!field)
+            continue;
+        Info value = eval(*e.args[i], facts);
+        local.insert_or_assign(field->name, value);
     }
+
+    for (size_t i = 0; i < e.args.size() && i < e.names.size(); i++) {
+        const Field* field = nullptr;
+        for (auto& f : type->fields)
+            if (f.name == e.names[i])
+                field = &f;
+        if (!field || !field->type ||
+            (!field->type->refinement && !field->type->has_invariants()))
+            continue;
+        auto it = local.find(field->name);
+        if (it == local.end() || (it->second.ty && same_type(field->type, it->second.ty)))
+            continue;
+        FactsMap scope = facts;
+        scope.insert_or_assign("self", it->second);
+        for (auto& inv : field->type->invariants)
+            check_invariant(*inv, scope, "field '" + field->name + "'");
+    }
+
+    for (auto& inv : type->invariants)
+        check_invariant(*inv, local, "this construction");
 }
 
 void Engine::check_decl_invariant(const TypePtr& type, const Info& value, Pos pos,
