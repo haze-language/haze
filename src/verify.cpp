@@ -9,6 +9,7 @@
 //             reported by `-critic`, and a compile error under `-strict`
 
 #include "haze.h"
+#include "smt.h"
 
 #include <algorithm>
 #include <functional>
@@ -537,7 +538,9 @@ private:
     std::optional<long long> form_difference(const Form& a, const Form& b) const;
 
     Tri judge(const Expr& clause, FactsMap& facts, const std::optional<Info>& result,
-              std::vector<std::pair<std::string, Info>>& result_names, bool* refuted);
+              std::vector<std::pair<std::string, Info>>& result_names, bool* refuted,
+              const Expr* result_expr = nullptr,
+              const std::vector<std::pair<std::string, const Expr*>>* bindings = nullptr);
     void check_clause(const Function& callee, const Contract& clause, const Expr& call,
                       FactsMap& facts, bool definition);
     void check_call_contracts(const Function& callee, const Expr& call, FactsMap& facts);
@@ -1923,6 +1926,88 @@ bool e_is_constant(const Info& i) {
            (i.kind == Info::K::Bool && i.truth.has_value());
 }
 
+bool smt_int_type(const TypePtr& ty) {
+    TypePtr base = unrefined(ty);
+    return base && (is_int(base) || is_rune(base));
+}
+
+int smt_type_width(const TypePtr& ty) {
+    TypePtr base = unrefined(ty);
+    if (!base)
+        return 64;
+    switch (base->kind) {
+    case Type::Kind::I8:
+    case Type::Kind::U8:
+        return 8;
+    case Type::Kind::I16:
+    case Type::Kind::U16:
+        return 16;
+    case Type::Kind::I32:
+    case Type::Kind::U32:
+    case Type::Kind::Rune:
+        return 32;
+    default:
+        return 64;
+    }
+}
+
+bool smt_identity_form(const Form& form, const std::string& key) {
+    return form.denom == 1 && form.offset == 0 && form.terms.size() == 1 &&
+           form.terms.begin()->first == key && form.terms.begin()->second == 1;
+}
+
+SmtAffine smt_affine_of(const Form& form) {
+    SmtAffine out;
+    out.offset = form.offset;
+    out.denom = form.denom;
+    out.terms.reserve(form.terms.size());
+    for (auto& term : form.terms)
+        out.terms.emplace_back(term.first, term.second);
+    return out;
+}
+
+void assume_smt_facts(SmtProver& solver, const FactsMap& facts) {
+    for (auto& entry : facts) {
+        if (entry.first.empty())
+            continue;
+        const Info& info = entry.second;
+        if (!info.known())
+            continue;
+        if (is_int_kind(info.kind)) {
+            TypePtr ty = smt_int_type(info.ty) ? unrefined(info.ty) : t_i64();
+            std::string key = "v:" + entry.first;
+            solver.declare_int(key, smt_type_width(ty), is_signed_int(ty));
+            if (info.has_iv && !info.iv.full) {
+                solver.assume_bounds(key, info.iv.lo, info.has_lower(), info.iv.hi,
+                                     info.has_upper());
+            }
+            if (info.has_form && info.form.denom == 1 && !smt_identity_form(info.form, key))
+                solver.assume_affine(key, smt_affine_of(info.form));
+            for (auto& ub : info.ubs)
+                solver.assume_le(key, ub.key, ub.off);
+            continue;
+        }
+        if (info.kind == Info::K::Bool) {
+            std::string key = "v:" + entry.first;
+            solver.declare_bool(key);
+            if (info.truth)
+                solver.assume_bool(key, *info.truth);
+            continue;
+        }
+        if (!is_container_kind(info.kind))
+            continue;
+        std::string key = "l:" + entry.first;
+        solver.declare_int(key, 64, false);
+        if (info.has_len && !info.len_iv.full) {
+            solver.assume_bounds(key, info.len_iv.lo, info.len_iv.has_lower(), info.len_iv.hi,
+                                 info.len_iv.has_upper());
+        }
+        if (info.has_len_form && info.len_form.denom == 1 &&
+            !smt_identity_form(info.len_form, key))
+            solver.assume_affine(key, smt_affine_of(info.len_form));
+    }
+}
+
 Info Engine::eval_slice(const Expr& e, FactsMap& facts) {
     Info src;
     if (!e.args.empty())
@@ -2457,16 +2542,31 @@ Error Engine::cannot_prove(Pos p, const Expr& clause, const std::string& kind,
 }
 
 Tri Engine::judge(const Expr& clause, FactsMap& facts, const std::optional<Info>& result,
-                  std::vector<std::pair<std::string, Info>>& result_names, bool* refuted) {
+                  std::vector<std::pair<std::string, Info>>& result_names, bool* refuted,
+                  const Expr* result_expr,
+                  const std::vector<std::pair<std::string, const Expr*>>* bindings) {
     if (refuted)
         *refuted = false;
     (void)result;
-    (void)result_names;
     Info value = eval(clause, facts);
     if (value.kind != Info::K::Bool)
         return Tri::Unknown;
     if (value.truth)
         return *value.truth ? Tri::True : Tri::False;
+
+    SmtProver solver;
+    assume_smt_facts(solver, facts);
+    std::string result_name;
+    if (!result_names.empty())
+        result_name = result_names.front().first;
+    auto smt_result = solver.prove(
+        clause,
+        [this](const std::string& name) {
+            return function_named(name);
+        },
+        result_name, result_expr, bindings);
+    if (smt_result == SmtProver::Result::Unsat)
+        return Tri::True;
     return Tri::Unknown;
 }
 
@@ -2475,29 +2575,30 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
     if (!clause.expr)
         return;
     FactsMap local = facts;
-    {
-        for (auto& pre_clause : callee.contracts) {
-            if (pre_clause.runtime || pre_clause.kind != Contract::Kind::Pre || !pre_clause.expr)
+    for (auto& pre_clause : callee.contracts) {
+        if (pre_clause.runtime || pre_clause.kind != Contract::Kind::Pre || !pre_clause.expr)
+            continue;
+        if (&pre_clause == &clause)
+            break;
+        FactsMap args;
+        for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
+            Info arg;
+            if (call.args[i])
+                arg = eval(*call.args[i], local);
+            if (!arg.known() && call.args[i])
+                arg = unknown_with_type(callee.params[i].type);
+            args.insert_or_assign(callee.params[i].name, arg);
+        }
+        bool dead = false;
+        narrow(*pre_clause.expr, args, true, &dead);
+        for (auto& entry : args) {
+            if (entry.first.empty())
                 continue;
-            FactsMap args;
-            for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
-                Info arg;
-                if (call.args[i])
-                    arg = eval(*call.args[i], local);
-                if (!arg.known() && call.args[i])
-                    arg = unknown_with_type(callee.params[i].type);
-                args.insert_or_assign(callee.params[i].name, arg);
-            }
-            bool dead = false;
-            narrow(*pre_clause.expr, args, true, &dead);
-            for (auto& entry : args) {
-                if (entry.first.empty())
-                    continue;
-                local.insert_or_assign(entry.first, entry.second);
-            }
+            local.insert_or_assign(entry.first, entry.second);
         }
     }
     std::vector<std::pair<std::string, Info>> result_names;
+    std::vector<std::pair<std::string, const Expr*>> bindings;
     for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
         Info arg;
         if (call.args[i])
@@ -2505,12 +2606,15 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
         if (!arg.known() && call.args[i])
             arg = unknown_with_type(callee.params[i].type);
         local.insert_or_assign(callee.params[i].name, arg);
+        if (call.args[i])
+            bindings.emplace_back(callee.params[i].name, call.args[i].get());
     }
     if (definition && clause.kind == Contract::Kind::Post && clause.result_name.empty()) {
         return;
     }
     bool refuted = false;
-    Tri t = judge(*clause.expr, local, std::nullopt, result_names, &refuted);
+    Tri t = judge(*clause.expr, local, std::nullopt, result_names, &refuted, nullptr,
+                  &bindings);
     if (t == Tri::True)
         return;
     Pos site = call.pos;
@@ -3549,7 +3653,7 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
         if (!clause.result_name.empty())
             names.emplace_back(clause.result_name, result);
         bool refuted = false;
-        Tri t = judge(*clause.expr, local, std::nullopt, names, &refuted);
+        Tri t = judge(*clause.expr, local, std::nullopt, names, &refuted, result_expr);
         if (t == Tri::True)
             continue;
         Pos p = clause.expr->pos;

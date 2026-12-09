@@ -1,5 +1,5 @@
 fn f(n i32) i32
-    : post r => n > 0 || n <= 0
+    : post r => r > 0
 => n
 
 fn main() {
