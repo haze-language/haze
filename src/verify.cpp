@@ -312,11 +312,16 @@ struct Form {
 std::string key_of_path(const std::string& p) {
     return "v:" + p;
 }
+
 std::string key_of_len(const std::string& p) {
     return "l:" + p;
 }
 std::string key_of_lit(long long v) {
     return "i:" + std::to_string(v);
+}
+
+bool is_len_expr(const Expr& e) {
+    return e.kind == Expr::Kind::Field && e.text == "len" && e.lhs;
 }
 
 struct Info {
@@ -502,14 +507,18 @@ private:
     void put(FactsMap& facts, const std::string& path, Info info);
     void invalidate_sweep(FactsMap& facts, const std::string& path);
 
+    void apply_result_len_summaries(const Function& callee, const Expr& call, FactsMap& facts,
+                                    Info& result) const;
+
     Info eval(const Expr& e, FactsMap& facts);
     Info eval_int(const Expr& e);
     Info eval_unary(const Expr& e, FactsMap& facts);
-    Info eval_arith(const Expr& e, const Info& a, const Info& b);
+    Info eval_arith(const Expr& e, const Info& a, const Info& b, const std::string& op);
     Info eval_concat(const Expr& e, const Info& a, const Info& b);
     Info eval_binary(const Expr& e, FactsMap& facts);
     Info eval_cast(const Expr& e, FactsMap& facts);
     Info eval_field(const Expr& e, FactsMap& facts);
+    bool container_len_of(const Expr& e, const FactsMap& facts, Info& out) const;
     Info eval_index(const Expr& e, FactsMap& facts);
     Info eval_list_lit(const Expr& e, FactsMap& facts);
     Info eval_record_lit(const Expr& e, FactsMap& facts);
@@ -745,11 +754,6 @@ std::vector<std::string> Engine::deps_of(const Expr& e, const FactsMap& facts) c
     return out;
 }
 
-const Info* Engine::find_info(const FactsMap& facts, const std::string& path) const {
-    auto it = facts.find(path);
-    return it == facts.end() ? nullptr : &it->second;
-}
-
 void Engine::invalidate_sweep(FactsMap& facts, const std::string& path) {
     std::vector<std::string> doomed;
     std::string vkey = key_of_path(path);
@@ -781,6 +785,11 @@ void Engine::invalidate_sweep(FactsMap& facts, const std::string& path) {
             continue;
         Info& info = it->second;
         if (!is_container_kind(info.kind)) {
+            if (info.kind == Info::K::Other && info.ty && info.ty->kind == Type::Kind::Record) {
+                Info fresh = unknown_with_type(info.ty);
+                facts.insert_or_assign(d, std::move(fresh));
+                continue;
+            }
             facts.erase(it);
             continue;
         }
@@ -809,8 +818,22 @@ Info Engine::eval_int(const Expr& e) {
     return out;
 }
 
+const Info* Engine::find_info(const FactsMap& facts, const std::string& path) const {
+    auto it = facts.find(path);
+    if (it == facts.end()) {
+        for (auto& entry : facts)
+            if (entry.first == path) {
+                break;
+            }
+        return nullptr;
+    }
+    return &it->second;
+}
+
 Info Engine::eval(const Expr& e, FactsMap& facts) {
     switch (e.kind) {
+    case Expr::Kind::Lambda:
+        return unknown_with_type(e.ty);
     case Expr::Kind::Int:
         return eval_int(e);
     case Expr::Kind::Bool: {
@@ -1061,16 +1084,53 @@ std::optional<long long> fold_bitwise(const std::string& op, long long lhs, long
     return uns ? static_cast<long long>(r) : signed_r;
 }
 
-Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
+long long wrap_to(long long value, int bits, bool uns) {
+    if (bits >= 64)
+        return value;
+    unsigned long long mask = (1ULL << bits) - 1;
+    unsigned long long raw = static_cast<unsigned long long>(value) & mask;
+    if (uns)
+        return static_cast<long long>(raw);
+    return static_cast<long long>(raw << (64 - bits)) >> (64 - bits);
+}
+
+bool interval_shrink(const Interval& in, int bits, long long& lo, long long& hi) {
+    if (!in.has_lower() || !in.has_upper())
+        return false;
+    unsigned long long mask = bits >= 64 ? ~0ULL : ((1ULL << bits) - 1);
+    if (bits >= 64) {
+        lo = in.lo;
+        hi = in.hi;
+        return true;
+    }
+    unsigned long long lo_u = static_cast<unsigned long long>(in.lo) & mask;
+    unsigned long long span = static_cast<unsigned long long>(in.hi - in.lo);
+    if ((in.hi < in.lo) || span >= mask) {
+        lo = 0;
+        hi = static_cast<long long>(mask);
+        return true;
+    }
+    lo = static_cast<long long>(lo_u);
+    hi = static_cast<long long>(lo_u + span);
+    return true;
+}
+
+Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b, const std::string& op) {
     TypePtr t = e.operand_type ? e.operand_type : e.ty;
     Info out = unknown_with_type(t);
     if (!is_int_kind(a.kind) || !is_int_kind(b.kind))
         return out;
     out.kind = Info::K::Int;
-    if (e.op == "+" || e.op == "-") {
+    int bits = int_bits_of_type(t);
+    bool uns = is_unsigned_int(t);
+    if (op != "+" && op != "-" && op != "*" && op != "/" && op != "%" && op != "&" && op != "|" &&
+        op != "^" && op != "<<" && op != ">>")
+        return out;
+
+    if (op == "+" || op == "-") {
         if (a.has_form && b.has_form) {
             Form r = a.form;
-            if (e.op == "+") {
+            if (op == "+") {
                 r.add(b.form);
             } else {
                 Form neg = b.form;
@@ -1080,12 +1140,7 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
             out.has_form = true;
             out.form = r;
         }
-        if (out.has_form && !out.form.has_terms() && e.op == "-") {
-            out.has_iv = true;
-            out.iv = clamp_interval(t, Interval::point(out.form.offset));
-            return out;
-        }
-    } else if (e.op == "*" && a.has_form && b.has_form) {
+    } else if (op == "*" && a.has_form && b.has_form) {
         if (!b.form.has_terms() && b.form.denom == 1) {
             Form r = a.form;
             r.multiply(b.form.offset);
@@ -1097,8 +1152,8 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
             out.has_form = true;
             out.form = r;
         }
-    } else if (e.op == "/" && a.has_form && b.has_form && !b.form.has_terms() &&
-               b.form.denom == 1 && b.form.offset > 1) {
+    } else if (op == "/" && a.has_form && b.has_form && !b.form.has_terms() && b.form.denom == 1 &&
+               b.form.offset > 1) {
         Form r = a.form;
         r.denom = r.denom * b.form.offset;
         r.div_key = a.id_key;
@@ -1108,117 +1163,122 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
         out.form = r;
         return out;
     }
-    bool both =
-        a.has_iv && b.has_iv && a.has_lower() && a.has_upper() && b.has_lower() && b.has_upper();
-    if (e.op == "/" || e.op == "%") {
-        if (both && a.iv.lo == a.iv.hi && b.iv.lo == b.iv.hi && b.iv.lo != 0) {
-            long long divisor = b.iv.lo;
-            if (a.iv.lo == LLONG_MIN && divisor == -1) {
-                // overflow: leave unknown
-            } else {
-                out.iv = clamp_interval(
-                    t, Interval::point(e.op == "/" ? a.iv.lo / divisor : a.iv.lo % divisor));
-                out.has_iv = true;
+
+    auto constant_of = [](const Info& i, long long& v) -> bool {
+        if (i.has_iv && i.iv.has_lower() && i.iv.has_upper() && i.iv.lo == i.iv.hi) {
+            v = i.iv.lo;
+            return true;
+        }
+        if (i.has_form && !i.form.has_terms() && i.form.denom == 1) {
+            v = i.form.offset;
+            return true;
+        }
+        return false;
+    };
+    long long ac = 0, bc = 0;
+    bool a_const = constant_of(a, ac);
+    bool b_const = constant_of(b, bc);
+    if (a_const && b_const) {
+        if ((op == "&" || op == "|" || op == "^" || op == "<<" || op == ">>") &&
+            fold_bitwise(op, ac, bc, t)) {
+            out.iv = Interval::point(wrap_to(*fold_bitwise(op, ac, bc, t), bits, uns));
+            out.has_iv = true;
+            if ((op == "&" || op == "|" || op == "^") && out.form.denom == 1) {
                 out.has_form = true;
                 out.form = Form::constant(out.iv.lo);
-                return out;
             }
+            return out;
         }
-    }
-    if (both && a.iv.lo == a.iv.hi && b.iv.lo == b.iv.hi &&
-        (e.op == "&" || e.op == "|" || e.op == "^" || e.op == "<<" || e.op == ">>")) {
-        if (auto folded = fold_bitwise(e.op, a.iv.lo, b.iv.lo, t)) {
-            out.iv = clamp_interval(t, Interval::point(*folded));
+        if (op == "/" || op == "%") {
+            if (bc == 0 || (ac == LLONG_MIN && bc == -1))
+                return out;
+            out.iv = Interval::point(wrap_to(op == "/" ? ac / bc : ac % bc, bits, uns));
+            out.has_iv = true;
+            out.has_form = true;
+            out.form = Form::constant(out.iv.lo);
+            return out;
+        }
+        if (op == "+" || op == "-" || op == "*") {
+            if (bits >= 64) {
+                unsigned long long raw = 0;
+                if (op == "+")
+                    raw = static_cast<unsigned long long>(ac) + static_cast<unsigned long long>(bc);
+                else if (op == "-")
+                    raw = static_cast<unsigned long long>(ac) - static_cast<unsigned long long>(bc);
+                else
+                    raw = static_cast<unsigned long long>(ac) * static_cast<unsigned long long>(bc);
+                out.iv = Interval::point(static_cast<long long>(raw));
+            } else {
+                out.iv = Interval::point(
+                    wrap_to(op == "+" ? ac + bc : (op == "-" ? ac - bc : ac * bc), bits, uns));
+            }
             out.has_iv = true;
             out.has_form = true;
             out.form = Form::constant(out.iv.lo);
             return out;
         }
     }
-    if (both && a.iv.lo == a.iv.hi && b.iv.lo == b.iv.hi &&
-        (e.op == "*" || e.op == "+" || e.op == "-")) {
-        int bits = int_bits_of_type(t);
+
+    bool both =
+        a.has_iv && b.has_iv && a.has_lower() && a.has_upper() && b.has_lower() && b.has_upper();
+    bool a_finite = both;
+    bool b_finite = both;
+
+    if ((op == "+" || op == "-" || op == "*") && a_finite && b_finite) {
+        long long lo = 0, hi = 0;
         unsigned long long mask = bits >= 64 ? ~0ULL : ((1ULL << bits) - 1);
-        unsigned long long x = static_cast<unsigned long long>(a.iv.lo) & mask;
-        unsigned long long y = static_cast<unsigned long long>(b.iv.lo) & mask;
-        unsigned long long raw = 0;
-        if (e.op == "*")
-            raw = x * y;
-        else if (e.op == "+")
-            raw = x + y;
-        else
-            raw = x - y;
-        raw &= mask;
-        long long signed_raw = bits >= 64
-                                   ? static_cast<long long>(raw)
-                                   : static_cast<long long>(raw << (64 - bits)) >> (64 - bits);
-        out.iv = Interval::point(is_unsigned_int(t) ? static_cast<long long>(raw) : signed_raw);
-        out.has_iv = true;
-        out.has_form = true;
-        out.form = Form::constant(out.iv.lo);
-        return out;
-    }
-    if (e.op == "+" && both) {
-        long long lo = a.iv.lo + b.iv.lo;
-        long long hi = a.iv.hi + b.iv.hi;
-        bool wrapped = (b.iv.lo > 0 && lo < a.iv.lo) || (b.iv.lo < 0 && lo > a.iv.lo);
-        if (!wrapped) {
-            out.iv = clamp_interval(t, Interval::range(lo, hi));
-            out.has_iv = true;
-        }
-        return out;
-    }
-    if (e.op == "-" && both) {
-        long long lo = a.iv.lo - b.iv.hi;
-        long long hi = a.iv.hi - b.iv.lo;
-        bool wrapped = (b.iv.hi > 0 && lo > a.iv.lo) || (b.iv.hi < 0 && lo < a.iv.lo);
-        if (!wrapped) {
-            out.iv = clamp_interval(t, Interval::range(lo, hi));
-            out.has_iv = true;
-        }
-        if (out.has_form && !out.form.has_terms()) {
-            out.iv = clamp_interval(t, Interval::point(out.form.offset));
-            out.has_iv = true;
-        }
-        return out;
-    }
-    if (e.op == "*") {
-        bool a_nonneg = a.has_iv && a.has_lower() && a.iv.lo >= 0;
-        bool b_nonneg = b.has_iv && b.has_lower() && b.iv.lo >= 0;
-        if (both) {
-            bool a_point = a.iv.lo == a.iv.hi;
-            bool b_point = b.iv.lo == b.iv.hi;
-            if (a_point != b_point) {
-                long long factor = a_point ? a.iv.lo : b.iv.lo;
-                const Interval& other = a_point ? b.iv : a.iv;
-                if (factor >= -(1LL << 30) && factor <= (1LL << 30) &&
-                    std::abs(other.lo) < (1LL << 30) && std::abs(other.hi) < (1LL << 30)) {
-                    long long lo = factor * other.lo;
-                    long long hi = factor * other.hi;
-                    if (lo > hi)
-                        std::swap(lo, hi);
-                    out.iv = clamp_interval(t, Interval::range(lo, hi));
-                    out.has_iv = true;
+        bool overflow = false;
+        if (op == "*") {
+            if (__builtin_mul_overflow(a.iv.lo, b.iv.lo, &lo) ||
+                __builtin_mul_overflow(a.iv.lo, b.iv.hi, &hi)) {
+                overflow = true;
+            } else {
+                long long p3 = 0, p4 = 0;
+                if (__builtin_mul_overflow(a.iv.hi, b.iv.lo, &p3) ||
+                    __builtin_mul_overflow(a.iv.hi, b.iv.hi, &p4)) {
+                    overflow = true;
+                } else {
+                    long long products[4] = {a.iv.lo * b.iv.lo, a.iv.lo * b.iv.hi,
+                                             a.iv.hi * b.iv.lo, a.iv.hi * b.iv.hi};
+                    lo = *std::min_element(products, products + 4);
+                    hi = *std::max_element(products, products + 4);
                 }
             }
-            return out;
+        } else if (op == "+") {
+            if (__builtin_add_overflow(a.iv.lo, b.iv.lo, &lo) ||
+                __builtin_add_overflow(a.iv.hi, b.iv.hi, &hi))
+                overflow = true;
+        } else {
+            if (__builtin_sub_overflow(a.iv.lo, b.iv.hi, &lo) ||
+                __builtin_sub_overflow(a.iv.hi, b.iv.lo, &hi))
+                overflow = true;
         }
+        if (overflow) {
+            out.iv = Interval::range(0, static_cast<long long>(mask));
+        } else {
+            Interval clamped = clamp_interval(t, Interval::range(lo, hi));
+            out.iv = clamped;
+        }
+        out.has_iv = true;
+    } else if (op == "*") {
+        bool a_nonneg = a.has_iv && a.has_lower() && a.iv.lo >= 0;
+        bool b_nonneg = b.has_iv && b.has_lower() && b.iv.lo >= 0;
         if (a_nonneg && b_nonneg && a.iv.lo < (1LL << 30) && b.iv.lo < (1LL << 30)) {
             out.iv = clamp_interval(t, Interval::at_least(a.iv.lo * b.iv.lo));
             out.has_iv = true;
         }
-        return out;
     }
-    if ((e.op == "/" || e.op == "%") && both) {
+
+    if ((op == "/" || op == "%") && both) {
         long long divisor = b.iv.lo;
         bool point_div = divisor != 0 && b.iv.lo == b.iv.hi && a.iv.lo >= 0 && divisor > 0;
         if (point_div) {
             if (a.iv.lo == a.iv.hi) {
-                out.iv = Interval::point(e.op == "/" ? a.iv.lo / divisor : a.iv.lo % divisor);
+                out.iv = Interval::point(op == "/" ? a.iv.lo / divisor : a.iv.lo % divisor);
                 out.has_iv = true;
                 return out;
             }
-            if (e.op == "/") {
+            if (op == "/") {
                 out.iv = Interval::range(0, a.iv.hi / divisor);
                 out.has_iv = true;
             } else {
@@ -1228,7 +1288,7 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b) {
             return out;
         }
     }
-    if (e.op == "/" && a.has_iv && a.has_lower() && a.iv.lo >= 0 && b.has_iv && b.has_lower() &&
+    if (op == "/" && a.has_iv && a.has_lower() && a.iv.lo >= 0 && b.has_iv && b.has_lower() &&
         b.iv.lo >= 1) {
         out.has_iv = true;
         if (a.has_upper())
@@ -1419,7 +1479,7 @@ Info Engine::eval_binary(const Expr& e, FactsMap& facts) {
     }
     if (e.op == "+" && is_container_kind(a.kind) && is_container_kind(b.kind))
         return eval_concat(e, a, b);
-    Info out = eval_arith(e, a, b);
+    Info out = eval_arith(e, a, b, e.op);
     out.ty = e.ty ? e.ty : out.ty;
     return out;
 }
@@ -1459,34 +1519,9 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
         return unknown_with_type(e.ty);
 
     if (e.text == "len") {
-        std::string base = path_of(*e.lhs);
-        if (!base.empty()) {
-            const Info* src = find_info(facts, base);
-            if (src && is_container_kind(src->kind)) {
-                Info out;
-                out.set = true;
-                out.kind = Info::K::Int;
-                out.ty = e.ty ? e.ty : t_i64();
-                if (src->has_len && src->len_iv.has_lower()) {
-                    out.has_iv = true;
-                    out.iv = clamp_interval(out.ty, src->len_iv);
-                    if (src->has_len_form && !src->len_form.has_terms())
-                        out.iv = Interval::point(src->len_iv.lo);
-                }
-                out.has_form = true;
-                if (src->has_len_form)
-                    out.form = src->len_form;
-                else if (src->has_len && src->len_iv.has_lower() && src->len_iv.has_upper() &&
-                         src->len_iv.lo == src->len_iv.hi)
-                    out.form = Form::constant(src->len_iv.lo);
-                else
-                    out.form = Form::term(key_of_len(base));
-                for (auto& d : src->deps)
-                    out.mark_dep(d);
-                out.mark_dep(base);
-                return out;
-            }
-        }
+        Info out;
+        if (container_len_of(e, facts, out))
+            return out;
         return unknown_with_type(e.ty);
     }
 
@@ -1505,6 +1540,39 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
     }
     eval(*e.lhs, facts);
     return unknown_with_type(e.ty);
+}
+
+bool Engine::container_len_of(const Expr& e, const FactsMap& facts, Info& out) const {
+    if (!e.lhs)
+        return false;
+    std::string base = path_of(*e.lhs);
+    if (base.empty())
+        return false;
+    const Info* src = find_info(facts, base);
+    if (!src || !is_container_kind(src->kind))
+        return false;
+    out = Info{};
+    out.set = true;
+    out.kind = Info::K::Int;
+    out.ty = e.ty ? e.ty : (e.lhs->ty && e.lhs->ty->kind == Type::Kind::List ? t_i32() : t_u64());
+    if (src->has_len && src->len_iv.has_lower()) {
+        out.has_iv = true;
+        out.iv = clamp_interval(out.ty, src->len_iv);
+        if (src->has_len_form && !src->len_form.has_terms())
+            out.iv = Interval::point(src->len_iv.lo);
+    }
+    out.has_form = true;
+    if (src->has_len_form)
+        out.form = src->len_form;
+    else if (src->has_len && src->len_iv.has_lower() && src->len_iv.has_upper() &&
+             src->len_iv.lo == src->len_iv.hi)
+        out.form = Form::constant(src->len_iv.lo);
+    else
+        out.form = Form::term(key_of_len(base));
+    for (auto& d : src->deps)
+        out.mark_dep(d);
+    out.mark_dep(base);
+    return true;
 }
 
 Info Engine::eval_index(const Expr& e, FactsMap& facts) {
@@ -1552,6 +1620,50 @@ Info Engine::eval_record_lit(const Expr& e, FactsMap& facts) {
     Info out = unknown_with_type(type);
     for (size_t i = 0; i < e.args.size() && i < e.names.size(); i++)
         out.mark_dep(e.names[i]);
+    if (type->kind == Type::Kind::Record && !type->type_params.size()) {
+        for (size_t i = 0; i < e.args.size() && i < e.names.size(); i++) {
+            if (!e.args[i])
+                continue;
+            const Field* field = nullptr;
+            for (auto& f : type->fields)
+                if (f.name == e.names[i])
+                    field = &f;
+            if (!field || !field->type)
+                continue;
+            std::string field_path = std::string("{") + type_name(type) + "." + e.names[i] + "}";
+            Info value = eval(*e.args[i], facts);
+            if (!value.known())
+                continue;
+            Info stored = unknown_with_type(field->type);
+            if (is_int_kind(value.kind) && is_int(field->type)) {
+                if (value.has_iv) {
+                    stored.has_iv = true;
+                    stored.iv = clamp_interval(field->type, value.iv);
+                }
+                stored.has_form = true;
+                stored.form = Form::term(key_of_path(field_path));
+                stored.id_key = key_of_path(field_path);
+            } else if (is_container_kind(value.kind)) {
+                stored.kind = value.kind;
+                if (value.has_len_form) {
+                    stored.has_len_form = true;
+                    stored.len_form = value.len_form;
+                }
+                if (value.has_len) {
+                    stored.has_len = true;
+                    stored.len_iv = value.len_iv;
+                }
+            } else if (value.kind == Info::K::Bool && value.truth) {
+                stored.truth = value.truth;
+            } else {
+                continue;
+            }
+            for (auto& d : value.deps)
+                stored.mark_dep(d);
+            stored.mark_dep(field_path);
+            facts.insert_or_assign(field_path, std::move(stored));
+        }
+    }
     return out;
 }
 
@@ -1585,6 +1697,10 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
         return unknown_with_type(e.ty);
     }
 
+    if (callee && !callee->type_params.empty())
+        callee = nullptr;
+
+    Info result = unknown_with_type(e.ty);
     for (auto& a : e.args)
         if (a)
             eval(*a, facts);
@@ -1600,8 +1716,6 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
         }
     }
 
-    if (callee && !callee->type_params.empty())
-        callee = nullptr;
     if (callee && !callee->contracts.empty())
         check_call_contracts(*callee, e, facts);
     if (callee && callee->pure && !callee->body && callee->arrow) {
@@ -1612,7 +1726,35 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             return folded;
         }
     }
-    Info result = unknown_with_type(e.ty);
+    if (callee)
+        apply_result_len_summaries(*callee, e, facts, result);
+
+    if (!callee) {
+        if (name == "bytes::new" && e.args.size() == 1 && e.args[0]) {
+            Info n = eval(*e.args[0], facts);
+            result.has_len = true;
+            if (n.has_iv && n.has_lower())
+                result.len_iv = Interval::at_least(std::max(0LL, n.iv.lo));
+            if (n.has_iv && n.has_upper())
+                result.len_iv.meet(Interval::at_most(n.iv.hi));
+        } else if (name == "bytes::from_str" && e.args.size() == 1 && e.args[0]) {
+            Info s = eval(*e.args[0], facts);
+            result.has_len = true;
+            if (s.has_len)
+                result.len_iv = s.len_iv;
+            else if (s.has_len_form)
+                result.len_form = s.len_form;
+        } else if ((name == "bytes::slice" || name == "str::slice") && e.args.size() == 3 &&
+                   e.args[1] && e.args[2]) {
+            Info lo = eval(*e.args[1], facts);
+            Info hi = eval(*e.args[2], facts);
+            result.has_len = true;
+            if (lo.has_iv && hi.has_iv && lo.has_lower() && lo.has_upper() && hi.has_lower() &&
+                hi.has_upper() && lo.iv.lo == lo.iv.hi && hi.iv.lo == hi.iv.hi)
+                result.len_iv = Interval::at_least(std::max(0LL, hi.iv.lo - lo.iv.lo));
+        }
+    }
+
     if (callee && result.kind == Info::K::Int) {
         for (auto& clause : callee->contracts) {
             if (clause.kind != Contract::Kind::Post || !clause.expr || !clause.expr->lhs ||
@@ -1651,6 +1793,57 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
         }
     }
     return result;
+}
+
+void Engine::apply_result_len_summaries(const Function& callee, const Expr& call, FactsMap& facts,
+                                        Info& result) const {
+    if (!call.ty || !is_container_kind(kind_of_type(call.ty)))
+        return;
+    long long lo = 0;
+    long long hi = LLONG_MAX;
+    bool changed = false;
+    for (auto& clause : callee.contracts) {
+        if (clause.kind != Contract::Kind::Post || !clause.expr || clause.result_name.empty())
+            continue;
+        const Expr* cmp = clause.expr.get();
+        if (!cmp->lhs || !cmp->rhs || !is_len_expr(*cmp->lhs) || !cmp->lhs->lhs)
+            continue;
+        const Expr* subject = cmp->lhs->lhs.get();
+        if (subject->kind != Expr::Kind::Var || subject->text != clause.result_name)
+            continue;
+        long long other = 0;
+        const Expr& rhs = *cmp->rhs;
+        if (rhs.kind == Expr::Kind::Int) {
+            other = rhs.unsigned_literal ? static_cast<long long>(rhs.uval) : rhs.ival;
+        } else if (rhs.kind == Expr::Kind::Var || rhs.kind == Expr::Kind::Field ||
+                   rhs.kind == Expr::Kind::Binary || rhs.kind == Expr::Kind::Cast) {
+            Info v = const_cast<Engine*>(this)->eval(rhs, facts);
+            if (!v.has_iv || !v.has_lower() || !v.has_upper() || v.iv.lo != v.iv.hi)
+                continue;
+            other = v.iv.lo;
+        } else {
+            continue;
+        }
+        if (cmp->op == ">")
+            lo = std::max(lo, other + 1);
+        else if (cmp->op == ">=")
+            lo = std::max(lo, other);
+        else if (cmp->op == "<")
+            hi = std::min(hi, other - 1);
+        else if (cmp->op == "<=")
+            hi = std::min(hi, other);
+        else if (cmp->op == "==") {
+            lo = std::max(lo, other);
+            hi = std::min(hi, other);
+        } else {
+            continue;
+        }
+        changed = true;
+    }
+    if (!changed)
+        return;
+    result.has_len = true;
+    result.len_iv = Interval::range(lo, hi);
 }
 
 Info Engine::try_fold_pure(const Function& fn, const Expr& call, FactsMap& facts) {
@@ -1830,10 +2023,6 @@ std::string mirror_cmp(const std::string& op) {
     return op;
 }
 
-bool is_len_expr(const Expr& e) {
-    return e.kind == Expr::Kind::Field && e.text == "len" && e.lhs;
-}
-
 void Engine::narrow_int_literal(FactsMap& facts, const Expr& path_expr, const std::string& op,
                                 long long literal, bool* dead) {
     std::string path = path_of(path_expr);
@@ -1985,6 +2174,39 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
         else
             narrow_int_literal(facts, subject, flipped, literal, dead);
         return;
+    }
+
+    if (is_len_expr(*cond.lhs) || is_len_expr(*cond.rhs)) {
+        const Expr& len_side = is_len_expr(*cond.lhs) ? *cond.lhs : *cond.rhs;
+        const Expr& other_side = is_len_expr(*cond.lhs) ? *cond.rhs : *cond.lhs;
+        if (!len_side.lhs)
+            return;
+        std::string base = path_of(*len_side.lhs);
+        if (base.empty())
+            return;
+        auto it = facts.find(base);
+        if (it == facts.end() || !is_container_kind(it->second.kind))
+            return;
+        std::string lop = wanted ? op : mirror_cmp(op);
+        if (is_len_expr(*cond.rhs))
+            lop = mirror_cmp(lop);
+        Info other = eval(other_side, facts);
+        Info& info = it->second;
+        if (other.has_iv) {
+            if (lop == "<=" && other.has_upper())
+                info.len_iv.meet(Interval::at_most(other.iv.hi));
+            else if (lop == "<" && other.has_upper())
+                info.len_iv.meet(Interval::at_most(other.iv.hi - 1));
+            else if (lop == ">=" && other.has_lower())
+                info.len_iv.meet(Interval::at_least(other.iv.lo));
+            else if (lop == ">" && other.has_lower())
+                info.len_iv.meet(Interval::at_least(other.iv.lo + 1));
+            else if (lop == "==" && other.has_lower() && other.has_upper())
+                info.len_iv.meet(Interval::range(other.iv.lo, other.iv.hi));
+        }
+        info.has_len = true;
+        info.has_len_form = false;
+        info.len_iv.meet(Interval::at_least(0));
     }
 
     std::string lpath = path_of(*cond.lhs);
@@ -2182,6 +2404,28 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
     if (!clause.expr)
         return;
     FactsMap local = facts;
+    {
+        for (auto& pre_clause : callee.contracts) {
+            if (pre_clause.kind != Contract::Kind::Pre || !pre_clause.expr)
+                continue;
+            FactsMap args;
+            for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
+                Info arg;
+                if (call.args[i])
+                    arg = eval(*call.args[i], local);
+                if (!arg.known() && call.args[i])
+                    arg = unknown_with_type(callee.params[i].type);
+                args.insert_or_assign(callee.params[i].name, arg);
+            }
+            bool dead = false;
+            narrow(*pre_clause.expr, args, true, &dead);
+            for (auto& entry : args) {
+                if (entry.first.empty())
+                    continue;
+                local.insert_or_assign(entry.first, entry.second);
+            }
+        }
+    }
     std::vector<std::pair<std::string, Info>> result_names;
     for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
         Info arg;
@@ -2998,8 +3242,6 @@ bool Engine::body_assigns(const Block& body, const std::string& path) {
 void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info& result) {
     if (!fn_ || fn_->contracts.empty())
         return;
-    (void)result_expr;
-    (void)result;
     for (auto& clause : fn_->contracts) {
         if (clause.kind != Contract::Kind::Post || !clause.expr)
             continue;
