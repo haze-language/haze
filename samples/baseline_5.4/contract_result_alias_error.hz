@@ -1,0 +1,13 @@
+// Result names are aliases, so a postcondition that contradicts an earlier
+// result relation cannot be discharged.
+
+contract Contradictory(x i32) {
+    post r => r == x
+    post s => s != r
+}
+
+fn bad(x i32) i32 : Contradictory(x) => x
+
+fn main() {
+    print(bad(1))
+}

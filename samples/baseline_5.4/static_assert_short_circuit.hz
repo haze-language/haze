@@ -1,0 +1,6 @@
+// Short-circuiting admits a static assertion whose deciding operand is true.
+
+fn main() {
+    static assert true || 1 / 0 == 0
+    print("ok")
+}

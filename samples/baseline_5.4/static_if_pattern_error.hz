@@ -1,0 +1,11 @@
+// Pattern tests bind runtime values, so they cannot drive a static branch.
+
+fn inspect(value Option[i32]) {
+    static if value is Some(_) {
+        print("some")
+    }
+}
+
+fn main() {
+    inspect(Some(1))
+}

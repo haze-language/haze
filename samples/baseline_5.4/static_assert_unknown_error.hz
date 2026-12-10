@@ -1,0 +1,10 @@
+// A static assertion over a runtime parameter needs a proof before it can be
+// discharged.
+
+fn check(value i32) {
+    static assert value > 0
+}
+
+fn main() {
+    check(1)
+}

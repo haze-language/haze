@@ -60,7 +60,7 @@ A for-in loop captures the list length at entry. The length is not re-read, so a
 
 ## Compile-Time Proofs and Runtime Checks
 
-Loop invariants are proven at compile time by default. For a range loop the verifier checks three things: the invariant holds at the first header, it is re-established by one arbitrary iteration of the body, and it still holds at the final header when that header is reachable. A constant-false invariant is a compile error, and an invariant it cannot prove is reported by `-critic` but accepted. `-strict` turns those unproven invariants into compile errors.
+Loop invariants are proven at compile time by default. For a range loop the verifier checks three things: the invariant holds at the first header, it is re-established by one arbitrary iteration of the body, and it still holds at the final header when that header is reachable. A constant-false invariant is a compile error, and an invariant it cannot prove is also a compile error.
 
 ```haze
 const floor = 1
@@ -130,7 +130,7 @@ A defer inside a loop body runs at the end of each iteration. The next header ch
 
 ## Release Mode
 
-`-release` removes `runtime` loop-invariant checks. Compile-time verification remains, so a clause that is proven false is still rejected and a clause that is not proven is still reported by `-critic`.
+`-release` removes `runtime` loop-invariant checks. Compile-time verification remains, so a clause that is proven false is still rejected and a clause that is not proven is still a compile error.
 
 ## Summary
 
@@ -149,7 +149,7 @@ A defer inside a loop body runs at the end of each iteration. The next header ch
 | Terminal check               | Yes for range loops when the final header is reachable |
 | Multiple clauses             | All conjunctive                                      |
 | Default                      | Proven at compile time                               |
-| Unproven clause              | `-critic` warns; `-strict` makes it an error         |
+| Unproven clause              | Compile error                                        |
 | `runtime` clause             | Aborts at run time when false                        |
 | `-release`                   | `runtime` checks removed; compile-time proofs remain |
 | Used to prove postconditions | No                                                   |

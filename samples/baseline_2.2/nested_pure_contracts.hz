@@ -2,7 +2,7 @@ pure fn gcd(a i32, b i32) i32
     : pre a > 0
     : pre b >= 0
     : post r => r > 0
-    : post r => a % r == 0 && b % r == 0
+    : runtime post r => a % r == 0 && b % r == 0
     => if b == 0 {
         a
     } else {

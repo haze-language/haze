@@ -1,0 +1,14 @@
+// A postcondition must hold on every return path, not only the first one.
+
+fn sign(value i32) i32
+    : post r => r > 0
+{
+    if value > 0 {
+        return 1
+    }
+    return -1
+}
+
+fn main() {
+    print(sign(-1))
+}

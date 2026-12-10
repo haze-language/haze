@@ -41,7 +41,7 @@ fn withdraw(account Account, amount i64) Account
 
 ## Compile Time and Runtime
 
-The verifier runs after type checking and proves contracts with interval arithmetic, path conditions, and function summaries. A clause that is proven true is discharged. A clause that is proven false is a compile error. A clause that cannot be proven is accepted and reported by `-critic` (`-strict` makes it an error); it is never turned into a runtime check unless marked `runtime`.
+The verifier runs after type checking and proves contracts with interval arithmetic, path conditions, and function summaries. A clause that is proven true is discharged. A clause that is proven false is a compile error. A clause that cannot be proven is also a compile error; it is never turned into a runtime check unless marked `runtime`.
 
 ```haze
 fn half(n i32) i32

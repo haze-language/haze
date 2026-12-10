@@ -1,7 +1,7 @@
 pure fn factorial(n i32) i32
     : pre n >= 0
     : pre n <= 12
-    : post r => r >= 1
+    : runtime post r => r >= 1
 {
     if n <= 1 {
         return 1

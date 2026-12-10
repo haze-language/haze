@@ -3,7 +3,7 @@ title: Compile Time and Runtime
 description: How contracts are verified at compile time, and how to opt into runtime checks.
 ---
 
-Contracts are verified at **compile time** by default. The verifier proves a clause or rejects it when the facts show it is false. A clause it cannot prove is left alone (reported by `-critic`, and a compile error with `-strict`). A clause is only checked when the program runs if it is explicitly prefixed with the `runtime` keyword.
+Contracts are verified at **compile time** by default. The verifier proves a clause or rejects it when the facts show it is false. A clause it cannot prove is a compile error. A clause is only checked when the program runs if it is explicitly prefixed with the `runtime` keyword.
 
 ```haze
 fn below(n i32) i32
@@ -43,7 +43,7 @@ The compiler parses, resolves modules, checks types, and verifies the checked pr
 
 - A clause that is provably true is discharged and disappears from codegen.
 - A clause that is provably false is a compile error at the clause and, for call-site obligations, at the call.
-- A clause that cannot be proven is accepted. Passing `-critic` prints these obligations as warnings, so an incomplete proof is visible without blocking a build. Passing `-strict` promotes them to compile errors, so a build succeeds only when every obligation was discharged. Such a clause is never checked at run time unless it is marked `runtime`.
+- A clause that cannot be proven is a compile error. Such a clause is never checked at run time unless it is marked `runtime`.
 
 `runtime` clauses are left untouched by the verifier and are emitted as checks by codegen.
 
@@ -98,15 +98,15 @@ Inference only carries a requirement outwards; it does not make an obligation di
 | ----------------------------------- | ---------------------------------------- | -------------------------------- |
 | Precondition at a call site         | Proven                                   | Accepted                         |
 | Precondition at a call site         | Proven false                             | Compile error at the call site   |
-| Precondition at a call site         | Not proven                               | Accepted; `-critic` warns; `-strict` errors |
+| Precondition at a call site         | Not proven                               | Compile error                    |
 | Precondition marked `runtime`       | —                                        | Runtime check before the body    |
 | Postcondition                       | Proven                                   | Accepted                         |
 | Postcondition                       | Proven false                             | Compile error                    |
-| Postcondition                       | Not proven                               | Accepted; `-critic` warns; `-strict` errors |
+| Postcondition                       | Not proven                               | Compile error                    |
 | Postcondition marked `runtime`      | —                                        | Runtime check at each return     |
 | Loop invariant                      | Proven                                   | Accepted                         |
 | Loop invariant                      | Proven false                             | Compile error                    |
-| Loop invariant                      | Not proven                               | Accepted; `-critic` warns; `-strict` errors |
+| Loop invariant                      | Not proven                               | Compile error                    |
 | Loop invariant marked `runtime`     | —                                        | Runtime check each iteration     |
 | Normal construction                 | Constants and invariant proven           | Accepted                         |
 | Normal construction                 | Constants and invariant false            | Compile error                    |
@@ -118,7 +118,7 @@ A failed `runtime` precondition, postcondition, or loop invariant aborts the pro
 
 ## Release Mode
 
-`-release` removes every `runtime` check. Compile-time verification is unchanged, so a clause that is proven false is still rejected and a clause that is not proven is still left alone (reported by `-critic`, and a compile error with `-strict`).
+`-release` removes every `runtime` check. Compile-time verification is unchanged, so a clause that is proven false is still rejected and a clause that is not proven is still a compile error.
 
 | Check                                   | Debug build | `-release` |
 | --------------------------------------- | ----------- | ---------- |
@@ -131,9 +131,9 @@ A failed `runtime` precondition, postcondition, or loop invariant aborts the pro
 | Index bounds checks                     | Yes         | Yes        |
 | `assert` in tests                       | Yes         | Yes        |
 
-## Strict Mode
+## The Proof Boundary
 
-`-strict` runs the same verifier but treats every clause it cannot discharge as a compile error. It does not add reasoning power; it makes the proof boundary explicit. Use it in CI when "accepted but unproved" is not acceptable, and use `runtime` for clauses that genuinely depend on values outside the verifier's domain.
+Every non-`runtime` clause must be discharged by the verifier. There is no lenient mode: a build succeeds only when every obligation was proven. The verifier does not gain reasoning power from this rule; it makes the proof boundary explicit. Use `runtime` for clauses that genuinely depend on values outside the verifier's domain.
 
 ## Why Clauses Are Proven, Not Just Checked
 
@@ -145,6 +145,6 @@ Place a precondition where the obligation belongs to the caller and a postcondit
 
 ## Debugging
 
-A compile-time failure points at the clause and, when relevant, the call site. The message names the failing comparison and the facts known at that point. Add `-critic` to see every obligation the verifier could not discharge. The usual causes are an argument outside the documented domain, a fact the verifier cannot track (such as a value returned by an impure helper), or a postcondition over a value the verifier does not summarise.
+A compile-time failure points at the clause and, when relevant, the call site. The message names the failing comparison and the facts known at that point. The usual causes are an argument outside the documented domain, a fact the verifier cannot track (such as a value returned by an impure helper), or a postcondition over a value the verifier does not summarise.
 
 If the caller can legitimately pass the value, the precondition is too strong. If the callee can legitimately return the value, the postcondition is too strong. If neither is true, the implementation is wrong. If the property genuinely depends on runtime input, mark the clause `runtime`.

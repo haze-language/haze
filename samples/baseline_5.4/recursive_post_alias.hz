@@ -1,0 +1,17 @@
+// A recursive call result stored in a local still carries the callee's
+// postcondition into the return.
+
+fn countdown(value i32) i32
+    : pre value >= 0
+    : post r => r >= 0
+{
+    if value == 0 {
+        return 0
+    }
+    const rest = countdown(value - 1)
+    return rest
+}
+
+fn main() {
+    print(countdown(3))
+}

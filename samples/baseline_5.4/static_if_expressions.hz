@@ -1,0 +1,33 @@
+// `static if` works in statement and expression position, with nested and
+// chained conditions, and only the selected branch is checked.
+
+fn sign(value i32) str
+    : pre value >= 0
+{
+    static if value >= 0 {
+        return "nonnegative"
+    } else {
+        return "negative"
+    }
+}
+
+fn parity(value i32) str
+    : pre value % 2 == 0
+=> static if value % 2 == 0 { "even" } else { "odd" }
+
+fn main() {
+    const four = 4
+    const label = static if four % 2 == 0 { "even" } else { "odd" }
+    const zero = 0
+    const sign_label = static if zero > 0 {
+        "positive"
+    } else if zero < 0 {
+        "negative"
+    } else {
+        "zero"
+    }
+    print(label)
+    print(sign_label)
+    print(sign(4))
+    print(parity(8))
+}

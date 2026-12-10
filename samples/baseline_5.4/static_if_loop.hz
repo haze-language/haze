@@ -1,0 +1,11 @@
+// A constant `static if` inside a loop is still resolved at compile time.
+
+fn main() {
+    const limit = 3
+    for i in 0..limit {
+        static if limit > 0 {
+            static assert i >= 0
+            print(i)
+        }
+    }
+}

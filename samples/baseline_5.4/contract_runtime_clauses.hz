@@ -1,0 +1,20 @@
+// `runtime` clauses are checked when the program runs, not by the compile-time
+// verifier, even though every non-runtime clause is now strict. The runtime
+// marker must survive named-contract expansion as well.
+
+contract Skipped(x i32) {
+    runtime post r => r > 0 && r < 0
+}
+
+fn need_positive(value i32) i32
+    : runtime pre value > 0
+=> value
+
+fn impossible(value i32) i32
+    : Skipped(value)
+=> value
+
+fn main() {
+    print(need_positive(1))
+    print("ok")
+}

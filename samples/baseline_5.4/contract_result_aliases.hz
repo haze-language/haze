@@ -1,0 +1,16 @@
+// Every named post result refers to the same returned value, so clauses may
+// relate the result names to one another.
+
+contract TwoResults(x i32) {
+    post r => r == x
+    post s => s == r
+    post t => t == s
+}
+
+fn identity(x i32) i32 : TwoResults(x) => x
+
+fn main() {
+    const value = identity(5)
+    static assert value == 5
+    print(value)
+}

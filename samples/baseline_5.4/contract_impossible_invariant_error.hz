@@ -1,0 +1,8 @@
+// An invariant that no value can satisfy rejects construction immediately.
+
+type Never = i32 : invariant self > 0 && self < 0
+
+fn main() {
+    const value Never = Never { 1 }
+    print(value)
+}

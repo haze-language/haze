@@ -1,0 +1,13 @@
+// Static assertions inside branches that cannot execute are not obligations.
+
+fn main() {
+    const value = 1
+    if false {
+        static assert value < 0
+    }
+    static if value > 0 {
+        print("ok")
+    } else {
+        static assert value < 0
+    }
+}

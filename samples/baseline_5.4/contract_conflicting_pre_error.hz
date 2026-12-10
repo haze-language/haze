@@ -1,0 +1,10 @@
+// Contradictory precondition clauses leave no value that can call the function.
+
+fn impossible(value i32) i32
+    : pre value > 0
+    : pre value < 0
+=> value
+
+fn main() {
+    print(impossible(0))
+}

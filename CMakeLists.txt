@@ -633,13 +633,13 @@ endforeach()
 add_haze_sample_test("${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_2/main.hz")
 
 # The 5.4 samples are prover regression tests: every file must pass
-# `-strict check`, and `_error` files must be rejected.
+# `check`, and `_error` files must be rejected.
 foreach(source IN LISTS baseline_54_samples)
     file(RELATIVE_PATH relative "${CMAKE_CURRENT_SOURCE_DIR}/samples" "${source}")
     string(REPLACE "/" "_" prover_test "${relative}")
     add_test(
         NAME "${prover_test}_prover"
-        COMMAND $<TARGET_FILE:haze> -strict check "${source}")
+        COMMAND $<TARGET_FILE:haze> check "${source}")
     if(relative MATCHES "_error\\.hz$")
         set_tests_properties("${prover_test}_prover" PROPERTIES WILL_FAIL TRUE)
     endif()
@@ -660,12 +660,11 @@ add_test(
         "-DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}/tests/contract_strict_unproven.hz"
         "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/sample-tests/contract_strict_unproven"
         "-DEXPECT_FAIL=TRUE"
-        "-DSTRICT=TRUE"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/run_sample_test.cmake")
 
 add_test(
     NAME smt_contracts
-    COMMAND $<TARGET_FILE:haze> -strict check
+    COMMAND $<TARGET_FILE:haze> check
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/smt_contracts.hz")
 
 add_test(
@@ -962,16 +961,16 @@ add_test(
 
 add_test(
     NAME stdlib_sort_strict
-    COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/sort" -strict)
+    COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/sort")
 
 add_test(
     NAME stdlib_leb128_strict
     COMMAND $<TARGET_FILE:haze> test
-        "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/encoding/leb128.hz" -strict)
+        "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/encoding/leb128.hz")
 
 add_test(
     NAME big_strict
-    COMMAND $<TARGET_FILE:haze> -strict test
+    COMMAND $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/math/big.hz")
 
 add_test(

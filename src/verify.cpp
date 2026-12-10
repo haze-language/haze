@@ -5,8 +5,7 @@
 //
 //   proven  - the obligation holds; codegen emits nothing
 //   refuted - the obligation cannot hold; compile error at the site
-//   unknown - the obligation cannot be decided; accepted by default,
-//             reported by `-critic`, and a compile error under `-strict`
+//   unknown - the obligation cannot be decided; compile error at the site
 
 #include "haze.h"
 #include "smt.h"
@@ -5487,13 +5486,7 @@ void Engine::report_error(Error err) {
 void Engine::report_unproven(Error err) {
     if (suppress_reports_)
         return;
-    if (program_.strict) {
-        report_error(std::move(err));
-        return;
-    }
-    if (!program_.critic)
-        return;
-    warn_critic(err.pos, err.what(), err.notes);
+    report_error(std::move(err));
 }
 
 std::string Engine::state_hint(const FactsMap& facts, const Expr& clause) const {
@@ -7207,6 +7200,17 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
     if (!fn_ || fn_->contracts.empty())
         return;
     bool recursive = function_is_recursive(*fn_);
+    // Every named post result is another name for the same returned value, so
+    // clauses can relate them (for example `post s => s == r`).
+    std::vector<std::string> post_result_names;
+    for (auto& clause : fn_->contracts) {
+        if (clause.runtime || clause.kind != Contract::Kind::Post || !clause.expr ||
+            clause.result_name.empty())
+            continue;
+        if (std::find(post_result_names.begin(), post_result_names.end(), clause.result_name) ==
+            post_result_names.end())
+            post_result_names.push_back(clause.result_name);
+    }
     for (auto& clause : fn_->contracts) {
         if (clause.runtime || clause.kind != Contract::Kind::Post || !clause.expr)
             continue;
@@ -7309,6 +7313,23 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
                 }
             }
         }
+        if (!clause.result_name.empty()) {
+            std::vector<std::pair<std::string, Info>> alias_facts;
+            std::string prefix = clause.result_name + ".";
+            for (auto& entry : local) {
+                if (entry.first.rfind(prefix, 0) == 0)
+                    alias_facts.emplace_back(entry.first.substr(prefix.size()), entry.second);
+            }
+            auto base_it = local.find(clause.result_name);
+            for (auto& name : post_result_names) {
+                if (name == clause.result_name)
+                    continue;
+                if (base_it != local.end())
+                    local.insert_or_assign(name, base_it->second);
+                for (auto& fact : alias_facts)
+                    local.insert_or_assign(name + "." + fact.first, fact.second);
+            }
+        }
         std::vector<std::pair<std::string, Info>> names;
         if (!clause.result_name.empty())
             names.emplace_back(clause.result_name, result);
@@ -7358,9 +7379,15 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
             subs[clause.result_name] = result_expr;
             specialized_clause = substitute_expr(*clause.expr, subs);
         }
+        const Expr& judged_clause = specialized_clause ? *specialized_clause : *clause.expr;
+        if (result_expr) {
+            bool known_truth = false;
+            if (guarantee_truth_value(judged_clause, *result_expr, result, known_truth) &&
+                known_truth)
+                continue;
+        }
         bool refuted = false;
-        Tri t = judge(specialized_clause ? *specialized_clause : *clause.expr, local,
-                      std::nullopt, names, &refuted,
+        Tri t = judge(judged_clause, local, std::nullopt, names, &refuted,
                       specialized_clause ? nullptr : result_expr);
         if (t == Tri::True)
             continue;

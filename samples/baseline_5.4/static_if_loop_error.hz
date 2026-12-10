@@ -1,0 +1,10 @@
+// A static if that depends on a loop variable cannot be resolved once for
+// every iteration.
+
+fn main() {
+    for i in 0..3 {
+        static if i > 0 {
+            print(i)
+        }
+    }
+}

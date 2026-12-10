@@ -158,7 +158,7 @@ pure fn also_impossible() i32
 => 1
 ```
 
-A contract that depends on parameters is proven at each call from the argument facts, and at the callee's own returns from the body. If the verifier cannot prove it, the clause is accepted and reported by `-critic`; mark it `runtime` to check it while the program runs instead.
+A contract that depends on parameters is proven at each call from the argument facts, and at the callee's own returns from the body. If the verifier cannot prove it, compilation fails; mark it `runtime` to check it while the program runs instead.
 
 ## Call-Site Checks
 
@@ -174,7 +174,7 @@ fn main() {
 }
 ```
 
-With non-constant arguments, the verifier uses the argument facts it has. If it cannot prove the precondition at the call site, the clause is accepted and reported by `-critic` (`-strict` makes it an error); mark the precondition `runtime` to check it while the program runs.
+With non-constant arguments, the verifier uses the argument facts it has. If it cannot prove the precondition at the call site, compilation fails; mark the precondition `runtime` to check it while the program runs.
 
 ## Purity and Folding
 

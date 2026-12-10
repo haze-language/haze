@@ -1633,6 +1633,7 @@ private:
         for (auto& clause : decl.clauses) {
             Contract nc;
             nc.kind = clause.kind;
+            nc.runtime = clause.runtime;
             nc.pos = clause.pos;
             nc.result_name = clause.result_name;
             nc.expr = clone_expr(*clause.expr, {});

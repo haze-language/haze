@@ -1,0 +1,24 @@
+// Static assertions can be discharged from constants, mutated locals,
+// container lengths, narrowing branches, and pure call postconditions.
+
+const LIMIT i32 = 3
+
+pure fn double(value i32) i32
+    : post r => r == value * 2
+=> value * 2
+
+fn main() {
+    var value = 2
+    value += 1
+    static assert value == LIMIT
+
+    const values = [1, 2, 3]
+    static assert values.len == LIMIT
+
+    if value > 0 {
+        static assert value > 0
+        static assert double(3) == 6
+    }
+
+    print(value)
+}

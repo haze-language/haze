@@ -1,0 +1,8 @@
+// The condition of a static if must be a boolean.
+
+fn main() {
+    const value = 1
+    static if value {
+        print("yes")
+    }
+}

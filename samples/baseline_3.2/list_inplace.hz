@@ -1,5 +1,5 @@
 fn check(ok bool)
-    : pre ok
+    : runtime pre ok
 {
 }
 

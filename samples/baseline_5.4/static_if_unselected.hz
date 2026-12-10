@@ -1,0 +1,15 @@
+// Obligations in the branch that `static if` does not select are ignored.
+
+fn need_positive(value i32) i32
+    : pre value > 0
+=> value
+
+fn main() {
+    const value = 1
+    static if value > 0 {
+        print("selected")
+    } else {
+        static assert value < 0
+        print(need_positive(-1))
+    }
+}

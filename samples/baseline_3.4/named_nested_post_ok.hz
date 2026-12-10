@@ -1,5 +1,5 @@
 contract NonZero(x i32) {
-    post r => r != 0
+    runtime post r => r != 0
 }
 
 contract Doubled(x i32) : NonZero(x) {

@@ -1,0 +1,12 @@
+// A named contract whose precondition can never be satisfied must be rejected
+// at the call site.
+
+contract Impossible(x i32) {
+    pre x > 0 && x < 0
+}
+
+fn never(x i32) i32 : Impossible(x) => x
+
+fn main() {
+    print(never(1))
+}

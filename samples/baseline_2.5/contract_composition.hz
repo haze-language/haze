@@ -3,7 +3,7 @@ contract IsEven(n i32) {
 }
 
 contract SomeContract(n i32) : IsEven(n) {
-    post r => r > 0
+    runtime post r => r > 0
 }
 
 fn some_function(n i32) i32 : SomeContract(n) {

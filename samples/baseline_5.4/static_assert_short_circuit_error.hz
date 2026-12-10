@@ -1,0 +1,6 @@
+// The false left operand decides the conjunction without evaluating the
+// right-hand division, so the assertion is rejected as false.
+
+fn main() {
+    static assert false && 1 / 0 == 0
+}
