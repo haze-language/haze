@@ -2810,6 +2810,28 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
                 result.len_iv = Interval::at_least(std::max(0LL, n.iv.lo));
             if (n.has_iv && n.has_upper())
                 result.len_iv.meet(Interval::at_most(n.iv.hi));
+        } else if (name == "bytes::append" && e.args.size() == 2 && e.args[0]) {
+            Info base = eval(*e.args[0], facts);
+            result.has_len = true;
+            long long lo = 1;
+            long long hi = LLONG_MAX;
+            if (base.has_len && base.len_iv.has_lower()) {
+                if (__builtin_add_overflow(base.len_iv.lo, 1LL, &lo))
+                    lo = LLONG_MAX;
+            }
+            if (base.has_len && base.len_iv.has_upper()) {
+                if (__builtin_add_overflow(base.len_iv.hi, 1LL, &hi))
+                    hi = LLONG_MAX;
+            }
+            if (hi == LLONG_MAX)
+                result.len_iv = Interval::at_least(lo);
+            else
+                result.len_iv = Interval::range(lo, hi);
+            if (base.has_len_form) {
+                result.has_len_form = true;
+                result.len_form = base.len_form;
+                result.len_form.add(Form::constant(1));
+            }
         } else if (name == "bytes::from_str" && e.args.size() == 1 && e.args[0]) {
             Info s = eval(*e.args[0], facts);
             result.has_len = true;
@@ -5701,6 +5723,14 @@ void Engine::walk_for_cond(const Stmt& s, Frame& fr) {
     assume_loop_invariants(s, body.facts, &assumed);
     walk_block(*s.block, body);
     if (body.flow.returned) {
+        path_assumptions_.resize(saved_assumptions);
+        fr.flow.returned = true;
+        fr.dead = true;
+        return;
+    }
+    bool constant_loop =
+        !s.cond || (s.cond->kind == Expr::Kind::Bool && s.cond->bval);
+    if (constant_loop && !body_has_break(*s.block)) {
         path_assumptions_.resize(saved_assumptions);
         fr.flow.returned = true;
         fr.dead = true;
