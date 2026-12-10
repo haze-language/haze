@@ -64,14 +64,27 @@ endif()
 
 # Yices 2 is the SMT backend used by the contract verifier. The official
 # source release includes configure and the generated parser tables, so gperf
-# and autoconf are not required on the build host.
+# and autoconf are not required on the build host. Yices itself needs GMP,
+# which is either found on the system or built from source below, so the
+# source path also works for cross builds (MinGW targets, aarch64 Linux).
 set(YICES_VERSION "2.8.0" CACHE STRING "Yices release")
 set(YICES_URL
-    "https://github.com/SRI-CSL/yices2/releases/download/yices-${YICES_VERSION}/yices-${YICES_VERSION}-src.tar.gz")
+    "https://github.com/SRI-CSL/yices2/releases/download/yices-${YICES_VERSION}/yices-${YICES_VERSION}-src.tar.gz"
+    CACHE STRING "Yices source archive URL")
 set(YICES_SHA256
     "6cd12c21e684744c890ea071b070ad40f4ae9286621cbffc9633b6c75281033e"
     CACHE STRING "Yices source archive SHA-256")
 set(YICES_ROOT "" CACHE PATH "Existing Yices installation prefix")
+
+set(GMP_VERSION "6.3.0" CACHE STRING "GMP release")
+set(GMP_URL
+    "https://ftp.gnu.org/gnu/gmp/gmp-${GMP_VERSION}.tar.xz"
+    "https://gmplib.org/download/gmp/gmp-${GMP_VERSION}.tar.xz"
+    CACHE STRING "GMP source archive URL")
+set(GMP_SHA256
+    "a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898"
+    CACHE STRING "GMP source archive SHA-256")
+set(GMP_ROOT "" CACHE PATH "Existing GMP installation prefix")
 
 function(haze_gmp_static_library library out)
     set(result "")
@@ -88,6 +101,23 @@ function(haze_gmp_static_library library out)
     set(${out} "${result}" PARENT_SCOPE)
 endfunction()
 
+# Yices and GMP are autotools projects: their configure scripts need the
+# target triple to cross-compile. Prefer an explicit target, then fall back to
+# the compiler name (x86_64-w64-mingw32-clang, aarch64-linux-gnu-gcc, ...).
+set(HAZE_TARGET_TRIPLE "")
+if(CMAKE_CROSSCOMPILING)
+    if(CMAKE_C_COMPILER_TARGET)
+        set(HAZE_TARGET_TRIPLE "${CMAKE_C_COMPILER_TARGET}")
+    elseif(CMAKE_C_COMPILER)
+        get_filename_component(_haze_cc "${CMAKE_C_COMPILER}" NAME)
+        string(REGEX REPLACE "-[0-9.]+$" "" _haze_cc "${_haze_cc}")
+        string(REGEX REPLACE "-(clang|gcc)(\\+\\+)?$" "" _haze_cc "${_haze_cc}")
+        if(_haze_cc MATCHES "^(i[3-6]86|x86_64|aarch64|arm|arm64|riscv64|powerpc64le|s390x)(-|$)")
+            set(HAZE_TARGET_TRIPLE "${_haze_cc}")
+        endif()
+    endif()
+endif()
+
 if(YICES_ROOT)
     find_library(YICES_LIBRARY NAMES yices
         PATHS "${YICES_ROOT}/lib" "${YICES_ROOT}/lib64" NO_DEFAULT_PATH)
@@ -101,27 +131,33 @@ if(YICES_ROOT)
     set_target_properties(yices PROPERTIES
         IMPORTED_LOCATION "${YICES_LIBRARY}"
         INTERFACE_INCLUDE_DIRECTORIES "${YICES_INCLUDE_DIR}")
-    find_library(GMP_LIBRARY NAMES gmp
-        PATHS "${YICES_ROOT}/lib" "${YICES_ROOT}/lib64" NO_DEFAULT_PATH)
-    if(NOT GMP_LIBRARY)
-        find_library(GMP_LIBRARY NAMES gmp)
+    # Yices is always built against GMP, so a static libyices needs libgmp at
+    # link time. Honor GMP_ROOT, then look inside the same prefix (the usual
+    # layout for a hand-built or MinGW prefix), then the default search path.
+    if(GMP_ROOT)
+        find_library(GMP_LIBRARY NAMES gmp
+            PATHS "${GMP_ROOT}/lib" "${GMP_ROOT}/lib64" NO_DEFAULT_PATH)
+    else()
+        find_library(GMP_LIBRARY NAMES gmp
+            PATHS "${YICES_ROOT}/lib" "${YICES_ROOT}/lib64" NO_DEFAULT_PATH)
+        if(NOT GMP_LIBRARY)
+            find_library(GMP_LIBRARY NAMES gmp)
+        endif()
     endif()
-elseif(WIN32)
+elseif(MSVC OR CMAKE_C_SIMULATE_ID STREQUAL "MSVC")
     message(FATAL_ERROR
-        "Building Yices from source needs its POSIX configure script, which is "
-        "not available here. Set YICES_ROOT to a Yices prefix (built against "
-        "GMP for this toolchain) and reconfigure.")
+        "Yices is built from source with its POSIX configure script, which "
+        "cannot drive MSVC. Set YICES_ROOT to a Yices prefix built for this "
+        "toolchain and reconfigure.")
 else()
-    find_path(GMP_INCLUDE_DIR NAMES gmp.h)
-    find_library(GMP_LIBRARY NAMES gmp)
-    if(NOT GMP_INCLUDE_DIR OR NOT GMP_LIBRARY)
+    find_program(HAZE_SH NAMES sh)
+    if(NOT HAZE_SH)
         message(FATAL_ERROR
-            "GMP development headers and library are required to build Yices. "
-            "Install libgmp-dev (or the equivalent package) and reconfigure.")
+            "Building Yices from source requires a POSIX shell (sh). Install "
+            "one (MSYS2, Cygwin, Git Bash) or set YICES_ROOT to an existing "
+            "Yices prefix.")
     endif()
-
-    get_filename_component(GMP_LIBRARY_DIR "${GMP_LIBRARY}" DIRECTORY)
-    haze_gmp_static_library("${GMP_LIBRARY}" GMP_STATIC_LIBRARY)
+    find_program(HAZE_GNU_MAKE NAMES gmake make REQUIRED)
 
     include(ExternalProject)
     include(ProcessorCount)
@@ -129,7 +165,92 @@ else()
     if(HAZE_YICES_JOBS EQUAL 0)
         set(HAZE_YICES_JOBS 1)
     endif()
-    find_program(HAZE_GNU_MAKE NAMES gmake make REQUIRED)
+
+    unset(_haze_gmp_include CACHE)
+    unset(_haze_gmp_library CACHE)
+    if(GMP_ROOT)
+        find_path(_haze_gmp_include NAMES gmp.h
+            PATHS "${GMP_ROOT}/include" NO_DEFAULT_PATH)
+        find_library(_haze_gmp_library NAMES gmp
+            PATHS "${GMP_ROOT}/lib" "${GMP_ROOT}/lib64" NO_DEFAULT_PATH)
+        if(NOT _haze_gmp_include OR NOT _haze_gmp_library)
+            message(FATAL_ERROR
+                "GMP_ROOT does not contain gmp.h and libgmp: ${GMP_ROOT}")
+        endif()
+    elseif(NOT CMAKE_CROSSCOMPILING)
+        find_path(_haze_gmp_include NAMES gmp.h)
+        find_library(_haze_gmp_library NAMES gmp)
+    endif()
+
+    if(_haze_gmp_library)
+        set(GMP_INCLUDE_DIR "${_haze_gmp_include}")
+        set(GMP_LIBRARY "${_haze_gmp_library}")
+        get_filename_component(GMP_LIBRARY_DIR "${GMP_LIBRARY}" DIRECTORY)
+        haze_gmp_static_library("${GMP_LIBRARY}" GMP_STATIC_LIBRARY)
+    else()
+        find_program(HAZE_M4 NAMES m4)
+        if(NOT HAZE_M4)
+            message(FATAL_ERROR
+                "Building the GMP dependency requires m4. Install m4 (or a "
+                "GMP development package, or set GMP_ROOT) and reconfigure.")
+        endif()
+
+        set(GMP_PREFIX "${CMAKE_BINARY_DIR}/_deps/gmp-install")
+        file(MAKE_DIRECTORY "${GMP_PREFIX}/lib" "${GMP_PREFIX}/include")
+
+        set(GMP_CONFIGURE_ENV "${CMAKE_COMMAND}" -E env)
+        if(CMAKE_C_COMPILER)
+            list(APPEND GMP_CONFIGURE_ENV "CC=${CMAKE_C_COMPILER}")
+        endif()
+        if(CMAKE_AR)
+            list(APPEND GMP_CONFIGURE_ENV "AR=${CMAKE_AR}")
+        endif()
+        if(CMAKE_RANLIB)
+            list(APPEND GMP_CONFIGURE_ENV "RANLIB=${CMAKE_RANLIB}")
+        endif()
+        if(CMAKE_STRIP)
+            list(APPEND GMP_CONFIGURE_ENV "STRIP=${CMAKE_STRIP}")
+        endif()
+        if(CMAKE_LINKER)
+            list(APPEND GMP_CONFIGURE_ENV "LD=${CMAKE_LINKER}")
+        endif()
+
+        set(GMP_CONFIGURE_ARGS
+            "--prefix=${GMP_PREFIX}"
+            "--enable-static"
+            "--disable-shared")
+        if(HAZE_TARGET_TRIPLE)
+            # Generic C keeps the dependency build independent of the host's
+            # assembler when cross-compiling.
+            list(APPEND GMP_CONFIGURE_ARGS
+                "--host=${HAZE_TARGET_TRIPLE}"
+                "--disable-assembly")
+        endif()
+
+        ExternalProject_Add(haze-gmp
+            URL ${GMP_URL}
+            URL_HASH "SHA256=${GMP_SHA256}"
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/_deps"
+            DOWNLOAD_NAME "gmp-${GMP_VERSION}.tar.xz"
+            SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/gmp-src"
+            CONFIGURE_COMMAND ${GMP_CONFIGURE_ENV}
+                "${HAZE_SH}" ./configure ${GMP_CONFIGURE_ARGS}
+            BUILD_COMMAND "${HAZE_GNU_MAKE}" -j${HAZE_YICES_JOBS}
+            INSTALL_COMMAND "${HAZE_GNU_MAKE}" install
+            BUILD_IN_SOURCE TRUE
+            UPDATE_COMMAND ""
+            LOG_DOWNLOAD ON
+            LOG_CONFIGURE ON
+            LOG_BUILD ON
+            LOG_INSTALL ON)
+
+        set(GMP_INCLUDE_DIR "${GMP_PREFIX}/include")
+        set(GMP_LIBRARY_DIR "${GMP_PREFIX}/lib")
+        set(GMP_LIBRARY "${GMP_PREFIX}/lib/libgmp.a")
+        set(GMP_STATIC_LIBRARY "${GMP_LIBRARY}")
+        set(HAZE_GMP_DEPENDS haze-gmp)
+    endif()
 
     set(YICES_PREFIX "${CMAKE_BINARY_DIR}/_deps/yices-install")
     set(YICES_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/yices-src")
@@ -140,12 +261,33 @@ else()
         "GPERF=true"
         "CPPFLAGS=-I${GMP_INCLUDE_DIR}"
         "LDFLAGS=-L${GMP_LIBRARY_DIR}")
+    if(HAZE_TARGET_TRIPLE)
+        if(CMAKE_C_COMPILER)
+            list(APPEND YICES_CONFIGURE_ENV "CC=${CMAKE_C_COMPILER}")
+        endif()
+        if(CMAKE_AR)
+            list(APPEND YICES_CONFIGURE_ENV "AR=${CMAKE_AR}")
+        endif()
+        if(CMAKE_RANLIB)
+            list(APPEND YICES_CONFIGURE_ENV "RANLIB=${CMAKE_RANLIB}")
+        endif()
+        if(CMAKE_STRIP)
+            list(APPEND YICES_CONFIGURE_ENV "STRIP=${CMAKE_STRIP}")
+        endif()
+        if(CMAKE_LINKER)
+            list(APPEND YICES_CONFIGURE_ENV "LD=${CMAKE_LINKER}")
+        endif()
+    endif()
+
     set(YICES_CONFIGURE_ARGS
         "--prefix=${YICES_PREFIX}"
         "--with-static-gmp-include-dir=${GMP_INCLUDE_DIR}")
     if(GMP_STATIC_LIBRARY)
         list(APPEND YICES_CONFIGURE_ARGS
             "--with-static-gmp=${GMP_STATIC_LIBRARY}")
+    endif()
+    if(HAZE_TARGET_TRIPLE)
+        list(APPEND YICES_CONFIGURE_ARGS "--host=${HAZE_TARGET_TRIPLE}")
     endif()
 
     ExternalProject_Add(haze-yices
@@ -162,13 +304,17 @@ else()
             "${YICES_SOURCE_DIR}/src/frontend/smt2/smt2_hash_keywords.h"
             "${YICES_SOURCE_DIR}/src/frontend/smt2/smt2_hash_symbols.h"
         CONFIGURE_COMMAND ${YICES_CONFIGURE_ENV}
-            sh ./configure ${YICES_CONFIGURE_ARGS}
-        BUILD_COMMAND "${CMAKE_COMMAND}" -E env GPERF=true
-            "${HAZE_GNU_MAKE}" -j${HAZE_YICES_JOBS} lib
+            "${HAZE_SH}" ./configure ${YICES_CONFIGURE_ARGS}
+        BUILD_COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_DIR=${YICES_SOURCE_DIR}"
+            "-DMAKE=${HAZE_GNU_MAKE}"
+            "-DJOBS=${HAZE_YICES_JOBS}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_yices.cmake"
         INSTALL_COMMAND "${CMAKE_COMMAND}"
             "-DSOURCE_DIR=${YICES_SOURCE_DIR}"
             "-DINSTALL_DIR=${YICES_PREFIX}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/install_yices.cmake"
+        DEPENDS ${HAZE_GMP_DEPENDS}
         BUILD_IN_SOURCE TRUE
         UPDATE_COMMAND ""
         LOG_DOWNLOAD ON
@@ -284,6 +430,13 @@ target_include_directories(haze PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(haze PRIVATE hazert qbe yices)
 set(HAZE_GMP_LIBRARY "${GMP_LIBRARY}")
+if(HAZE_STATIC AND HAZE_GMP_LIBRARY MATCHES "\\.dll\\.a$")
+    # MinGW import library: prefer the real static archive beside it.
+    string(REGEX REPLACE "\\.dll\\.a$" ".a" HAZE_GMP_STATIC "${HAZE_GMP_LIBRARY}")
+    if(EXISTS "${HAZE_GMP_STATIC}")
+        set(HAZE_GMP_LIBRARY "${HAZE_GMP_STATIC}")
+    endif()
+endif()
 if(HAZE_STATIC AND HAZE_GMP_LIBRARY MATCHES "\\.(so|dylib)")
     string(REGEX REPLACE "\\.(so|dylib).*$" ".a" HAZE_GMP_STATIC "${HAZE_GMP_LIBRARY}")
     if(EXISTS "${HAZE_GMP_STATIC}")

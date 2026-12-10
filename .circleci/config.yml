@@ -21,6 +21,8 @@ commands:
               curl \
               gh \
               git \
+              libgmp-dev \
+              m4 \
               ninja-build \
               openssh-client \
               tar \
