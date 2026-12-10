@@ -73,6 +73,21 @@ set(YICES_SHA256
     CACHE STRING "Yices source archive SHA-256")
 set(YICES_ROOT "" CACHE PATH "Existing Yices installation prefix")
 
+function(haze_gmp_static_library library out)
+    set(result "")
+    if(library)
+        if(library MATCHES "\\.a$")
+            set(result "${library}")
+        else()
+            string(REGEX REPLACE "\\.(so|dylib)(\\..*)?$" ".a" candidate "${library}")
+            if(EXISTS "${candidate}")
+                set(result "${candidate}")
+            endif()
+        endif()
+    endif()
+    set(${out} "${result}" PARENT_SCOPE)
+endfunction()
+
 if(YICES_ROOT)
     find_library(YICES_LIBRARY NAMES yices
         PATHS "${YICES_ROOT}/lib" "${YICES_ROOT}/lib64" NO_DEFAULT_PATH)
@@ -86,10 +101,16 @@ if(YICES_ROOT)
     set_target_properties(yices PROPERTIES
         IMPORTED_LOCATION "${YICES_LIBRARY}"
         INTERFACE_INCLUDE_DIRECTORIES "${YICES_INCLUDE_DIR}")
+    find_library(GMP_LIBRARY NAMES gmp
+        PATHS "${YICES_ROOT}/lib" "${YICES_ROOT}/lib64" NO_DEFAULT_PATH)
+    if(NOT GMP_LIBRARY)
+        find_library(GMP_LIBRARY NAMES gmp)
+    endif()
 elseif(WIN32)
     message(FATAL_ERROR
-        "Building Yices from source is supported on POSIX hosts. "
-        "Set YICES_ROOT to an installed Yices prefix on Windows.")
+        "Building Yices from source needs its POSIX configure script, which is "
+        "not available here. Set YICES_ROOT to a Yices prefix (built against "
+        "GMP for this toolchain) and reconfigure.")
 else()
     find_path(GMP_INCLUDE_DIR NAMES gmp.h)
     find_library(GMP_LIBRARY NAMES gmp)
@@ -98,6 +119,9 @@ else()
             "GMP development headers and library are required to build Yices. "
             "Install libgmp-dev (or the equivalent package) and reconfigure.")
     endif()
+
+    get_filename_component(GMP_LIBRARY_DIR "${GMP_LIBRARY}" DIRECTORY)
+    haze_gmp_static_library("${GMP_LIBRARY}" GMP_STATIC_LIBRARY)
 
     include(ExternalProject)
     include(ProcessorCount)
@@ -110,6 +134,20 @@ else()
     set(YICES_PREFIX "${CMAKE_BINARY_DIR}/_deps/yices-install")
     set(YICES_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/yices-src")
     file(MAKE_DIRECTORY "${YICES_PREFIX}/lib" "${YICES_PREFIX}/include")
+
+    set(YICES_CONFIGURE_ENV
+        "${CMAKE_COMMAND}" -E env
+        "GPERF=true"
+        "CPPFLAGS=-I${GMP_INCLUDE_DIR}"
+        "LDFLAGS=-L${GMP_LIBRARY_DIR}")
+    set(YICES_CONFIGURE_ARGS
+        "--prefix=${YICES_PREFIX}"
+        "--with-static-gmp-include-dir=${GMP_INCLUDE_DIR}")
+    if(GMP_STATIC_LIBRARY)
+        list(APPEND YICES_CONFIGURE_ARGS
+            "--with-static-gmp=${GMP_STATIC_LIBRARY}")
+    endif()
+
     ExternalProject_Add(haze-yices
         URL "${YICES_URL}"
         URL_HASH "SHA256=${YICES_SHA256}"
@@ -123,8 +161,8 @@ else()
             "${YICES_SOURCE_DIR}/src/frontend/smt2/smt2_hash_tokens.h"
             "${YICES_SOURCE_DIR}/src/frontend/smt2/smt2_hash_keywords.h"
             "${YICES_SOURCE_DIR}/src/frontend/smt2/smt2_hash_symbols.h"
-        CONFIGURE_COMMAND "${CMAKE_COMMAND}" -E env GPERF=true
-            sh ./configure --prefix=${YICES_PREFIX}
+        CONFIGURE_COMMAND ${YICES_CONFIGURE_ENV}
+            sh ./configure ${YICES_CONFIGURE_ARGS}
         BUILD_COMMAND "${CMAKE_COMMAND}" -E env GPERF=true
             "${HAZE_GNU_MAKE}" -j${HAZE_YICES_JOBS} lib
         INSTALL_COMMAND "${CMAKE_COMMAND}"
