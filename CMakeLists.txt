@@ -234,6 +234,7 @@ else()
             DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/_deps"
             DOWNLOAD_NAME "gmp-${GMP_VERSION}.tar.xz"
             SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/gmp-src"
+            BUILD_BYPRODUCTS "${GMP_PREFIX}/lib/libgmp.a"
             CONFIGURE_COMMAND ${GMP_CONFIGURE_ENV}
                 "${HAZE_SH}" ./configure ${GMP_CONFIGURE_ARGS}
             BUILD_COMMAND "${HAZE_GNU_MAKE}" -j${HAZE_YICES_JOBS}
@@ -297,6 +298,7 @@ else()
         DOWNLOAD_DIR "${CMAKE_BINARY_DIR}/_deps"
         DOWNLOAD_NAME "yices-${YICES_VERSION}-src.tar.gz"
         SOURCE_DIR "${YICES_SOURCE_DIR}"
+        BUILD_BYPRODUCTS "${YICES_PREFIX}/lib/libyices.a"
         PATCH_COMMAND "${CMAKE_COMMAND}" -E touch
             "${YICES_SOURCE_DIR}/src/frontend/yices/yices_hash_keywords.h"
             "${YICES_SOURCE_DIR}/src/frontend/smt1/smt_hash_keywords.h"
