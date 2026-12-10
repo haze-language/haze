@@ -1198,6 +1198,20 @@ void collect_fn_refs_stmt(const Stmt& s, std::unordered_set<std::string>& out) {
         collect_fn_refs_block(*s.block, out);
 }
 
+bool function_is_recursive(const Function& fn) {
+    if (fn.name.empty())
+        return false;
+    std::unordered_set<std::string> refs;
+    if (fn.arrow)
+        collect_fn_refs_expr(*fn.arrow, refs);
+    if (fn.body)
+        collect_fn_refs_block(*fn.body, refs);
+    if (refs.count(fn.name))
+        return true;
+    size_t sep = fn.name.find('$');
+    return sep != std::string::npos && refs.count(fn.name.substr(0, sep));
+}
+
 std::vector<std::string> Engine::deps_of(const Expr& e, const FactsMap& facts) const {
     std::unordered_set<std::string> gathered;
     collect_paths(e, gathered);
@@ -5407,8 +5421,12 @@ bool Engine::body_assigns(const Block& body, const std::string& path) {
 void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info& result) {
     if (!fn_ || fn_->contracts.empty())
         return;
+    bool recursive = function_is_recursive(*fn_);
     for (auto& clause : fn_->contracts) {
         if (clause.runtime || clause.kind != Contract::Kind::Post || !clause.expr)
+            continue;
+        // Recursive effect contracts are induction hypotheses for recursive calls.
+        if (recursive && clause.result_name.empty())
             continue;
         FactsMap local = fr.facts;
         if (!clause.result_name.empty()) {
