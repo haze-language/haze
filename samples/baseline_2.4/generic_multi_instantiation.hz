@@ -1,5 +1,5 @@
 pure fn choose[T](a T, b T, first bool) T
-    : runtime post r => r == a || r == b
+    : post r => r == a || r == b
     => if first {
         a
     } else {

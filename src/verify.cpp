@@ -1037,6 +1037,9 @@ private:
     bool body_has_early_exit(const Block& body);
     void derive_invariants(const Stmt& s, FactsMap& out, const Frame& body);
     void check_postconditions(Frame& fr, const Expr* result_expr, const Info& result);
+    void check_postconditions_expr(Frame& fr, const Expr& expr);
+    void collect_result_guarantees(const Expr& expr, FactsMap& facts,
+                                   std::vector<ExprPtr>& out);
     void reset_loop_facts(FactsMap& facts, const FactsMap& original,
                           const std::unordered_set<std::string>& mutated);
     void apply_halving_bounds(const Stmt& s, const FactsMap& before, FactsMap& after);
@@ -2536,6 +2539,10 @@ Info Engine::eval_concat(const Expr& e, const Info& a, const Info& b) {
 
 Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
     Tri t = Tri::Unknown;
+    if ((op == "==" || op == "!=") && !a.id_key.empty() && a.id_key == b.id_key)
+        return op == "==" ? Tri::True : Tri::False;
+    if ((op == "==" || op == "!=") && a.has_form && b.has_form && a.form.same(b.form))
+        return op == "==" ? Tri::True : Tri::False;
     if (a.kind == Info::K::Bool && b.kind == Info::K::Bool && a.truth && b.truth) {
         bool eq = *a.truth == *b.truth;
         if (op == "==")
@@ -7196,9 +7203,81 @@ bool Engine::body_assigns(const Block& body, const std::string& path) {
     return assigned.count(path) != 0;
 }
 
+void Engine::collect_result_guarantees(const Expr& expr, FactsMap& facts,
+                                       std::vector<ExprPtr>& out) {
+    if (expr.kind == Expr::Kind::Call) {
+        Info value = eval(expr, facts);
+        for (auto& guarantee : value.guarantees) {
+            if (!guarantee)
+                continue;
+            ExprPtr inst = instantiate_self(*guarantee, expr);
+            if (inst)
+                out.push_back(std::move(inst));
+        }
+        for (auto& arg : expr.args)
+            if (arg)
+                collect_result_guarantees(*arg, facts, out);
+        return;
+    }
+    if (expr.lhs)
+        collect_result_guarantees(*expr.lhs, facts, out);
+    if (expr.rhs)
+        collect_result_guarantees(*expr.rhs, facts, out);
+    if (expr.cond)
+        collect_result_guarantees(*expr.cond, facts, out);
+    if (expr.then_e)
+        collect_result_guarantees(*expr.then_e, facts, out);
+    if (expr.else_e)
+        collect_result_guarantees(*expr.else_e, facts, out);
+    for (auto& arg : expr.args)
+        if (arg)
+            collect_result_guarantees(*arg, facts, out);
+}
+
+void Engine::check_postconditions_expr(Frame& fr, const Expr& expr) {
+    if (expr.kind != Expr::Kind::If || !expr.cond) {
+        Info result = eval(expr, fr.facts);
+        check_postconditions(fr, &expr, result);
+        return;
+    }
+    Tri t = Tri::Unknown;
+    Info cond = eval(*expr.cond, fr.facts);
+    if (cond.truth)
+        t = *cond.truth ? Tri::True : Tri::False;
+    check_static_if(expr, t);
+    auto check_branch = [&](const Expr* branch, bool wanted) {
+        if (!branch)
+            return;
+        Frame local;
+        local.facts = fr.facts;
+        bool dead = false;
+        narrow(*expr.cond, local.facts, wanted, &dead);
+        if (dead)
+            return;
+        size_t saved = path_assumptions_.size();
+        path_assumptions_.emplace_back(expr.cond.get(), wanted);
+        check_postconditions_expr(local, *branch);
+        path_assumptions_.resize(saved);
+    };
+    if (t == Tri::True) {
+        check_branch(expr.then_e.get(), true);
+        return;
+    }
+    if (t == Tri::False) {
+        check_branch(expr.else_e.get(), false);
+        return;
+    }
+    check_branch(expr.then_e.get(), true);
+    check_branch(expr.else_e.get(), false);
+}
+
 void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info& result) {
     if (!fn_ || fn_->contracts.empty())
         return;
+    if (result_expr && result_expr->kind == Expr::Kind::If) {
+        check_postconditions_expr(fr, *result_expr);
+        return;
+    }
     bool recursive = function_is_recursive(*fn_);
     // Every named post result is another name for the same returned value, so
     // clauses can relate them (for example `post s => s == r`).
@@ -7386,9 +7465,29 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
                 known_truth)
                 continue;
         }
+        std::vector<ExprPtr> extra_assumptions;
+        size_t saved_assumptions = path_assumptions_.size();
+        if (result_expr) {
+            for (auto& guarantee : result.guarantees) {
+                if (!guarantee)
+                    continue;
+                ExprPtr inst = instantiate_self(*guarantee, *result_expr);
+                if (!inst)
+                    continue;
+                path_assumptions_.emplace_back(inst.get(), true);
+                extra_assumptions.push_back(std::move(inst));
+            }
+            std::vector<ExprPtr> nested;
+            collect_result_guarantees(*result_expr, fr.facts, nested);
+            for (auto& assumption : nested) {
+                path_assumptions_.emplace_back(assumption.get(), true);
+                extra_assumptions.push_back(std::move(assumption));
+            }
+        }
         bool refuted = false;
         Tri t = judge(judged_clause, local, std::nullopt, names, &refuted,
                       specialized_clause ? nullptr : result_expr);
+        path_assumptions_.resize(saved_assumptions);
         if (t == Tri::True)
             continue;
         Pos p = clause.expr->pos;

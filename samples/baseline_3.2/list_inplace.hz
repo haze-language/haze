@@ -1,4 +1,11 @@
 fn check(ok bool)
+    : pre ok
+{
+}
+
+// Exact sums over many list elements are not summarised by the prover yet, so
+// these checks stay runtime while the simpler shape checks remain compile time.
+fn check_runtime(ok bool)
     : runtime pre ok
 {
 }
@@ -48,11 +55,11 @@ fn f64_sum() f64 {
 }
 
 fn main() {
-    check(build_sum() == 4950)
-    check(wide_sum() == 4950)
+    check_runtime(build_sum() == 4950)
+    check_runtime(wide_sum() == 4950)
     check(self_append_len() == 6)
-    check(nested_len() == 6)
+    check_runtime(nested_len() == 6)
     check(string_count() == 5)
-    check(f64_sum() == 7.5)
+    check_runtime(f64_sum() == 7.5)
     print(build_sum())
 }

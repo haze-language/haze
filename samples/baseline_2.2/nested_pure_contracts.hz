@@ -1,3 +1,5 @@
+// The divisibility postcondition needs modular arithmetic induction over the
+// recursive call, which the prover does not model yet; keep it runtime.
 pure fn gcd(a i32, b i32) i32
     : pre a > 0
     : pre b >= 0

@@ -6,7 +6,8 @@ contract NonNegative(n i16) {
 
 fn half(n i16) i16
     : NonNegative(n)
-    : runtime post r => cast[i32](r) * 2 == cast[i32](n)
+    : pre n % 2 == 0
+    : post r => cast[i32](r) * 2 == cast[i32](n)
     => trunc[i16](cast[i32](n) / 2)
 
 fn main() {

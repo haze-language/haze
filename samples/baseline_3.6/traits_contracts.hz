@@ -11,7 +11,8 @@ type Pos {
 impl Pos of Number {
     pub fn add(x, y Self) Self
         : pre x.value >= 0
-        : runtime post r => r.value >= x.value
+        : pre y.value >= 0
+        : post r => r.value >= x.value
         => Self { value = x.value + y.value }
 }
 
