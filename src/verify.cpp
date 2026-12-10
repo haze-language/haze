@@ -16,6 +16,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -508,6 +509,7 @@ struct Info {
     bool has_variant = false;
     std::string variant;
     std::vector<Info> variant_args;
+    std::shared_ptr<Expr> atom_expr;
 
     struct UB {
         std::string key;
@@ -566,6 +568,7 @@ struct Info {
         has_variant = false;
         variant.clear();
         variant_args.clear();
+        atom_expr.reset();
         ubs.clear();
         deps.clear();
         id_key.clear();
@@ -820,6 +823,7 @@ private:
     Info eval_record_lit(const Expr& e, FactsMap& facts);
     Info eval_call(const Expr& e, FactsMap& facts);
     Info function_summary(Function& fn);
+    Info inline_function_body(Function& fn, const std::vector<Info>& args);
     Info eval_slice(const Expr& e, FactsMap& facts);
     Info try_fold_pure(const Function& fn, const Expr& call, FactsMap& facts);
     Info eval_if(const Expr& e, FactsMap& facts);
@@ -2608,6 +2612,15 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             }
         }
     }
+    if (callee && callee->pure && callee->body && !inline_stack_.count(callee) &&
+        inline_stack_.size() < 16) {
+        Info inlined = inline_function_body(*callee, arg_infos);
+        if (inlined.known()) {
+            if (e.ty)
+                inlined.ty = e.ty;
+            result = inlined;
+        }
+    }
     if (callee)
         apply_result_len_summaries(*callee, e, facts, result);
 
@@ -2819,6 +2832,50 @@ Info Engine::function_summary(Function& fn) {
     fn_ = saved_fn;
     summary_stack_.erase(&fn);
     summaries_.insert_or_assign(&fn, result);
+    return result;
+}
+
+Info Engine::inline_function_body(Function& fn, const std::vector<Info>& args) {
+    if (inline_stack_.count(&fn) || inline_stack_.size() >= 16)
+        return unknown_with_type(fn.ret);
+
+    Frame fr;
+    for (size_t i = 0; i < fn.params.size(); i++) {
+        Info arg = i < args.size() ? args[i] : unknown_with_type(fn.params[i].type);
+        if (!arg.known())
+            arg = unknown_with_type(fn.params[i].type);
+        fr.facts.insert_or_assign(fn.params[i].name, std::move(arg));
+    }
+
+    inline_stack_.insert(&fn);
+    bool saved_summarizing = summarizing_;
+    std::vector<Info> saved_returns = std::move(summary_returns_);
+    Function* saved_fn = fn_;
+    summarizing_ = true;
+    summary_returns_.clear();
+    fn_ = nullptr;
+
+    if (fn.arrow)
+        summary_returns_.push_back(eval(*fn.arrow, fr.facts));
+    else if (fn.body)
+        walk_block(*fn.body, fr);
+
+    Info result;
+    for (size_t i = 0; i < summary_returns_.size(); i++) {
+        if (i == 0)
+            result = summary_returns_[i];
+        else
+            result = join_infos(result, summary_returns_[i]);
+    }
+    if (summary_returns_.empty())
+        result = unknown_with_type(fn.ret);
+    if (fn.ret)
+        result.ty = fn.ret;
+
+    summarizing_ = saved_summarizing;
+    summary_returns_ = std::move(saved_returns);
+    fn_ = saved_fn;
+    inline_stack_.erase(&fn);
     return result;
 }
 
@@ -3916,6 +3973,8 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
                 return;
             }
             it->second.truth = wanted;
+            if (!it->second.atom_expr)
+                it->second.atom_expr = std::shared_ptr<Expr>(clone_expr(cond).release());
             return;
         }
         Info atom;
@@ -3923,6 +3982,7 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
         atom.kind = Info::K::Bool;
         atom.ty = t_bool();
         atom.truth = wanted;
+        atom.atom_expr = std::shared_ptr<Expr>(clone_expr(cond).release());
         std::unordered_set<std::string> paths;
         collect_paths(cond, paths);
         for (auto& path : paths)
@@ -4683,11 +4743,25 @@ void Engine::walk_if(const Expr& e, Frame& fr) {
         fr.dead = true;
         return;
     }
+    auto atom_holds_in = [&](const FactsMap& base, const Info& atom) {
+        if (!atom.atom_expr || atom.kind != Info::K::Bool || !atom.truth)
+            return false;
+        FactsMap probe = base;
+        bool saved = summarizing_;
+        summarizing_ = true;
+        Info value = eval(*atom.atom_expr, probe);
+        summarizing_ = saved;
+        return value.kind == Info::K::Bool && value.truth && *value.truth == *atom.truth;
+    };
     FactsMap merged;
     for (auto& entry : left.facts) {
         auto it = right.facts.find(entry.first);
-        if (it == right.facts.end())
+        if (it == right.facts.end()) {
+            if (entry.first.rfind("@pred:", 0) == 0 &&
+                atom_holds_in(right.facts, entry.second))
+                merged.insert_or_assign(entry.first, entry.second);
             continue;
+        }
         Info joined = join_infos(entry.second, it->second);
         if (!joined.known())
             continue;
@@ -4697,6 +4771,12 @@ void Engine::walk_if(const Expr& e, Frame& fr) {
         for (auto& dep : it->second.deps)
             joined.mark_dep(dep);
         merged.insert_or_assign(entry.first, joined);
+    }
+    for (auto& entry : right.facts) {
+        if (left.facts.count(entry.first))
+            continue;
+        if (entry.first.rfind("@pred:", 0) == 0 && atom_holds_in(left.facts, entry.second))
+            merged.insert_or_assign(entry.first, entry.second);
     }
     fr.facts = merged;
     fr.flow = Flow{};

@@ -1,0 +1,19 @@
+// Predicate facts survive a branch when the other branch satisfies them by
+// evaluating the predicate's pure definition.
+
+use std/sort {is_sorted, sort_in_place}
+
+fn finish(values List[i32]) List[i32]
+    : post r => is_sorted(r)
+{
+    var out = values
+    if out.len > 1 {
+        sort_in_place(out)
+    }
+    return out
+}
+
+fn main() {
+    const values = finish([3, 1, 2])
+    print(is_sorted(values))
+}
