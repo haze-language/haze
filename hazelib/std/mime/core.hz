@@ -432,9 +432,8 @@ pub fn parse(text str) Result[Mime, MimeError]
     }
     const media_type = to_lower(kind)
     const subtype_value = to_lower(subtype)
-    if media_type.len == 0 || subtype_value.len == 0 {
-        return Error(error_at(start, MimeErrorKind.MimeInvalidToken))
-    }
+    static assert media_type.len > 0
+    static assert subtype_value.len > 0
     return Success(make_mime(media_type, subtype_value, parameters))
 }
 
