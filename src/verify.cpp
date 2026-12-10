@@ -795,6 +795,7 @@ private:
     std::vector<Info> summary_returns_;
     std::vector<std::pair<const Expr*, bool>> path_assumptions_;
     bool summarizing_ = false;
+    bool probing_predicate_ = false;
 
     void warn(Pos p, const std::string& message);
     void warn_critic(Pos p, const std::string& message, std::vector<std::string> notes);
@@ -2747,8 +2748,10 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             return folded;
         }
     }
-    if (callee && (callee->pure || function_is_effect_free(*callee)) && callee->arrow &&
-        !inline_stack_.count(callee) && inline_stack_.size() < 16) {
+    if (callee &&
+        (callee->pure || function_is_effect_free(*callee) ||
+         (callee->ret && callee->ret->kind == Type::Kind::Bool)) &&
+        callee->arrow && !inline_stack_.count(callee) && inline_stack_.size() < 16) {
         std::unordered_map<std::string, const Expr*> subs;
         for (size_t i = 0; i < callee->params.size() && i < e.args.size(); i++)
             if (e.args[i])
@@ -2765,8 +2768,10 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             }
         }
     }
-    if (callee && (callee->pure || function_is_effect_free(*callee)) && callee->body &&
-        !inline_stack_.count(callee) && inline_stack_.size() < 16) {
+    if (callee &&
+        (callee->pure || function_is_effect_free(*callee) ||
+         (probing_predicate_ && callee->ret && callee->ret->kind == Type::Kind::Bool)) &&
+        callee->body && !inline_stack_.count(callee) && inline_stack_.size() < 16) {
         Info inlined = inline_function_body(*callee, arg_infos);
         if (inlined.known()) {
             if (e.ty)
@@ -2924,17 +2929,19 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
                 narrow(*inst, facts, true, &dead);
                 if (inst->kind != Expr::Kind::Call || inst->args.empty())
                     continue;
-                const Expr* last = inst->args.back().get();
-                if (!last || last->kind != Expr::Kind::Binary || last->op != "-" ||
-                    !last->lhs || !last->rhs || last->rhs->kind != Expr::Kind::Int ||
-                    last->rhs->ival != 1 || !is_len_expr(*last->lhs))
-                    continue;
-                ExprPtr widened = clone_expr(*inst);
-                widened->args.back() = clone_expr(*last->lhs);
-                if (widened->ty && widened->ty->kind == Type::Kind::Bool)
-                    facts.erase(predicate_key(*widened));
-                bool widened_dead = false;
-                narrow(*widened, facts, true, &widened_dead);
+                for (size_t ai = 0; ai < inst->args.size(); ai++) {
+                    const Expr* arg = inst->args[ai].get();
+                    if (!arg || arg->kind != Expr::Kind::Binary || arg->op != "-" || !arg->lhs ||
+                        !arg->rhs || arg->rhs->kind != Expr::Kind::Int ||
+                        arg->rhs->ival != 1 || !is_len_expr(*arg->lhs))
+                        continue;
+                    ExprPtr widened = clone_expr(*inst);
+                    widened->args[ai] = clone_expr(*arg->lhs);
+                    if (widened->ty && widened->ty->kind == Type::Kind::Bool)
+                        facts.erase(predicate_key(*widened));
+                    bool widened_dead = false;
+                    narrow(*widened, facts, true, &widened_dead);
+                }
             }
         }
     }
@@ -4914,8 +4921,11 @@ void Engine::walk_if(const Expr& e, Frame& fr) {
             return false;
         FactsMap probe = base;
         bool saved = summarizing_;
+        bool saved_probe = probing_predicate_;
         summarizing_ = true;
+        probing_predicate_ = true;
         Info value = eval(*atom.atom_expr, probe);
+        probing_predicate_ = saved_probe;
         summarizing_ = saved;
         return value.kind == Info::K::Bool && value.truth && *value.truth == *atom.truth;
     };

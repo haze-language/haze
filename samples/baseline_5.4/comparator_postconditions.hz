@@ -1,0 +1,14 @@
+// Comparator-based predicates propagate through generic sort wrappers.
+
+use std/sort {is_sorted_by, sort_by}
+
+pure fn lt(a i32, b i32) bool => a < b
+
+fn sorted_with(values List[i32]) List[i32]
+    : post r => is_sorted_by(r, lt)
+=> sort_by(values, lt)
+
+fn main() {
+    const values = sorted_with([3, 1, 2])
+    print(is_sorted_by(values, lt))
+}
