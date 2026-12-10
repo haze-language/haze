@@ -722,6 +722,9 @@ fn remove_trailing_newlines(text str) str {
 /// Parse a literal or folded block scalar from following indented lines.
 fn parse_block_scalar(parser YamlParser, parent_indent i32, indicator str,
     header YamlLine) Result[Yaml, YamlError] {
+    if parent_indent < -1 {
+        return Error(error_at_line(header, header.indent + 1, YamlErrorKind.YamlInvalidIndent))
+    }
     if !is_block_indicator(indicator) {
         return Error(error_at_line(header, header.indent + 1, YamlErrorKind.YamlInvalidBlockScalar))
     }

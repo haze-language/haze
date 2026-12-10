@@ -1,0 +1,91 @@
+// Loop reasoning over cursor offsets, range lengths, and conditional list
+// growth. These patterns are used by the YAML and XML parsers.
+
+type Cursor {
+    text  str
+    index u64
+}
+
+fn scan_until(cursor Cursor, stop u8) u64 {
+    const start = cursor.index
+    for cursor.index + 1 < cursor.text.len
+        : invariant cursor.index >= start
+        : invariant cursor.index <= cursor.text.len
+    {
+        if cursor.text[cursor.index] == stop {
+            return cursor.index
+        }
+        cursor.index += 1
+    }
+    return cursor.index
+}
+
+fn range_len(lo i32, hi i32) List[i32]
+    : pre lo >= 0
+    : pre lo <= hi
+    : post r => r.len == hi - lo
+{
+    var out List[i32] = []
+    for i in lo..hi
+        : invariant out.len == i - lo
+    {
+        out += [i]
+    }
+    return out
+}
+
+fn filter_even(xs List[i32]) List[i32]
+    : post r => r.len <= xs.len
+{
+    var out List[i32] = []
+    for i in 0..xs.len
+        : invariant out.len <= i
+    {
+        if xs[i] % 2 == 0 {
+            out += [xs[i]]
+        }
+    }
+    return out
+}
+
+fn content_indent(parent_indent i32) i32 {
+    if parent_indent < -1 {
+        return 0
+    }
+    var content = parent_indent + 1
+    for line in ["  first", "    second"]
+        : invariant content >= 0
+    {
+        if line.len > 0 {
+            content += 1
+        }
+    }
+    return content
+}
+
+fn pending_lines(parts List[str]) i32 {
+    var pending = 0
+    for part in parts {
+        if part.len == 0 {
+            pending += 1
+            continue
+        }
+        pending = 0
+    }
+    var out = 0
+    for k in 0..pending
+        : invariant k >= 0
+        : invariant k <= pending
+    {
+        out += 1
+    }
+    return out
+}
+
+fn main() {
+    print(scan_until(Cursor { text = "abc", index = 0 }, 99))
+    print(range_len(2, 5).len)
+    print(filter_even([1, 2, 3, 4]).len)
+    print(content_indent(0))
+    print(pending_lines(["a", "", "", "b"]))
+}

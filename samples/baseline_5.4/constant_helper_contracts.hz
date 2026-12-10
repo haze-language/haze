@@ -1,0 +1,35 @@
+// Calls to effect-free helpers with constant inputs are folded through their
+// bodies, even when the helpers are not marked `pure`.
+
+fn contains_text(text str, needle str) bool {
+    if needle.len > text.len {
+        return false
+    }
+    for i in 0..text.len - needle.len + 1
+        : invariant i <= text.len
+    {
+        var equal = true
+        for j in 0..needle.len
+            : invariant j <= needle.len
+        {
+            if text[i + j] != needle[j] {
+                equal = false
+                break
+            }
+        }
+        if equal {
+            return true
+        }
+    }
+    return false
+}
+
+fn safe_comment(content str) str
+    : pre !contains_text(content, "--")
+=> content
+
+fn main() {
+    print(safe_comment("ok"))
+    print(safe_comment("a-b"))
+    print(safe_comment("hello"))
+}

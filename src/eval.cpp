@@ -70,6 +70,26 @@ public:
             functions_[fn->name] = fn.get();
     }
 
+    void allow_impure(bool value) {
+        allow_impure_ = value;
+    }
+
+    std::optional<ConstValue> evaluate_constant(const Expr& expr) {
+        bool progress = true;
+        while (progress) {
+            progress = false;
+            for (auto& g : program_.globals) {
+                if (globals_.count(g.name) || !g.expr)
+                    continue;
+                if (auto v = eval_expr(*g.expr, globals_)) {
+                    globals_[g.name] = *v;
+                    progress = true;
+                }
+            }
+        }
+        return eval_expr(expr, globals_, 0);
+    }
+
     void run() {
         bool progress = true;
         while (progress) {
@@ -121,6 +141,7 @@ private:
     std::unordered_map<std::string, Function*> functions_;
     Env globals_;
     std::vector<std::vector<const Stmt*>> defer_scopes_;
+    bool allow_impure_ = false;
 
     static bool is_int(const ConstValue& v) {
         return v.kind == ConstValue::Kind::Int || v.kind == ConstValue::Kind::UInt;
@@ -402,6 +423,31 @@ private:
             return eval_binary(e, env, depth + 1);
         case Expr::Kind::Call:
             return eval_call(e, env, depth + 1);
+        case Expr::Kind::Field: {
+            if (!e.lhs || e.text != "len")
+                return std::nullopt;
+            auto v = eval_expr(*e.lhs, env, depth + 1);
+            if (!v || v->kind != ConstValue::Kind::String)
+                return std::nullopt;
+            if (e.ty && is_unsigned_int(e.ty))
+                return ConstValue::from_uint(v->string.size());
+            return ConstValue::from_int(static_cast<long long>(v->string.size()));
+        }
+        case Expr::Kind::Index: {
+            auto base = e.lhs ? eval_expr(*e.lhs, env, depth + 1) : std::nullopt;
+            auto index = e.rhs ? eval_expr(*e.rhs, env, depth + 1) : std::nullopt;
+            if (!base || base->kind != ConstValue::Kind::String || !index || !is_int(*index))
+                return std::nullopt;
+            unsigned long long i = index->kind == ConstValue::Kind::UInt
+                                       ? index->uinteger
+                                       : (index->integer < 0
+                                              ? ~0ULL
+                                              : static_cast<unsigned long long>(index->integer));
+            if (i >= base->string.size())
+                return std::nullopt;
+            return ConstValue::from_uint(
+                static_cast<unsigned char>(base->string[static_cast<size_t>(i)]));
+        }
         case Expr::Kind::If: {
             auto c = eval_expr(*e.cond, env, depth + 1);
             if (!c || !is_bool(*c))
@@ -727,7 +773,7 @@ private:
         if (!check_contracts(fn, Contract::Kind::Pre, call_env, std::nullopt, depth + 1))
             return std::nullopt;
 
-        if (!fn.pure)
+        if (!fn.pure && !allow_impure_)
             return std::nullopt;
 
         return eval_pure_function(fn, call_env, depth + 1);
@@ -1704,6 +1750,49 @@ private:
 };
 
 } // namespace
+
+ExprPtr eval_constant_expression(Program& program, const Expr& expr) {
+    try {
+        Evaluator evaluator(program);
+        evaluator.allow_impure(true);
+        auto value = evaluator.evaluate_constant(expr);
+        if (!value)
+            return nullptr;
+        auto out = std::make_unique<Expr>();
+        out->pos = expr.pos;
+        out->end = expr.end;
+        out->ty = expr.ty;
+        switch (value->kind) {
+        case ConstValue::Kind::Int:
+            out->kind = Expr::Kind::Int;
+            out->ival = value->integer;
+            out->uval = static_cast<unsigned long long>(value->integer);
+            out->unsigned_literal = false;
+            break;
+        case ConstValue::Kind::UInt:
+            out->kind = Expr::Kind::Int;
+            out->uval = value->uinteger;
+            out->ival = static_cast<long long>(value->uinteger);
+            out->unsigned_literal = value->uinteger > static_cast<unsigned long long>(LLONG_MAX);
+            break;
+        case ConstValue::Kind::Float:
+            out->kind = Expr::Kind::Float;
+            out->fval = value->floating;
+            break;
+        case ConstValue::Kind::Bool:
+            out->kind = Expr::Kind::Bool;
+            out->bval = value->boolean;
+            break;
+        case ConstValue::Kind::String:
+            out->kind = Expr::Kind::String;
+            out->text = value->string;
+            break;
+        }
+        return out;
+    } catch (const Error&) {
+        return nullptr;
+    }
+}
 
 void fold_program(Program& program) {
     Evaluator evaluator(program);

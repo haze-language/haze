@@ -569,6 +569,7 @@ void set_stdlib_root(const std::string& path);
 std::string stdlib_root();
 void check_program(Program& program);
 void fold_program(Program& program);
+ExprPtr eval_constant_expression(Program& program, const Expr& expr);
 void verify_program(Program& program);
 void verify_program(Program& program);
 std::string format_source(const std::string& source);

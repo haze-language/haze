@@ -1505,6 +1505,25 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b, const std::
         return out;
     }
 
+    if ((op == "+" || op == "-") && b.has_form && !b.form.has_terms() &&
+        b.form.denom == 1) {
+        long long shift = op == "+" ? b.form.offset : -b.form.offset;
+        for (auto& ub : a.ubs) {
+            long long off = 0;
+            if (__builtin_add_overflow(ub.off, shift, &off))
+                continue;
+            out.ubs.push_back(Info::UB{ub.key, off, ub.strict});
+        }
+    } else if (op == "+" && a.has_form && !a.form.has_terms() && a.form.denom == 1) {
+        long long shift = a.form.offset;
+        for (auto& ub : b.ubs) {
+            long long off = 0;
+            if (__builtin_add_overflow(ub.off, shift, &off))
+                continue;
+            out.ubs.push_back(Info::UB{ub.key, off, ub.strict});
+        }
+    }
+
     auto constant_of = [](const Info& i, long long& v) -> bool {
         if (i.has_iv && i.iv.has_lower() && i.iv.has_upper() && i.iv.lo == i.iv.hi) {
             v = i.iv.lo;
@@ -1638,6 +1657,28 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b, const std::
         if (!a.id_key.empty())
             out.ubs.push_back(Info::UB{a.id_key, 0, false});
         return out;
+    }
+    if (!out.has_iv && (op == "+" || op == "-") && a.has_iv && b.has_form &&
+        !b.form.has_terms() && b.form.denom == 1) {
+        long long shift = op == "+" ? b.form.offset : -b.form.offset;
+        long long lo = 0, hi = 0;
+        bool ok = true;
+        if (a.has_lower()) {
+            if (__builtin_add_overflow(a.iv.lo, shift, &lo))
+                ok = false;
+        } else {
+            lo = LLONG_MIN;
+        }
+        if (a.has_upper()) {
+            if (__builtin_add_overflow(a.iv.hi, shift, &hi))
+                ok = false;
+        } else {
+            hi = LLONG_MAX;
+        }
+        if (ok) {
+            out.iv = clamp_interval(t, Interval::range(lo, hi));
+            out.has_iv = true;
+        }
     }
     return out;
 }
@@ -1800,12 +1841,18 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
     if (!(a_point && b_point) && a.has_form && b.has_form) {
         if (auto diff = form_difference(a.form, b.form)) {
             long long d = *diff;
-            if (d == 0) {
-                if (op == "==" || op == "<=" || op == ">=")
-                    return Tri::True;
-                if (op == "!=" || op == "<" || op == ">")
-                    return Tri::False;
-            }
+            if (op == "==")
+                return d == 0 ? Tri::True : Tri::False;
+            if (op == "!=")
+                return d != 0 ? Tri::True : Tri::False;
+            if (op == "<")
+                return d < 0 ? Tri::True : Tri::False;
+            if (op == "<=")
+                return d <= 0 ? Tri::True : Tri::False;
+            if (op == ">")
+                return d > 0 ? Tri::True : Tri::False;
+            if (op == ">=")
+                return d >= 0 ? Tri::True : Tri::False;
         }
     }
     if (a.iv.has_upper() && b.iv.has_lower()) {
@@ -1948,6 +1995,8 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
 
     if (e.text == "len") {
         Info out;
+        if (e.lhs)
+            eval(*e.lhs, facts);
         if (container_len_of(e, facts, out))
             return out;
         return unknown_with_type(e.ty);
@@ -1978,9 +2027,19 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
     if (!path.empty()) {
         out.id_key = key_of_path(path);
         if (is_int_kind(out.kind)) {
+            if (out.ty && is_int(out.ty)) {
+                out.has_iv = true;
+                out.iv = clamp_interval(out.ty, Interval::any());
+            }
             out.has_form = true;
             out.form = Form::term(key_of_path(path));
+        } else if (is_container_kind(out.kind)) {
+            out.has_len = true;
+            out.len_iv = Interval::at_least(0);
+            out.has_len_form = true;
+            out.len_form = Form::term(key_of_len(path));
         }
+        facts.insert_or_assign(path, out);
     }
     return out;
 }
@@ -2163,6 +2222,19 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             std::string recv = path_of(*e.args[0]);
             if (!recv.empty())
                 invalidate_sweep(facts, recv);
+        }
+    }
+
+    if (callee && !callee->is_extern && callee->ret &&
+        (is_int(callee->ret) || is_float(callee->ret) || callee->ret->kind == Type::Kind::Bool ||
+         callee->ret->kind == Type::Kind::Str || callee->ret->kind == Type::Kind::Rune)) {
+        ExprPtr constant = eval_constant_expression(program_, e);
+        if (constant) {
+            if (e.ty)
+                constant->ty = e.ty;
+            Info folded = eval(*constant, facts);
+            if (folded.known())
+                return folded;
         }
     }
 
@@ -2740,14 +2812,34 @@ Info Engine::eval_match(const Expr& e, FactsMap& facts) {
     if (!e.lhs)
         return unknown_with_type(e.ty);
     eval(*e.lhs, facts);
+    Info out = unknown_with_type(e.ty);
+    std::optional<bool> all_truth;
+    bool all_arms = true;
     for (auto& arm : e.arms) {
         FactsMap copy = facts;
         for (auto& b : arm.pat.binders)
-            (void)b;
-        if (arm.body)
-            eval(*arm.body, copy);
+            if (!b.empty() && b != "_")
+                copy.insert_or_assign(b, unknown_with_type(nullptr));
+        if (!arm.body) {
+            all_arms = false;
+            continue;
+        }
+        Info value = eval(*arm.body, copy);
+        if (value.kind != Info::K::Bool || !value.truth) {
+            all_arms = false;
+            continue;
+        }
+        if (!all_truth)
+            all_truth = *value.truth;
+        else if (*all_truth != *value.truth)
+            all_arms = false;
     }
-    return unknown_with_type(e.ty);
+    if (all_arms && all_truth) {
+        out.set = true;
+        out.kind = Info::K::Bool;
+        out.truth = *all_truth;
+    }
+    return out;
 }
 
 Info Engine::eval_block_expr(const Expr& e, FactsMap& facts) {
@@ -3150,15 +3242,51 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
             if (!up.empty())
                 upper_key = key_of_path(up);
         }
-        if (!lower.empty() && !upper_key.empty()) {
+        std::string lower_key;
+        long long lower_offset = 0;
+        Info* lower_info = nullptr;
+        if (!lower.empty()) {
+            lower_key = key_of_path(lower);
             auto lit = facts.find(lower);
-            if (lit != facts.end() && is_int_kind(lit->second.kind)) {
+            if (lit != facts.end() && is_int_kind(lit->second.kind))
+                lower_info = &lit->second;
+        } else {
+            Info lhs_info = eval(lower_expr, facts);
+            if (lhs_info.has_form && lhs_info.form.denom == 1 &&
+                lhs_info.form.terms.size() == 1 &&
+                lhs_info.form.terms.begin()->second == 1) {
+                lower_key = lhs_info.form.terms.begin()->first;
+                lower_offset = lhs_info.form.offset;
+                for (auto& entry : facts) {
+                    if (is_int_kind(entry.second.kind) &&
+                        (entry.second.id_key == lower_key ||
+                         key_of_path(entry.first) == lower_key)) {
+                        lower_info = &entry.second;
+                        break;
+                    }
+                }
+            }
+        }
+        if (lower_info && !upper_key.empty()) {
+            long long off = 0;
+            bool valid_off = !__builtin_sub_overflow(-lower_offset, strict ? 1 : 0, &off);
+            if (valid_off) {
                 bool exists = false;
-                for (auto& ub : lit->second.ubs)
-                    if (ub.key == upper_key && ub.off == (strict ? -1 : 0) && ub.strict == strict)
+                for (auto& ub : lower_info->ubs)
+                    if (ub.key == upper_key && ub.off == off && ub.strict == strict)
                         exists = true;
                 if (!exists)
-                    lit->second.ubs.push_back(Info::UB{upper_key, strict ? -1 : 0, strict});
+                    lower_info->ubs.push_back(Info::UB{upper_key, off, strict});
+                Info upper_info = eval(upper_expr, facts);
+                if (upper_info.has_iv && upper_info.has_upper()) {
+                    long long cap = 0;
+                    if (!__builtin_add_overflow(upper_info.iv.hi, off, &cap)) {
+                        lower_info->iv.meet(Interval::at_most(cap));
+                        lower_info->has_iv = true;
+                        if (lower_info->iv.has_lower() && lower_info->iv.lo > cap)
+                            *dead = true;
+                    }
+                }
             }
         }
     }
@@ -3659,6 +3787,28 @@ void Engine::check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMa
     if (lower_ok && upper_ok)
         return;
     check_bounds_detail(index_expr, base_path, facts, len_known, upper_bound, index);
+    bool negative = index.has_iv && index.has_upper() && index.iv.hi < 0;
+    bool past_end = len_known && index.has_iv && index.has_lower() && index.iv.lo >= upper_bound;
+    if (negative || past_end)
+        return;
+    std::string index_path = path_of(index_expr);
+    if (index_path.empty())
+        return;
+    bool dead = false;
+    narrow_int_literal(facts, index_expr, ">=", 0, &dead);
+    if (dead)
+        return;
+    auto index_it = facts.find(index_path);
+    if (index_it == facts.end() || !is_int_kind(index_it->second.kind))
+        return;
+    if (!len_info.id_key.empty()) {
+        bool exists = false;
+        for (auto& ub : index_it->second.ubs)
+            if (ub.key == len_info.id_key && ub.off <= -1)
+                exists = true;
+        if (!exists)
+            index_it->second.ubs.push_back(Info::UB{len_info.id_key, -1, true});
+    }
 }
 
 void Engine::check_bounds_detail(const Expr& index_expr, const std::string& base_path,
@@ -3718,9 +3868,13 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
         if (!value.known())
             value = unknown_with_type(s.decl_type ? s.decl_type : s.expr->ty);
         value.ty = s.decl_type ? s.decl_type : s.expr->ty;
+        if (is_int_kind(value.kind))
+            value.id_key = key_of_path(s.name);
+        bool scalar_snapshot = s.kind == Stmt::Kind::Let && is_int_kind(value.kind);
         invalidate_sweep(fr.facts, s.name);
-        for (auto& d : deps_of(*s.expr, fr.facts))
-            value.mark_dep(d);
+        if (!scalar_snapshot)
+            for (auto& d : deps_of(*s.expr, fr.facts))
+                value.mark_dep(d);
         fr.facts.insert_or_assign(s.name, value);
         if (s.decl_type && s.decl_type->refinement)
             check_decl_invariant(s.decl_type, value, s.pos, fr.facts);
@@ -3850,6 +4004,8 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
     if (!value.known())
         value = unknown_with_type(s.expr->ty);
     value.ty = s.expr->ty ? s.expr->ty : value.ty;
+    if (is_int_kind(value.kind))
+        value.id_key = key_of_path(path);
     invalidate_sweep(fr.facts, path);
     if (compound)
         for (auto& d : deps_of(*s.expr, fr.facts))
@@ -4220,9 +4376,14 @@ void Engine::reset_loop_facts(FactsMap& facts, const FactsMap& original,
         if (is_int(ty)) {
             fresh.has_iv = true;
             fresh.iv = clamp_interval(ty, Interval::any());
+            fresh.has_form = true;
+            fresh.form = Form::term(key_of_path(path));
+            fresh.id_key = key_of_path(path);
         } else if (is_container_kind(fresh.kind)) {
             fresh.has_len = true;
             fresh.len_iv = Interval::at_least(0);
+            fresh.has_len_form = true;
+            fresh.len_form = Form::term(key_of_len(path));
         }
         facts.insert_or_assign(path, fresh);
     }
@@ -4238,6 +4399,15 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
     if (s.hi)
         hi = eval(*s.hi, fr.facts);
     TypePtr it = s.lo ? s.lo->ty : nullptr;
+    std::string hi_key;
+    if (hi.has_form && hi.form.denom == 1 && hi.form.offset == 0 &&
+        hi.form.terms.size() == 1 && hi.form.terms.begin()->second == 1)
+        hi_key = hi.form.terms.begin()->first;
+    else if (s.hi) {
+        std::string path = path_of(*s.hi);
+        if (!path.empty())
+            hi_key = key_of_path(path);
+    }
 
     FactsMap header = pre;
     long long lo_point = 0;
@@ -4281,9 +4451,8 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
             iter.iv = clamp_interval(it, Interval::at_least(llo));
         if (iter.has_iv && iter.iv.has_lower() && iter.iv.has_upper() && iter.iv.lo > iter.iv.hi)
             empty = true;
-        if (hi.has_form && hi.form.denom == 1 && hi.form.offset == 0 && hi.form.terms.size() == 1 &&
-            hi.form.terms.begin()->second == 1)
-            iter.ubs.push_back(Info::UB{hi.form.terms.begin()->first, -1, false});
+        if (!hi_key.empty())
+            iter.ubs.push_back(Info::UB{hi_key, -1, false});
 
         Info first = iter;
         if (lo.known() && lo.has_form)
@@ -4354,9 +4523,8 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
                 advanced.iv = clamp_interval(it, advanced.iv);
             }
             advanced.ubs.clear();
-            if (hi.has_form && hi.form.denom == 1 && hi.form.offset == 0 &&
-                hi.form.terms.size() == 1 && hi.form.terms.begin()->second == 1)
-                advanced.ubs.push_back(Info::UB{hi.form.terms.begin()->first, 0, false});
+            if (!hi_key.empty())
+                advanced.ubs.push_back(Info::UB{hi_key, 0, false});
             next.insert_or_assign(s.name, advanced);
             check_loop_invariant_step(s, next, mutated, assumed, s.name, "after the loop body",
                                       false);
@@ -4517,8 +4685,10 @@ void Engine::walk_for_cond(const Stmt& s, Frame& fr) {
         return;
     FactsMap pre = fr.facts;
     bool dead = false;
-    if (s.cond)
+    if (s.cond) {
+        eval(*s.cond, pre);
         narrow(*s.cond, pre, true, &dead);
+    }
     if (dead) {
         fr.facts = std::move(pre);
         return;
@@ -4661,6 +4831,45 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
                     if (const Info* src = find_info(local, rp)) {
                         Info aliased = *src;
                         local.insert_or_assign(clause.result_name, aliased);
+                    }
+                }
+                if (result_expr->kind == Expr::Kind::RecordLit && result_expr->ty &&
+                    result_expr->ty->kind == Type::Kind::Record) {
+                    std::string type = type_name(result_expr->ty);
+                    for (auto& name : result_expr->names) {
+                        std::string field_path = "{" + type + "." + name + "}";
+                        auto it = local.find(field_path);
+                        if (it != local.end())
+                            local.insert_or_assign(clause.result_name + "." + name, it->second);
+                    }
+                }
+                if (result_expr->kind == Expr::Kind::Call && result_expr->lhs &&
+                    result_expr->lhs->kind == Expr::Kind::Var && !clause.result_name.empty()) {
+                    std::string target = !result_expr->method_import.empty()
+                                             ? result_expr->method_import
+                                             : result_expr->lhs->text;
+                    Function* callee = function_named(target);
+                    if (callee) {
+                        auto placeholder = std::make_unique<Expr>();
+                        placeholder->kind = Expr::Kind::Var;
+                        placeholder->text = clause.result_name;
+                        std::unordered_map<std::string, const Expr*> subs;
+                        for (size_t i = 0;
+                             i < callee->params.size() && i < result_expr->args.size(); i++)
+                            if (result_expr->args[i])
+                                subs[callee->params[i].name] = result_expr->args[i].get();
+                        for (auto& post : callee->contracts) {
+                            if (post.runtime || post.kind != Contract::Kind::Post || !post.expr ||
+                                post.result_name.empty())
+                                continue;
+                            subs[post.result_name] = placeholder.get();
+                            ExprPtr inst = substitute_expr(*post.expr, subs);
+                            if (inst) {
+                                eval(*inst, local);
+                                bool dead = false;
+                                narrow(*inst, local, true, &dead);
+                            }
+                        }
                     }
                 }
             }
