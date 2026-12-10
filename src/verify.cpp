@@ -2841,6 +2841,31 @@ void Engine::apply_result_len_summaries(const Function& callee, const Expr& call
             continue;
         long long other = 0;
         const Expr& rhs = *cmp->rhs;
+        if (cmp->op == "==") {
+            Info value = const_cast<Engine*>(this)->eval(rhs, facts);
+            if (value.has_form) {
+                result.has_len = true;
+                result.has_len_form = true;
+                result.len_form = value.form;
+                if (value.has_iv)
+                    result.len_iv = value.iv;
+                changed = true;
+                continue;
+            }
+            if (is_container_kind(value.kind)) {
+                if (value.has_len_form) {
+                    result.has_len = true;
+                    result.has_len_form = true;
+                    result.len_form = value.len_form;
+                    changed = true;
+                } else if (value.has_len) {
+                    result.has_len = true;
+                    result.len_iv = value.len_iv;
+                    changed = true;
+                }
+                continue;
+            }
+        }
         if (rhs.kind == Expr::Kind::Int) {
             other = rhs.unsigned_literal ? static_cast<long long>(rhs.uval) : rhs.ival;
         } else if (rhs.kind == Expr::Kind::Var || rhs.kind == Expr::Kind::Field ||
@@ -3444,25 +3469,21 @@ void Engine::narrow_len_literal(FactsMap& facts, const Expr& len_expr, const std
             *dead = true;
         iv.meet(Interval::at_most(literal - 1));
         info.has_len = true;
-        info.has_len_form = false;
     } else if (op == "<=") {
         if (point && iv.lo > literal)
             *dead = true;
         iv.meet(Interval::at_most(literal));
         info.has_len = true;
-        info.has_len_form = false;
     } else if (op == ">=") {
         if (point && iv.lo < literal)
             *dead = true;
         iv.meet(Interval::at_least(literal));
         info.has_len = true;
-        info.has_len_form = false;
     } else if (op == ">") {
         if (point && iv.lo <= literal)
             *dead = true;
         iv.meet(Interval::at_least(literal + 1));
         info.has_len = true;
-        info.has_len_form = false;
     } else if (op == "==") {
         if (point && iv.lo != literal)
             *dead = true;
@@ -3477,7 +3498,6 @@ void Engine::narrow_len_literal(FactsMap& facts, const Expr& len_expr, const std
         if (literal == 0 || (lo_point && iv.lo == literal))
             iv.meet(Interval::at_least(literal + 1));
         info.has_len = true;
-        info.has_len_form = false;
     }
 }
 
@@ -4125,6 +4145,10 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
                   substituted_ok ? nullptr : &bindings);
     path_assumptions_ = std::move(saved_assumptions);
     if (t == Tri::True)
+        return;
+    // Self-recursive call preconditions are induction hypotheses alongside the
+    // recursive effect postconditions.
+    if (t == Tri::Unknown && fn_ == &callee)
         return;
     Pos site = call.pos;
     std::string kind = clause.kind == Contract::Kind::Pre ? "precondition" : "postcondition";
@@ -5522,6 +5546,14 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
                 specialized_clause = substitute_expr(*arm.body, subs);
                 break;
             }
+        }
+        if (!specialized_clause && result_expr && !clause.result_name.empty() &&
+            !result_expr->ctor_type &&
+            (result_expr->kind == Expr::Kind::Var || result_expr->kind == Expr::Kind::Field) &&
+            !path_of(*result_expr).empty()) {
+            std::unordered_map<std::string, const Expr*> subs;
+            subs[clause.result_name] = result_expr;
+            specialized_clause = substitute_expr(*clause.expr, subs);
         }
         bool refuted = false;
         Tri t = judge(specialized_clause ? *specialized_clause : *clause.expr, local,

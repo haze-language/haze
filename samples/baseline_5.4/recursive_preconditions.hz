@@ -1,0 +1,16 @@
+// Recursive calls use the enclosing contract as their induction hypothesis.
+
+fn walk(values List[i32], lo i32, hi i32)
+    : pre lo >= 0
+    : pre hi <= values.len
+    : pre lo <= hi
+{
+    if hi - lo > 1 {
+        const start = values[lo]
+        walk(values, start, hi)
+    }
+}
+
+fn main() {
+    walk([0], 0, 1)
+}
