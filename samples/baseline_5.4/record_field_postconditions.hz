@@ -1,0 +1,25 @@
+// Record-field postconditions are facts about the call result's fields, so a
+// later precondition over one of those fields is discharged.
+
+type KeyPair {
+    public_key bytes
+    secret_key bytes
+}
+
+fn key_pair(seed bytes) KeyPair
+    : post r => r.public_key.len == 8
+    : post r => r.secret_key.len == 16
+{
+    var secret = bytes::new(16)
+    secret[0] = seed[0]
+    return KeyPair { public_key = bytes::new(8), secret_key = secret }
+}
+
+fn need_secret_key(secret_key bytes) i32
+    : pre secret_key.len == 16
+    => 0
+
+fn main() {
+    const pair = key_pair(bytes::new(4))
+    print(need_secret_key(pair.secret_key))
+}

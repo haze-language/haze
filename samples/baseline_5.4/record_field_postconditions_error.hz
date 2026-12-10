@@ -1,0 +1,21 @@
+// A record-field postcondition that gives a field the wrong size still
+// refutes a precondition over that field.
+
+type KeyPair {
+    public_key bytes
+    secret_key bytes
+}
+
+fn short_pair() KeyPair
+    : post r => r.public_key.len == 8
+    : post r => r.secret_key.len == 8
+    => KeyPair { public_key = bytes::new(8), secret_key = bytes::new(8) }
+
+fn need_secret_key(secret_key bytes) i32
+    : pre secret_key.len == 16
+    => 0
+
+fn main() {
+    const pair = short_pair()
+    print(need_secret_key(pair.secret_key))
+}

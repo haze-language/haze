@@ -520,6 +520,10 @@ struct Info {
     bool has_variant = false;
     std::string variant;
     std::vector<Info> variant_args;
+    // Facts about the fields of a record value, keyed by field name. They are
+    // carried with the value so a call result keeps the guarantees stated by
+    // the callee's record-field postconditions.
+    std::unordered_map<std::string, Info> fields;
     std::shared_ptr<Expr> atom_expr;
 
     struct UB {
@@ -579,6 +583,7 @@ struct Info {
         has_variant = false;
         variant.clear();
         variant_args.clear();
+        fields.clear();
         atom_expr.reset();
         ubs.clear();
         deps.clear();
@@ -825,6 +830,8 @@ private:
 
     void apply_result_len_summaries(const Function& callee, const Expr& call, FactsMap& facts,
                                     Info& result) const;
+    void apply_result_field_postconditions(const Function& callee, const Expr& call, FactsMap& facts,
+                                           Info& result);
 
     Info eval(const Expr& e, FactsMap& facts);
     Info eval_int(const Expr& e);
@@ -1444,6 +1451,31 @@ std::vector<std::string> Engine::deps_of(const Expr& e, const FactsMap& facts) c
 }
 
 void Engine::invalidate_sweep(FactsMap& facts, const std::string& path) {
+    // A field mutation also drops the cached field fact carried by the
+    // enclosing record value.
+    size_t dot = path.find('.');
+    if (dot != std::string::npos) {
+        std::string root = path.substr(0, dot);
+        auto root_it = facts.find(root);
+        Info* owner = root_it == facts.end() ? nullptr : &root_it->second;
+        size_t start = dot + 1;
+        while (owner) {
+            size_t next = path.find('.', start);
+            std::string field = path.substr(start, next == std::string::npos
+                                                       ? std::string::npos
+                                                       : next - start);
+            if (next == std::string::npos) {
+                owner->fields.erase(field);
+                break;
+            }
+            auto child = owner->fields.find(field);
+            if (child == owner->fields.end())
+                break;
+            owner = &child->second;
+            start = next + 1;
+        }
+    }
+
     std::vector<std::string> doomed;
     std::string vkey = key_of_path(path);
     for (auto& entry : facts) {
@@ -2563,6 +2595,16 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
     }
 
     std::string path = path_of(e);
+    Info base = eval(*e.lhs, facts);
+    auto field_fact = base.fields.find(e.text);
+    if (field_fact != base.fields.end()) {
+        Info fact = field_fact->second;
+        if (!fact.ty)
+            fact.ty = e.ty;
+        if (!path.empty())
+            facts.insert_or_assign(path, fact);
+        return fact;
+    }
     if (!path.empty()) {
         if (const Info* info = find_info(facts, path))
             return *info;
@@ -2575,7 +2617,6 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
             return out;
         }
     }
-    eval(*e.lhs, facts);
     Info out = unknown_with_type(e.ty);
     if (!path.empty()) {
         out.id_key = key_of_path(path);
@@ -2827,6 +2868,20 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
 
     if (callee && (!callee->contracts.empty() || !callee->params.empty()))
         check_call_contracts(*callee, e, facts);
+    bool may_mutate =
+        !callee || callee->is_extern || !(callee->pure || function_is_effect_free(*callee));
+    if (may_mutate) {
+        for (auto& arg : e.args) {
+            if (!arg || !arg->ty)
+                continue;
+            TypePtr arg_ty = unrefined(arg->ty);
+            if (!arg_ty || arg_ty->kind != Type::Kind::Record)
+                continue;
+            std::string path = path_of(*arg);
+            if (!path.empty())
+                invalidate_sweep(facts, path);
+        }
+    }
     if (const Info* atom = find_info(facts, predicate_key(e))) {
         if (atom->kind == Info::K::Bool && atom->truth) {
             Info known = *atom;
@@ -2874,8 +2929,10 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             result = inlined;
         }
     }
-    if (callee)
+    if (callee) {
         apply_result_len_summaries(*callee, e, facts, result);
+        apply_result_field_postconditions(*callee, e, facts, result);
+    }
 
     if (!callee) {
         if (name == "bytes::new" && e.args.size() == 1 && e.args[0]) {
@@ -3244,6 +3301,148 @@ void Engine::apply_result_len_summaries(const Function& callee, const Expr& call
         return;
     result.has_len = true;
     result.len_iv = Interval::range(lo, hi);
+}
+
+void Engine::apply_result_field_postconditions(const Function& callee, const Expr& call,
+                                               FactsMap& facts, Info& result) {
+    if (!call.ty)
+        return;
+    TypePtr type = unrefined(call.ty);
+    if (!type || type->kind != Type::Kind::Record)
+        return;
+
+    FactsMap call_facts = facts;
+    for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
+        if (callee.params[i].name.empty())
+            continue;
+        Info arg = call.args[i] ? eval(*call.args[i], facts)
+                                : unknown_with_type(callee.params[i].type);
+        if (!arg.known() && call.args[i])
+            arg = unknown_with_type(callee.params[i].type);
+        call_facts.insert_or_assign(callee.params[i].name, std::move(arg));
+    }
+
+    auto field_type_of = [&](const std::string& name) -> TypePtr {
+        for (auto& field : type->fields)
+            if (field.name == name)
+                return field.type;
+        return nullptr;
+    };
+    auto ensure_field = [&](const std::string& name) -> Info& {
+        auto& slot = result.fields[name];
+        if (!slot.known() && !slot.has_variant) {
+            TypePtr field_ty = field_type_of(name);
+            if (field_ty) {
+                slot = unknown_with_type(field_ty);
+            } else {
+                slot = Info{};
+                slot.set = true;
+            }
+        }
+        return slot;
+    };
+    auto apply_length = [&](Info& field, const Info& value, const std::string& op) {
+        if (!is_container_kind(field.kind))
+            field.kind = kind_of_type(field.ty);
+        if (!is_container_kind(field.kind))
+            return;
+        field.has_len = true;
+        if (op == "==") {
+            if (value.has_form) {
+                field.has_len_form = true;
+                field.len_form = value.form;
+            }
+            if (value.has_iv) {
+                field.len_iv = value.iv;
+                if (!value.has_form && value.iv.points_at(value.iv.lo)) {
+                    field.has_len_form = true;
+                    field.len_form = Form::constant(value.iv.lo);
+                }
+            }
+            return;
+        }
+        if (!value.has_iv)
+            return;
+        if (op == ">=" && value.has_lower())
+            field.len_iv.meet(Interval::at_least(value.iv.lo));
+        else if (op == ">" && value.has_lower())
+            field.len_iv.meet(Interval::at_least(value.iv.lo + 1));
+        else if (op == "<=" && value.has_upper())
+            field.len_iv.meet(Interval::at_most(value.iv.hi));
+        else if (op == "<" && value.has_upper())
+            field.len_iv.meet(Interval::at_most(value.iv.hi - 1));
+    };
+    auto apply_value = [&](Info& field, const Info& value, const std::string& op) {
+        if (is_int_kind(field.kind) && is_int_kind(value.kind)) {
+            if (op == "==") {
+                if (value.has_form) {
+                    field.has_form = true;
+                    field.form = value.form;
+                    field.id_key = value.id_key;
+                }
+                if (value.has_iv)
+                    field.iv = clamp_interval(field.ty, value.iv);
+            } else if (value.has_iv) {
+                if (op == ">=" && value.has_lower())
+                    field.iv.meet(Interval::at_least(value.iv.lo));
+                else if (op == ">" && value.has_lower())
+                    field.iv.meet(Interval::at_least(value.iv.lo + 1));
+                else if (op == "<=" && value.has_upper())
+                    field.iv.meet(Interval::at_most(value.iv.hi));
+                else if (op == "<" && value.has_upper())
+                    field.iv.meet(Interval::at_most(value.iv.hi - 1));
+            }
+            return;
+        }
+        if (op != "==")
+            return;
+        if (field.kind == Info::K::Bool && value.kind == Info::K::Bool && value.truth) {
+            field.truth = value.truth;
+        } else if (field.kind == Info::K::Float && value.kind == Info::K::Float &&
+                   value.has_fiv) {
+            field.has_fiv = true;
+            field.fiv = value.fiv;
+        } else if (is_container_kind(field.kind) && is_container_kind(value.kind)) {
+            if (value.has_len) {
+                field.has_len = true;
+                field.len_iv = value.len_iv;
+            }
+            if (value.has_len_form) {
+                field.has_len_form = true;
+                field.len_form = value.len_form;
+            }
+            if (!value.id_key.empty())
+                field.id_key = value.id_key;
+        }
+    };
+
+    for (auto& clause : callee.contracts) {
+        if (clause.runtime || clause.kind != Contract::Kind::Post || !clause.expr ||
+            clause.result_name.empty())
+            continue;
+        const Expr& cmp = *clause.expr;
+        if (cmp.kind != Expr::Kind::Binary || !cmp.lhs || !cmp.rhs)
+            continue;
+        std::vector<std::string> chain;
+        const Expr* base = cmp.lhs.get();
+        while (base->kind == Expr::Kind::Field) {
+            chain.push_back(base->text);
+            base = base->lhs.get();
+        }
+        if (!base || base->kind != Expr::Kind::Var || base->text != clause.result_name)
+            continue;
+        if (chain.empty())
+            continue;
+        std::reverse(chain.begin(), chain.end());
+        Info value = eval(*cmp.rhs, call_facts);
+        if (!value.known())
+            continue;
+        if (chain.size() == 1) {
+            apply_value(ensure_field(chain[0]), value, cmp.op);
+        } else if (chain.size() == 2 && chain[1] == "len") {
+            apply_length(ensure_field(chain[0]), value, cmp.op);
+        }
+    }
 }
 
 Info Engine::try_fold_pure(const Function& fn, const Expr& call, FactsMap& facts) {
