@@ -1,3 +1,3 @@
-#!/usr/bin/sh
+#!/bin/sh
 
 cmake --install build --prefix "$HOME"
