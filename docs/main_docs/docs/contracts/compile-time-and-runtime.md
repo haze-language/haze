@@ -66,6 +66,32 @@ The verifier tracks, for every expression, an integer interval, a linear form, a
 
 For a call, the verifier checks the callee's preconditions against the arguments, then records the callee's postconditions as facts about the result. This is how a chain such as `decode_u64(encode_u64(0), 0)` is proven: `encode_u64(0).len` is known to be at least `1` from its `post r => r.len > 0`, and `0` is compared against that length.
 
+## Forwarded Preconditions
+
+A function that hands one of its own parameters to a callee inherits the callee's requirement. When the verifier cannot discharge that requirement at the forwarding call, but the requirement constrains only the enclosing function's parameters, it becomes an inferred precondition of the enclosing function instead of a compile error:
+
+```haze
+fn need_host(host str) Result[str, i32]
+    : pre host.len > 0
+=> Success(host)
+
+// The call below cannot be proven from `host` alone. The verifier records
+// `host.len > 0` as an inferred precondition of `client`.
+fn client(host str) Result[str, i32] {
+    const value = need_host(host)?
+    return Success(value)
+}
+
+fn main() {
+    // The inferred precondition is checked here, against the real argument.
+    const value = client("example.com")
+    if value is Success(text)
+        print(text)
+}
+```
+
+Inference only carries a requirement outwards; it does not make an obligation disappear. Every call to the wrapper is checked against the inferred clause exactly like an explicit `pre`, and a call that provably violates it is a compile error. A private function that is never called keeps the original diagnostic instead of silently inheriting a requirement. Add an explicit `: pre` clause when the requirement is part of the documented interface.
+
 ## Decision Matrix
 
 | Contract                            | Compile-time result                      | What happens                     |

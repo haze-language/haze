@@ -408,6 +408,17 @@ bool is_len_expr(const Expr& e) {
     return e.kind == Expr::Kind::Field && e.text == "len" && e.lhs;
 }
 
+std::string function_base_name(const std::string& name) {
+    std::string out = name;
+    size_t scope = out.rfind("::");
+    if (scope != std::string::npos)
+        out = out.substr(scope + 2);
+    size_t instance = out.find('$');
+    if (instance != std::string::npos)
+        out = out.substr(0, instance);
+    return out;
+}
+
 using PushBounds = std::map<std::string, std::pair<long long, long long>>;
 
 void add_push_bounds(PushBounds& out, const PushBounds& in) {
@@ -848,7 +859,7 @@ private:
               const std::vector<std::pair<std::string, const Expr*>>* bindings = nullptr);
     void check_clause(const Function& callee, const Contract& clause, const Expr& call,
                       FactsMap& facts, bool definition);
-    void check_call_contracts(const Function& callee, const Expr& call, FactsMap& facts);
+    void check_call_contracts(Function& callee, const Expr& call, FactsMap& facts);
 
     void check_construction(const Expr& e, const TypePtr& type, FactsMap& facts);
     void check_decl_invariant(const TypePtr& type, const Info& value, Pos pos, FactsMap& facts);
@@ -908,6 +919,17 @@ private:
     bool function_is_effect_free(Function& fn);
 
     void verify_function(Function& fn);
+    void analyze_function(Function& fn, bool check_post);
+    void ensure_requirements(Function& fn);
+    void remember_inferred_pre(const Function& fn, const Expr& clause);
+    bool can_infer_precondition(const Function& fn, const Expr& clause) const;
+
+    std::unordered_map<const Function*, std::vector<Contract>> inferred_pres_;
+    std::unordered_set<const Function*> requirements_ready_;
+    std::unordered_set<const Function*> requirements_in_flight_;
+    std::unordered_set<std::string> called_names_;
+    bool suppress_reports_ = false;
+    bool analyzing_requirements_ = false;
 };
 
 Engine::Engine(Program& program) : program_(program) {
@@ -926,6 +948,29 @@ Engine::Engine(Program& program) : program_(program) {
 }
 
 void Engine::run() {
+    // Discover which functions are actually called. Precondition inference is
+    // only sound for a wrapper whose obligations are re-checked at its call
+    // sites, so an uncalled private function keeps reporting them directly.
+    std::unordered_set<std::string> called_raw;
+    for (auto& fn : program_.functions) {
+        if (!fn)
+            continue;
+        if (fn->arrow)
+            collect_call_names_expr(*fn->arrow, called_raw);
+        if (fn->body)
+            collect_call_names_block(*fn->body, called_raw);
+    }
+    for (auto& test : program_.tests) {
+        if (test && test->body)
+            collect_call_names_block(*test->body, called_raw);
+    }
+    for (auto& global : program_.globals) {
+        if (global.expr)
+            collect_call_names_expr(*global.expr, called_raw);
+    }
+    for (auto& name : called_raw)
+        called_names_.insert(function_base_name(name));
+
     std::unordered_set<Function*> reachable;
     std::vector<Function*> work;
     auto add = [&](Function* fn) {
@@ -2780,7 +2825,7 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
         }
     }
 
-    if (callee && !callee->contracts.empty())
+    if (callee && (!callee->contracts.empty() || !callee->params.empty()))
         check_call_contracts(*callee, e, facts);
     if (const Info* atom = find_info(facts, predicate_key(e))) {
         if (atom->kind == Info::K::Bool && atom->truth) {
@@ -4269,12 +4314,16 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
 }
 
 void Engine::report_error(Error err) {
+    if (suppress_reports_)
+        return;
     if (program_.roots && fn_ && fn_->module == program_.module)
         throw err;
     warn(err.pos, err.what());
 }
 
 void Engine::report_unproven(Error err) {
+    if (suppress_reports_)
+        return;
     if (program_.strict) {
         report_error(std::move(err));
         return;
@@ -4483,6 +4532,14 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
     // recursive effect postconditions.
     if (t == Tri::Unknown && fn_ == &callee)
         return;
+    // A precondition that only constrains this function's own parameters is not
+    // a failure at the call site: it is an obligation on callers. Record it on
+    // the enclosing function and let its call sites discharge or reject it.
+    if (t == Tri::Unknown && substituted_ok && clause.kind == Contract::Kind::Pre && fn_ &&
+        !summarizing_ && can_infer_precondition(*fn_, judged_clause)) {
+        remember_inferred_pre(*fn_, judged_clause);
+        return;
+    }
     Pos site = call.pos;
     std::string kind = clause.kind == Contract::Kind::Pre ? "precondition" : "postcondition";
     if (t == Tri::False) {
@@ -4498,14 +4555,19 @@ void Engine::check_clause(const Function& callee, const Contract& clause, const 
     report_unproven(std::move(err));
 }
 
-void Engine::check_call_contracts(const Function& callee, const Expr& call, FactsMap& facts) {
+void Engine::check_call_contracts(Function& callee, const Expr& call, FactsMap& facts) {
     if (summarizing_)
         return;
+    ensure_requirements(callee);
     for (auto& clause : callee.contracts) {
         if (clause.runtime || clause.kind == Contract::Kind::Post)
             continue;
         check_clause(callee, clause, call, facts, false);
     }
+    auto inferred = inferred_pres_.find(&callee);
+    if (inferred != inferred_pres_.end())
+        for (auto& clause : inferred->second)
+            check_clause(callee, clause, call, facts, false);
 }
 
 void Engine::check_construction(const Expr& e, const TypePtr& type, FactsMap& facts) {
@@ -4793,9 +4855,9 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
             Info result = eval(*s.expr, fr.facts);
             if (summarizing_)
                 summary_returns_.push_back(result);
-            else
+            else if (!analyzing_requirements_)
                 check_postconditions(fr, s.expr.get(), result);
-        } else if (!summarizing_) {
+        } else if (!summarizing_ && !analyzing_requirements_) {
             check_postconditions(fr, nullptr, Info{});
         }
         fr.flow.returned = true;
@@ -6081,10 +6143,17 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
     }
 }
 
-void Engine::verify_function(Function& fn) {
-    if (fn.contracts.empty() && !fn.body)
-        return;
+void Engine::analyze_function(Function& fn, bool check_post) {
+    Function* saved_fn = fn_;
+    bool saved_summarizing = summarizing_;
+    bool saved_requirements = analyzing_requirements_;
+    std::vector<Info> saved_returns = std::move(summary_returns_);
+    size_t saved_assumptions = path_assumptions_.size();
     fn_ = &fn;
+    summarizing_ = false;
+    analyzing_requirements_ = !check_post;
+    summary_returns_.clear();
+
     Frame fr;
     fr.facts.clear();
     for (auto& p : fn.params) {
@@ -6105,7 +6174,6 @@ void Engine::verify_function(Function& fn) {
         }
         fr.facts.insert_or_assign(p.name, info);
     }
-    size_t saved_assumptions = path_assumptions_.size();
     for (auto& clause : fn.contracts) {
         if (clause.runtime || clause.kind != Contract::Kind::Pre || !clause.expr)
             continue;
@@ -6113,14 +6181,91 @@ void Engine::verify_function(Function& fn) {
         narrow(*clause.expr, fr.facts, true, &dead);
         path_assumptions_.emplace_back(clause.expr.get(), true);
     }
+    // Inferred preconditions are real assumptions while proving the body: the
+    // same clause is checked at every call to the function, exactly like an
+    // explicit `pre`.
+    auto inferred = inferred_pres_.find(&fn);
+    if (inferred != inferred_pres_.end())
+        for (auto& clause : inferred->second) {
+            if (!clause.expr)
+                continue;
+            bool dead = false;
+            narrow(*clause.expr, fr.facts, true, &dead);
+            path_assumptions_.emplace_back(clause.expr.get(), true);
+        }
     if (fn.arrow) {
         Info result = eval(*fn.arrow, fr.facts);
-        check_postconditions(fr, fn.arrow.get(), result);
+        if (check_post)
+            check_postconditions(fr, fn.arrow.get(), result);
     } else if (fn.body) {
         walk_block(*fn.body, fr);
     }
+
     path_assumptions_.resize(saved_assumptions);
-    fn_ = nullptr;
+    summary_returns_ = std::move(saved_returns);
+    summarizing_ = saved_summarizing;
+    analyzing_requirements_ = saved_requirements;
+    fn_ = saved_fn;
+}
+
+void Engine::ensure_requirements(Function& fn) {
+    if (requirements_ready_.count(&fn) || requirements_in_flight_.count(&fn))
+        return;
+    // Without parameters there is nothing an inferred precondition could
+    // constrain, and externs/lambdas have no body to analyse.
+    if (fn.is_extern || fn.is_lambda || fn.params.empty() || (!fn.body && !fn.arrow)) {
+        requirements_ready_.insert(&fn);
+        return;
+    }
+    requirements_in_flight_.insert(&fn);
+    bool saved_suppress = suppress_reports_;
+    suppress_reports_ = true;
+    analyze_function(fn, false);
+    suppress_reports_ = saved_suppress;
+    requirements_in_flight_.erase(&fn);
+    requirements_ready_.insert(&fn);
+}
+
+bool Engine::can_infer_precondition(const Function& fn, const Expr& clause) const {
+    if (!fn.pub && !fn.is_test && !called_names_.count(function_base_name(fn.name)))
+        return false;
+    std::unordered_set<std::string> paths;
+    collect_paths(clause, paths);
+    if (paths.empty())
+        return false;
+    std::unordered_set<std::string> params;
+    for (auto& p : fn.params)
+        params.insert(p.name);
+    for (auto& path : paths) {
+        std::string base = path.substr(0, path.find_first_of(".["));
+        // Qualified variants contribute their type name (`Opcode.Close`), which
+        // is not a value and therefore not a parameter obligation.
+        if (types_.count(base))
+            continue;
+        if (!params.count(base))
+            return false;
+    }
+    return true;
+}
+
+void Engine::remember_inferred_pre(const Function& fn, const Expr& clause) {
+    auto& list = inferred_pres_[&fn];
+    std::string key = expr_to_string(clause);
+    for (auto& existing : list)
+        if (existing.expr && expr_to_string(*existing.expr) == key)
+            return;
+    Contract inferred;
+    inferred.kind = Contract::Kind::Pre;
+    inferred.expr = clone_expr(clause);
+    inferred.pos = clause.pos;
+    list.push_back(std::move(inferred));
+}
+
+void Engine::verify_function(Function& fn) {
+    if (fn.contracts.empty() && !fn.body)
+        return;
+    ensure_requirements(fn);
+    analyze_function(fn, true);
 }
 
 } // namespace

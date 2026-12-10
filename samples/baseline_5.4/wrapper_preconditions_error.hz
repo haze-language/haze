@@ -1,0 +1,16 @@
+// The precondition inferred for a wrapper is enforced at its call sites.
+
+fn need_host(host str) Result[str, i32]
+    : pre host.len > 0
+    => Success(host)
+
+fn forward(host str) Result[str, i32] {
+    const request = need_host(host)?
+    return Success(request)
+}
+
+fn main() {
+    const request = forward("")
+    if request is Success(value)
+        print(value)
+}

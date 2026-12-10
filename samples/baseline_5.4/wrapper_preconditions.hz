@@ -1,0 +1,23 @@
+// A wrapper that forwards a parameter inherits the callee's precondition.
+// The requirement is carried outwards and checked at calls to the wrapper,
+// so the forwarding site itself is not an unproved obligation.
+
+fn need_host(host str, path str) Result[str, i32]
+    : pre host.len > 0
+    => Success(host + path)
+
+fn forward(host str, path str) Result[str, i32] {
+    const request = need_host(host, path)?
+    return Success(request)
+}
+
+pub fn client(host str, path str) Result[str, i32] {
+    const request = forward(host, path)?
+    return Success(request)
+}
+
+fn main() {
+    const request = client("example.com", "/chat")
+    if request is Success(value)
+        print(value)
+}

@@ -164,7 +164,7 @@ fn running_total(values List[i32]) List[i32]
 | Trait method                         | Contracts on the implementation; contracts on the declaration for documentation and defaults               |
 | Test helper                          | No contracts; assertions or `Result` are clearer                                                           |
 
-A public function with no contract claims that every value in its parameter types is acceptable.
+A public function with no written contract accepts every value in its parameter types. When the body forwards a parameter into a callee that requires more, the verifier does not assume the requirement: it carries it outwards as an inferred precondition and checks every call to the function, so the obligation is never lost. Write the clause explicitly when the restriction belongs in the interface and should appear in documentation.
 
 ## Refactoring Sequence
 
