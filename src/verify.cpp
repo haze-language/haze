@@ -600,6 +600,10 @@ struct Info {
     bool has_variant = false;
     std::string variant;
     std::vector<Info> variant_args;
+    // True when the variant was invented by narrowing an otherwise unknown
+    // subject with a wildcard-only pattern. Such a value is not a concrete
+    // constructor and must not drive structural recursive inlining.
+    bool variant_partial = false;
     // Facts about the fields of a record value, keyed by field name. They are
     // carried with the value so a call result keeps the guarantees stated by
     // the callee's record-field postconditions.
@@ -667,6 +671,7 @@ struct Info {
         has_variant = false;
         variant.clear();
         variant_args.clear();
+        variant_partial = false;
         fields.clear();
         atom_expr.reset();
         guarantees.clear();
@@ -3258,7 +3263,7 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     bool structural_recursion = false;
     if (callee && function_is_recursive(*callee)) {
         for (auto& arg : arg_infos)
-            if (arg.has_variant) {
+            if (arg.has_variant && !arg.variant_partial) {
                 structural_recursion = true;
                 break;
             }
@@ -4358,6 +4363,7 @@ Info join_infos(const Info& a, const Info& b) {
     if (a.has_variant && b.has_variant && a.variant == b.variant) {
         out.has_variant = true;
         out.variant = a.variant;
+        out.variant_partial = a.variant_partial || b.variant_partial;
         if (a.variant_args.size() == b.variant_args.size()) {
             out.variant_args.reserve(a.variant_args.size());
             for (size_t i = 0; i < a.variant_args.size(); i++)
@@ -4402,10 +4408,12 @@ void apply_summary(Info& result, const Info& summary) {
             result.has_variant = true;
             result.variant = summary.variant;
             result.variant_args = summary.variant_args;
+            result.variant_partial = summary.variant_partial;
         } else if (result.variant != summary.variant) {
             result.has_variant = false;
             result.variant.clear();
             result.variant_args.clear();
+            result.variant_partial = false;
         }
     }
     if (is_int_kind(result.kind) && is_int_kind(summary.kind) && summary.has_iv) {
@@ -4980,6 +4988,7 @@ void Engine::assume_pattern(const Expr& subject_expr, const Pattern& pat, const 
     bool have_args = subject.has_variant && subject.variant == target;
     std::vector<Info> binder_infos;
     binder_infos.reserve(pat.binders.size());
+    bool named_binder = false;
     for (size_t i = 0; i < pat.binders.size(); i++) {
         Info payload;
         if (have_args && i < next.variant_args.size())
@@ -4987,6 +4996,7 @@ void Engine::assume_pattern(const Expr& subject_expr, const Pattern& pat, const 
         else if (i < pat.binder_types.size())
             payload = unknown_with_type(pat.binder_types[i]);
         if (!pat.binders[i].empty() && pat.binders[i] != "_") {
+            named_binder = true;
             auto existing = facts.find(pat.binders[i]);
             if (existing != facts.end() && existing->second.known() &&
                 existing->second.id_key.rfind("@sym:", 0) == 0)
@@ -4996,7 +5006,9 @@ void Engine::assume_pattern(const Expr& subject_expr, const Pattern& pat, const 
         }
         binder_infos.push_back(payload);
     }
-    if (!binder_infos.empty())
+    if (!subject.has_variant)
+        next.variant_partial = !named_binder && !pat.binders.empty();
+    if (!binder_infos.empty() && (have_args || named_binder))
         next.variant_args = binder_infos;
     else if (!have_args)
         next.variant_args.clear();
@@ -5066,6 +5078,7 @@ void Engine::narrow_is(const Expr& cond, FactsMap& facts, bool wanted, bool* dea
     subject.has_variant = true;
     subject.variant = other;
     subject.variant_args.clear();
+    subject.variant_partial = true;
     facts.insert_or_assign(path, std::move(subject));
 }
 
