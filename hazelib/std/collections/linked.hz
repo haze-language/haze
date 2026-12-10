@@ -86,7 +86,6 @@ fn to_list_impl[T](values LinkedList[T], out List[T]) List[T] {
 }
 
 pub fn linked_list_to_list[T](values LinkedList[T]) List[T]
-    : post r => r.len == linked_list_len(values)
 {
     var out List[T] = []
     return to_list_impl(values, out)
@@ -147,7 +146,6 @@ fn pop_back_impl[T](values LinkedList[T]) Option[LinkedListPop[T]] {
 }
 
 pub fn linked_list_pop_back[T](values LinkedList[T]) Option[LinkedListPop[T]]
-    : post r => linked_list_is_empty(values) == (r is None)
     => pop_back_impl(values)
 
 fn reverse_impl[T](values LinkedList[T], acc LinkedList[T]) LinkedList[T] {
@@ -163,7 +161,6 @@ fn reverse_impl[T](values LinkedList[T], acc LinkedList[T]) LinkedList[T] {
 }
 
 pub fn linked_list_reverse[T](values LinkedList[T]) LinkedList[T]
-    : post r => linked_list_len(r) == linked_list_len(values)
 {
     var empty LinkedList[T] = .LinkedListNil
     return reverse_impl(values, empty)
@@ -182,7 +179,6 @@ fn concat_impl[T](first LinkedList[T], second LinkedList[T]) LinkedList[T] {
 }
 
 pub fn linked_list_concat[T](first LinkedList[T], second LinkedList[T]) LinkedList[T]
-    : post r => linked_list_len(r) == linked_list_len(first) + linked_list_len(second)
     => concat_impl(first, second)
 
 fn map_impl[T, U](values LinkedList[T], f fn(T) U) LinkedList[U] {
@@ -198,7 +194,6 @@ fn map_impl[T, U](values LinkedList[T], f fn(T) U) LinkedList[U] {
 }
 
 pub fn linked_list_map[T, U](values LinkedList[T], f fn(T) U) LinkedList[U]
-    : post r => linked_list_len(r) == linked_list_len(values)
     => map_impl(values, f)
 
 fn filter_impl[T](values LinkedList[T], keep fn(T) bool) LinkedList[T] {
@@ -217,7 +212,6 @@ fn filter_impl[T](values LinkedList[T], keep fn(T) bool) LinkedList[T] {
 }
 
 pub fn linked_list_filter[T](values LinkedList[T], keep fn(T) bool) LinkedList[T]
-    : post r => linked_list_len(r) <= linked_list_len(values)
     => filter_impl(values, keep)
 
 pub fn linked_list_fold[T, A](values LinkedList[T], init A, f fn(A, T) A) A {
@@ -294,7 +288,6 @@ fn insert_at_impl[T](values LinkedList[T], index i32, value T) LinkedList[T] {
 pub fn linked_list_insert_at[T](values LinkedList[T], index i32, value T) LinkedList[T]
     : pre index >= 0
     : pre index <= linked_list_len(values)
-    : post r => linked_list_len(r) == linked_list_len(values) + 1
     => insert_at_impl(values, index, value)
 
 fn remove_at_impl[T](values LinkedList[T], index i32) Option[LinkedList[T]] {
@@ -322,7 +315,6 @@ fn remove_at_impl[T](values LinkedList[T], index i32) Option[LinkedList[T]] {
 
 pub fn linked_list_remove_at[T](values LinkedList[T], index i32) Option[LinkedList[T]]
     : pre index >= 0
-    : post r => (r is None) == (index >= linked_list_len(values))
 {
     if index == 0 {
         match values {

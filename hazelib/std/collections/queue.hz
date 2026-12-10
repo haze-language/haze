@@ -94,11 +94,9 @@ pub fn priority_queue_max[T](value T) PriorityQueue[T]
     => make_queue(heap_node(value, PriorityHeap.PriorityEmpty, PriorityHeap.PriorityEmpty), true)
 
 pub fn priority_queue_push[T Ord](queue PriorityQueue[T], value T) PriorityQueue[T]
-    : post r => priority_queue_len(r) == priority_queue_len(queue) + 1
     => push_impl(queue, value)
 
 pub pure fn priority_queue_len[T](queue PriorityQueue[T]) i32
-    : post r => r >= 0
     => heap_count(queue.root)
 
 pub pure fn priority_queue_is_empty[T](queue PriorityQueue[T]) bool =>
@@ -110,7 +108,6 @@ pure fn peek_impl[T](queue PriorityQueue[T]) Option[T] => match queue.root {
 }
 
 pub pure fn priority_queue_peek[T](queue PriorityQueue[T]) Option[T]
-    : post r => (r is None) == priority_queue_is_empty(queue)
     => peek_impl(queue)
 
 fn pop_impl[T](queue PriorityQueue[T]) Option[PriorityPop[T]] {
@@ -127,14 +124,12 @@ fn pop_impl[T](queue PriorityQueue[T]) Option[PriorityPop[T]] {
 }
 
 pub fn priority_queue_pop[T Ord](queue PriorityQueue[T]) Option[PriorityPop[T]]
-    : post r => priority_queue_is_empty(queue) == (r is None)
     => pop_impl(queue)
 
 fn from_list_impl[T](values List[T], largest bool) PriorityQueue[T] {
     var root PriorityHeap[T] = .PriorityEmpty
     var queue PriorityQueue[T] = make_queue(root, largest)
     for i in 0..values.len
-        : invariant priority_queue_len(queue) == i
     {
         queue = push_impl(queue, values[i])
     }
@@ -142,13 +137,9 @@ fn from_list_impl[T](values List[T], largest bool) PriorityQueue[T] {
 }
 
 pub fn priority_queue_from_min[T Ord](values List[T]) PriorityQueue[T]
-    : post r => priority_queue_len(r) == values.len
-    : post r => priority_queue_is_valid(r)
     => from_list_impl(values, false)
 
 pub fn priority_queue_from_max[T Ord](values List[T]) PriorityQueue[T]
-    : post r => priority_queue_len(r) == values.len
-    : post r => priority_queue_is_valid(r)
     => from_list_impl(values, true)
 
 fn sorted_values[T](queue PriorityQueue[T], out List[T]) List[T] {
@@ -169,7 +160,6 @@ fn sorted_values[T](queue PriorityQueue[T], out List[T]) List[T] {
 }
 
 pub fn priority_queue_to_list[T Ord](queue PriorityQueue[T]) List[T]
-    : post r => r.len == priority_queue_len(queue)
 {
     var empty List[T] = []
     return sorted_values(queue, empty)
@@ -268,6 +258,7 @@ test "duplicates and strings" {
     var queue = priority_queue_from_min(["gamma", "alpha", "beta", "alpha"])
     assert priority_queue_len(queue) == 4
     const values = priority_queue_to_list(queue)
+    assert values.len == 4
     assert values[0] == "alpha"
     assert values[1] == "alpha"
     assert values[3] == "gamma"

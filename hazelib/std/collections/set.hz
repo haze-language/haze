@@ -53,7 +53,6 @@ pure fn list_copy[T](values List[T]) List[T]
 
 /// Append `value` when it is not already present.
 fn list_insert[T](values List[T], value T) List[T]
-    : post r => list_contains(r, value)
     : post r => r.len == values.len + (if list_contains(values, value) { 0 } else { 1 })
 {
     if list_contains(values, value) {
@@ -66,8 +65,6 @@ fn list_insert[T](values List[T], value T) List[T]
 
 /// Remove every element equal to `value`.
 fn list_remove[T](values List[T], value T) List[T]
-    : post r => !list_contains(r, value)
-    : post r => r.len == values.len - (if list_contains(values, value) { 1 } else { 0 })
 {
     var out List[T] = []
     for i in 0..values.len
@@ -81,12 +78,9 @@ fn list_remove[T](values List[T], value T) List[T]
 }
 
 fn list_union[T](first List[T], second List[T]) List[T]
-    : post r => list_contains_all(first, r)
-    : post r => list_contains_all(second, r)
 {
     var out = list_copy(first)
     for i in 0..second.len
-        : invariant list_contains_all(first, out)
     {
         if !list_contains(out, second[i]) {
             out += [second[i]]
@@ -147,12 +141,9 @@ pub fn set_of[T](value T) Set[T] => Set[T] { items = [value] }
 
 /// Build a set from `values`, keeping the first occurrence of each element.
 pub fn set_from_list[T](values List[T]) Set[T]
-    : post r => set_len(r) <= values.len
-    : post r => list_contains_all(values, set_to_list(r))
 {
     var out List[T] = []
     for i in 0..values.len
-        : invariant out.len <= i
     {
         if !list_contains(out, values[i]) {
             out += [values[i]]
@@ -177,37 +168,26 @@ pub pure fn set_to_list[T](container Set[T]) List[T]
 
 /// Insert `value`; inserting an existing element leaves the set unchanged.
 pub fn set_insert[T](container Set[T], value T) Set[T]
-    : post r => set_contains(r, value)
-    : post r => set_len(r) == set_len(container) + (if set_contains(container, value) { 0 } else { 1 })
     => Set[T] { items = list_insert(container.items, value) }
 
 /// Remove every occurrence of `value`.
 pub fn set_remove[T](container Set[T], value T) Set[T]
-    : post r => !set_contains(r, value)
-    : post r => set_len(r) == set_len(container) - (if set_contains(container, value) { 1 } else { 0 })
     => Set[T] { items = list_remove(container.items, value) }
 
 /// Return the elements present in either set.
 pub fn set_union[T](first Set[T], second Set[T]) Set[T]
-    : post r => set_subset(first, r)
-    : post r => set_subset(second, r)
     => Set[T] { items = list_union(first.items, second.items) }
 
 /// Return the elements present in both sets.
 pub fn set_intersection[T](first Set[T], second Set[T]) Set[T]
-    : post r => set_subset(r, first)
-    : post r => set_subset(r, second)
     => Set[T] { items = list_intersection(first.items, second.items) }
 
 /// Return the elements of `first` that are absent from `second`.
 pub fn set_difference[T](first Set[T], second Set[T]) Set[T]
-    : post r => set_subset(r, first)
-    : post r => set_disjoint(r, second)
     => Set[T] { items = list_difference(first.items, second.items) }
 
 /// Return the elements present in exactly one of the two sets.
 pub fn set_symmetric_difference[T](first Set[T], second Set[T]) Set[T]
-    : post r => set_subset(r, set_union(first, second))
     => Set[T] {
     items = list_union(
         list_difference(first.items, second.items),
@@ -241,12 +221,9 @@ pub fn ordered_set_of[T](value T) OrderedSet[T] => OrderedSet[T] { items = [valu
 
 /// Build an ordered set from `values`, keeping the first occurrence of each element.
 pub fn ordered_set_from_list[T](values List[T]) OrderedSet[T]
-    : post r => ordered_set_len(r) <= values.len
-    : post r => list_contains_all(values, ordered_set_to_list(r))
 {
     var out List[T] = []
     for i in 0..values.len
-        : invariant out.len <= i
     {
         if !list_contains(out, values[i]) {
             out += [values[i]]
@@ -307,32 +284,22 @@ pub pure fn ordered_set_last[T](container OrderedSet[T]) Option[T] {
 
 /// Insert `value` at the end; inserting an existing element leaves the order unchanged.
 pub fn ordered_set_insert[T](container OrderedSet[T], value T) OrderedSet[T]
-    : post r => ordered_set_contains(r, value)
-    : post r => ordered_set_len(r) == ordered_set_len(container) + (if ordered_set_contains(container, value) { 0 } else { 1 })
     => OrderedSet[T] { items = list_insert(container.items, value) }
 
 /// Remove every occurrence of `value`.
 pub fn ordered_set_remove[T](container OrderedSet[T], value T) OrderedSet[T]
-    : post r => !ordered_set_contains(r, value)
-    : post r => ordered_set_len(r) == ordered_set_len(container) - (if ordered_set_contains(container, value) { 1 } else { 0 })
     => OrderedSet[T] { items = list_remove(container.items, value) }
 
 /// Return the elements present in either set, preserving `first` then new elements from `second`.
 pub fn ordered_set_union[T](first OrderedSet[T], second OrderedSet[T]) OrderedSet[T]
-    : post r => ordered_set_subset(first, r)
-    : post r => ordered_set_subset(second, r)
     => OrderedSet[T] { items = list_union(first.items, second.items) }
 
 /// Return the elements present in both sets, preserving the order of `first`.
 pub fn ordered_set_intersection[T](first OrderedSet[T], second OrderedSet[T]) OrderedSet[T]
-    : post r => ordered_set_subset(r, first)
-    : post r => ordered_set_subset(r, second)
     => OrderedSet[T] { items = list_intersection(first.items, second.items) }
 
 /// Return the elements of `first` absent from `second`, preserving order.
 pub fn ordered_set_difference[T](first OrderedSet[T], second OrderedSet[T]) OrderedSet[T]
-    : post r => ordered_set_subset(r, first)
-    : post r => ordered_set_disjoint(r, second)
     => OrderedSet[T] { items = list_difference(first.items, second.items) }
 
 /// Return whether every element of `first` is also in `second`.

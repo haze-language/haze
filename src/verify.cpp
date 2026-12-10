@@ -899,6 +899,7 @@ private:
     std::unordered_map<std::string, Info> summary_aliases_;
     std::unordered_map<std::string, Info> symbolic_values_;
     unsigned long long symbolic_counter_ = 0;
+    unsigned long long binder_counter_ = 0;
     std::vector<std::string> equality_call_stack_;
     const Function* goal_fn_ = nullptr;
     std::shared_ptr<Expr> goal_relation_;
@@ -1544,6 +1545,104 @@ void collect_call_names_expr(const Expr& e, std::unordered_set<std::string>& out
         for (auto& part : e.interp)
             if (part.expr)
                 collect_call_names_expr(*part.expr, out);
+        return;
+    default:
+        return;
+    }
+}
+
+void rename_expr_vars(Expr& e, const std::unordered_map<std::string, std::string>& ren);
+
+void rename_block_vars(Block& b, const std::unordered_map<std::string, std::string>& ren) {
+    for (auto& s : b.stmts) {
+        if (!s)
+            continue;
+        if (s->expr)
+            rename_expr_vars(*s->expr, ren);
+        if (s->rhs)
+            rename_expr_vars(*s->rhs, ren);
+        if (s->cond)
+            rename_expr_vars(*s->cond, ren);
+        if (s->lo)
+            rename_expr_vars(*s->lo, ren);
+        if (s->hi)
+            rename_expr_vars(*s->hi, ren);
+        for (auto& inv : s->invariants)
+            if (inv)
+                rename_expr_vars(*inv, ren);
+        if (s->block)
+            rename_block_vars(*s->block, ren);
+    }
+}
+
+// Rename free variable references while respecting the scopes introduced by
+// nested match arms. This is used to alpha-rename pattern binders that would
+// otherwise shadow an enclosing variable with the same name.
+void rename_expr_vars(Expr& e, const std::unordered_map<std::string, std::string>& ren) {
+    if (ren.empty())
+        return;
+    switch (e.kind) {
+    case Expr::Kind::Var: {
+        auto it = ren.find(e.text);
+        if (it != ren.end())
+            e.text = it->second;
+        return;
+    }
+    case Expr::Kind::Field:
+    case Expr::Kind::Unary:
+    case Expr::Kind::Cast:
+    case Expr::Kind::Is:
+    case Expr::Kind::Try:
+        if (e.lhs)
+            rename_expr_vars(*e.lhs, ren);
+        return;
+    case Expr::Kind::Binary:
+    case Expr::Kind::Index:
+        if (e.lhs)
+            rename_expr_vars(*e.lhs, ren);
+        if (e.rhs)
+            rename_expr_vars(*e.rhs, ren);
+        return;
+    case Expr::Kind::Call:
+        if (e.lhs)
+            rename_expr_vars(*e.lhs, ren);
+        for (auto& arg : e.args)
+            if (arg)
+                rename_expr_vars(*arg, ren);
+        return;
+    case Expr::Kind::RecordLit:
+    case Expr::Kind::List:
+        for (auto& arg : e.args)
+            if (arg)
+                rename_expr_vars(*arg, ren);
+        return;
+    case Expr::Kind::If:
+        if (e.cond)
+            rename_expr_vars(*e.cond, ren);
+        if (e.then_e)
+            rename_expr_vars(*e.then_e, ren);
+        if (e.else_e)
+            rename_expr_vars(*e.else_e, ren);
+        return;
+    case Expr::Kind::Match:
+        if (e.lhs)
+            rename_expr_vars(*e.lhs, ren);
+        for (auto& arm : e.arms) {
+            auto inner = ren;
+            for (auto& binder : arm.pat.binders)
+                inner.erase(binder);
+            if (arm.body)
+                rename_expr_vars(*arm.body, inner);
+        }
+        return;
+    case Expr::Kind::Interp:
+        for (auto& part : e.interp)
+            if (part.expr)
+                rename_expr_vars(*part.expr, ren);
+        return;
+    case Expr::Kind::Block:
+        if (e.block)
+            rename_block_vars(*e.block, ren);
         return;
     default:
         return;
@@ -2751,6 +2850,10 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
 
     std::string path = path_of(e);
     Info base = eval(*e.lhs, facts);
+    if (!path.empty()) {
+        if (const Info* info = find_info(facts, path))
+            return *info;
+    }
     auto field_fact = base.fields.find(e.text);
     if (field_fact != base.fields.end()) {
         Info fact = field_fact->second;
@@ -2759,10 +2862,6 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
         if (!path.empty())
             facts.insert_or_assign(path, fact);
         return fact;
-    }
-    if (!path.empty()) {
-        if (const Info* info = find_info(facts, path))
-            return *info;
     }
     if (e.lhs->kind == Expr::Kind::Var) {
         TypePtr base_ty = type_named(e.lhs->text);
@@ -2947,7 +3046,8 @@ Info Engine::eval_record_lit(const Expr& e, FactsMap& facts) {
                 stored.mark_dep(d);
             stored.guarantees = value.guarantees;
             stored.mark_dep(field_path);
-            facts.insert_or_assign(field_path, std::move(stored));
+            facts.insert_or_assign(field_path, stored);
+            out.fields[e.names[i]] = std::move(stored);
         }
     }
     return out;
@@ -3792,6 +3892,15 @@ void Engine::apply_result_field_postconditions(const Function& callee, const Exp
 
 void Engine::apply_result_guarantees(const Function& callee, const Expr& call, FactsMap& facts,
                                      Info& result) {
+    bool has_result_post = false;
+    for (auto& post : callee.contracts)
+        if (!post.runtime && post.kind == Contract::Kind::Post && post.expr &&
+            !post.result_name.empty()) {
+            has_result_post = true;
+            break;
+        }
+    if (!has_result_post)
+        return;
     std::unordered_map<std::string, const Expr*> subs;
     std::vector<ExprPtr> keep;
     for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
@@ -4030,6 +4139,12 @@ bool Engine::prove_function_relation(Function& fn, const Expr& relation) {
             info.len_form = Form::term(key_of_len(p.name));
         }
         fr.facts.insert_or_assign(p.name, std::move(info));
+    }
+    for (auto& clause : fn.contracts) {
+        if (clause.runtime || clause.kind != Contract::Kind::Pre || !clause.expr)
+            continue;
+        bool dead = false;
+        narrow(*clause.expr, fr.facts, true, &dead);
     }
     if (fn.arrow)
         walk_goal_expr(*fn.arrow, fr.facts);
@@ -4545,12 +4660,28 @@ Info Engine::eval_match(const Expr& e, FactsMap& facts) {
     for (auto& arm : e.arms) {
         if (!arm.body)
             continue;
+        Pattern pat = arm.pat;
+        std::unordered_map<std::string, std::string> renaming;
+        for (auto& binder : pat.binders) {
+            if (binder.empty() || binder == "_" || !facts.count(binder))
+                continue;
+            std::string fresh = "@b:" + std::to_string(binder_counter_++) + ":" + binder;
+            renaming[binder] = fresh;
+            binder = fresh;
+        }
+        ExprPtr renamed_body;
+        const Expr* body = arm.body.get();
+        if (!renaming.empty()) {
+            renamed_body = clone_expr(*arm.body);
+            rename_expr_vars(*renamed_body, renaming);
+            body = renamed_body.get();
+        }
         FactsMap copy = facts;
         bool dead = false;
-        assume_pattern(*e.lhs, arm.pat, subject, copy, &dead);
+        assume_pattern(*e.lhs, pat, subject, copy, &dead);
         if (dead)
             continue;
-        Info value = eval(*arm.body, copy);
+        Info value = eval(*body, copy);
         if (!have) {
             out = value;
             have = true;
@@ -7142,6 +7273,7 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
                         if (result_it != local.end())
                             result_it->second.guarantees.push_back(
                                 std::shared_ptr<Expr>(relation.release()));
+                        continue;
                     }
                 }
             }

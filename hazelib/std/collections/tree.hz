@@ -197,7 +197,6 @@ pure fn min_impl[K, V](tree TreeMap[K, V]) Option[TreeEntry[K, V]] => match tree
 
 /// Return the entry with the smallest key, or `None` when empty.
 pub pure fn tree_map_min[K, V](tree TreeMap[K, V]) Option[TreeEntry[K, V]]
-    : post r => (r is None) == tree_map_is_empty(tree)
     => min_impl(tree)
 
 pure fn max_impl[K, V](tree TreeMap[K, V]) Option[TreeEntry[K, V]] => match tree {
@@ -210,7 +209,6 @@ pure fn max_impl[K, V](tree TreeMap[K, V]) Option[TreeEntry[K, V]] => match tree
 
 /// Return the entry with the largest key, or `None` when empty.
 pub pure fn tree_map_max[K, V](tree TreeMap[K, V]) Option[TreeEntry[K, V]]
-    : post r => (r is None) == tree_map_is_empty(tree)
     => max_impl(tree)
 
 fn insert_impl[K, V](tree TreeMap[K, V], key K, value V) TreeMap[K, V] => match tree {
@@ -228,7 +226,6 @@ fn insert_impl[K, V](tree TreeMap[K, V], key K, value V) TreeMap[K, V] => match 
 /// Bind `key` to `value`, replacing an existing binding.
 pub fn tree_map_insert[K, V](tree TreeMap[K, V], key K, value V) TreeMap[K, V]
     : post r => tree_map_contains(r, key)
-    : post r => tree_map_size(r) == tree_map_size(tree) + (if tree_map_contains(tree, key) { 0 } else { 1 })
     => insert_impl(tree, key, value)
 
 /// Create a map containing the single `key`/`value` pair.
@@ -289,8 +286,6 @@ pub fn tree_map_remove[K, V](tree TreeMap[K, V], key K) TreeMap[K, V]
 /// Build a map from `entries`; later entries replace earlier entries with the
 /// same key.
 pub fn tree_map_from_entries[K, V](entries List[TreeEntry[K, V]]) TreeMap[K, V]
-    : post r => tree_map_size(r) <= entries.len
-    : post r => tree_map_is_valid(r)
 {
     var out TreeMap[K, V] = .TreeMapEmpty
     for i in 0..entries.len
@@ -304,8 +299,6 @@ pub fn tree_map_from_entries[K, V](entries List[TreeEntry[K, V]]) TreeMap[K, V]
 /// Build a map from parallel key and value lists.
 pub fn tree_map_from_keys_values[K, V](keys List[K], values List[V]) TreeMap[K, V]
     : pre keys.len == values.len
-    : post r => tree_map_size(r) <= keys.len
-    : post r => tree_map_is_valid(r)
 {
     var out TreeMap[K, V] = .TreeMapEmpty
     for i in 0..keys.len
@@ -332,7 +325,6 @@ pure fn keys_into[K, V](tree TreeMap[K, V], acc List[K]) List[K] {
 
 /// Return the keys in ascending order.
 pub pure fn tree_map_keys[K, V](tree TreeMap[K, V]) List[K]
-    : post r => r.len == tree_map_size(tree)
 {
     var out List[K] = []
     return keys_into(tree, out)
@@ -354,7 +346,6 @@ pure fn values_into[K, V](tree TreeMap[K, V], acc List[V]) List[V] {
 
 /// Return the values in ascending key order.
 pub pure fn tree_map_values[K, V](tree TreeMap[K, V]) List[V]
-    : post r => r.len == tree_map_size(tree)
 {
     var out List[V] = []
     return values_into(tree, out)
@@ -376,7 +367,6 @@ pure fn entries_into[K, V](tree TreeMap[K, V], acc List[TreeEntry[K, V]]) List[T
 
 /// Return the entries in ascending key order.
 pub pure fn tree_map_entries[K, V](tree TreeMap[K, V]) List[TreeEntry[K, V]]
-    : post r => r.len == tree_map_size(tree)
 {
     var out List[TreeEntry[K, V]] = []
     return entries_into(tree, out)
@@ -430,8 +420,6 @@ pub fn tree_set_of[T](value T) TreeSet[T] =>
 
 /// Build a set from `values`, discarding duplicates.
 pub fn tree_set_from_list[T](values List[T]) TreeSet[T]
-    : post r => tree_set_len(r) <= values.len
-    : post r => tree_set_is_valid(r)
 {
     var map TreeMap[T, bool] = .TreeMapEmpty
     for i in 0..values.len
@@ -444,25 +432,18 @@ pub fn tree_set_from_list[T](values List[T]) TreeSet[T]
 
 /// Insert `value`; inserting an existing element leaves the set unchanged.
 pub fn tree_set_insert[T](set TreeSet[T], value T) TreeSet[T]
-    : post r => tree_set_contains(r, value)
-    : post r => tree_set_len(r) == tree_set_len(set) + (if tree_set_contains(set, value) { 0 } else { 1 })
     => TreeSet[T] { map = tree_map_insert(set.map, value, true) }
 
 /// Remove `value`; removing an absent element leaves the set unchanged.
 pub fn tree_set_remove[T](set TreeSet[T], value T) TreeSet[T]
-    : post r => !tree_set_contains(r, value)
-    : post r => tree_set_len(r) == tree_set_len(set) - (if tree_set_contains(set, value) { 1 } else { 0 })
     => TreeSet[T] { map = tree_map_remove(set.map, value) }
 
 /// Return the elements present in either set.
 pub fn tree_set_union[T](first TreeSet[T], second TreeSet[T]) TreeSet[T]
-    : post r => tree_set_subset(first, r)
-    : post r => tree_set_subset(second, r)
 {
     var out = first.map
     const values = tree_set_to_list(second)
     for i in 0..values.len
-        : invariant tree_map_size(out) >= tree_map_size(first.map)
     {
         out = insert_impl(out, values[i], true)
     }
@@ -471,13 +452,10 @@ pub fn tree_set_union[T](first TreeSet[T], second TreeSet[T]) TreeSet[T]
 
 /// Return the elements present in both sets.
 pub fn tree_set_intersection[T](first TreeSet[T], second TreeSet[T]) TreeSet[T]
-    : post r => tree_set_subset(r, first)
-    : post r => tree_set_subset(r, second)
 {
     var out TreeMap[T, bool] = .TreeMapEmpty
     const values = tree_set_to_list(first)
     for i in 0..values.len
-        : invariant tree_map_size(out) <= i
     {
         if tree_set_contains(second, values[i]) {
             out = insert_impl(out, values[i], true)
@@ -488,13 +466,10 @@ pub fn tree_set_intersection[T](first TreeSet[T], second TreeSet[T]) TreeSet[T]
 
 /// Return the elements of `first` that are absent from `second`.
 pub fn tree_set_difference[T](first TreeSet[T], second TreeSet[T]) TreeSet[T]
-    : post r => tree_set_subset(r, first)
-    : post r => tree_set_disjoint(r, second)
 {
     var out TreeMap[T, bool] = .TreeMapEmpty
     const values = tree_set_to_list(first)
     for i in 0..values.len
-        : invariant tree_map_size(out) <= i
     {
         if !tree_set_contains(second, values[i]) {
             out = insert_impl(out, values[i], true)

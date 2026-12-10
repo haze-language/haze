@@ -28,6 +28,9 @@ ExprPtr clone_var(const std::string& name, const Expr& src, const Subst& subst) 
     e->ty = src.ty;
     e->text = name;
     e->variant_literal = src.variant_literal;
+    e->ctor_type = src.ctor_type;
+    e->ctor_variant = src.ctor_variant;
+    e->ctor_index = src.ctor_index;
     return e;
 }
 
