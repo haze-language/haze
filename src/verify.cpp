@@ -810,6 +810,7 @@ private:
     const Info* find_info(const FactsMap& facts, const std::string& path) const;
     void put(FactsMap& facts, const std::string& path, Info info);
     void invalidate_sweep(FactsMap& facts, const std::string& path);
+    void invalidate_contents(FactsMap& facts, const std::string& path);
 
     void apply_result_len_summaries(const Function& callee, const Expr& call, FactsMap& facts,
                                     Info& result) const;
@@ -897,6 +898,7 @@ private:
     };
     void collect_pushes(const Block& body, std::vector<LoopPush>& out, bool conditional);
     void collect_assigned(const Block& b, std::unordered_set<std::string>& out);
+    void collect_length_assigned(const Block& b, std::unordered_set<std::string>& out);
     bool body_has_break(const Block& body);
     bool body_has_nested_loop(const Block& body);
     bool body_assigns(const Block& body, const std::string& path);
@@ -1039,6 +1041,9 @@ bool Engine::function_is_effect_free(Function& fn) {
             collect_call_names_expr(*fn.arrow, refs);
         if (fn.body)
             collect_call_names_block(*fn.body, refs);
+        static const std::unordered_set<std::string> kEffectFreeBuiltins = {
+            "bytes::new", "bytes::append", "bytes::slice", "bytes::from_str",
+            "str::slice"};
         std::string self = fn.name;
         size_t self_sep = self.find('$');
         if (self_sep != std::string::npos)
@@ -1048,7 +1053,7 @@ bool Engine::function_is_effect_free(Function& fn) {
             size_t sep = base.find('$');
             if (sep != std::string::npos)
                 base = base.substr(0, sep);
-            if (ref == fn.name || base == self)
+            if (ref == fn.name || base == self || kEffectFreeBuiltins.count(ref))
                 continue;
             Function* callee = function_named(ref);
             if (!callee || callee->is_extern || (!callee->pure && !function_is_effect_free(*callee))) {
@@ -1444,6 +1449,26 @@ void Engine::invalidate_sweep(FactsMap& facts, const std::string& path) {
     }
 }
 
+void Engine::invalidate_contents(FactsMap& facts, const std::string& path) {
+    std::vector<std::string> doomed;
+    for (auto& entry : facts) {
+        bool hit = false;
+        if (entry.first.size() > path.size() && entry.first.rfind(path + ".", 0) == 0)
+            hit = true;
+        if (!hit && entry.first.rfind("@pred:", 0) == 0) {
+            for (auto& dep : entry.second.deps)
+                if (dep == path) {
+                    hit = true;
+                    break;
+                }
+        }
+        if (hit)
+            doomed.push_back(entry.first);
+    }
+    for (auto& key : doomed)
+        facts.erase(key);
+}
+
 Info Engine::eval_int(const Expr& e) {
     Info out;
     out.set = true;
@@ -1470,6 +1495,11 @@ const Info* Engine::find_info(const FactsMap& facts, const std::string& path) co
 }
 
 Info Engine::eval(const Expr& e, FactsMap& facts) {
+    if (e.kind == Expr::Kind::Binary && e.ty && e.ty->kind == Type::Kind::Bool) {
+        if (const Info* atom = find_info(facts, predicate_key(e)))
+            if (atom->kind == Info::K::Bool && atom->truth)
+                return bool_known(e.ty, *atom->truth);
+    }
     switch (e.kind) {
     case Expr::Kind::Lambda:
         return unknown_with_type(e.ty);
@@ -4182,6 +4212,23 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
             return;
         }
         if (is_int_compare_op(cond.op)) {
+            std::string key = predicate_key(cond);
+            auto it = facts.find(key);
+            if (it != facts.end() && it->second.truth) {
+                if (*it->second.truth != wanted)
+                    *dead = true;
+            } else {
+                Info atom;
+                atom.set = true;
+                atom.kind = Info::K::Bool;
+                atom.ty = t_bool();
+                atom.truth = wanted;
+                std::unordered_set<std::string> paths;
+                collect_paths(cond, paths);
+                for (auto& path : paths)
+                    atom.mark_dep(path);
+                facts.insert_or_assign(std::move(key), std::move(atom));
+            }
             narrow_atom(cond, facts, wanted, dead);
             return;
         }
@@ -4815,7 +4862,8 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
     Info rhs = eval(*s.rhs, fr.facts);
     if (s.expr->kind != Expr::Kind::Var && s.expr->kind != Expr::Kind::Field) {
         std::unordered_set<std::string> touched;
-        if (s.expr->kind == Expr::Kind::Index) {
+        bool index_write = s.expr->kind == Expr::Kind::Index;
+        if (index_write) {
             check_bounds(s.expr->rhs ? *s.expr->rhs : *s.expr, s.expr->lhs ? *s.expr->lhs : *s.expr,
                          fr.facts);
             if (s.expr->lhs)
@@ -4823,8 +4871,12 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
         } else {
             collect_paths(*s.expr, touched);
         }
-        for (auto& p : touched)
-            invalidate_sweep(fr.facts, p);
+        for (auto& p : touched) {
+            if (index_write)
+                invalidate_contents(fr.facts, p);
+            else
+                invalidate_sweep(fr.facts, p);
+        }
         return;
     }
     std::string path = path_of(*s.expr);
@@ -5456,6 +5508,18 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
 
     std::unordered_set<std::string> mutated;
     collect_assigned(*s.block, mutated);
+    std::unordered_set<std::string> length_mutated;
+    collect_length_assigned(*s.block, length_mutated);
+    auto filter_length_reset = [&](std::unordered_set<std::string>& reset) {
+        for (auto it = reset.begin(); it != reset.end();) {
+            auto entry = pre.find(*it);
+            if (entry != pre.end() && is_container_kind(entry->second.kind) &&
+                !length_mutated.count(*it))
+                it = reset.erase(it);
+            else
+                ++it;
+        }
+    };
     bool early_exit = body_has_early_exit(*s.block);
 
     Frame body;
@@ -5534,6 +5598,7 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
                 continue;
             reset.insert(m);
         }
+        filter_length_reset(reset);
         reset_loop_facts(after, pre, reset);
         auto outer_loop_var = pre.find(s.name);
         bool had_outer_loop_var = outer_loop_var != pre.end();
@@ -5589,7 +5654,9 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
             info.len_is_relation = false;
         }
     }
-    reset_loop_facts(after, pre, mutated);
+    std::unordered_set<std::string> reset = mutated;
+    filter_length_reset(reset);
+    reset_loop_facts(after, pre, reset);
     fr.facts = std::move(after);
     fr.flow = Flow{};
 }
@@ -5738,12 +5805,23 @@ void Engine::walk_for_cond(const Stmt& s, Frame& fr) {
     }
     std::unordered_set<std::string> mutated;
     collect_assigned(*s.block, mutated);
+    std::unordered_set<std::string> length_mutated;
+    collect_length_assigned(*s.block, length_mutated);
     if (!body_has_early_exit(*s.block))
         check_loop_invariant_step(s, body.facts, mutated, assumed, "", "after the loop body",
                                   false);
     path_assumptions_.resize(saved_assumptions);
     FactsMap base = fr.facts;
-    reset_loop_facts(fr.facts, base, mutated);
+    std::unordered_set<std::string> reset = mutated;
+    for (auto it = reset.begin(); it != reset.end();) {
+        auto entry = base.find(*it);
+        if (entry != base.end() && is_container_kind(entry->second.kind) &&
+            !length_mutated.count(*it))
+            it = reset.erase(it);
+        else
+            ++it;
+    }
+    reset_loop_facts(fr.facts, base, reset);
     assume_loop_invariants(s, fr.facts);
     apply_halving_bounds(s, base, fr.facts);
     fr.flow = Flow{};
@@ -5766,6 +5844,28 @@ void Engine::collect_assigned(const Block& b, std::unordered_set<std::string>& o
             if (s->expr->else_e && s->expr->else_e->kind == Expr::Kind::Block &&
                 s->expr->else_e->block)
                 collect_assigned(*s->expr->else_e->block, out);
+        }
+    }
+}
+
+void Engine::collect_length_assigned(const Block& b, std::unordered_set<std::string>& out) {
+    for (auto& s : b.stmts) {
+        if (s->kind == Stmt::Kind::Assign && s->expr &&
+            s->expr->kind != Expr::Kind::Index) {
+            std::unordered_set<std::string> touched;
+            collect_paths(*s->expr, touched);
+            for (auto& p : touched)
+                out.insert(p);
+        }
+        if (s->block)
+            collect_length_assigned(*s->block, out);
+        if (s->expr && s->expr->kind == Expr::Kind::If) {
+            if (s->expr->then_e && s->expr->then_e->kind == Expr::Kind::Block &&
+                s->expr->then_e->block)
+                collect_length_assigned(*s->expr->then_e->block, out);
+            if (s->expr->else_e && s->expr->else_e->kind == Expr::Kind::Block &&
+                s->expr->else_e->block)
+                collect_length_assigned(*s->expr->else_e->block, out);
         }
     }
 }

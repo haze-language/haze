@@ -1,0 +1,18 @@
+// Index writes preserve container length, and slices have a known length.
+
+fn copy_bytes(data bytes) bytes {
+    var out = bytes::new(data.len)
+    for i in 0..data.len {
+        out[i] = data[i]
+    }
+    return out
+}
+
+fn public_key(secret_key bytes) bytes
+    : pre secret_key.len == 64
+    : post r => r.len == 32
+=> copy_bytes(bytes::slice(secret_key, 32, 64))
+
+fn main() {
+    print(public_key(bytes::new(64)).len)
+}

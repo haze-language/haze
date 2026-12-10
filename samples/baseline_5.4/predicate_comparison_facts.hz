@@ -1,0 +1,18 @@
+// A comparison involving a predicate call is retained as a path fact.
+
+pure fn compare(a i32, b i32) i32 => a - b
+
+fn subtract(a i32, b i32) i32
+    : pre compare(a, b) >= 0
+=> a - b
+
+fn step(remainder i32, divisor i32) i32 {
+    if compare(remainder, divisor) >= 0 {
+        return subtract(remainder, divisor)
+    }
+    return 0
+}
+
+fn main() {
+    print(step(5, 3))
+}
