@@ -661,6 +661,10 @@ bool is_container_kind(Info::K k) {
 
 enum class Tri { Unknown, False, True };
 
+std::string predicate_key(const Expr& e) {
+    return "@pred:" + expr_to_string(e);
+}
+
 std::string pattern_variant_name(const Pattern& pat) {
     if (pat.wildcard)
         return "";
@@ -774,6 +778,8 @@ private:
     std::unordered_map<std::string, TypePtr> types_;
     std::unordered_map<std::string, Function*> functions_;
     std::unordered_map<std::string, ContractDecl*> contracts_;
+    std::unordered_map<std::string, Global*> globals_;
+    std::unordered_set<std::string> global_eval_stack_;
 
     Function* fn_ = nullptr;
     std::unordered_map<const Function*, Info> summaries_;
@@ -901,6 +907,9 @@ Engine::Engine(Program& program) : program_(program) {
     for (auto& c : program.contracts)
         if (!c->name.empty())
             contracts_.insert_or_assign(c->name, c.get());
+    for (auto& g : program.globals)
+        if (!g.name.empty())
+            globals_.insert_or_assign(g.name, &g);
 }
 
 void Engine::run() {
@@ -1325,6 +1334,21 @@ Info Engine::eval(const Expr& e, FactsMap& facts) {
                 copy.id_key = key_of_path(p);
             return copy;
         }
+        if (!p.empty() && !global_eval_stack_.count(p)) {
+            auto git = globals_.find(p);
+            if (git != globals_.end() && git->second && git->second->expr) {
+                Global* global = git->second;
+                ExprPtr folded = eval_constant_expression(program_, *global->expr);
+                const Expr* source = folded ? folded.get() : global->expr.get();
+                global_eval_stack_.insert(p);
+                Info value = eval(*source, facts);
+                global_eval_stack_.erase(p);
+                if (value.known()) {
+                    value.ty = e.ty ? e.ty : global->type;
+                    return value;
+                }
+            }
+        }
         Info out = unknown_with_type(e.ty);
         if (e.ctor_type && e.ctor_variant) {
             out.has_variant = true;
@@ -1372,10 +1396,60 @@ Info Engine::eval(const Expr& e, FactsMap& facts) {
         Info out;
         out.set = true;
         out.kind = Info::K::Str;
-        out.ty = t_str();
-        for (auto& part : e.interp)
-            if (part.expr)
-                eval(*part.expr, facts);
+        out.ty = e.ty ? e.ty : t_str();
+        long long lower = 0;
+        long long upper = 0;
+        bool exact = true;
+        for (auto& part : e.interp) {
+            if (!part.text.empty()) {
+                lower += static_cast<long long>(part.text.size());
+                upper += static_cast<long long>(part.text.size());
+            }
+            if (!part.expr)
+                continue;
+            Info value = eval(*part.expr, facts);
+            long long part_lower = 0;
+            long long part_upper = 0;
+            bool have_lower = false;
+            bool have_upper = false;
+            if (part.spec.empty()) {
+                if (value.kind == Info::K::Int) {
+                    part_lower = 1;
+                    have_lower = true;
+                } else if (value.kind == Info::K::Bool) {
+                    if (value.truth) {
+                        part_lower = part_upper = *value.truth ? 4 : 5;
+                        have_lower = have_upper = true;
+                    } else {
+                        part_lower = 4;
+                        have_lower = true;
+                    }
+                } else if (value.kind == Info::K::Str) {
+                    part_lower = 0;
+                    have_lower = true;
+                    if (value.has_len && value.len_iv.has_lower())
+                        part_lower = std::max(0LL, value.len_iv.lo);
+                    if (value.has_len && value.len_iv.has_upper()) {
+                        part_upper = std::max(0LL, value.len_iv.hi);
+                        have_upper = true;
+                    }
+                } else if (value.kind == Info::K::Float ||
+                           (value.kind != Info::K::Unknown && value.kind != Info::K::Other)) {
+                    part_lower = 1;
+                    have_lower = true;
+                }
+            }
+            lower += have_lower ? part_lower : 0;
+            if (have_upper && exact)
+                upper += part_upper;
+            else
+                exact = false;
+        }
+        out.has_len = true;
+        if (exact)
+            out.len_iv = Interval::range(lower, upper);
+        else
+            out.len_iv = Interval::at_least(lower);
         return out;
     }
     default:
@@ -2486,6 +2560,14 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
 
     if (callee && !callee->contracts.empty())
         check_call_contracts(*callee, e, facts);
+    if (const Info* atom = find_info(facts, predicate_key(e))) {
+        if (atom->kind == Info::K::Bool && atom->truth) {
+            Info known = *atom;
+            if (e.ty)
+                known.ty = e.ty;
+            return known;
+        }
+    }
     if (callee && callee->pure && !callee->body && callee->arrow) {
         Info folded = try_fold_pure(*callee, e, facts);
         if (e_is_constant(folded)) {
@@ -2621,6 +2703,46 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
                     for (auto& dep : deps_of(*arg, facts))
                         result.mark_dep(dep);
             facts.insert_or_assign(call_path, result);
+        }
+    }
+    if (callee && !summarizing_) {
+        std::unordered_map<std::string, const Expr*> subs;
+        for (size_t i = 0; i < callee->params.size() && i < e.args.size(); i++)
+            if (e.args[i])
+                subs[callee->params[i].name] = e.args[i].get();
+        std::vector<ExprPtr> effect_posts;
+        for (auto& post : callee->contracts) {
+            if (post.runtime || post.kind != Contract::Kind::Post || !post.expr ||
+                !post.result_name.empty())
+                continue;
+            ExprPtr inst = substitute_expr(*post.expr, subs);
+            if (inst)
+                effect_posts.push_back(std::move(inst));
+        }
+        if (!effect_posts.empty()) {
+            std::unordered_set<std::string> touched;
+            for (auto& arg : e.args)
+                if (arg)
+                    collect_paths(*arg, touched);
+            std::vector<std::string> stale;
+            for (auto& entry : facts) {
+                if (entry.first.rfind("@pred:", 0) != 0)
+                    continue;
+                for (auto& dep : entry.second.deps)
+                    if (touched.count(dep)) {
+                        stale.push_back(entry.first);
+                        break;
+                    }
+            }
+            for (auto& key : stale)
+                facts.erase(key);
+            for (auto& inst : effect_posts) {
+                if (inst->kind == Expr::Kind::Call && inst->ty &&
+                    inst->ty->kind == Type::Kind::Bool)
+                    facts.erase(predicate_key(*inst));
+                bool dead = false;
+                narrow(*inst, facts, true, &dead);
+            }
         }
     }
     return result;
@@ -2968,6 +3090,8 @@ void assume_smt_facts(SmtProver& solver, const FactsMap& facts) {
         }
         if (info.has_len_form && info.len_form.denom == 1 && !smt_identity_form(info.len_form, key))
             solver.assume_affine(key, smt_affine_of(info.len_form));
+        for (auto& ub : info.ubs)
+            solver.assume_le(key, ub.key, ub.off);
     }
 }
 
@@ -3744,6 +3868,32 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
             narrow_atom(cond, facts, wanted, dead);
             return;
         }
+        return;
+    }
+    case Expr::Kind::Call: {
+        if (!cond.ty || cond.ty->kind != Type::Kind::Bool)
+            return;
+        std::string key = predicate_key(cond);
+        auto it = facts.find(key);
+        if (it != facts.end()) {
+            if (it->second.truth) {
+                if (*it->second.truth != wanted)
+                    *dead = true;
+                return;
+            }
+            it->second.truth = wanted;
+            return;
+        }
+        Info atom;
+        atom.set = true;
+        atom.kind = Info::K::Bool;
+        atom.ty = t_bool();
+        atom.truth = wanted;
+        std::unordered_set<std::string> paths;
+        collect_paths(cond, paths);
+        for (auto& path : paths)
+            atom.mark_dep(path);
+        facts.insert_or_assign(std::move(key), std::move(atom));
         return;
     }
     default:

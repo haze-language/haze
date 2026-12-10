@@ -1,0 +1,13 @@
+// Predicate postconditions carry across calls when the callee guarantees the
+// same predicate about its result.
+
+use std/sort {is_sorted, sort_i32}
+
+fn sorted_copy(values List[i32]) List[i32]
+    : post r => is_sorted(r)
+=> sort_i32(values)
+
+fn main() {
+    const values = sorted_copy([3, 1, 2])
+    print(is_sorted(values))
+}

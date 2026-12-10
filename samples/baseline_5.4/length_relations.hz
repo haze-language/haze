@@ -1,0 +1,29 @@
+// Length relations carried through conditional loops and interpolation.
+
+const CSI str = "\x1b["
+
+fn copy_text(text str) str
+    : post r => r.len <= text.len
+{
+    var out = ""
+    var i u64 = 0
+    for i < text.len
+        : invariant i <= text.len
+        : invariant out.len <= i
+    {
+        out += str::slice(text, i, i + 1)
+        i += 1
+    }
+    return out
+}
+
+fn move_to(row i32, column i32) str
+    : pre row > 0
+    : pre column > 0
+    : post r => r.len >= 4
+=> CSI + $"{row}" + ";" + $"{column}" + "H"
+
+fn main() {
+    print(copy_text("hello").len)
+    print(move_to(12, 34))
+}
