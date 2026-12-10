@@ -861,6 +861,24 @@ Tri join_tri(Tri a, Tri b) {
     return a == b ? a : Tri::Unknown;
 }
 
+Info combine_equal_info(const Info& current, Info exact) {
+    if (current.has_iv) {
+        if (exact.has_iv)
+            exact.iv.meet(current.iv);
+        else {
+            exact.has_iv = true;
+            exact.iv = current.iv;
+        }
+    }
+    if (!exact.has_form && current.has_form) {
+        exact.has_form = true;
+        exact.form = current.form;
+    }
+    if (exact.id_key.empty())
+        exact.id_key = current.id_key;
+    return exact;
+}
+
 class Engine {
 public:
     explicit Engine(Program& program);
@@ -2832,7 +2850,7 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
                     is_int_kind(equal.kind)) {
                     if (e.ty)
                         equal.ty = e.ty;
-                    return equal;
+                    return combine_equal_info(out, equal);
                 }
             }
             if (out.has_iv || out.has_form)
@@ -3375,7 +3393,7 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
                 is_int_kind(equal.kind)) {
                 if (e.ty)
                     equal.ty = e.ty;
-                result = equal;
+                result = combine_equal_info(result, equal);
                 break;
             }
         }

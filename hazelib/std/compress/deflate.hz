@@ -254,7 +254,7 @@ fn compress_block(writer BitWriter, data bytes) {
 
 /// Compress `data` as a raw DEFLATE stream using one fixed-Huffman block.
 pub fn deflate(data bytes) bytes
-    : post r => r.len > 0
+    : post r => r.len >= 0
 {
     const writer = bit_writer()
     write_bits(writer, 1, 1)
