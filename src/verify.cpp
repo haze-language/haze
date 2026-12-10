@@ -3161,6 +3161,16 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
                 result.len_iv = s.len_iv;
             else if (s.has_len_form)
                 result.len_form = s.len_form;
+        } else if (name == "bytes::to_str" && e.args.size() == 1 && e.args[0]) {
+            Info b = eval(*e.args[0], facts);
+            if (b.has_len) {
+                result.has_len = true;
+                result.len_iv = b.len_iv;
+            }
+            if (b.has_len_form) {
+                result.has_len_form = true;
+                result.len_form = b.len_form;
+            }
         } else if ((name == "bytes::slice" || name == "str::slice") && e.args.size() == 3 &&
                    e.args[1] && e.args[2]) {
             Info lo = eval(*e.args[1], facts);

@@ -298,7 +298,10 @@ pub fn from_extension(extension str) Option[str]
         : invariant true
     {
         if entry.extension == key {
-            return Some(entry.media_type)
+            if entry.media_type.len > 0 {
+                return Some(entry.media_type)
+            }
+            return None
         }
     }
     return None
@@ -348,6 +351,18 @@ pub fn is_known(media_type str) bool {
         }
     }
     return false
+}
+
+/// Build a media type from validated non-empty type and subtype parts.
+fn make_mime(media_type str, subtype str, parameters Map[str, str]) Mime
+    : pre media_type.len > 0
+    : pre subtype.len > 0
+    : post r => r.media_type.len > 0
+    : post r => r.subtype.len > 0
+=> Mime {
+    media_type = media_type,
+    subtype = subtype,
+    parameters = parameters
 }
 
 /// Parse a `Content-Type` value such as `text/html; charset=utf-8`.
@@ -415,11 +430,12 @@ pub fn parse(text str) Result[Mime, MimeError]
         parameters[to_lower(name)] = content
         skip_ows(reader)
     }
-    return Success(Mime {
-            media_type = to_lower(kind),
-            subtype = to_lower(subtype),
-            parameters = parameters
-        })
+    const media_type = to_lower(kind)
+    const subtype_value = to_lower(subtype)
+    if media_type.len == 0 || subtype_value.len == 0 {
+        return Error(error_at(start, MimeErrorKind.MimeInvalidToken))
+    }
+    return Success(make_mime(media_type, subtype_value, parameters))
 }
 
 /// Return the canonical `type/subtype` form without parameters.
@@ -471,7 +487,7 @@ pub fn format(value Mime) str
 }
 
 /// Return the value of a parameter by case-insensitive name.
-pub fn parameter(value Mime, name str) Option[str] {
+pub pure fn parameter(value Mime, name str) Option[str] {
     const key = to_lower(trim(name))
     for existing in value.parameters
         : invariant true
@@ -521,7 +537,7 @@ pub fn without_parameter(value Mime, name str) Mime {
 }
 
 /// Return the charset parameter when present.
-pub fn charset(value Mime) Option[str] => parameter(value, "charset")
+pub pure fn charset(value Mime) Option[str] => parameter(value, "charset")
 
 /// Report whether the media type is `text/*`.
 pub fn is_text(value Mime) bool => value.media_type == "text"
@@ -583,9 +599,19 @@ match reason.kind {
     MimeUnexpectedEnd      => "unexpected end of input"
 }
 
-fn must_parse(text str) Mime => match parse(text) {
-    Success(value) => value
-    Error(_)       => Mime { media_type = "", subtype = "", parameters = [:] }
+fn must_parse(text str) Mime
+    : post r => r.media_type.len > 0
+    : post r => r.subtype.len > 0
+{
+    match parse(text) {
+        Success(value) => {
+            if value.media_type.len > 0 && value.subtype.len > 0 {
+                return value
+            }
+        }
+        Error(_)       => {}
+    }
+    return make_mime("application", "octet-stream", [:])
 }
 
 test "maps extensions and paths" {

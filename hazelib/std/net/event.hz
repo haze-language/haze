@@ -1016,6 +1016,8 @@ fn watcher_test() Result[bool, str] {
     const port = require(server::local_port(listener), "port")?
     const client = require(server::connect("127.0.0.1", port), "connect")?
     const peer = require(server::accept(listener), "accept")?
+    if peer.handle < 0
+        return Error("invalid peer handle")
     if !require(set_nonblocking(peer.handle), "nonblocking")?
         return Error("non-blocking failed")
     var state = WatchState { received = 0, id = 0 }

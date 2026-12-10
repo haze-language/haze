@@ -165,7 +165,9 @@ pub pure fn ascii_upper(ch u8) u8 {
 }
 
 /// Return a copy of `text` with ASCII letters lowercased; other bytes are untouched.
-pub fn to_lower(text str) str {
+pub pure fn to_lower(text str) str
+    : post r => r.len == text.len
+{
     var out = bytes::new(text.len)
     for i in 0..text.len
         out[i] = ascii_lower(text[i])
@@ -173,7 +175,9 @@ pub fn to_lower(text str) str {
 }
 
 /// Return a copy of `text` with ASCII letters uppercased; other bytes are untouched.
-pub fn to_upper(text str) str {
+pub pure fn to_upper(text str) str
+    : post r => r.len == text.len
+{
     var out = bytes::new(text.len)
     for i in 0..text.len
         out[i] = ascii_upper(text[i])
@@ -218,7 +222,7 @@ pub fn swap_case(text str) str {
 }
 
 /// Return `text` with leading ASCII whitespace removed.
-pub fn trim_start(text str) str {
+pub pure fn trim_start(text str) str {
     var start u64 = 0
     for start < text.len {
         if !is_space_byte(text[start])
@@ -229,7 +233,7 @@ pub fn trim_start(text str) str {
 }
 
 /// Return `text` with trailing ASCII whitespace removed.
-pub fn trim_end(text str) str {
+pub pure fn trim_end(text str) str {
     var end u64 = text.len
     for end > 0 {
         if !is_space_byte(text[end - 1])
@@ -240,7 +244,7 @@ pub fn trim_end(text str) str {
 }
 
 /// Return `text` with leading and trailing ASCII whitespace removed.
-pub fn trim(text str) str => trim_start(trim_end(text))
+pub pure fn trim(text str) str => trim_start(trim_end(text))
 
 /// Return `true` when the set of bytes in `chars` includes `ch`.
 fn contains_byte_in(ch u8, chars str) bool {
