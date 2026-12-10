@@ -1,0 +1,12 @@
+// `static assert` obligations are discharged by the verifier and erased from
+// generated code.
+
+fn need_nonnegative(value i32) i32
+    : pre value >= 0
+=> value
+
+fn main() {
+    const value = 3
+    static assert value > 0
+    print(need_nonnegative(value))
+}

@@ -41,6 +41,7 @@ StmtPtr clone_stmt(const Stmt& src, const Subst& subst) {
     s->name = src.name;
     s->op = src.op;
     s->decl_type = src.decl_type;
+    s->compile_time = src.compile_time;
     if (src.expr)
         s->expr = clone_expr(*src.expr, subst);
     if (src.rhs)
@@ -82,6 +83,8 @@ ExprPtr clone_expr(const Expr& src, const Subst& subst) {
     e->fval = src.fval;
     e->unsigned_literal = src.unsigned_literal;
     e->bval = src.bval;
+    e->verified_branch = src.verified_branch;
+    e->static_if = src.static_if;
     e->text = src.text;
     e->embedded = src.embedded;
     e->embed_loaded = src.embed_loaded;

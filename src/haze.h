@@ -359,6 +359,12 @@ struct Expr {
     bool needs_runtime_check = false;
     bool const_verified = false;
     bool bounds_verified = false;
+    // Set by the verifier for `static if` expressions. 1 = true, 0 = false,
+    // -1 = unresolved.
+    int verified_branch = -1;
+    // True for `static if`, whose condition must be discharged at compile time
+    // and whose unselected branch is not emitted.
+    bool static_if = false;
     // True for a leading-dot variant expression such as `.JsonNull`, whose
     // sum type must be inferred from the surrounding expected type.
     bool variant_literal = false;
@@ -411,6 +417,9 @@ struct Stmt {
     // Parallel to `invariants`: true when the clause is marked `runtime`, so it
     // is checked when the loop runs instead of at compile time.
     std::vector<bool> invariants_runtime;
+    // For `Assert`, true when written as `static assert`, meaning the verifier
+    // must prove it and codegen emits nothing.
+    bool compile_time = false;
     BlockPtr block;
 };
 

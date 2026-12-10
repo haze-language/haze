@@ -1,0 +1,10 @@
+// The verifier proves the condition, so codegen skips the dead branch.
+
+fn main() {
+    const value = 3
+    static if value > 0 {
+        print("live branch")
+    } else {
+        print("dead_branch_marker")
+    }
+}

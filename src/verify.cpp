@@ -903,6 +903,8 @@ private:
     std::vector<std::pair<const Expr*, bool>> path_assumptions_;
     bool summarizing_ = false;
     bool probing_predicate_ = false;
+    int loop_depth_ = 0;
+    std::unordered_set<const Expr*> reported_static_ifs_;
 
     void warn(Pos p, const std::string& message);
     void warn_critic(Pos p, const std::string& message, std::vector<std::string> notes);
@@ -991,6 +993,7 @@ private:
     void walk_block(const Block& b, Frame& fr);
     void walk_stmt(const Stmt& s, Frame& fr);
     void walk_assign(const Stmt& s, Frame& fr);
+    void check_static_if(const Expr& e, Tri t);
     void walk_if(const Expr& e, Frame& fr);
     void walk_match_stmt(const Expr& e, Frame& fr);
     void walk_for_range(const Stmt& s, Frame& fr);
@@ -4311,6 +4314,45 @@ Info Engine::eval_slice(const Expr& e, FactsMap& facts) {
     return out;
 }
 
+void Engine::check_static_if(const Expr& e, Tri t) {
+    if (!e.static_if || summarizing_ || analyzing_requirements_ || !inline_stack_.empty() ||
+        !fn_)
+        return;
+    auto report = [&](Error err) {
+        if (!reported_static_ifs_.insert(&e).second)
+            return;
+        report_error(std::move(err));
+    };
+    Pos p = e.cond ? e.cond->pos : e.pos;
+    Pos end = e.cond ? e.cond->end : e.end;
+    if (e.cond && e.cond->kind == Expr::Kind::Is) {
+        Error err("static if does not support pattern bindings", p);
+        err.at(end);
+        err.label(p, end, "use a regular `if` for pattern tests");
+        err.hint("pattern bindings need the runtime branch setup of a regular `if`");
+        report(std::move(err));
+        return;
+    }
+    if (loop_depth_ > 0 && (!e.cond || e.cond->kind != Expr::Kind::Bool)) {
+        Error err("static if inside a loop needs a compile-time constant condition", p);
+        err.at(end);
+        err.label(p, end, "this static if");
+        err.hint("loop-carried values are not stable across iterations");
+        report(std::move(err));
+        return;
+    }
+    if (t == Tri::Unknown) {
+        Error err("static if condition could not be verified at compile time", p);
+        err.at(end);
+        err.label(p, end, "this static if");
+        err.hint("the condition must be a compile-time constant or follow from the "
+                 "contracts and control flow at this point");
+        report(std::move(err));
+        return;
+    }
+    const_cast<Expr&>(e).verified_branch = t == Tri::True ? 1 : 0;
+}
+
 Info Engine::eval_if(const Expr& e, FactsMap& facts) {
     Tri t = Tri::Unknown;
     if (e.cond) {
@@ -4318,6 +4360,7 @@ Info Engine::eval_if(const Expr& e, FactsMap& facts) {
         if (c.truth)
             t = *c.truth ? Tri::True : Tri::False;
     }
+    check_static_if(e, t);
     if (t == Tri::True) {
         bool dead = false;
         narrow(*e.cond, facts, true, &dead);
@@ -5683,9 +5726,33 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
     }
     case Stmt::Kind::Assert:
         if (s.expr) {
-            eval(*s.expr, fr.facts);
-            bool dead = false;
-            narrow(*s.expr, fr.facts, true, &dead);
+            bool assume = true;
+            if (s.compile_time && !summarizing_ && !analyzing_requirements_) {
+                FactsMap local = fr.facts;
+                std::vector<std::pair<std::string, Info>> names;
+                bool refuted = false;
+                Tri t = judge(*s.expr, local, std::nullopt, names, &refuted);
+                if (t != Tri::True) {
+                    assume = false;
+                    Error err(t == Tri::False
+                                  ? "static assertion can never hold"
+                                  : "static assertion could not be verified at compile time",
+                              s.expr->pos);
+                    err.at(s.expr->end);
+                    err.label(s.expr->pos, s.expr->end, "this static assertion");
+                    std::string hint = state_hint(fr.facts, *s.expr);
+                    if (!hint.empty())
+                        err.note(hint);
+                    err.hint("static assertions are compile-time only; use a runtime "
+                             "`assert` for conditions that need execution-time checks");
+                    report_error(std::move(err));
+                }
+            }
+            if (assume) {
+                eval(*s.expr, fr.facts);
+                bool dead = false;
+                narrow(*s.expr, fr.facts, true, &dead);
+            }
         }
         return;
     case Stmt::Kind::Expr:
@@ -5815,6 +5882,7 @@ void Engine::walk_if(const Expr& e, Frame& fr) {
     Info cond = eval(*e.cond, fr.facts);
     if (cond.truth)
         t = *cond.truth ? Tri::True : Tri::False;
+    check_static_if(e, t);
 
     const Block* then_block =
         e.then_e && e.then_e->kind == Expr::Kind::Block ? e.then_e->block.get() : nullptr;
@@ -6406,7 +6474,9 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
     std::vector<bool> assumed;
     assume_loop_invariants(s, body.facts, &assumed);
     if (has_compile_invariants || s.hi) {
+        loop_depth_++;
         walk_block(*s.block, body);
+        loop_depth_--;
     }
     if (body.flow.returned) {
         path_assumptions_.resize(saved_assumptions);
@@ -6577,7 +6647,9 @@ void Engine::walk_for_in(const Stmt& s, Frame& fr) {
     body.facts = header;
     std::vector<bool> assumed;
     assume_loop_invariants(s, body.facts, &assumed);
+    loop_depth_++;
     walk_block(*s.block, body);
+    loop_depth_--;
     if (body.flow.returned) {
         path_assumptions_.resize(saved_assumptions);
         fr.flow.returned = true;
@@ -6673,7 +6745,9 @@ void Engine::walk_for_cond(const Stmt& s, Frame& fr) {
     body.facts = pre;
     std::vector<bool> assumed;
     assume_loop_invariants(s, body.facts, &assumed);
+    loop_depth_++;
     walk_block(*s.block, body);
+    loop_depth_--;
     if (body.flow.returned) {
         path_assumptions_.resize(saved_assumptions);
         fr.flow.returned = true;

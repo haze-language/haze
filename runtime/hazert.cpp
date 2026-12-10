@@ -3138,7 +3138,9 @@ int32_t haze_thread_join(void* handle) {
     if (!handle)
         return -1;
     HazeThread* thread = static_cast<HazeThread*>(handle);
+    haze_native_enter();
     os_thread_join(thread->thread);
+    haze_native_exit();
     std::free(thread);
     return 0;
 }
@@ -3148,6 +3150,7 @@ void haze_thread_sleep(int64_t milliseconds) {
         os_yield();
         return;
     }
+    haze_native_enter();
 #if defined(_WIN32)
     DWORD amount = milliseconds > 0xffffffffll ? 0xffffffffu : static_cast<DWORD>(milliseconds);
     Sleep(amount);
@@ -3158,6 +3161,7 @@ void haze_thread_sleep(int64_t milliseconds) {
     while (nanosleep(&request, &request) != 0 && errno == EINTR) {
     }
 #endif
+    haze_native_exit();
 }
 
 void haze_thread_yield(void) {
@@ -3183,11 +3187,16 @@ void haze_mutex_lock(void* handle) {
     if (!handle)
         return;
     HazeMutex* mutex = static_cast<HazeMutex*>(handle);
+    // A thread waiting on an application mutex must not be required to reach a
+    // GC safepoint: the holder may itself be paused at one while still owning
+    // the mutex. Treat the blocking section as native so collection can finish.
+    haze_native_enter();
 #if defined(_WIN32)
     EnterCriticalSection(&mutex->lock);
 #else
     pthread_mutex_lock(&mutex->lock);
 #endif
+    haze_native_exit();
 }
 
 void haze_mutex_unlock(void* handle) {

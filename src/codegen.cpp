@@ -4757,7 +4757,7 @@ private:
     Value gen_if(Expr& e) {
         if (e.cond->kind == Expr::Kind::Is)
             return gen_if_is(e);
-        Value cond = gen_expr(*e.cond);
+        bool known = e.static_if && e.verified_branch >= 0;
         TypePtr rt = e.ty;
         bool want = rt && rt->kind != Type::Kind::Void;
         std::string slot;
@@ -4769,32 +4769,41 @@ private:
         std::string end_l = new_label("endif");
 
         auto cond_cache = index_cache_;
-        branch(cond, then_l, else_l);
+        if (known) {
+            jump(e.verified_branch == 1 ? then_l : else_l);
+        } else {
+            Value cond = gen_expr(*e.cond);
+            branch(cond, then_l, else_l);
+        }
 
         start_block(then_l);
         index_cache_ = cond_cache;
-        Value a = gen_branch_value(*e.then_e, want);
-        if (!terminated()) {
-            if (want) {
-                a = coerce(a, rt);
-                store_local(Local{rt, slot, -1}, a);
+        if (!known || e.verified_branch == 1) {
+            Value a = gen_branch_value(*e.then_e, want);
+            if (!terminated()) {
+                if (want) {
+                    a = coerce(a, rt);
+                    store_local(Local{rt, slot, -1}, a);
+                }
+                jump(end_l);
             }
-            jump(end_l);
         }
 
         start_block(else_l);
         index_cache_ = cond_cache;
-        if (e.else_e) {
-            Value b = gen_branch_value(*e.else_e, want);
-            if (!terminated()) {
-                if (want) {
-                    b = coerce(b, rt);
-                    store_local(Local{rt, slot, -1}, b);
+        if (!known || e.verified_branch == 0) {
+            if (e.else_e) {
+                Value b = gen_branch_value(*e.else_e, want);
+                if (!terminated()) {
+                    if (want) {
+                        b = coerce(b, rt);
+                        store_local(Local{rt, slot, -1}, b);
+                    }
+                    jump(end_l);
                 }
+            } else {
                 jump(end_l);
             }
-        } else {
-            jump(end_l);
         }
 
         start_block(end_l);
@@ -5900,6 +5909,8 @@ private:
             break;
         }
         case Stmt::Kind::Assert: {
+            if (s.compile_time)
+                break;
             Value v = gen_expr(*s.expr);
             std::string ok = new_label("assert.ok");
             std::string fail = new_label("assert.fail");

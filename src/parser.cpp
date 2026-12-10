@@ -1461,6 +1461,25 @@ private:
             return s;
         }
 
+        if (is_ident("static") && at(1).kind == Tok::Ident && at(1).text == "if") {
+            auto s = std::make_unique<Stmt>();
+            s->kind = Stmt::Kind::Expr;
+            s->pos = p;
+            s->expr = parse_static_if_expr();
+            return s;
+        }
+
+        if (is_ident("static") && at(1).kind == Tok::Ident && at(1).text == "assert") {
+            advance();
+            advance();
+            auto s = std::make_unique<Stmt>();
+            s->kind = Stmt::Kind::Assert;
+            s->compile_time = true;
+            s->pos = p;
+            s->expr = parse_expr();
+            return s;
+        }
+
         if (match_ident("assert")) {
             if (test_depth_ == 0)
                 throw Error(p, "'assert' is only allowed inside test blocks");
@@ -1770,6 +1789,15 @@ private:
         }
         expect(Tok::RParen, "')' after arguments");
         return args;
+    }
+
+    ExprPtr parse_static_if_expr() {
+        Pos p = cur().pos;
+        advance();
+        ExprPtr e = parse_if_expr();
+        e->static_if = true;
+        e->pos = p;
+        return e;
     }
 
     ExprPtr parse_if_expr() {
@@ -2267,6 +2295,8 @@ private:
                 advance();
                 return e;
             }
+            if (is_ident("static") && at(1).kind == Tok::Ident && at(1).text == "if")
+                return parse_static_if_expr();
             if (is_ident("if"))
                 return parse_if_expr();
             if (is_ident("match"))

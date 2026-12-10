@@ -1,0 +1,7 @@
+// A static assertion that cannot be proven must be rejected at compile time.
+
+fn main() {
+    const value = -1
+    static assert value > 0
+    print(value)
+}

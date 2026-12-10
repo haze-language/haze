@@ -1,3 +1,3 @@
-#!/usr/bin/sh
+#!/bin/sh
 
 cmake --build build --target clean-samples

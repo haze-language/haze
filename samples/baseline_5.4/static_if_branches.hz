@@ -1,0 +1,10 @@
+// `static if` selects one branch at compile time.
+
+fn main() {
+    const value = 4
+    static if value % 2 == 0 {
+        print("even")
+    } else {
+        print("odd")
+    }
+}

@@ -1,0 +1,13 @@
+// A static if whose condition depends on a runtime parameter is rejected.
+
+fn choose(value i32) i32 {
+    static if value > 0 {
+        return 1
+    } else {
+        return 0
+    }
+}
+
+fn main() {
+    print(choose(1))
+}

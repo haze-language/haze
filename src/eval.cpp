@@ -1308,7 +1308,8 @@ private:
             }
             break;
         case Stmt::Kind::Assert:
-            fold_expr(*s.expr, env);
+            if (!s.compile_time)
+                fold_expr(*s.expr, env);
             break;
         case Stmt::Kind::ForRange:
             fold_expr(*s.lo, env);
@@ -1600,7 +1601,8 @@ private:
             flow.returned = true;
             break;
         case Stmt::Kind::Assert:
-            eval_expr(*s.expr, env, depth + 1);
+            if (!s.compile_time)
+                eval_expr(*s.expr, env, depth + 1);
             break;
         case Stmt::Kind::Expr:
             flow = eval_expr_flow(*s.expr, env, depth + 1);

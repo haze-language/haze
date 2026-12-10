@@ -646,6 +646,14 @@ foreach(source IN LISTS baseline_54_samples)
 endforeach()
 
 add_test(
+    NAME baseline_5.4_dead_branch_elimination.hz_il
+    COMMAND $<TARGET_FILE:haze> uqbe
+        "${CMAKE_CURRENT_SOURCE_DIR}/samples/baseline_5.4/dead_branch_elimination.hz"
+        "-o:-")
+set_tests_properties(baseline_5.4_dead_branch_elimination.hz_il PROPERTIES
+    FAIL_REGULAR_EXPRESSION "dead_branch_marker")
+
+add_test(
     NAME contract_strict_unproven
     COMMAND "${CMAKE_COMMAND}"
         "-DHZ=$<TARGET_FILE:haze>"
@@ -972,7 +980,7 @@ add_test(
         "HAZE_GC_STRESS=1" "HAZE_GC_VERIFY=1" "HAZE_GC_POISON=1" "HAZE_GC_WORKERS=4"
         $<TARGET_FILE:haze> test
         "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/thread/core.hz")
-set_tests_properties(thread_stress PROPERTIES TIMEOUT 120)
+set_tests_properties(thread_stress PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 
 add_test(
     NAME inline_recursion
