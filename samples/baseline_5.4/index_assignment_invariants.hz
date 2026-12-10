@@ -1,0 +1,30 @@
+// Writing through an index changes the container, not the variables used to
+// compute the index.
+
+fn insertion_pass(values List[i32], lo i32, hi i32)
+    : pre lo >= 0
+    : pre hi <= values.len
+    : pre lo <= hi
+{
+    for i in lo + 1..hi
+        : invariant i >= lo + 1
+        : invariant i <= hi
+    {
+        const item = values[i]
+        var j = i - 1
+        for j >= lo && values[j] > item
+            : invariant j >= lo - 1
+            : invariant j < i
+        {
+            values[j + 1] = values[j]
+            j -= 1
+        }
+        values[j + 1] = item
+    }
+}
+
+fn main() {
+    var values = [3, 1, 2]
+    insertion_pass(values, 0, values.len)
+    print(values[1])
+}

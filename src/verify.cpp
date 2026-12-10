@@ -4343,7 +4343,8 @@ void Engine::check_bounds(const Expr& index_expr, const Expr& base_expr, FactsMa
 void Engine::check_bounds_detail(const Expr& index_expr, const std::string& base_path,
                                  FactsMap& facts, bool len_known, long long upper_bound,
                                  const Info& index) {
-    bool negative = index.has_iv && index.has_upper() && index.iv.hi < 0;
+    bool unsigned_index = index.ty && is_unsigned_int(unrefined(index.ty));
+    bool negative = !unsigned_index && index.has_iv && index.has_upper() && index.iv.hi < 0;
     bool past_end = len_known && index.has_iv && index.has_lower() && index.iv.lo >= upper_bound;
     if (!negative && !past_end)
         return;
@@ -4489,11 +4490,15 @@ void Engine::walk_assign(const Stmt& s, Frame& fr) {
         return;
     Info rhs = eval(*s.rhs, fr.facts);
     if (s.expr->kind != Expr::Kind::Var && s.expr->kind != Expr::Kind::Field) {
-        if (s.expr->kind == Expr::Kind::Index)
+        std::unordered_set<std::string> touched;
+        if (s.expr->kind == Expr::Kind::Index) {
             check_bounds(s.expr->rhs ? *s.expr->rhs : *s.expr, s.expr->lhs ? *s.expr->lhs : *s.expr,
                          fr.facts);
-        std::unordered_set<std::string> touched;
-        collect_paths(*s.expr, touched);
+            if (s.expr->lhs)
+                collect_paths(*s.expr->lhs, touched);
+        } else {
+            collect_paths(*s.expr, touched);
+        }
         for (auto& p : touched)
             invalidate_sweep(fr.facts, p);
         return;
