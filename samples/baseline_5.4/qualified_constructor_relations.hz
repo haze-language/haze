@@ -1,0 +1,16 @@
+// Qualified sum constructors carry variant information to the verifier.
+
+type Chain =
+    | ChainNil
+    | ChainCons(head i32, tail Chain)
+
+pure fn chain_len(value Chain) i32 => match value {
+    ChainNil         => 0
+    ChainCons(_, t)  => 1 + chain_len(t)
+}
+
+fn main() {
+    const chain = Chain.ChainCons(1, Chain.ChainNil)
+    static assert chain_len(chain) == 1
+    print(chain_len(chain))
+}

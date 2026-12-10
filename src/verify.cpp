@@ -897,6 +897,8 @@ private:
     int structural_inline_depth_ = 0;
     std::vector<Info> summary_returns_;
     std::unordered_map<std::string, Info> summary_aliases_;
+    std::unordered_map<std::string, Info> symbolic_values_;
+    unsigned long long symbolic_counter_ = 0;
     std::vector<std::string> equality_call_stack_;
     const Function* goal_fn_ = nullptr;
     std::shared_ptr<Expr> goal_relation_;
@@ -1747,6 +1749,15 @@ Info Engine::eval(const Expr& e, FactsMap& facts) {
             if (copy.id_key.empty() && !p.empty())
                 copy.id_key = key_of_path(p);
             return copy;
+        }
+        if (!p.empty() && p.rfind("@sym:", 0) == 0) {
+            auto sym = symbolic_values_.find(p);
+            if (sym != symbolic_values_.end()) {
+                Info copy = sym->second;
+                if (copy.id_key.empty())
+                    copy.id_key = p;
+                return copy;
+            }
         }
         if (!p.empty() && !global_eval_stack_.count(p)) {
             auto git = globals_.find(p);
@@ -3782,14 +3793,24 @@ void Engine::apply_result_field_postconditions(const Function& callee, const Exp
 void Engine::apply_result_guarantees(const Function& callee, const Expr& call, FactsMap& facts,
                                      Info& result) {
     std::unordered_map<std::string, const Expr*> subs;
-    for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++)
-        if (call.args[i])
-            subs[callee.params[i].name] = call.args[i].get();
+    std::vector<ExprPtr> keep;
+    for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
+        if (!call.args[i])
+            continue;
+        std::string key = "@sym:" + std::to_string(symbolic_counter_++) + ":" +
+                          callee.params[i].name;
+        Info arg = eval(*call.args[i], facts);
+        symbolic_values_.insert_or_assign(key, std::move(arg));
+        ExprPtr sym = var_expr(key);
+        subs[callee.params[i].name] = sym.get();
+        keep.push_back(std::move(sym));
+    }
+    ExprPtr self = var_expr(kSelfPlaceholder);
     for (auto& post : callee.contracts) {
         if (post.runtime || post.kind != Contract::Kind::Post || !post.expr ||
             post.result_name.empty())
             continue;
-        subs[post.result_name] = var_expr(kSelfPlaceholder).release();
+        subs[post.result_name] = self.get();
         ExprPtr inst = substitute_expr(*post.expr, subs);
         bool already = false;
         if (inst) {
@@ -3803,7 +3824,6 @@ void Engine::apply_result_guarantees(const Function& callee, const Expr& call, F
         if (inst && !already)
             result.guarantees.push_back(std::move(inst));
     }
-    (void)facts;
 }
 
 bool Engine::guarantee_equality_value(const Expr& expr, const Expr& owner_expr,
