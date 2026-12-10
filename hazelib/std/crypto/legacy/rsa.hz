@@ -368,8 +368,7 @@ fn sbig_add(first SBig, second SBig) SBig {
     if order == 0
         return sbig_make(false, [])
     if order > 0 {
-        if nat_cmp(first.value, second.value) < 0
-            return sbig_make(false, [])
+        static assert nat_cmp(first.value, second.value) >= 0
         return sbig_make(first.negative, nat_sub(first.value, second.value))
     }
     if nat_cmp(second.value, first.value) < 0

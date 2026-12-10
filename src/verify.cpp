@@ -3267,6 +3267,12 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             result.has_form = true;
             result.form = Form::term(identity);
             result.id_key = identity;
+            auto prior = facts.find(call_path);
+            if (prior != facts.end() && is_int_kind(prior->second.kind) &&
+                prior->second.has_iv) {
+                result.has_iv = true;
+                result.iv.meet(prior->second.iv);
+            }
             for (auto& entry : facts) {
                 const Info& known = entry.second;
                 if (is_int_kind(known.kind) && known.has_iv &&
@@ -4568,6 +4574,15 @@ void Engine::narrow_int_literal(FactsMap& facts, const Expr& path_expr, const st
             *dead = true;
     }
     info->has_iv = true;
+    if (info->has_form) {
+        for (auto& entry : facts) {
+            if (&entry.second == info || !is_int_kind(entry.second.kind) ||
+                !entry.second.has_form || !entry.second.form.same(info->form))
+                continue;
+            entry.second.has_iv = true;
+            entry.second.iv.meet(info->iv);
+        }
+    }
 }
 
 void Engine::narrow_float_literal(FactsMap& facts, const Expr& path_expr, const std::string& op,
