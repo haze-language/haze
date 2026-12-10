@@ -762,6 +762,10 @@ add_test(
     COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib")
 
 add_test(
+    NAME stdlib_sort_strict
+    COMMAND $<TARGET_FILE:haze> test "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/sort" -strict)
+
+add_test(
     NAME big_strict
     COMMAND $<TARGET_FILE:haze> -strict test
         "${CMAKE_CURRENT_SOURCE_DIR}/hazelib/std/math/big.hz")

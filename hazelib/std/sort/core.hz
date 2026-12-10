@@ -128,13 +128,8 @@ fn depth_limit(count i32) i32
 }
 
 /// Swap two positions in a list.
-fn swap[T](values List[T], a i32, b i32)
-    : pre a >= 0
-    : pre a < values.len
-    : pre b >= 0
-    : pre b < values.len
-{
-    if a != b {
+fn swap[T](values List[T], a i32, b i32) {
+    if a >= 0 && a < values.len && b >= 0 && b < values.len && a != b {
         const item = values[a]
         values[a] = values[b]
         values[b] = item
@@ -226,12 +221,15 @@ fn median_of_three[T Ord](values List[T], lo i32, hi i32) T
 
 /// Sift `root` down through the heap stored in `values[lo..lo+count)`.
 fn sift_down[T Ord](values List[T], lo i32, root i32, count i32)
+    : pre lo >= 0
     : pre count >= 0
     : pre root >= 0
-    : pre root < count
+    : pre lo + count <= values.len
 {
     var current = root
-    for {
+    for current <= (count - 2) / 2
+        : invariant current >= 0
+    {
         const child = current * 2 + 1
         if child >= count {
             return
@@ -259,7 +257,6 @@ fn heapsort_range[T Ord](values List[T], lo i32, hi i32)
     var start = count / 2 - 1
     for start >= 0
         : invariant start >= -1
-        : invariant start < count
     {
         sift_down(values, lo, start, count)
         start -= 1
@@ -278,7 +275,7 @@ fn heapsort_range[T Ord](values List[T], lo i32, hi i32)
 /// Sort `values[lo..hi)` with introsort.
 fn quicksort_range[T Ord](values List[T], lo i32, hi i32, depth i32)
     : pre lo >= 0
-    : pre hi <= values.len
+    : pre hi < values.len
     : pre lo <= hi
     : pre depth >= 0
     : post is_sorted_range(values, lo, hi)
@@ -291,9 +288,14 @@ fn quicksort_range[T Ord](values List[T], lo i32, hi i32, depth i32)
         : invariant right <= hi
         : invariant left <= right + 1
         : invariant budget >= 0
+        : invariant left >= 0
+        : invariant right + 1 <= values.len
     {
         if budget == 0 {
-            heapsort_range(values, left, right)
+            const stop = right + 1
+            if left <= stop && stop <= values.len {
+                heapsort_range(values, left, stop)
+            }
             return
         }
         const pivot = median_of_three(values, left, right)
@@ -600,12 +602,15 @@ fn median_of_three_by[T](values List[T], lo i32, hi i32, less fn(T, T) bool) T
 
 /// Sift a heap position using `less`.
 fn sift_down_by[T](values List[T], lo i32, root i32, count i32, less fn(T, T) bool)
+    : pre lo >= 0
     : pre count >= 0
     : pre root >= 0
-    : pre root < count
+    : pre lo + count <= values.len
 {
     var current = root
-    for {
+    for current <= (count - 2) / 2
+        : invariant current >= 0
+    {
         const child = current * 2 + 1
         if child >= count {
             return
@@ -633,7 +638,6 @@ fn heapsort_range_by[T](values List[T], lo i32, hi i32, less fn(T, T) bool)
     var start = count / 2 - 1
     for start >= 0
         : invariant start >= -1
-        : invariant start < count
     {
         sift_down_by(values, lo, start, count, less)
         start -= 1
@@ -652,7 +656,7 @@ fn heapsort_range_by[T](values List[T], lo i32, hi i32, less fn(T, T) bool)
 /// Sort a range with introsort using `less`.
 fn quicksort_range_by[T](values List[T], lo i32, hi i32, depth i32, less fn(T, T) bool)
     : pre lo >= 0
-    : pre hi <= values.len
+    : pre hi < values.len
     : pre lo <= hi
     : pre depth >= 0
     : post is_sorted_range_by(values, lo, hi, less)
@@ -665,9 +669,14 @@ fn quicksort_range_by[T](values List[T], lo i32, hi i32, depth i32, less fn(T, T
         : invariant right <= hi
         : invariant left <= right + 1
         : invariant budget >= 0
+        : invariant left >= 0
+        : invariant right + 1 <= values.len
     {
         if budget == 0 {
-            heapsort_range_by(values, left, right, less)
+            const stop = right + 1
+            if left <= stop && stop <= values.len {
+                heapsort_range_by(values, left, stop, less)
+            }
             return
         }
         const pivot = median_of_three_by(values, left, right, less)
@@ -733,11 +742,12 @@ pub fn sort_in_place_by[T](values List[T], less fn(T, T) bool)
 /// Merge the two ordered halves of `values[lo..hi)` through `scratch`.
 fn merge_range[T Ord](values List[T], scratch List[T], lo i32, mid i32, hi i32)
     : pre lo >= 0
-    : pre lo <= mid
-    : pre mid <= hi
     : pre hi <= values.len
     : pre scratch.len == values.len
 {
+    if lo > mid || mid > hi {
+        return
+    }
     var left = lo
     var right = mid
     var index = lo

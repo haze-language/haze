@@ -2099,6 +2099,26 @@ Info Engine::eval_arith(const Expr& e, const Info& a, const Info& b, const std::
             out.has_iv = true;
         }
     }
+    if (op == "-" && !a.id_key.empty() && !b.ubs.empty()) {
+        bool have_lower = false;
+        long long lower = 0;
+        for (auto& ub : b.ubs) {
+            if (ub.key != a.id_key)
+                continue;
+            long long candidate = 0;
+            if (__builtin_sub_overflow(0LL, ub.off, &candidate))
+                continue;
+            lower = have_lower ? std::max(lower, candidate) : candidate;
+            have_lower = true;
+        }
+        if (have_lower) {
+            if (!out.has_iv) {
+                out.iv = Interval::any();
+                out.has_iv = true;
+            }
+            out.iv.meet(Interval::at_least(lower));
+        }
+    }
     return out;
 }
 
@@ -4009,6 +4029,13 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
         std::string lower_key;
         long long lower_offset = 0;
         Info* lower_info = nullptr;
+        Info* upper_info = nullptr;
+        std::string upper_path = path_of(upper_expr);
+        if (!upper_path.empty()) {
+            auto uit = facts.find(upper_path);
+            if (uit != facts.end() && is_int_kind(uit->second.kind))
+                upper_info = &uit->second;
+        }
         if (!lower.empty()) {
             lower_key = key_of_path(lower);
             auto lit = facts.find(lower);
@@ -4041,15 +4068,19 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
                         exists = true;
                 if (!exists)
                     lower_info->ubs.push_back(Info::UB{upper_key, off, strict});
-                Info upper_info = eval(upper_expr, facts);
-                if (upper_info.has_iv && upper_info.has_upper()) {
+                Info upper_value = eval(upper_expr, facts);
+                if (upper_value.has_iv && upper_value.has_upper()) {
                     long long cap = 0;
-                    if (!__builtin_add_overflow(upper_info.iv.hi, off, &cap)) {
+                    if (!__builtin_add_overflow(upper_value.iv.hi, off, &cap)) {
                         lower_info->iv.meet(Interval::at_most(cap));
                         lower_info->has_iv = true;
                         if (lower_info->iv.has_lower() && lower_info->iv.lo > cap)
                             *dead = true;
                     }
+                }
+                if (upper_info && lower_info->has_iv && lower_info->iv.has_lower()) {
+                    upper_info->iv.meet(Interval::at_least(lower_info->iv.lo));
+                    upper_info->has_iv = true;
                 }
             }
         }
