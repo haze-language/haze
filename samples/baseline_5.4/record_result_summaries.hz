@@ -24,6 +24,37 @@ fn passthrough(value Result[i32, i32]) Result[i32, i32]
     }
 => value
 
+type Settings {
+    program str
+    values  List[i32]
+}
+
+fn copy_values(set Settings) Settings
+    : post r => r.values.len == set.values.len
+{
+    var values List[i32] = []
+    for value in set.values
+        : invariant values.len <= set.values.len
+    {
+        if value % 2 == 0 {
+            values += [value]
+        } else {
+            values += [value]
+        }
+    }
+    return Settings {
+        program = set.program,
+        values = values
+    }
+}
+
+fn make_settings(program str) Result[Settings, i32]
+    : post r => match r {
+        Success(parsed) => parsed.program == program && parsed.values.len == 0
+        Error(_)        => true
+    }
+=> Success(Settings { program = program, values = [] })
+
 fn main() {
     const root = Element { name = "root", children = [] }
     print(append_child(root, "a").children.len)
@@ -31,5 +62,11 @@ fn main() {
     match passthrough(Success(1)) {
         Success(value) => print(value)
         Error(_)       => print(0)
+    }
+    const copied = copy_values(Settings { program = "app", values = [1, 2, 3] })
+    print(copied.values.len)
+    match make_settings("app") {
+        Success(parsed) => print(parsed.values.len)
+        Error(_)        => print(0)
     }
 }

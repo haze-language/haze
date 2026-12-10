@@ -407,6 +407,81 @@ bool is_len_expr(const Expr& e) {
     return e.kind == Expr::Kind::Field && e.text == "len" && e.lhs;
 }
 
+using PushBounds = std::map<std::string, std::pair<long long, long long>>;
+
+void add_push_bounds(PushBounds& out, const PushBounds& in) {
+    for (auto& entry : in) {
+        auto& bounds = out[entry.first];
+        bounds.first += entry.second.first;
+        bounds.second += entry.second.second;
+    }
+}
+
+PushBounds push_bounds_block(const Block& b, bool& safe) {
+    PushBounds out;
+    for (auto& s : b.stmts) {
+        if (s->kind == Stmt::Kind::Assign && s->op == "+=" && s->expr &&
+            s->expr->kind == Expr::Kind::Var && s->rhs && s->rhs->kind == Expr::Kind::List &&
+            s->expr->ty && s->expr->ty->kind == Type::Kind::List) {
+            auto& bounds = out[s->expr->text];
+            bounds.first += 1;
+            bounds.second += 1;
+            continue;
+        }
+        if (s->expr && s->expr->kind == Expr::Kind::If) {
+            const Expr& cond = *s->expr;
+            PushBounds then_bounds;
+            PushBounds else_bounds;
+            if (cond.then_e && cond.then_e->kind == Expr::Kind::Block && cond.then_e->block)
+                then_bounds = push_bounds_block(*cond.then_e->block, safe);
+            if (cond.else_e && cond.else_e->kind == Expr::Kind::Block && cond.else_e->block)
+                else_bounds = push_bounds_block(*cond.else_e->block, safe);
+            std::set<std::string> names;
+            for (auto& entry : then_bounds)
+                names.insert(entry.first);
+            for (auto& entry : else_bounds)
+                names.insert(entry.first);
+            for (auto& name : names) {
+                long long lo = std::numeric_limits<long long>::max();
+                long long hi = 0;
+                auto then_it = then_bounds.find(name);
+                auto else_it = else_bounds.find(name);
+                if (then_it != then_bounds.end()) {
+                    lo = std::min(lo, then_it->second.first);
+                    hi = std::max(hi, then_it->second.second);
+                } else {
+                    lo = std::min(lo, 0LL);
+                }
+                if (else_it != else_bounds.end()) {
+                    lo = std::min(lo, else_it->second.first);
+                    hi = std::max(hi, else_it->second.second);
+                } else {
+                    lo = std::min(lo, 0LL);
+                }
+                auto& bounds = out[name];
+                bounds.first += lo;
+                bounds.second += hi;
+            }
+            continue;
+        }
+        if (s->block) {
+            PushBounds inner = push_bounds_block(*s->block, safe);
+            add_push_bounds(out, inner);
+            continue;
+        }
+        if (s->kind == Stmt::Kind::ForRange || s->kind == Stmt::Kind::ForCond ||
+            s->kind == Stmt::Kind::ForIn) {
+            safe = false;
+            continue;
+        }
+        if (s->expr && s->expr->kind == Expr::Kind::Match) {
+            safe = false;
+            continue;
+        }
+    }
+    return out;
+}
+
 struct Info {
     enum class K { Unknown, Int, Float, Bool, Str, Bytes, List, Map, Other };
     K kind = K::Unknown;
@@ -1151,6 +1226,7 @@ Info Engine::eval(const Expr& e, FactsMap& facts) {
         out.kind = Info::K::Str;
         out.has_len = true;
         out.len_iv = Interval::point(static_cast<long long>(e.text.size()));
+        out.id_key = "s:" + e.text;
         return out;
     }
     case Expr::Kind::Var: {
@@ -1162,10 +1238,12 @@ Info Engine::eval(const Expr& e, FactsMap& facts) {
             return copy;
         }
         Info out = unknown_with_type(e.ty);
-        if (!p.empty() && is_int_kind(out.kind)) {
-            out.has_form = true;
-            out.form = Form::term(key_of_path(p));
+        if (!p.empty()) {
             out.id_key = key_of_path(p);
+            if (is_int_kind(out.kind)) {
+                out.has_form = true;
+                out.form = Form::term(key_of_path(p));
+            }
         }
         return out;
     }
@@ -1731,6 +1809,15 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
             return eq ? Tri::False : Tri::True;
         return Tri::Unknown;
     }
+    if (a.kind == Info::K::Str && b.kind == Info::K::Str) {
+        if (!a.id_key.empty() && a.id_key == b.id_key) {
+            if (op == "==" || op == "<=" || op == ">=")
+                return Tri::True;
+            if (op == "!=" || op == "<" || op == ">")
+                return Tri::False;
+        }
+        return Tri::Unknown;
+    }
     if (a.kind == Info::K::Float || b.kind == Info::K::Float) {
         auto exact_compare = [&](double x, double y) -> Tri {
             if (op == "==")
@@ -1995,10 +2082,37 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
 
     if (e.text == "len") {
         Info out;
+        std::string base = e.lhs ? path_of(*e.lhs) : std::string();
+        Info src;
         if (e.lhs)
-            eval(*e.lhs, facts);
+            src = eval(*e.lhs, facts);
         if (container_len_of(e, facts, out))
             return out;
+        if (e.lhs && is_container_kind(src.kind)) {
+            out = Info{};
+            out.set = true;
+            out.kind = Info::K::Int;
+            out.ty = e.ty ? e.ty : t_i32();
+            if (src.has_len) {
+                out.has_iv = true;
+                out.iv = clamp_interval(out.ty, src.len_iv);
+            }
+            if (src.has_len_form) {
+                out.has_form = true;
+                out.form = src.len_form;
+            } else if (src.has_len && src.len_iv.points_at(src.len_iv.lo)) {
+                out.has_form = true;
+                out.form = Form::constant(src.len_iv.lo);
+            } else if (!base.empty()) {
+                out.has_form = true;
+                out.form = Form::term(key_of_len(base));
+            } else if (!src.id_key.empty()) {
+                out.has_form = true;
+                out.form = Form::term(src.id_key);
+            }
+            if (out.has_iv || out.has_form)
+                return out;
+        }
         return unknown_with_type(e.ty);
     }
 
@@ -2149,6 +2263,7 @@ Info Engine::eval_record_lit(const Expr& e, FactsMap& facts) {
                 stored.id_key = key_of_path(field_path);
             } else if (is_container_kind(value.kind)) {
                 stored.kind = value.kind;
+                stored.id_key = value.id_key;
                 if (value.has_len_form) {
                     stored.has_len_form = true;
                     stored.len_form = value.len_form;
@@ -2162,6 +2277,17 @@ Info Engine::eval_record_lit(const Expr& e, FactsMap& facts) {
             } else if (value.kind == Info::K::Float && value.has_fiv) {
                 stored.has_fiv = true;
                 stored.fiv = value.fiv;
+            } else if (value.kind == Info::K::Str) {
+                stored.kind = Info::K::Str;
+                stored.id_key = value.id_key;
+                if (value.has_len) {
+                    stored.has_len = true;
+                    stored.len_iv = value.len_iv;
+                }
+                if (value.has_len_form) {
+                    stored.has_len_form = true;
+                    stored.len_form = value.len_form;
+                }
             } else {
                 continue;
             }
@@ -3217,8 +3343,6 @@ void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* d
         if (lop == "==" && other.has_form) {
             info.has_len_form = true;
             info.len_form = other.form;
-        } else {
-            info.has_len_form = false;
         }
         info.len_iv.meet(Interval::at_least(0));
     }
@@ -3871,6 +3995,10 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
         if (is_int_kind(value.kind))
             value.id_key = key_of_path(s.name);
         bool scalar_snapshot = s.kind == Stmt::Kind::Let && is_int_kind(value.kind);
+        if (scalar_snapshot && !value.has_form) {
+            value.has_form = true;
+            value.form = Form::term(key_of_path(s.name));
+        }
         invalidate_sweep(fr.facts, s.name);
         if (!scalar_snapshot)
             for (auto& d : deps_of(*s.expr, fr.facts))
@@ -4673,10 +4801,58 @@ void Engine::walk_for_in(const Stmt& s, Frame& fr) {
                                   false);
 
     path_assumptions_.resize(saved_assumptions);
-    FactsMap base = pre;
-    reset_loop_facts(pre, base, mutated);
-    fr.facts = std::move(pre);
-    assume_loop_invariants(s, fr.facts);
+
+    bool push_safe = true;
+    PushBounds pushes = push_bounds_block(*s.block, push_safe);
+    bool can_derive = push_safe && !body_has_early_exit(*s.block) &&
+                      !body_has_nested_loop(*s.block) && s.expr;
+    FactsMap source_facts = pre;
+    Info source;
+    Form source_len;
+    bool source_len_known = false;
+    if (can_derive) {
+        source = eval(*s.expr, source_facts);
+        if (source.has_len_form) {
+            source_len = source.len_form;
+            source_len_known = true;
+        } else if (source.has_len && source.len_iv.points_at(source.len_iv.lo)) {
+            source_len = Form::constant(source.len_iv.lo);
+            source_len_known = true;
+        }
+    }
+
+    FactsMap after = pre;
+    reset_loop_facts(after, pre, mutated);
+    if (can_derive && source_len_known) {
+        for (auto& push : pushes) {
+            if (push.second.first != push.second.second || push.second.first <= 0)
+                continue;
+            auto entry = pre.find(push.first);
+            if (entry == pre.end() || !is_container_kind(entry->second.kind))
+                continue;
+            Form entry_len;
+            if (entry->second.has_len_form)
+                entry_len = entry->second.len_form;
+            else if (entry->second.has_len &&
+                     entry->second.len_iv.points_at(entry->second.len_iv.lo))
+                entry_len = Form::constant(entry->second.len_iv.lo);
+            else
+                continue;
+            Form added = source_len;
+            added.multiply(push.second.first);
+            Form total = entry_len;
+            total.add(added);
+            auto it = after.find(push.first);
+            if (it == after.end() || !is_container_kind(it->second.kind))
+                continue;
+            it->second.has_len = true;
+            it->second.has_len_form = true;
+            it->second.len_form = total;
+            it->second.len_iv = Interval::at_least(0);
+        }
+    }
+    assume_loop_invariants(s, after);
+    fr.facts = std::move(after);
     fr.flow = Flow{};
 }
 
@@ -4877,8 +5053,48 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
         std::vector<std::pair<std::string, Info>> names;
         if (!clause.result_name.empty())
             names.emplace_back(clause.result_name, result);
+        ExprPtr specialized_clause;
+        std::string result_variant;
+        if (result_expr && result_expr->kind == Expr::Kind::Call) {
+            if (result_expr->ctor_variant)
+                result_variant = result_expr->ctor_variant->name;
+            else if (result_expr->lhs && result_expr->lhs->kind == Expr::Kind::Var) {
+                const std::string& name = result_expr->lhs->text;
+                if (name == "Some" || name == "None" || name == "Success" || name == "Error")
+                    result_variant = name;
+            }
+        }
+        if (clause.expr->kind == Expr::Kind::Match && clause.expr->lhs &&
+            clause.expr->lhs->kind == Expr::Kind::Var &&
+            clause.expr->lhs->text == clause.result_name && !result_variant.empty()) {
+            const std::string& variant_name = result_variant;
+            for (auto& arm : clause.expr->arms) {
+                bool matches = arm.pat.wildcard || arm.pat.ctor == variant_name;
+                if (!matches && arm.pat.ctor.size() > variant_name.size()) {
+                    std::string suffix = arm.pat.ctor.substr(
+                        arm.pat.ctor.size() - variant_name.size());
+                    matches = suffix == variant_name &&
+                              (arm.pat.ctor[arm.pat.ctor.size() - variant_name.size() - 1] == '.' ||
+                               arm.pat.ctor[arm.pat.ctor.size() - variant_name.size() - 1] == ':');
+                }
+                if (!matches || !arm.body)
+                    continue;
+                std::unordered_map<std::string, const Expr*> subs;
+                for (size_t i = 0; i < arm.pat.binders.size() && i < result_expr->args.size();
+                     i++) {
+                    if (arm.pat.binders[i] == "_" || arm.pat.binders[i].empty() ||
+                        !result_expr->args[i])
+                        continue;
+                    subs[arm.pat.binders[i]] = result_expr->args[i].get();
+                }
+                specialized_clause = substitute_expr(*arm.body, subs);
+                break;
+            }
+        }
         bool refuted = false;
-        Tri t = judge(*clause.expr, local, std::nullopt, names, &refuted, result_expr);
+        Tri t = judge(specialized_clause ? *specialized_clause : *clause.expr, local,
+                      std::nullopt, names, &refuted,
+                      specialized_clause ? nullptr : result_expr);
         if (t == Tri::True)
             continue;
         Pos p = clause.expr->pos;
