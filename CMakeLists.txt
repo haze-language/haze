@@ -220,7 +220,8 @@ else()
         set(GMP_CONFIGURE_ARGS
             "--prefix=${GMP_PREFIX}"
             "--enable-static"
-            "--disable-shared")
+            "--disable-shared"
+            "--with-pic")
         if(HAZE_TARGET_TRIPLE)
             # Generic C keeps the dependency build independent of the host's
             # assembler when cross-compiling.
@@ -287,7 +288,9 @@ else()
         "--with-static-gmp-include-dir=${GMP_INCLUDE_DIR}")
     if(GMP_STATIC_LIBRARY)
         list(APPEND YICES_CONFIGURE_ARGS
-            "--with-static-gmp=${GMP_STATIC_LIBRARY}")
+            "--with-static-gmp=${GMP_STATIC_LIBRARY}"
+            "--with-pic-gmp=${GMP_STATIC_LIBRARY}"
+            "--with-pic-gmp-include-dir=${GMP_INCLUDE_DIR}")
     endif()
     if(HAZE_TARGET_TRIPLE)
         list(APPEND YICES_CONFIGURE_ARGS "--host=${HAZE_TARGET_TRIPLE}")
@@ -439,7 +442,6 @@ target_include_directories(haze PRIVATE
 target_link_libraries(haze PRIVATE hazert qbe yices)
 set(HAZE_GMP_LIBRARY "${GMP_LIBRARY}")
 if(HAZE_STATIC AND HAZE_GMP_LIBRARY MATCHES "\\.dll\\.a$")
-    # MinGW import library: prefer the real static archive beside it.
     string(REGEX REPLACE "\\.dll\\.a$" ".a" HAZE_GMP_STATIC "${HAZE_GMP_LIBRARY}")
     if(EXISTS "${HAZE_GMP_STATIC}")
         set(HAZE_GMP_LIBRARY "${HAZE_GMP_STATIC}")
@@ -476,6 +478,7 @@ if(HAZE_STATIC)
 endif()
 
 find_package(Threads REQUIRED)
+target_link_libraries(haze PRIVATE Threads::Threads)
 add_executable(hazert_test tests/runtime_test.cpp)
 target_link_libraries(hazert_test PRIVATE hazert Threads::Threads)
 
