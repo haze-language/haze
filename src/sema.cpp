@@ -4345,6 +4345,34 @@ bool substitute_expr_walk(Expr& e,
                 return false;
         return true;
     case Expr::Kind::Block:
+        if (e.block) {
+            for (auto& stmt : e.block->stmts) {
+                if (!stmt)
+                    continue;
+                if (stmt->expr && !substitute_expr_walk(*stmt->expr, subs))
+                    return false;
+                if (stmt->rhs && !substitute_expr_walk(*stmt->rhs, subs))
+                    return false;
+                if (stmt->cond && !substitute_expr_walk(*stmt->cond, subs))
+                    return false;
+                if (stmt->lo && !substitute_expr_walk(*stmt->lo, subs))
+                    return false;
+                if (stmt->hi && !substitute_expr_walk(*stmt->hi, subs))
+                    return false;
+                for (auto& inv : stmt->invariants)
+                    if (inv && !substitute_expr_walk(*inv, subs))
+                        return false;
+                if (stmt->block) {
+                    auto block_expr = std::make_unique<Expr>();
+                    block_expr->kind = Expr::Kind::Block;
+                    block_expr->block = std::move(stmt->block);
+                    if (!substitute_expr_walk(*block_expr, subs))
+                        return false;
+                    stmt->block = std::move(block_expr->block);
+                }
+            }
+        }
+        return true;
     case Expr::Kind::Lambda:
         return false;
     default:

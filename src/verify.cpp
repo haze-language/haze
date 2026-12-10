@@ -408,6 +408,86 @@ bool is_len_expr(const Expr& e) {
     return e.kind == Expr::Kind::Field && e.text == "len" && e.lhs;
 }
 
+const char* kSelfPlaceholder = "@self";
+
+ExprPtr var_expr(const std::string& name) {
+    auto e = std::make_unique<Expr>();
+    e->kind = Expr::Kind::Var;
+    e->text = name;
+    return e;
+}
+
+ExprPtr int_expr(long long value) {
+    auto e = std::make_unique<Expr>();
+    e->kind = Expr::Kind::Int;
+    e->ival = value;
+    return e;
+}
+
+ExprPtr add_expr(ExprPtr left, ExprPtr right) {
+    auto e = std::make_unique<Expr>();
+    e->kind = Expr::Kind::Binary;
+    e->op = "+";
+    e->lhs = std::move(left);
+    e->rhs = std::move(right);
+    return e;
+}
+
+ExprPtr mul_expr(ExprPtr left, ExprPtr right) {
+    auto e = std::make_unique<Expr>();
+    e->kind = Expr::Kind::Binary;
+    e->op = "*";
+    e->lhs = std::move(left);
+    e->rhs = std::move(right);
+    return e;
+}
+
+ExprPtr expr_for_form(const Form& form) {
+    if (form.denom != 1 || !form.div_key.empty())
+        return nullptr;
+    ExprPtr out;
+    for (auto& term : form.terms) {
+        if (term.second == 0)
+            continue;
+        ExprPtr atom;
+        if (term.first.rfind("v:", 0) == 0) {
+            atom = var_expr(term.first.substr(2));
+        } else if (term.first.rfind("l:", 0) == 0) {
+            auto field = std::make_unique<Expr>();
+            field->kind = Expr::Kind::Field;
+            field->text = "len";
+            field->lhs = var_expr(term.first.substr(2));
+            atom = std::move(field);
+        } else if (term.first.rfind("i:", 0) == 0) {
+            atom = int_expr(std::stoll(term.first.substr(2)));
+        } else {
+            return nullptr;
+        }
+        long long coeff = term.second;
+        if (coeff != 1) {
+            if (coeff == -1) {
+                atom = mul_expr(int_expr(-1), std::move(atom));
+            } else {
+                atom = mul_expr(int_expr(coeff), std::move(atom));
+            }
+        }
+        out = out ? add_expr(std::move(out), std::move(atom)) : std::move(atom);
+    }
+    if (form.offset != 0) {
+        ExprPtr constant = int_expr(form.offset);
+        out = out ? add_expr(std::move(out), std::move(constant)) : std::move(constant);
+    }
+    if (!out)
+        out = int_expr(0);
+    return out;
+}
+
+ExprPtr instantiate_self(const Expr& relation, const Expr& self) {
+    std::unordered_map<std::string, const Expr*> subs;
+    subs[kSelfPlaceholder] = &self;
+    return substitute_expr(relation, subs);
+}
+
 std::string function_base_name(const std::string& name) {
     std::string out = name;
     size_t scope = out.rfind("::");
@@ -525,6 +605,10 @@ struct Info {
     // the callee's record-field postconditions.
     std::unordered_map<std::string, Info> fields;
     std::shared_ptr<Expr> atom_expr;
+    // Boolean relations that are true of this value. Expressions use the
+    // placeholder variable `@self` for the value itself, so the facts survive
+    // assignments, field projections, and returns.
+    std::vector<std::shared_ptr<Expr>> guarantees;
 
     struct UB {
         std::string key;
@@ -585,6 +669,7 @@ struct Info {
         variant_args.clear();
         fields.clear();
         atom_expr.reset();
+        guarantees.clear();
         ubs.clear();
         deps.clear();
         id_key.clear();
@@ -805,10 +890,16 @@ private:
     std::unordered_set<const Function*> effect_free_stack_;
 
     Function* fn_ = nullptr;
+    const Function* summarizing_fn_ = nullptr;
     std::unordered_map<const Function*, Info> summaries_;
     std::unordered_set<const Function*> summary_stack_;
     std::unordered_set<const Function*> inline_stack_;
     std::vector<Info> summary_returns_;
+    std::unordered_map<std::string, Info> summary_aliases_;
+    std::vector<std::string> equality_call_stack_;
+    const Function* goal_fn_ = nullptr;
+    std::shared_ptr<Expr> goal_relation_;
+    bool goal_failed_ = false;
     std::vector<std::pair<const Expr*, bool>> path_assumptions_;
     bool summarizing_ = false;
     bool probing_predicate_ = false;
@@ -832,6 +923,17 @@ private:
                                     Info& result) const;
     void apply_result_field_postconditions(const Function& callee, const Expr& call, FactsMap& facts,
                                            Info& result);
+    void apply_result_guarantees(const Function& callee, const Expr& call, FactsMap& facts,
+                                 Info& result);
+    std::vector<ExprPtr> return_guarantees(const Expr& value, const Info& info,
+                                           const FactsMap& facts) const;
+    bool guarantee_equality_value(const Expr& expr, const Expr& owner_expr, const Info& owner,
+                                  FactsMap& facts, Info& out);
+    bool guarantee_truth_value(const Expr& expr, const Expr& owner_expr, const Info& owner,
+                               bool& out);
+    bool prove_function_relation(Function& fn, const Expr& relation);
+    void walk_goal_expr(const Expr& e, FactsMap& facts);
+    void walk_goal_block(const Block& b, FactsMap& facts);
 
     Info eval(const Expr& e, FactsMap& facts);
     Info eval_int(const Expr& e);
@@ -924,6 +1026,7 @@ private:
     Function* function_named(const std::string& name) const;
     TypePtr type_named(const std::string& name) const;
     bool function_is_effect_free(Function& fn);
+    bool is_constructor_name(const std::string& name) const;
 
     void verify_function(Function& fn);
     void analyze_function(Function& fn, bool check_post);
@@ -1062,6 +1165,32 @@ TypePtr Engine::type_named(const std::string& name) const {
     return it == types_.end() ? nullptr : it->second;
 }
 
+bool Engine::is_constructor_name(const std::string& name) const {
+    std::string n = name;
+    size_t dollar = n.find('$');
+    if (dollar != std::string::npos)
+        n = n.substr(0, dollar);
+    size_t dot = n.rfind('.');
+    if (dot != std::string::npos)
+        n = n.substr(dot + 1);
+    size_t scope = n.rfind("::");
+    if (scope != std::string::npos)
+        n = n.substr(scope + 2);
+    if (n == "Some" || n == "None" || n == "Success" || n == "Error")
+        return true;
+    for (auto& entry : types_) {
+        TypePtr type = entry.second;
+        if (!type)
+            continue;
+        if (type->kind != Type::Kind::Sum && type->kind != Type::Kind::Enum)
+            continue;
+        for (auto& variant : type->variants)
+            if (variant.name == n)
+                return true;
+    }
+    return false;
+}
+
 bool Engine::function_is_effect_free(Function& fn) {
     auto cached = effect_free_cache_.find(&fn);
     if (cached != effect_free_cache_.end())
@@ -1108,6 +1237,8 @@ bool Engine::function_is_effect_free(Function& fn) {
             if (ref == fn.name || base == self || kEffectFreeBuiltins.count(ref))
                 continue;
             Function* callee = function_named(ref);
+            if (!callee && is_constructor_name(ref))
+                continue;
             if (!callee || callee->is_extern || (!callee->pure && !function_is_effect_free(*callee))) {
                 ok = false;
                 break;
@@ -2581,6 +2712,15 @@ Info Engine::eval_field(const Expr& e, FactsMap& facts) {
                 out.has_form = true;
                 out.form = Form::term(src.id_key);
             }
+            if (e.lhs) {
+                Info equal;
+                if (guarantee_equality_value(e, *e.lhs, src, facts, equal) &&
+                    is_int_kind(equal.kind)) {
+                    if (e.ty)
+                        equal.ty = e.ty;
+                    return equal;
+                }
+            }
             if (out.has_iv || out.has_form)
                 return out;
         }
@@ -2776,6 +2916,7 @@ Info Engine::eval_record_lit(const Expr& e, FactsMap& facts) {
             }
             for (auto& d : value.deps)
                 stored.mark_dep(d);
+            stored.guarantees = value.guarantees;
             stored.mark_dep(field_path);
             facts.insert_or_assign(field_path, std::move(stored));
         }
@@ -2794,6 +2935,16 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     std::string target = !e.method_import.empty() ? e.method_import : name;
     if (e.method_call && !e.args.empty() && !e.method_import.empty())
         target = e.method_import;
+
+    if (e.args.size() == 2 && e.args[0] && e.args[1] &&
+        expr_to_string(*e.args[0]) == expr_to_string(*e.args[1])) {
+        std::string op = function_base_name(name);
+        std::string top = function_base_name(target);
+        if (op == "lt" || top == "lt" || op == "gt" || top == "gt")
+            return bool_known(e.ty, false);
+        if (op == "le" || top == "le" || op == "ge" || top == "ge")
+            return bool_known(e.ty, true);
+    }
 
     Function* callee = function_named(target);
     if (!callee && e.method_call && !e.args.empty() && e.args[0] && e.args[0]->ty) {
@@ -2821,14 +2972,38 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
         return out;
     }
 
-    if (callee && !callee->type_params.empty())
-        callee = nullptr;
-
     Info result = unknown_with_type(e.ty);
     std::vector<Info> arg_infos(e.args.size());
     for (size_t i = 0; i < e.args.size(); i++) {
         if (e.args[i])
             arg_infos[i] = eval(*e.args[i], facts);
+    }
+
+    if (e.args.size() == 2 && arg_infos.size() == 2) {
+        std::string op = function_base_name(name);
+        std::string top = function_base_name(target);
+        bool same = false;
+        if (arg_infos[0].has_form && arg_infos[1].has_form &&
+            arg_infos[0].form.same(arg_infos[1].form))
+            same = true;
+        if (!arg_infos[0].id_key.empty() && arg_infos[0].id_key == arg_infos[1].id_key)
+            same = true;
+        if (same && (op == "lt" || top == "lt" || op == "gt" || top == "gt"))
+            return bool_known(e.ty, false);
+        if (same && (op == "le" || top == "le" || op == "ge" || top == "ge"))
+            return bool_known(e.ty, true);
+    }
+
+    if (e.ty && e.ty->kind == Type::Kind::Bool) {
+        bool truth = false;
+        for (size_t i = 0; i < e.args.size(); i++) {
+            if (!e.args[i] || !arg_infos[i].known())
+                continue;
+            if (guarantee_truth_value(e, *e.args[i], arg_infos[i], truth)) {
+                Info known = bool_known(e.ty, truth);
+                return known;
+            }
+        }
     }
 
     if (!callee && e.ty) {
@@ -2921,7 +3096,8 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     if (callee &&
         (callee->pure || function_is_effect_free(*callee) ||
          (probing_predicate_ && callee->ret && callee->ret->kind == Type::Kind::Bool)) &&
-        callee->body && !inline_stack_.count(callee) && inline_stack_.size() < 16) {
+        callee->body && !function_is_recursive(*callee) && !inline_stack_.count(callee) &&
+        inline_stack_.size() < 16) {
         Info inlined = inline_function_body(*callee, arg_infos);
         if (inlined.known()) {
             if (e.ty)
@@ -2932,6 +3108,16 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     if (callee) {
         apply_result_len_summaries(*callee, e, facts, result);
         apply_result_field_postconditions(*callee, e, facts, result);
+        apply_result_guarantees(*callee, e, facts, result);
+        if (callee == goal_fn_ && goal_relation_) {
+            std::unordered_map<std::string, const Expr*> subs;
+            for (size_t i = 0; i < callee->params.size() && i < e.args.size(); i++)
+                if (e.args[i])
+                    subs[callee->params[i].name] = e.args[i].get();
+            ExprPtr inst = substitute_expr(*goal_relation_, subs);
+            if (inst)
+                result.guarantees.push_back(std::move(inst));
+        }
     }
 
     if (!callee) {
@@ -2982,6 +3168,20 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
         }
     }
 
+    if (is_int_kind(result.kind) && !e_is_constant(result)) {
+        Info equal;
+        for (size_t i = 0; i < e.args.size(); i++) {
+            if (!e.args[i] || !arg_infos[i].known())
+                continue;
+            if (guarantee_equality_value(e, *e.args[i], arg_infos[i], facts, equal) &&
+                is_int_kind(equal.kind)) {
+                if (e.ty)
+                    equal.ty = e.ty;
+                result = equal;
+                break;
+            }
+        }
+    }
     if (callee && result.kind == Info::K::Int) {
         FactsMap call_facts = facts;
         for (size_t i = 0; i < callee->params.size() && i < arg_infos.size(); i++) {
@@ -3033,7 +3233,7 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     if (callee && callee->pure) {
         Info summary = function_summary(*callee);
         apply_summary(result, summary);
-        if (result.kind == Info::K::Int && !result.has_form) {
+        if (result.kind == Info::K::Int && !result.has_form && !e_is_constant(result)) {
             std::string key = "c:" + callee->name;
             for (size_t i = 0; i < e.args.size(); i++) {
                 if (!e.args[i])
@@ -3152,14 +3352,22 @@ Info Engine::function_summary(Function& fn) {
 
     bool saved_summarizing = summarizing_;
     std::vector<Info> saved_returns = std::move(summary_returns_);
+    std::unordered_map<std::string, Info> saved_aliases = std::move(summary_aliases_);
     Function* saved_fn = fn_;
+    const Function* saved_summarizing_fn = summarizing_fn_;
     summarizing_ = true;
+    summarizing_fn_ = &fn;
     summary_returns_.clear();
+    summary_aliases_.clear();
     fn_ = nullptr;
 
-    if (fn.arrow)
-        summary_returns_.push_back(eval(*fn.arrow, fr.facts));
-    else if (fn.body)
+    if (fn.arrow) {
+        Info result = eval(*fn.arrow, fr.facts);
+        auto guarantees = return_guarantees(*fn.arrow, result, fr.facts);
+        for (auto& guarantee : guarantees)
+            result.guarantees.push_back(std::move(guarantee));
+        summary_returns_.push_back(std::move(result));
+    } else if (fn.body)
         walk_block(*fn.body, fr);
 
     Info result;
@@ -3175,7 +3383,9 @@ Info Engine::function_summary(Function& fn) {
         result.ty = fn.ret;
 
     summarizing_ = saved_summarizing;
+    summarizing_fn_ = saved_summarizing_fn;
     summary_returns_ = std::move(saved_returns);
+    summary_aliases_ = std::move(saved_aliases);
     fn_ = saved_fn;
     summary_stack_.erase(&fn);
     summaries_.insert_or_assign(&fn, result);
@@ -3197,14 +3407,22 @@ Info Engine::inline_function_body(Function& fn, const std::vector<Info>& args) {
     inline_stack_.insert(&fn);
     bool saved_summarizing = summarizing_;
     std::vector<Info> saved_returns = std::move(summary_returns_);
+    std::unordered_map<std::string, Info> saved_aliases = std::move(summary_aliases_);
     Function* saved_fn = fn_;
+    const Function* saved_summarizing_fn = summarizing_fn_;
     summarizing_ = true;
+    summarizing_fn_ = &fn;
     summary_returns_.clear();
+    summary_aliases_.clear();
     fn_ = nullptr;
 
-    if (fn.arrow)
-        summary_returns_.push_back(eval(*fn.arrow, fr.facts));
-    else if (fn.body)
+    if (fn.arrow) {
+        Info result = eval(*fn.arrow, fr.facts);
+        auto guarantees = return_guarantees(*fn.arrow, result, fr.facts);
+        for (auto& guarantee : guarantees)
+            result.guarantees.push_back(std::move(guarantee));
+        summary_returns_.push_back(std::move(result));
+    } else if (fn.body)
         walk_block(*fn.body, fr);
 
     Info result;
@@ -3220,7 +3438,9 @@ Info Engine::inline_function_body(Function& fn, const std::vector<Info>& args) {
         result.ty = fn.ret;
 
     summarizing_ = saved_summarizing;
+    summarizing_fn_ = saved_summarizing_fn;
     summary_returns_ = std::move(saved_returns);
+    summary_aliases_ = std::move(saved_aliases);
     fn_ = saved_fn;
     inline_stack_.erase(&fn);
     return result;
@@ -3445,6 +3665,313 @@ void Engine::apply_result_field_postconditions(const Function& callee, const Exp
     }
 }
 
+void Engine::apply_result_guarantees(const Function& callee, const Expr& call, FactsMap& facts,
+                                     Info& result) {
+    std::unordered_map<std::string, const Expr*> subs;
+    for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++)
+        if (call.args[i])
+            subs[callee.params[i].name] = call.args[i].get();
+    for (auto& post : callee.contracts) {
+        if (post.runtime || post.kind != Contract::Kind::Post || !post.expr ||
+            post.result_name.empty())
+            continue;
+        subs[post.result_name] = var_expr(kSelfPlaceholder).release();
+        ExprPtr inst = substitute_expr(*post.expr, subs);
+        bool already = false;
+        if (inst) {
+            std::string text = expr_to_string(*inst);
+            for (auto& existing : result.guarantees)
+                if (existing && expr_to_string(*existing) == text) {
+                    already = true;
+                    break;
+                }
+        }
+        if (inst && !already)
+            result.guarantees.push_back(std::move(inst));
+    }
+    (void)facts;
+}
+
+bool Engine::guarantee_equality_value(const Expr& expr, const Expr& owner_expr,
+                                      const Info& owner, FactsMap& facts, Info& out) {
+    std::string text = expr_to_string(expr);
+    for (auto& active : equality_call_stack_)
+        if (active == text)
+            return false;
+    struct Guard {
+        std::vector<std::string>& stack;
+        explicit Guard(std::vector<std::string>& s) : stack(s) {}
+        ~Guard() {
+            stack.pop_back();
+        }
+    };
+    equality_call_stack_.push_back(text);
+    Guard guard(equality_call_stack_);
+    for (auto& relation : owner.guarantees) {
+        if (!relation)
+            continue;
+        ExprPtr inst = instantiate_self(*relation, owner_expr);
+        if (!inst || inst->kind != Expr::Kind::Binary || inst->op != "==" || !inst->lhs ||
+            !inst->rhs)
+            continue;
+        const Expr* other = nullptr;
+        if (expr_to_string(*inst->lhs) == text)
+            other = inst->rhs.get();
+        else if (expr_to_string(*inst->rhs) == text)
+            other = inst->lhs.get();
+        if (!other)
+            continue;
+        std::string other_text = expr_to_string(*other);
+        if (other_text.find(text) != std::string::npos)
+            continue;
+        Info value = eval(*other, facts);
+        if (value.known()) {
+            out = value;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Engine::guarantee_truth_value(const Expr& expr, const Expr& owner_expr, const Info& owner,
+                                   bool& out) {
+    std::string text = expr_to_string(expr);
+    for (auto& relation : owner.guarantees) {
+        if (!relation)
+            continue;
+        ExprPtr inst = instantiate_self(*relation, owner_expr);
+        if (!inst)
+            continue;
+        if (expr_to_string(*inst) == text) {
+            out = true;
+            return true;
+        }
+        if (inst->kind == Expr::Kind::Unary && inst->op == "!" && inst->lhs &&
+            expr_to_string(*inst->lhs) == text) {
+            out = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Engine::walk_goal_expr(const Expr& e, FactsMap& facts) {
+    if (goal_failed_)
+        return;
+    if (e.kind == Expr::Kind::Match) {
+        Info subject;
+        if (e.lhs)
+            subject = eval(*e.lhs, facts);
+        if (e.arms.empty()) {
+            goal_failed_ = true;
+            return;
+        }
+        for (auto& arm : e.arms) {
+            if (!arm.body) {
+                goal_failed_ = true;
+                return;
+            }
+            FactsMap local = facts;
+            bool dead = false;
+            if (e.lhs)
+                assume_pattern(*e.lhs, arm.pat, subject, local, &dead);
+            if (dead)
+                continue;
+            walk_goal_expr(*arm.body, local);
+        }
+        return;
+    }
+    if (e.kind == Expr::Kind::If) {
+        if (!e.then_e || !e.else_e) {
+            goal_failed_ = true;
+            return;
+        }
+        FactsMap left = facts;
+        bool dead_left = false;
+        if (e.cond)
+            narrow(*e.cond, left, true, &dead_left);
+        if (!dead_left)
+            walk_goal_expr(*e.then_e, left);
+        FactsMap right = facts;
+        bool dead_right = false;
+        if (e.cond)
+            narrow(*e.cond, right, false, &dead_right);
+        if (!dead_right)
+            walk_goal_expr(*e.else_e, right);
+        return;
+    }
+    if (e.kind == Expr::Kind::Block && e.block) {
+        walk_goal_block(*e.block, facts);
+        return;
+    }
+    if (!goal_relation_)
+        return;
+    ExprPtr inst = instantiate_self(*goal_relation_, e);
+    if (!inst)
+        return;
+    Info value = eval(*inst, facts);
+    if (!value.truth || !*value.truth)
+        goal_failed_ = true;
+}
+
+void Engine::walk_goal_block(const Block& b, FactsMap& facts) {
+    for (auto& s : b.stmts) {
+        if (goal_failed_)
+            return;
+        if (!s)
+            continue;
+        if (s->kind == Stmt::Kind::Return) {
+            if (s->expr)
+                walk_goal_expr(*s->expr, facts);
+            continue;
+        }
+        if (s->kind == Stmt::Kind::ForRange || s->kind == Stmt::Kind::ForCond ||
+            s->kind == Stmt::Kind::ForIn || s->kind == Stmt::Kind::Block ||
+            s->kind == Stmt::Kind::Defer) {
+            goal_failed_ = true;
+            return;
+        }
+        if (s->kind == Stmt::Kind::Expr && s->expr &&
+            (s->expr->kind == Expr::Kind::If || s->expr->kind == Expr::Kind::Match)) {
+            walk_goal_expr(*s->expr, facts);
+            continue;
+        }
+        Frame local;
+        local.facts = facts;
+        walk_stmt(*s, local);
+        facts = std::move(local.facts);
+    }
+}
+
+bool Engine::prove_function_relation(Function& fn, const Expr& relation) {
+    if (goal_fn_ || inline_stack_.count(&fn))
+        return false;
+    const Function* saved_goal_fn = goal_fn_;
+    std::shared_ptr<Expr> saved_goal_relation = goal_relation_;
+    bool saved_goal_failed = goal_failed_;
+    goal_fn_ = &fn;
+    goal_relation_ = std::shared_ptr<Expr>(clone_expr(relation).release());
+    goal_failed_ = false;
+    inline_stack_.insert(&fn);
+
+    Frame fr;
+    for (auto& p : fn.params) {
+        Info info = unknown_with_type(p.type);
+        if (p.type && is_int(p.type)) {
+            info.has_iv = true;
+            info.iv = clamp_interval(p.type, Interval::any());
+            info.has_form = true;
+            info.form = Form::term(key_of_path(p.name));
+            info.id_key = key_of_path(p.name);
+        }
+        if (p.type && is_container_kind(info.kind)) {
+            info.has_len = true;
+            info.len_iv = Interval::at_least(0);
+            info.has_len_form = true;
+            info.len_form = Form::term(key_of_len(p.name));
+        }
+        fr.facts.insert_or_assign(p.name, std::move(info));
+    }
+    if (fn.arrow)
+        walk_goal_expr(*fn.arrow, fr.facts);
+    else if (fn.body)
+        walk_goal_block(*fn.body, fr.facts);
+
+    inline_stack_.erase(&fn);
+    bool ok = !goal_failed_;
+    goal_fn_ = saved_goal_fn;
+    goal_relation_ = std::move(saved_goal_relation);
+    goal_failed_ = saved_goal_failed;
+    return ok;
+}
+
+std::vector<ExprPtr> Engine::return_guarantees(const Expr& value, const Info& info,
+                                               const FactsMap& facts) const {
+    std::vector<ExprPtr> out;
+    std::string path = path_of(value);
+    if (path.empty())
+        return out;
+    std::unordered_set<std::string> allowed;
+    allowed.insert(path);
+    allowed.insert(kSelfPlaceholder);
+    if (summarizing_fn_)
+        for (auto& param : summarizing_fn_->params)
+            allowed.insert(param.name);
+    auto allowed_path = [&](const std::string& p) {
+        if (allowed.count(p))
+            return true;
+        std::string base = p.substr(0, p.find('.'));
+        return allowed.count(base) != 0;
+    };
+
+    for (auto& entry : facts) {
+        const Info& fact = entry.second;
+        if (!fact.atom_expr || !fact.truth || !*fact.truth)
+            continue;
+        std::unordered_set<std::string> mentioned;
+        collect_paths(*fact.atom_expr, mentioned);
+        if (!mentioned.count(path))
+            continue;
+
+        std::unordered_map<std::string, const Expr*> subs;
+        ExprPtr self = var_expr(kSelfPlaceholder);
+        subs[path] = self.get();
+        for (auto& name : mentioned) {
+            if (name == path)
+                continue;
+            auto it = facts.find(name);
+            const Info* alias = nullptr;
+            if (it != facts.end() && it->second.has_form)
+                alias = &it->second;
+            else {
+                auto saved = summary_aliases_.find(name);
+                if (saved != summary_aliases_.end() && saved->second.has_form)
+                    alias = &saved->second;
+            }
+            if (!alias)
+                continue;
+            const Form& form = alias->form;
+            bool identity = form.denom == 1 && form.offset == 0 && form.terms.size() == 1 &&
+                            form.terms.begin()->first == key_of_path(name) &&
+                            form.terms.begin()->second == 1;
+            if (identity)
+                continue;
+            ExprPtr replacement = expr_for_form(form);
+            if (replacement)
+                subs[name] = replacement.release();
+        }
+        ExprPtr normalized = substitute_expr(*fact.atom_expr, subs);
+        for (auto& slot : subs)
+            if (slot.second != self.get())
+                delete slot.second;
+        if (!normalized)
+            continue;
+        std::unordered_set<std::string> remaining;
+        collect_paths(*normalized, remaining);
+        bool safe = true;
+        for (auto& name : remaining) {
+            if (!allowed_path(name)) {
+                safe = false;
+                break;
+            }
+        }
+        if (!safe)
+            continue;
+        ExprPtr rel = std::move(normalized);
+        std::string text = expr_to_string(*rel);
+        bool duplicate = false;
+        for (auto& existing : out)
+            if (expr_to_string(*existing) == text) {
+                duplicate = true;
+                break;
+            }
+        if (!duplicate)
+            out.push_back(std::move(rel));
+    }
+    (void)info;
+    return out;
+}
+
 Info Engine::try_fold_pure(const Function& fn, const Expr& call, FactsMap& facts) {
     FactsMap local = facts;
     for (size_t i = 0; i < fn.params.size() && i < call.args.size(); i++)
@@ -3491,6 +4018,19 @@ bool e_is_constant(const Info& i) {
            (i.kind == Info::K::Bool && i.truth.has_value());
 }
 
+void join_guarantees(Info& out, const Info& a, const Info& b) {
+    for (auto& relation : a.guarantees) {
+        if (!relation)
+            continue;
+        std::string text = expr_to_string(*relation);
+        for (auto& other : b.guarantees)
+            if (other && expr_to_string(*other) == text) {
+                out.guarantees.push_back(relation);
+                break;
+            }
+    }
+}
+
 Info join_infos(const Info& a, const Info& b) {
     if (!a.known() || !b.known())
         return unknown_with_type(a.ty ? a.ty : b.ty);
@@ -3501,6 +4041,7 @@ Info join_infos(const Info& a, const Info& b) {
     out.set = true;
     out.kind = a.kind;
     out.ty = ty;
+    join_guarantees(out, a, b);
     if (is_int_kind(a.kind)) {
         out.has_iv = true;
         if (a.has_iv && b.has_iv)
@@ -3551,6 +4092,19 @@ Info join_infos(const Info& a, const Info& b) {
 }
 
 void apply_summary(Info& result, const Info& summary) {
+    for (auto& relation : summary.guarantees) {
+        if (!relation)
+            continue;
+        std::string text = expr_to_string(*relation);
+        bool exists = false;
+        for (auto& existing : result.guarantees)
+            if (existing && expr_to_string(*existing) == text) {
+                exists = true;
+                break;
+            }
+        if (!exists)
+            result.guarantees.push_back(relation);
+    }
     if (summary.has_variant) {
         if (!result.has_variant) {
             result.has_variant = true;
@@ -4467,6 +5021,7 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
                 atom.kind = Info::K::Bool;
                 atom.ty = t_bool();
                 atom.truth = wanted;
+                atom.atom_expr = std::shared_ptr<Expr>(clone_expr(cond).release());
                 std::unordered_set<std::string> paths;
                 collect_paths(cond, paths);
                 for (auto& path : paths)
@@ -5052,9 +5607,12 @@ void Engine::walk_stmt(const Stmt& s, Frame& fr) {
     case Stmt::Kind::Return: {
         if (s.expr) {
             Info result = eval(*s.expr, fr.facts);
-            if (summarizing_)
-                summary_returns_.push_back(result);
-            else if (!analyzing_requirements_)
+            if (summarizing_) {
+                auto guarantees = return_guarantees(*s.expr, result, fr.facts);
+                for (auto& guarantee : guarantees)
+                    result.guarantees.push_back(std::move(guarantee));
+                summary_returns_.push_back(std::move(result));
+            } else if (!analyzing_requirements_)
                 check_postconditions(fr, s.expr.get(), result);
         } else if (!summarizing_ && !analyzing_requirements_) {
             check_postconditions(fr, nullptr, Info{});
@@ -5876,8 +6434,14 @@ void Engine::walk_for_range(const Stmt& s, Frame& fr) {
         assume_loop_invariants(s, after);
         if (had_outer_loop_var)
             after.insert_or_assign(s.name, saved_outer_loop_var);
-        else
+        else {
+            if (summarizing_) {
+                auto loop_var = after.find(s.name);
+                if (loop_var != after.end() && loop_var->second.has_form)
+                    summary_aliases_[s.name] = loop_var->second;
+            }
             after.erase(s.name);
+        }
         fr.facts = std::move(after);
         fr.flow = Flow{};
         return;
@@ -6259,6 +6823,47 @@ void Engine::check_postconditions(Frame& fr, const Expr* result_expr, const Info
                                 narrow(*inst, local, true, &dead);
                             }
                         }
+                    }
+                }
+            }
+        }
+        if (result_expr && result_expr->kind == Expr::Kind::Call && !clause.result_name.empty()) {
+            std::string target = !result_expr->method_import.empty() ? result_expr->method_import
+                                                                     : (result_expr->lhs &&
+                                                                                result_expr->lhs
+                                                                                        ->kind ==
+                                                                                    Expr::Kind::Var
+                                                                            ? result_expr->lhs
+                                                                                  ->text
+                                                                            : std::string());
+            Function* callee = target.empty() ? nullptr : function_named(target);
+            if (callee && (callee->body || callee->arrow)) {
+                std::unordered_map<std::string, const Expr*> subs;
+                ExprPtr self = var_expr(kSelfPlaceholder);
+                subs[clause.result_name] = self.get();
+                ExprPtr relation = substitute_expr(*clause.expr, subs);
+                if (relation) {
+                    std::unordered_map<std::string, const Expr*> arg_subs;
+                    for (size_t i = 0;
+                         i < callee->params.size() && i < result_expr->args.size(); i++) {
+                        const Expr* arg = result_expr->args[i].get();
+                        if (!arg || arg->kind != Expr::Kind::Var)
+                            continue;
+                        if (arg->text != callee->params[i].name)
+                            arg_subs[arg->text] = var_expr(callee->params[i].name).release();
+                    }
+                    if (!arg_subs.empty()) {
+                        ExprPtr rewritten = substitute_expr(*relation, arg_subs);
+                        for (auto& slot : arg_subs)
+                            delete slot.second;
+                        if (rewritten)
+                            relation = std::move(rewritten);
+                    }
+                    if (prove_function_relation(*callee, *relation)) {
+                        auto result_it = local.find(clause.result_name);
+                        if (result_it != local.end())
+                            result_it->second.guarantees.push_back(
+                                std::shared_ptr<Expr>(relation.release()));
                     }
                 }
             }
