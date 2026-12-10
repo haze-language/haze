@@ -3128,6 +3128,10 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
                 result.len_iv = Interval::at_least(std::max(0LL, n.iv.lo));
             if (n.has_iv && n.has_upper())
                 result.len_iv.meet(Interval::at_most(n.iv.hi));
+            if (n.has_form) {
+                result.has_len_form = true;
+                result.len_form = n.form;
+            }
         } else if (name == "bytes::append" && e.args.size() == 2 && e.args[0]) {
             Info base = eval(*e.args[0], facts);
             result.has_len = true;
@@ -3450,9 +3454,19 @@ void Engine::apply_result_len_summaries(const Function& callee, const Expr& call
                                         Info& result) const {
     if (!call.ty || !is_container_kind(kind_of_type(call.ty)))
         return;
+    FactsMap call_facts = facts;
+    for (size_t i = 0; i < callee.params.size() && i < call.args.size(); i++) {
+        if (!call.args[i])
+            continue;
+        Info arg = const_cast<Engine*>(this)->eval(*call.args[i], facts);
+        if (!arg.known())
+            arg = unknown_with_type(callee.params[i].type);
+        call_facts.insert_or_assign(callee.params[i].name, std::move(arg));
+    }
     long long lo = 0;
     long long hi = LLONG_MAX;
     bool changed = false;
+    bool exact = false;
     for (auto& clause : callee.contracts) {
         if (clause.runtime || clause.kind != Contract::Kind::Post || !clause.expr ||
             clause.result_name.empty())
@@ -3466,7 +3480,7 @@ void Engine::apply_result_len_summaries(const Function& callee, const Expr& call
         long long other = 0;
         const Expr& rhs = *cmp->rhs;
         if (cmp->op == "==") {
-            Info value = const_cast<Engine*>(this)->eval(rhs, facts);
+            Info value = const_cast<Engine*>(this)->eval(rhs, call_facts);
             if (value.has_form) {
                 result.has_len = true;
                 result.has_len_form = true;
@@ -3474,6 +3488,7 @@ void Engine::apply_result_len_summaries(const Function& callee, const Expr& call
                 if (value.has_iv)
                     result.len_iv = value.iv;
                 changed = true;
+                exact = true;
                 continue;
             }
             if (is_container_kind(value.kind)) {
@@ -3482,10 +3497,12 @@ void Engine::apply_result_len_summaries(const Function& callee, const Expr& call
                     result.has_len_form = true;
                     result.len_form = value.len_form;
                     changed = true;
+                    exact = true;
                 } else if (value.has_len) {
                     result.has_len = true;
                     result.len_iv = value.len_iv;
                     changed = true;
+                    exact = true;
                 }
                 continue;
             }
@@ -3494,7 +3511,7 @@ void Engine::apply_result_len_summaries(const Function& callee, const Expr& call
             other = rhs.unsigned_literal ? static_cast<long long>(rhs.uval) : rhs.ival;
         } else if (rhs.kind == Expr::Kind::Var || rhs.kind == Expr::Kind::Field ||
                    rhs.kind == Expr::Kind::Binary || rhs.kind == Expr::Kind::Cast) {
-            Info v = const_cast<Engine*>(this)->eval(rhs, facts);
+            Info v = const_cast<Engine*>(this)->eval(rhs, call_facts);
             if (!v.has_iv || !v.has_lower() || !v.has_upper() || v.iv.lo != v.iv.hi)
                 continue;
             other = v.iv.lo;
@@ -3520,6 +3537,12 @@ void Engine::apply_result_len_summaries(const Function& callee, const Expr& call
     if (!changed)
         return;
     result.has_len = true;
+    if (exact) {
+        if (result.has_len_form && result.len_form.denom == 1 &&
+            result.len_form.terms.empty())
+            result.len_iv = Interval::point(result.len_form.offset);
+        return;
+    }
     result.len_iv = Interval::range(lo, hi);
 }
 

@@ -396,7 +396,9 @@ fn bytes_to_state(data bytes) List[u32] {
 }
 
 /// Convert an AES state back into 16 output bytes.
-fn state_to_bytes(state List[u32]) bytes {
+fn state_to_bytes(state List[u32]) bytes
+    : post r => r.len == 16
+{
     var out = bytes::new(AES_BLOCK_SIZE)
     for i in 0..AES_BLOCK_SIZE
         out[i] = trunc[u8](state[trunc[i32](i)])
@@ -404,7 +406,9 @@ fn state_to_bytes(state List[u32]) bytes {
 }
 
 /// Encrypt one block with an already expanded AES-256 key schedule.
-fn aes256_encrypt_schedule(words List[u32], block bytes) bytes {
+fn aes256_encrypt_schedule(words List[u32], block bytes) bytes
+    : post r => r.len == 16
+{
     var state = bytes_to_state(block)
     add_round_key(state, words, 0)
     for round in 1..14 {
@@ -420,7 +424,9 @@ fn aes256_encrypt_schedule(words List[u32], block bytes) bytes {
 }
 
 /// Decrypt one block with an already expanded AES-256 key schedule.
-fn aes256_decrypt_schedule(words List[u32], block bytes) bytes {
+fn aes256_decrypt_schedule(words List[u32], block bytes) bytes
+    : post r => r.len == 16
+{
     var state = bytes_to_state(block)
     add_round_key(state, words, 14)
     var round i32 = 13
@@ -441,12 +447,14 @@ fn aes256_decrypt_schedule(words List[u32], block bytes) bytes {
 pub fn aes256_encrypt_block(key bytes, block bytes) bytes
     : pre key.len == 32
     : pre block.len == 16
+    : post r => r.len == 16
     => aes256_encrypt_schedule(aes256_expand_key(key), block)
 
 /// Decrypt one 16-byte block with a 32-byte AES-256 key.
 pub fn aes256_decrypt_block(key bytes, block bytes) bytes
     : pre key.len == 32
     : pre block.len == 16
+    : post r => r.len == 16
     => aes256_decrypt_schedule(aes256_expand_key(key), block)
 
 /// Encrypt `plaintext` with AES-256 in CBC mode using PKCS#7 padding.
@@ -902,7 +910,16 @@ test "random, nonces, and IVs have the expected size" {
     }
 }
 
-fn hex_value(text str) bytes => match hex_decode(text) {
-    Success(value) => value
-    Error(_)       => bytes::new(0)
+fn hex_value(text str) bytes
+    : post r => r.len == text.len / 2
+{
+    var out = bytes::new(text.len / 2)
+    match hex_decode(text) {
+        Success(value) => {
+            for i in 0..out.len
+                out[i] = value[i]
+        }
+        Error(_)       => {}
+    }
+    return out
 }
