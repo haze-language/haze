@@ -2820,7 +2820,6 @@ Info Engine::eval_index(const Expr& e, FactsMap& facts) {
     Info base = eval(*e.lhs, facts);
     check_bounds(*e.rhs, *e.lhs, facts);
     Info index = eval(*e.rhs, facts);
-    (void)index;
     TypePtr elem = nullptr;
     if (e.lhs->ty) {
         if (e.lhs->ty->kind == Type::Kind::List)
@@ -2828,7 +2827,22 @@ Info Engine::eval_index(const Expr& e, FactsMap& facts) {
         else if (e.lhs->ty->kind == Type::Kind::Map)
             elem = e.lhs->ty->value;
     }
-    (void)base;
+    if ((e.lhs->ty && (e.lhs->ty->kind == Type::Kind::Str ||
+                       e.lhs->ty->kind == Type::Kind::Bytes)) &&
+        index.has_iv && index.has_lower() && index.has_upper() && index.iv.lo == index.iv.hi &&
+        index.iv.lo >= 0 && base.id_key.rfind("s:", 0) == 0) {
+        const std::string& text = base.id_key.substr(2);
+        size_t at = static_cast<size_t>(index.iv.lo);
+        if (at < text.size()) {
+            Info out = unknown_with_type(e.ty ? e.ty : t_u8());
+            out.kind = Info::K::Int;
+            out.has_iv = true;
+            out.iv = Interval::point(static_cast<unsigned char>(text[at]));
+            out.has_form = true;
+            out.form = Form::constant(out.iv.lo);
+            return out;
+        }
+    }
     return unknown_with_type(elem ? elem : e.ty);
 }
 
@@ -2949,8 +2963,13 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             return bool_known(e.ty, true);
     }
 
-    Function* callee = function_named(target);
-    if (!callee && e.method_call && !e.args.empty() && e.args[0] && e.args[0]->ty) {
+    bool builtin_call =
+        e.builtin_list_get || e.builtin_list_reserve || e.builtin_list_resize ||
+        e.builtin_map_get || e.builtin_map_remove || e.builtin_map_has ||
+        e.builtin_map_keys || e.builtin_map_values;
+    Function* callee = builtin_call ? nullptr : function_named(target);
+    if (!builtin_call && !callee && e.method_call && !e.args.empty() && e.args[0] &&
+        e.args[0]->ty) {
         TypePtr recv = e.args[0]->ty;
         for (auto& cand :
              {std::string(name), type_name(recv) + "." + name, std::string("seq::") + name}) {

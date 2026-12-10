@@ -1,0 +1,14 @@
+// Built-in map methods must not resolve to unrelated free functions with the
+// same name.
+
+fn get(value i32) i32
+    : pre value == 99
+=> value
+
+fn main() {
+    const values Map[str, i32] = ["answer": 42]
+    if values.get("answer") is Some(value) {
+        print(value)
+    }
+    print(get(99))
+}

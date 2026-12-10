@@ -120,16 +120,28 @@ pub fn is_watching_fd(loop EventLoop, handle i64) bool =>
         None               => false
     }
 
+/// Return whether `handle` is not a usable socket/file descriptor.
+fn invalid_handle(handle i64) bool {
+    @cfg(family == unix) {
+        return handle < 0
+    }
+    @cfg(family == windows) {
+        return handle == -1
+    }
+    return handle < 0
+}
+
 /// Register `callback` for readiness on `handle`, replacing an existing watcher
 /// for the same handle, and return its stable identifier.
 ///
 /// `interest` is `READ`, `WRITE`, or `READ_WRITE`.
 pub fn watch(loop EventLoop, handle i64, interest i32,
     callback fn(Event) void) Result[u64, EventError]
-    : pre handle >= 0
     : pre interest >= READ
     : pre interest <= READ_WRITE
 {
+    if invalid_handle(handle)
+        return Error(EventError.EventInvalidHandle(handle))
     if find_index_by_handle(loop, handle) is Some(index) {
         const previous = loop.registrations[index]
         var registrations = loop.registrations
@@ -362,9 +374,9 @@ pub fn run_until(loop EventLoop, done fn() bool) Result[i32, EventError] {
 }
 
 /// Put `handle` into non-blocking mode.
-pub fn set_nonblocking(handle i64) Result[bool, EventError]
-    : pre handle >= 0
-{
+pub fn set_nonblocking(handle i64) Result[bool, EventError] {
+    if invalid_handle(handle)
+        return Error(EventError.EventInvalidHandle(handle))
     @cfg(family == unix) {
         if rt_set_nonblocking(handle) == 0
             return Error(EventError.EventNonBlockingFailed(handle))
@@ -1016,8 +1028,6 @@ fn watcher_test() Result[bool, str] {
     const port = require(server::local_port(listener), "port")?
     const client = require(server::connect("127.0.0.1", port), "connect")?
     const peer = require(server::accept(listener), "accept")?
-    if peer.handle < 0
-        return Error("invalid peer handle")
     if !require(set_nonblocking(peer.handle), "nonblocking")?
         return Error("non-blocking failed")
     var state = WatchState { received = 0, id = 0 }

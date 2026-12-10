@@ -1,0 +1,12 @@
+// Constant string literals provide index values to the verifier.
+
+fn need_slash(pattern str) i32
+    : pre pattern[0] == 47
+=> 0
+
+fn main() {
+    const pattern = "/ping"
+    static assert pattern[0] == 47
+    print(need_slash(pattern))
+    print(need_slash("/users"))
+}
