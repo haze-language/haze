@@ -3266,7 +3266,9 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             result.id_key = identity;
             for (auto& entry : facts) {
                 const Info& known = entry.second;
-                if (known.id_key == identity && is_int_kind(known.kind) && known.has_iv) {
+                if (is_int_kind(known.kind) && known.has_iv &&
+                    (known.id_key == identity ||
+                     (known.has_form && known.form.same(result.form)))) {
                     result.has_iv = true;
                     result.iv.meet(known.iv);
                 }
@@ -5060,6 +5062,25 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
                 for (auto& path : paths)
                     atom.mark_dep(path);
                 facts.insert_or_assign(std::move(key), std::move(atom));
+            }
+            if (!wanted) {
+                ExprPtr mirrored = clone_expr(cond);
+                mirrored->op = mirror_cmp(cond.op);
+                std::string mirror_key = predicate_key(*mirrored);
+                auto existing = facts.find(mirror_key);
+                if (existing == facts.end() || !existing->second.truth) {
+                    Info atom;
+                    atom.set = true;
+                    atom.kind = Info::K::Bool;
+                    atom.ty = t_bool();
+                    atom.truth = true;
+                    atom.atom_expr = std::shared_ptr<Expr>(std::move(mirrored));
+                    std::unordered_set<std::string> paths;
+                    collect_paths(*atom.atom_expr, paths);
+                    for (auto& path : paths)
+                        atom.mark_dep(path);
+                    facts.insert_or_assign(std::move(mirror_key), std::move(atom));
+                }
             }
             narrow_atom(cond, facts, wanted, dead);
             return;

@@ -1,0 +1,23 @@
+// A loop invariant about an accumulator becomes a postcondition fact about
+// the returned value.
+
+fn build(size i32) List[i32]
+    : pre size >= 0
+    : post r => r.len == size
+{
+    var out List[i32] = []
+    for i in 0..size
+        : invariant out.len == i
+    {
+        out += [i]
+    }
+    return out
+}
+
+fn need_four(values List[i32]) i32
+    : pre values.len == 4
+=> values.len
+
+fn main() {
+    print(need_four(build(4)))
+}

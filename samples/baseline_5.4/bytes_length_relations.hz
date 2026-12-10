@@ -1,0 +1,23 @@
+// Byte-buffer construction and conversion preserve symbolic lengths.
+
+use std/string {to_lower}
+
+fn buffer(size i32) bytes
+    : pre size >= 0
+    : post r => r.len == size
+=> bytes::new(size)
+
+fn same_length(text str) str
+    : post r => r.len == text.len
+=> to_lower(text)
+
+fn need_eight(data bytes) bytes
+    : pre data.len == 8
+=> data
+
+fn main() {
+    const data = buffer(8)
+    print(need_eight(data).len)
+    print(same_length("Hello").len)
+    print(bytes::to_str(bytes::from_str("abc")).len)
+}

@@ -1,0 +1,25 @@
+// Facts learned about a pure call result are reusable when the same call is
+// evaluated again.
+
+pure fn compare(first i32, second i32) i32 {
+    if first < second {
+        return -1
+    }
+    if first > second {
+        return 1
+    }
+    return 0
+}
+
+fn need_nonnegative(value i32) i32
+    : pre value >= 0
+=> value
+
+fn main() {
+    const order = compare(5, 3)
+    if order < 0 {
+        print(0)
+    } else {
+        print(need_nonnegative(compare(5, 3)))
+    }
+}

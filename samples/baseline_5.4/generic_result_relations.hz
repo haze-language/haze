@@ -1,0 +1,19 @@
+// Generic calls expose their postconditions as facts about the result.
+
+fn identity[T](value T) T
+    : post r => r == value
+=> value
+
+fn choose_first[T](first T, second T) T
+    : post r => r == first || r == second
+=> first
+
+fn need_seven(value i32) i32
+    : pre value == 7
+=> value
+
+fn main() {
+    const copied = identity(7)
+    print(need_seven(copied))
+    print(choose_first(1, 2))
+}

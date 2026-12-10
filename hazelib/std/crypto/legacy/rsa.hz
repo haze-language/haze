@@ -59,7 +59,7 @@ fn nat_zeros(count u64) List[u32] {
 }
 
 /// Return the number of limbs in a natural number.
-fn nat_len(value List[u32]) u64 => cast[u64](value.len)
+pure fn nat_len(value List[u32]) u64 => cast[u64](value.len)
 
 /// Remove high zero limbs.
 fn nat_trim(value List[u32]) List[u32] {
@@ -156,7 +156,7 @@ fn nat_set_bit(value List[u32], index u64) List[u32] {
 }
 
 /// Compare two natural numbers, returning -1, 0, or 1.
-fn nat_cmp(first List[u32], second List[u32]) i32 {
+pure fn nat_cmp(first List[u32], second List[u32]) i32 {
     const first_size = nat_len(first)
     const second_size = nat_len(second)
     if first_size < second_size
@@ -367,8 +367,13 @@ fn sbig_add(first SBig, second SBig) SBig {
     const order = nat_cmp(first.value, second.value)
     if order == 0
         return sbig_make(false, [])
-    if order > 0
+    if order > 0 {
+        if nat_cmp(first.value, second.value) < 0
+            return sbig_make(false, [])
         return sbig_make(first.negative, nat_sub(first.value, second.value))
+    }
+    if nat_cmp(second.value, first.value) < 0
+        return sbig_make(false, [])
     return sbig_make(second.negative, nat_sub(second.value, first.value))
 }
 
@@ -405,6 +410,8 @@ Result[List[u32], RsaError]
         const reduced = nat_mod(result, modulus)
         if nat_len(reduced) == 0
             return Success(nat_zeros(0))
+        if nat_cmp(modulus, reduced) < 0
+            return Error(RsaError.RsaInvalidKey)
         result = nat_sub(modulus, reduced)
     } else {
         result = nat_mod(result, modulus)
@@ -430,44 +437,50 @@ fn nat_is_prime(value List[u32]) bool {
     const primes = small_primes()
     for prime in primes {
         const small = nat_from_u64(prime)
-        const order = nat_cmp(value, small)
-        if order == 0
-            return true
-        if order < 0
-            return false
-        const remainder = nat_mod(value, small)
-        if nat_len(remainder) == 0
-            return false
+        const small_len = nat_len(small)
+        if small_len > 0 {
+            const order = nat_cmp(value, small)
+            if order == 0
+                return true
+            if order < 0
+                return false
+            const remainder = nat_mod(value, small)
+            if nat_len(remainder) == 0
+                return false
+        }
     }
     const one = nat_from_u64(1)
-    const minus_one = nat_sub(value, one)
-    var odd = minus_one
-    var twos u32 = 0
-    for nat_test_bit(odd, 0) == false {
-        odd = nat_shr(odd, 1)
-        twos += 1
-    }
-    for prime in primes {
-        const base = nat_from_u64(prime)
-        if nat_cmp(base, value) >= 0
-            continue
-        var power = nat_modpow(base, odd, value)
-        if (nat_is_one(power)) || (nat_cmp(power, minus_one) == 0)
-            continue
-        var passed = false
-        var round u32 = 1
-        for round < twos {
-            power = nat_mul_mod(power, power, value)
-            if nat_cmp(power, minus_one) == 0 {
-                passed = true
-                break
-            }
-            round += 1
+    if nat_cmp(value, one) >= 0 {
+        const minus_one = nat_sub(value, one)
+        var odd = minus_one
+        var twos u32 = 0
+        for nat_test_bit(odd, 0) == false {
+            odd = nat_shr(odd, 1)
+            twos += 1
         }
-        if !passed
-            return false
+        for prime in primes {
+            const base = nat_from_u64(prime)
+            if nat_cmp(base, value) >= 0
+                continue
+            var power = nat_modpow(base, odd, value)
+            if (nat_is_one(power)) || (nat_cmp(power, minus_one) == 0)
+                continue
+            var passed = false
+            var round u32 = 1
+            for round < twos {
+                power = nat_mul_mod(power, power, value)
+                if nat_cmp(power, minus_one) == 0 {
+                    passed = true
+                    break
+                }
+                round += 1
+            }
+            if !passed
+                return false
+        }
+        return true
     }
-    return true
+    return false
 }
 
 /// Fill `count` bytes from the platform entropy source.
@@ -550,6 +563,8 @@ pub fn generate(bits u64) Result[RsaKeyPair, RsaError]
 {
     const first_bits = bits / 2
     const second_bits = bits - first_bits
+    if first_bits <= 1 || second_bits <= 1
+        return Error(RsaError.RsaInvalidKey)
     for {
         const first = nat_generate_prime(first_bits)?
         const second = nat_generate_prime(second_bits)?
@@ -557,17 +572,24 @@ pub fn generate(bits u64) Result[RsaKeyPair, RsaError]
             continue
         const modulus = nat_mul(first, second)
         const one = nat_from_u64(1)
-        const phi = nat_mul(nat_sub(first, one), nat_sub(second, one))
+        var phi List[u32] = []
+        if nat_cmp(first, one) >= 0 && nat_cmp(second, one) >= 0 {
+            phi = nat_mul(nat_sub(first, one), nat_sub(second, one))
+        }
+        if nat_len(phi) <= 0
+            continue
         const exponent = nat_from_u64(DEFAULT_EXPONENT)
         var private_exponent List[u32] = []
         var valid = false
-        match nat_mod_inverse(exponent, phi) {
-            Success(value) => {
-                private_exponent = value
-                valid = true
-            }
-            Error(_)       => {
-                valid = false
+        if nat_len(phi) > 0 {
+            match nat_mod_inverse(exponent, phi) {
+                Success(value) => {
+                    private_exponent = value
+                    valid = true
+                }
+                Error(_)       => {
+                    valid = false
+                }
             }
         }
         if !valid
