@@ -131,9 +131,11 @@ if(YICES_ROOT)
     set_target_properties(yices PROPERTIES
         IMPORTED_LOCATION "${YICES_LIBRARY}"
         INTERFACE_INCLUDE_DIRECTORIES "${YICES_INCLUDE_DIR}")
-    # Yices is always built against GMP, so a static libyices needs libgmp at
-    # link time. Honor GMP_ROOT, then look inside the same prefix (the usual
-    # layout for a hand-built or MinGW prefix), then the default search path.
+    if(WIN32 AND YICES_LIBRARY MATCHES "\\.a$"
+            AND NOT YICES_LIBRARY MATCHES "\\.dll\\.a$")
+        set_property(TARGET yices APPEND PROPERTY
+            INTERFACE_COMPILE_DEFINITIONS NOYICES_DLL)
+    endif()
     if(GMP_ROOT)
         find_library(GMP_LIBRARY NAMES gmp
             PATHS "${GMP_ROOT}/lib" "${GMP_ROOT}/lib64" NO_DEFAULT_PATH)
@@ -328,6 +330,10 @@ else()
     set_target_properties(yices PROPERTIES
         IMPORTED_LOCATION "${YICES_PREFIX}/lib/libyices.a"
         INTERFACE_INCLUDE_DIRECTORIES "${YICES_PREFIX}/include")
+    if(WIN32)
+        set_property(TARGET yices APPEND PROPERTY
+            INTERFACE_COMPILE_DEFINITIONS NOYICES_DLL)
+    endif()
     set(HAZE_YICES_DEPENDS haze-yices)
 endif()
 
