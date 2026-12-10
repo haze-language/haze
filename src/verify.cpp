@@ -5070,8 +5070,14 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
 void Engine::report_error(Error err) {
     if (suppress_reports_)
         return;
-    if (program_.roots && fn_ && fn_->module == program_.module)
-        throw err;
+    if (program_.roots && fn_ && fn_->module == program_.module) {
+        for (auto& existing : program_.errors)
+            if (existing.pos.line == err.pos.line && existing.pos.col == err.pos.col &&
+                existing.what() == err.what())
+                return;
+        program_.errors.push_back(std::move(err));
+        return;
+    }
     warn(err.pos, err.what());
 }
 
@@ -7075,8 +7081,16 @@ void Engine::verify_function(Function& fn) {
 } // namespace
 
 void verify_program(Program& program) {
+    program.errors.clear();
     Engine engine(program);
     engine.run();
+    if (program.errors.empty())
+        return;
+    Error first = std::move(program.errors.front());
+    for (size_t i = 1; i < program.errors.size(); i++)
+        first.extra.push_back(std::make_shared<Error>(std::move(program.errors[i])));
+    program.errors.clear();
+    throw first;
 }
 
 } // namespace haze

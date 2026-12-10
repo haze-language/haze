@@ -126,6 +126,9 @@ std::string format_source_error(const std::string& file, const std::string& sour
             out << "  " << paint("* note: ", kCyanLight, color) << note << '\n';
         for (auto& hint : e.hints)
             out << "  " << paint("* hint: ", kCyanDark, color) << hint << '\n';
+        for (auto& extra : e.extra)
+            if (extra)
+                out << '\n' << format_source_error(file, source, *extra, color);
         return out.str();
     }
 
@@ -228,6 +231,9 @@ std::string format_source_error(const std::string& file, const std::string& sour
         out << gutter << ' ' << paint("* note: ", kCyanLight, color) << note << '\n';
     for (auto& hint : e.hints)
         out << gutter << ' ' << paint("* hint: ", kCyanDark, color) << hint << '\n';
+    for (auto& extra : e.extra)
+        if (extra)
+            out << '\n' << format_source_error(file, source, *extra, color);
     return out.str();
 }
 

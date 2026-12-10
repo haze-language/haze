@@ -31,6 +31,7 @@ struct Error : std::runtime_error {
     std::vector<DiagnosticLabel> labels;
     std::vector<std::string> notes;
     std::vector<std::string> hints;
+    std::vector<std::shared_ptr<Error>> extra;
 
     Error(Pos p, const std::string& msg) : std::runtime_error(msg), pos(p) {}
     Error(const std::string& msg, Pos p) : std::runtime_error(msg), pos(p) {}
@@ -545,6 +546,7 @@ struct Program {
     std::vector<Use> uses;
     std::vector<std::unique_ptr<Test>> tests;
     std::vector<Warning> warnings;
+    std::vector<Error> errors;
     std::string module;
     std::vector<std::pair<std::string, std::string>> defines;
     bool release = false;
