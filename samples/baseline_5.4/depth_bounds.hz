@@ -1,0 +1,29 @@
+// Halving loops bound their counters, so an effect-free helper's result can be
+// used where a non-negative integer is required.
+
+fn depth_limit(count i32) i32
+    : pre count >= 0
+{
+    var depth = 0
+    var n = count
+    for n > 1
+        : invariant depth >= 0
+        : invariant n >= 1
+    {
+        n = n / 2
+        depth += 1
+    }
+    return depth * 2
+}
+
+fn need_depth(depth i32) i32
+    : pre depth >= 0
+=> depth
+
+fn budget(count i32) i32
+    : pre count >= 0
+=> need_depth(depth_limit(count))
+
+fn main() {
+    print(budget(5))
+}

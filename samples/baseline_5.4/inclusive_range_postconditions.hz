@@ -1,0 +1,13 @@
+// Range postconditions whose upper bound is an inclusive length-1 index also
+// cover the full half-open range.
+
+use std/sort {is_sorted, sort}
+
+fn sorted(values List[i32]) List[i32]
+    : post r => is_sorted(r)
+=> sort(values)
+
+fn main() {
+    const values = sorted([3, 1, 2])
+    print(is_sorted(values))
+}

@@ -585,6 +585,8 @@ Info join_infos(const Info& a, const Info& b);
 void apply_summary(Info& result, const Info& summary);
 void collect_fn_refs_expr(const Expr& e, std::unordered_set<std::string>& out);
 void collect_fn_refs_block(const Block& b, std::unordered_set<std::string>& out);
+void collect_call_names_expr(const Expr& e, std::unordered_set<std::string>& out);
+void collect_call_names_block(const Block& b, std::unordered_set<std::string>& out);
 
 Info::K kind_of_type(const TypePtr& ty) {
     if (!ty)
@@ -783,6 +785,8 @@ private:
     std::unordered_map<std::string, ContractDecl*> contracts_;
     std::unordered_map<std::string, Global*> globals_;
     std::unordered_set<std::string> global_eval_stack_;
+    std::unordered_map<const Function*, bool> effect_free_cache_;
+    std::unordered_set<const Function*> effect_free_stack_;
 
     Function* fn_ = nullptr;
     std::unordered_map<const Function*, Info> summaries_;
@@ -884,6 +888,7 @@ private:
     void check_postconditions(Frame& fr, const Expr* result_expr, const Info& result);
     void reset_loop_facts(FactsMap& facts, const FactsMap& original,
                           const std::unordered_set<std::string>& mutated);
+    void apply_halving_bounds(const Stmt& s, const FactsMap& before, FactsMap& after);
 
     struct LoopPush {
         std::string container;
@@ -897,6 +902,7 @@ private:
 
     Function* function_named(const std::string& name) const;
     TypePtr type_named(const std::string& name) const;
+    bool function_is_effect_free(Function& fn);
 
     void verify_function(Function& fn);
 };
@@ -999,6 +1005,61 @@ Function* Engine::function_named(const std::string& name) const {
 TypePtr Engine::type_named(const std::string& name) const {
     auto it = types_.find(name);
     return it == types_.end() ? nullptr : it->second;
+}
+
+bool Engine::function_is_effect_free(Function& fn) {
+    auto cached = effect_free_cache_.find(&fn);
+    if (cached != effect_free_cache_.end())
+        return cached->second;
+    if (effect_free_stack_.count(&fn))
+        return false;
+    effect_free_stack_.insert(&fn);
+
+    bool ok = true;
+    std::unordered_set<std::string> params;
+    for (auto& param : fn.params)
+        params.insert(param.name);
+
+    std::unordered_set<std::string> assigned;
+    if (fn.body)
+        collect_assigned(*fn.body, assigned);
+    for (auto& path : assigned) {
+        size_t cut = path.find_first_of(".[");
+        std::string base = cut == std::string::npos ? path : path.substr(0, cut);
+        if (params.count(base) || globals_.count(base)) {
+            ok = false;
+            break;
+        }
+    }
+
+    if (ok) {
+        std::unordered_set<std::string> refs;
+        if (fn.arrow)
+            collect_call_names_expr(*fn.arrow, refs);
+        if (fn.body)
+            collect_call_names_block(*fn.body, refs);
+        std::string self = fn.name;
+        size_t self_sep = self.find('$');
+        if (self_sep != std::string::npos)
+            self = self.substr(0, self_sep);
+        for (auto& ref : refs) {
+            std::string base = ref;
+            size_t sep = base.find('$');
+            if (sep != std::string::npos)
+                base = base.substr(0, sep);
+            if (ref == fn.name || base == self)
+                continue;
+            Function* callee = function_named(ref);
+            if (!callee || callee->is_extern || (!callee->pure && !function_is_effect_free(*callee))) {
+                ok = false;
+                break;
+            }
+        }
+    }
+
+    effect_free_stack_.erase(&fn);
+    effect_free_cache_[&fn] = ok;
+    return ok;
 }
 
 std::string Engine::path_of(const Expr& e) const {
@@ -1200,6 +1261,98 @@ void collect_fn_refs_stmt(const Stmt& s, std::unordered_set<std::string>& out) {
             collect_fn_refs_expr(*inv, out);
     if (s.block)
         collect_fn_refs_block(*s.block, out);
+}
+
+void collect_call_names_expr(const Expr& e, std::unordered_set<std::string>& out);
+
+void collect_call_names_block(const Block& b, std::unordered_set<std::string>& out) {
+    for (auto& s : b.stmts) {
+        if (!s)
+            continue;
+        if (s->expr)
+            collect_call_names_expr(*s->expr, out);
+        if (s->rhs)
+            collect_call_names_expr(*s->rhs, out);
+        if (s->cond)
+            collect_call_names_expr(*s->cond, out);
+        if (s->lo)
+            collect_call_names_expr(*s->lo, out);
+        if (s->hi)
+            collect_call_names_expr(*s->hi, out);
+        if (s->block)
+            collect_call_names_block(*s->block, out);
+    }
+}
+
+void collect_call_names_expr(const Expr& e, std::unordered_set<std::string>& out) {
+    switch (e.kind) {
+    case Expr::Kind::Field:
+    case Expr::Kind::Unary:
+    case Expr::Kind::Cast:
+    case Expr::Kind::Is:
+    case Expr::Kind::Try:
+        if (e.lhs)
+            collect_call_names_expr(*e.lhs, out);
+        return;
+    case Expr::Kind::Binary:
+    case Expr::Kind::Index:
+        if (e.lhs)
+            collect_call_names_expr(*e.lhs, out);
+        if (e.rhs)
+            collect_call_names_expr(*e.rhs, out);
+        return;
+    case Expr::Kind::Call:
+        if (e.lhs) {
+            if (e.lhs->kind == Expr::Kind::Var)
+                out.insert(e.lhs->text);
+            else
+                collect_call_names_expr(*e.lhs, out);
+        }
+        if (!e.method_import.empty())
+            out.insert(e.method_import);
+        for (auto& arg : e.args)
+            if (arg)
+                collect_call_names_expr(*arg, out);
+        return;
+    case Expr::Kind::RecordLit:
+    case Expr::Kind::List:
+        for (auto& arg : e.args)
+            if (arg)
+                collect_call_names_expr(*arg, out);
+        return;
+    case Expr::Kind::If:
+        if (e.cond)
+            collect_call_names_expr(*e.cond, out);
+        if (e.then_e)
+            collect_call_names_expr(*e.then_e, out);
+        if (e.else_e)
+            collect_call_names_expr(*e.else_e, out);
+        return;
+    case Expr::Kind::Match:
+        if (e.lhs)
+            collect_call_names_expr(*e.lhs, out);
+        for (auto& arm : e.arms)
+            if (arm.body)
+                collect_call_names_expr(*arm.body, out);
+        return;
+    case Expr::Kind::Block:
+        if (e.block)
+            collect_call_names_block(*e.block, out);
+        return;
+    case Expr::Kind::Lambda:
+        if (e.arrow)
+            collect_call_names_expr(*e.arrow, out);
+        if (e.block)
+            collect_call_names_block(*e.block, out);
+        return;
+    case Expr::Kind::Interp:
+        for (auto& part : e.interp)
+            if (part.expr)
+                collect_call_names_expr(*part.expr, out);
+        return;
+    default:
+        return;
+    }
 }
 
 bool function_is_recursive(const Function& fn) {
@@ -2594,8 +2747,8 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             return folded;
         }
     }
-    if (callee && callee->pure && callee->arrow && !inline_stack_.count(callee) &&
-        inline_stack_.size() < 16) {
+    if (callee && (callee->pure || function_is_effect_free(*callee)) && callee->arrow &&
+        !inline_stack_.count(callee) && inline_stack_.size() < 16) {
         std::unordered_map<std::string, const Expr*> subs;
         for (size_t i = 0; i < callee->params.size() && i < e.args.size(); i++)
             if (e.args[i])
@@ -2612,8 +2765,8 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             }
         }
     }
-    if (callee && callee->pure && callee->body && !inline_stack_.count(callee) &&
-        inline_stack_.size() < 16) {
+    if (callee && (callee->pure || function_is_effect_free(*callee)) && callee->body &&
+        !inline_stack_.count(callee) && inline_stack_.size() < 16) {
         Info inlined = inline_function_body(*callee, arg_infos);
         if (inlined.known()) {
             if (e.ty)
@@ -2769,6 +2922,19 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
                     facts.erase(predicate_key(*inst));
                 bool dead = false;
                 narrow(*inst, facts, true, &dead);
+                if (inst->kind != Expr::Kind::Call || inst->args.empty())
+                    continue;
+                const Expr* last = inst->args.back().get();
+                if (!last || last->kind != Expr::Kind::Binary || last->op != "-" ||
+                    !last->lhs || !last->rhs || last->rhs->kind != Expr::Kind::Int ||
+                    last->rhs->ival != 1 || !is_len_expr(*last->lhs))
+                    continue;
+                ExprPtr widened = clone_expr(*inst);
+                widened->args.back() = clone_expr(*last->lhs);
+                if (widened->ty && widened->ty->kind == Type::Kind::Bool)
+                    facts.erase(predicate_key(*widened));
+                bool widened_dead = false;
+                narrow(*widened, facts, true, &widened_dead);
             }
         }
     }
@@ -5049,6 +5215,84 @@ void Engine::reset_loop_facts(FactsMap& facts, const FactsMap& original,
     }
 }
 
+void Engine::apply_halving_bounds(const Stmt& s, const FactsMap& before, FactsMap& after) {
+    if (!s.cond || !s.block || body_has_nested_loop(*s.block))
+        return;
+    const Expr& cond = *s.cond;
+    if (cond.kind != Expr::Kind::Binary || !cond.lhs || !cond.rhs ||
+        cond.rhs->kind != Expr::Kind::Int)
+        return;
+    long long threshold = cond.rhs->ival;
+    bool test = (cond.op == ">" && threshold == 1) || (cond.op == ">=" && threshold == 2);
+    if (!test)
+        return;
+    std::string axis = path_of(*cond.lhs);
+    if (axis.empty() || !is_int(cond.lhs->ty))
+        return;
+    int bits = int_bits_of_type(cond.lhs->ty);
+    if (bits <= 1)
+        return;
+
+    bool halving = false;
+    std::unordered_map<std::string, int> increments;
+    for (auto& stmt : s.block->stmts) {
+        if (stmt->kind != Stmt::Kind::Assign || !stmt->expr || !stmt->rhs)
+            continue;
+        std::string target = path_of(*stmt->expr);
+        if (target.empty())
+            continue;
+        if (target == axis) {
+            if (stmt->op == "/=" && stmt->rhs->kind == Expr::Kind::Int &&
+                stmt->rhs->ival >= 2)
+                halving = true;
+            if (stmt->op == "=" && stmt->rhs->kind == Expr::Kind::Binary &&
+                stmt->rhs->op == "/" && stmt->rhs->lhs && stmt->rhs->rhs &&
+                stmt->rhs->lhs->kind == Expr::Kind::Var && stmt->rhs->lhs->text == axis &&
+                stmt->rhs->rhs->kind == Expr::Kind::Int && stmt->rhs->rhs->ival >= 2)
+                halving = true;
+            continue;
+        }
+        if (stmt->op == "+=" && stmt->rhs->kind == Expr::Kind::Int && stmt->rhs->ival > 0) {
+            increments[target] += static_cast<int>(stmt->rhs->ival);
+        } else if (stmt->op == "=" && stmt->rhs->kind == Expr::Kind::Binary &&
+                   stmt->rhs->op == "+" && stmt->rhs->lhs && stmt->rhs->rhs &&
+                   stmt->rhs->lhs->kind == Expr::Kind::Var && stmt->rhs->lhs->text == target &&
+                   stmt->rhs->rhs->kind == Expr::Kind::Int && stmt->rhs->rhs->ival > 0) {
+            increments[target] += static_cast<int>(stmt->rhs->rhs->ival);
+        } else {
+            increments[target] = -1;
+        }
+    }
+    if (!halving)
+        return;
+
+    for (auto& entry : increments) {
+        if (entry.second <= 0)
+            continue;
+        auto it = after.find(entry.first);
+        if (it == after.end() || !is_int_kind(it->second.kind))
+            continue;
+        long long start = 0;
+        auto prior = before.find(entry.first);
+        if (prior != before.end() && prior->second.has_iv &&
+            prior->second.has_upper()) {
+            start = prior->second.iv.hi;
+        } else {
+            Interval full;
+            if (full_range(it->second.ty, full))
+                start = full.hi;
+            else
+                continue;
+        }
+        long long budget = static_cast<long long>(bits) * entry.second;
+        long long cap = 0;
+        if (__builtin_add_overflow(start, budget, &cap))
+            continue;
+        it->second.has_iv = true;
+        it->second.iv.meet(Interval::at_most(cap));
+    }
+}
+
 void Engine::walk_for_range(const Stmt& s, Frame& fr) {
     if (!s.block)
         return;
@@ -5430,6 +5674,7 @@ void Engine::walk_for_cond(const Stmt& s, Frame& fr) {
     FactsMap base = fr.facts;
     reset_loop_facts(fr.facts, base, mutated);
     assume_loop_invariants(s, fr.facts);
+    apply_halving_bounds(s, base, fr.facts);
     fr.flow = Flow{};
 }
 
