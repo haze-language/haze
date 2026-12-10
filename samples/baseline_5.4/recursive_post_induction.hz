@@ -1,0 +1,35 @@
+// Recursive calls are induction hypotheses for their enclosing postcondition.
+
+type RecList =
+    | RecNil
+    | RecCons(head i32, tail RecList)
+
+pure fn rec_len(value RecList) i32 => match value {
+    RecNil          => 0
+    RecCons(_, tail) => 1 + rec_len(tail)
+}
+
+fn rec_push(values RecList, value i32) RecList
+    : post r => rec_len(r) == rec_len(values) + 1
+{
+    match values {
+        RecNil => {
+            return RecList.RecCons(value, RecList.RecNil)
+        }
+        RecCons(head, remaining) => {
+            const rest = rec_push(remaining, value)
+            return RecList.RecCons(head, rest)
+        }
+    }
+    return values
+}
+
+fn need_len(values RecList, expected i32) i32
+    : pre rec_len(values) == expected
+=> expected
+
+fn main() {
+    const values = rec_push(RecList.RecNil, 7)
+    static assert rec_len(values) == 1
+    print(need_len(values, 1))
+}

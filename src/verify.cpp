@@ -3800,6 +3800,31 @@ void Engine::apply_result_guarantees(const Function& callee, const Expr& call, F
         std::string key = "@sym:" + std::to_string(symbolic_counter_++) + ":" +
                           callee.params[i].name;
         Info arg = eval(*call.args[i], facts);
+        bool retag = arg.kind == Info::K::Other;
+        std::string old_id = arg.id_key;
+        if (retag)
+            arg.id_key = key;
+        std::string arg_path = path_of(*call.args[i]);
+        if (retag && !arg_path.empty())
+            facts.insert_or_assign(arg_path, arg);
+        if (retag && !old_id.empty()) {
+            std::function<void(Info&)> replace_id = [&](Info& info) {
+                for (auto& variant_arg : info.variant_args) {
+                    if (variant_arg.id_key == old_id)
+                        variant_arg = arg;
+                    else
+                        replace_id(variant_arg);
+                }
+                for (auto& field : info.fields) {
+                    if (field.second.id_key == old_id)
+                        field.second = arg;
+                    else
+                        replace_id(field.second);
+                }
+            };
+            for (auto& entry : facts)
+                replace_id(entry.second);
+        }
         symbolic_values_.insert_or_assign(key, std::move(arg));
         ExprPtr sym = var_expr(key);
         subs[callee.params[i].name] = sym.get();
@@ -4803,9 +4828,28 @@ void Engine::assume_pattern(const Expr& subject_expr, const Pattern& pat, const 
     next.set = true;
     next.has_variant = true;
     next.variant = target;
-    if (subject.has_variant && subject.variant == target)
-        next.variant_args = subject.variant_args;
-    else
+    bool have_args = subject.has_variant && subject.variant == target;
+    std::vector<Info> binder_infos;
+    binder_infos.reserve(pat.binders.size());
+    for (size_t i = 0; i < pat.binders.size(); i++) {
+        Info payload;
+        if (have_args && i < next.variant_args.size())
+            payload = next.variant_args[i];
+        else if (i < pat.binder_types.size())
+            payload = unknown_with_type(pat.binder_types[i]);
+        if (!pat.binders[i].empty() && pat.binders[i] != "_") {
+            auto existing = facts.find(pat.binders[i]);
+            if (existing != facts.end() && existing->second.known() &&
+                existing->second.id_key.rfind("@sym:", 0) == 0)
+                payload = existing->second;
+            else if (payload.id_key.empty() && payload.kind == Info::K::Other)
+                payload.id_key = key_of_path(pat.binders[i]);
+        }
+        binder_infos.push_back(payload);
+    }
+    if (!binder_infos.empty())
+        next.variant_args = binder_infos;
+    else if (!have_args)
         next.variant_args.clear();
     if (!next.ty)
         next.ty = subject_expr.ty;
@@ -4817,12 +4861,7 @@ void Engine::assume_pattern(const Expr& subject_expr, const Pattern& pat, const 
     for (size_t i = 0; i < pat.binders.size(); i++) {
         if (pat.binders[i].empty() || pat.binders[i] == "_")
             continue;
-        Info payload;
-        if (i < next.variant_args.size())
-            payload = next.variant_args[i];
-        else if (i < pat.binder_types.size())
-            payload = unknown_with_type(pat.binder_types[i]);
-        facts.insert_or_assign(pat.binders[i], std::move(payload));
+        facts.insert_or_assign(pat.binders[i], std::move(binder_infos[i]));
     }
 }
 
