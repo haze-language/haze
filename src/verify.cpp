@@ -894,6 +894,7 @@ private:
     std::unordered_map<const Function*, Info> summaries_;
     std::unordered_set<const Function*> summary_stack_;
     std::unordered_set<const Function*> inline_stack_;
+    int structural_inline_depth_ = 0;
     std::vector<Info> summary_returns_;
     std::unordered_map<std::string, Info> summary_aliases_;
     std::vector<std::string> equality_call_stack_;
@@ -2942,9 +2943,19 @@ Info Engine::eval_record_lit(const Expr& e, FactsMap& facts) {
 }
 
 Info Engine::eval_call(const Expr& e, FactsMap& facts) {
-    if (!e.lhs || e.lhs->kind != Expr::Kind::Var)
+    if (!e.lhs)
         return unknown_with_type(e.ty);
-    const std::string& name = e.lhs->text;
+    std::string name;
+    if (e.lhs->kind == Expr::Kind::Var) {
+        name = e.lhs->text;
+    } else if (e.lhs->kind == Expr::Kind::Field &&
+               (e.ctor_type || e.ctor_variant ||
+                (e.ty && (unrefined(e.ty)->kind == Type::Kind::Sum ||
+                          unrefined(e.ty)->kind == Type::Kind::Enum)))) {
+        name = e.lhs->text;
+    } else {
+        return unknown_with_type(e.ty);
+    }
 
     if (name == "str::slice" || name == "bytes::slice")
         return eval_slice(e, facts);
@@ -3036,6 +3047,26 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             result.has_variant = true;
             result.variant = name;
             result.variant_args = arg_infos;
+        } else {
+            TypePtr base_ty = unrefined(e.ty);
+            std::string variant_name = name;
+            size_t dot = variant_name.rfind('.');
+            if (dot != std::string::npos)
+                variant_name = variant_name.substr(dot + 1);
+            size_t scope = variant_name.rfind("::");
+            if (scope != std::string::npos)
+                variant_name = variant_name.substr(scope + 2);
+            if (base_ty && (base_ty->kind == Type::Kind::Sum ||
+                            base_ty->kind == Type::Kind::Enum)) {
+                for (auto& variant : base_ty->variants) {
+                    if (variant.name != variant_name)
+                        continue;
+                    result.has_variant = true;
+                    result.variant = variant.name;
+                    result.variant_args = arg_infos;
+                    break;
+                }
+            }
         }
     }
 
@@ -3095,19 +3126,37 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             return folded;
         }
     }
+    bool structural_recursion = false;
+    if (callee && function_is_recursive(*callee)) {
+        for (auto& arg : arg_infos)
+            if (arg.has_variant) {
+                structural_recursion = true;
+                break;
+            }
+    }
+    bool allow_structural_inline =
+        structural_recursion && structural_inline_depth_ < 512;
     if (callee &&
         (callee->pure || function_is_effect_free(*callee) ||
          (callee->ret && callee->ret->kind == Type::Kind::Bool)) &&
-        callee->arrow && !inline_stack_.count(callee) && inline_stack_.size() < 16) {
+        callee->arrow && (!inline_stack_.count(callee) || allow_structural_inline) &&
+        inline_stack_.size() < 16) {
         std::unordered_map<std::string, const Expr*> subs;
         for (size_t i = 0; i < callee->params.size() && i < e.args.size(); i++)
             if (e.args[i])
                 subs[callee->params[i].name] = e.args[i].get();
         ExprPtr body = substitute_expr(*callee->arrow, subs);
         if (body) {
-            inline_stack_.insert(callee);
+            bool already = inline_stack_.count(callee) != 0;
+            if (!already)
+                inline_stack_.insert(callee);
+            else
+                structural_inline_depth_++;
             Info inlined = eval(*body, facts);
-            inline_stack_.erase(callee);
+            if (!already)
+                inline_stack_.erase(callee);
+            else
+                structural_inline_depth_--;
             if (inlined.known()) {
                 if (e.ty)
                     inlined.ty = e.ty;
@@ -3181,8 +3230,10 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
             result.has_len = true;
             if (s.has_len)
                 result.len_iv = s.len_iv;
-            else if (s.has_len_form)
+            if (s.has_len_form) {
+                result.has_len_form = true;
                 result.len_form = s.len_form;
+            }
         } else if (name == "bytes::to_str" && e.args.size() == 1 && e.args[0]) {
             Info b = eval(*e.args[0], facts);
             if (b.has_len) {

@@ -1,0 +1,11 @@
+// Byte buffers built from concatenated string literals retain their length.
+
+fn need_seven(data bytes) i32
+    : pre data.len == 7
+=> 0
+
+fn main() {
+    const data = bytes::from_str("abc" + "defg")
+    static assert data.len == 7
+    print(need_seven(data))
+}

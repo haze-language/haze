@@ -254,6 +254,8 @@ pub fn chacha20poly1305_decrypt(key_bytes bytes, nonce_bytes bytes,
     const expected = poly1305(otk, mac_data(aad, ciphertext))
     if !ct_eq(tag, expected)
         return Error(CryptoError.AuthenticationFailed)
+    if cast[u64](1) + (ciphertext.len + 63) / 64 > 4294967296
+        return Error(CryptoError.InvalidCiphertext)
     return Success(chacha20_encrypt(key_bytes, 1, nonce_bytes, ciphertext))
 }
 
@@ -333,7 +335,16 @@ test "decryption rejects a damaged tag" {
     }
 }
 
-fn hex_value(text str) bytes => match hex_decode(text) {
-    Success(value) => value
-    Error(_)       => bytes::new(0)
+fn hex_value(text str) bytes
+    : post r => r.len == text.len / 2
+{
+    var out = bytes::new(text.len / 2)
+    match hex_decode(text) {
+        Success(value) => {
+            for i in 0..out.len
+                out[i] = value[i]
+        }
+        Error(_)       => {}
+    }
+    return out
 }
