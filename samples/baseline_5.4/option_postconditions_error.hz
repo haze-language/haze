@@ -1,0 +1,7 @@
+fn missing() Option[i32]
+    : post r => r is Some(_)
+=> None
+
+fn main() {
+    print(missing() is Some(_))
+}

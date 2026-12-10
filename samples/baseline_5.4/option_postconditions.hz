@@ -1,0 +1,80 @@
+// Constructor facts flow through record fields, parameters, pattern
+// narrowing, and match expressions.
+
+type Shade = | Red | Green | Blue
+
+type Style {
+    foreground Option[i32]
+    background Option[i32]
+    result     Result[i32, str]
+    shade      Shade
+}
+
+fn foreground(value Style, color i32) Style
+    : post r => r.foreground is Some(_)
+=> Style {
+    foreground = Some(color),
+    background = value.background,
+    result = value.result,
+    shade = value.shade
+}
+
+fn background(value Style, color i32) Style
+    : post r => r.background is Some(_)
+=> Style {
+    foreground = value.foreground,
+    background = Some(color),
+    result = value.result,
+    shade = value.shade
+}
+
+fn unwrap_foreground(value Style) Option[i32]
+    : pre value.foreground is Some(_)
+    : post r => r is Some(_)
+=> value.foreground
+
+fn some_or(value Option[i32], fallback i32) Option[i32]
+    : post r => r is Some(_)
+=> match value {
+    Some(v) => Some(v)
+    None => Some(fallback)
+}
+
+fn normalize(value Style) Option[i32]
+    : post r => r is Some(_)
+{
+    if value.foreground is Some(v) {
+        return Some(v)
+    }
+    return Some(0)
+}
+
+fn ok(value i32) Result[i32, str]
+    : post r => r is Success(_)
+=> Success(value)
+
+fn green() Shade
+    : post r => r is Shade.Green
+=> .Green
+
+fn main() {
+    const base = Style {
+        foreground = None,
+        background = None,
+        result = Error("none"),
+        shade = .Red
+    }
+    const styled = foreground(base, 7)
+    print(styled.foreground is Some(_))
+    print(background(styled, 3).background is Some(_))
+    print(unwrap_foreground(Style {
+        foreground = Some(7),
+        background = None,
+        result = Error("none"),
+        shade = .Red
+    }) is Some(_))
+    print(some_or(None, 9) is Some(_))
+    print(normalize(styled) is Some(_))
+    print(ok(1) is Success(_))
+    print(green() is Shade.Green)
+}

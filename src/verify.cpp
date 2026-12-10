@@ -505,6 +505,10 @@ struct Info {
 
     std::optional<bool> truth;
 
+    bool has_variant = false;
+    std::string variant;
+    std::vector<Info> variant_args;
+
     struct UB {
         std::string key;
         long long off = 0;
@@ -559,6 +563,9 @@ struct Info {
         len_is_relation = false;
         len_iv = Interval::any();
         truth = std::nullopt;
+        has_variant = false;
+        variant.clear();
+        variant_args.clear();
         ubs.clear();
         deps.clear();
         id_key.clear();
@@ -653,6 +660,84 @@ bool is_container_kind(Info::K k) {
 }
 
 enum class Tri { Unknown, False, True };
+
+std::string pattern_variant_name(const Pattern& pat) {
+    if (pat.wildcard)
+        return "";
+    std::string name = pat.ctor;
+    size_t dot = name.rfind('.');
+    if (dot != std::string::npos)
+        name = name.substr(dot + 1);
+    size_t sep = name.rfind("::");
+    if (sep != std::string::npos)
+        name = name.substr(sep + 2);
+    return name;
+}
+
+std::vector<std::string> variant_names_of(const TypePtr& ty) {
+    std::vector<std::string> out;
+    auto collect = [&](const TypePtr& type) {
+        if (!type)
+            return;
+        if (type->kind == Type::Kind::Option) {
+            out = {"Some", "None"};
+        } else if (type->kind == Type::Kind::Result) {
+            out = {"Success", "Error"};
+        } else if (type->kind == Type::Kind::Sum || type->kind == Type::Kind::Enum) {
+            out.clear();
+            for (auto& variant : type->variants)
+                out.push_back(variant.name);
+        }
+    };
+    collect(unrefined(ty));
+    if (out.empty())
+        collect(ty);
+    return out;
+}
+
+Tri pattern_matches_values(const Pattern& pat, const std::vector<Info>& args) {
+    bool all_known = true;
+    for (size_t i = 0; i < pat.literals.size(); i++) {
+        const PatternLiteral& literal = pat.literals[i];
+        if (literal.kind == 0)
+            continue;
+        if (i >= args.size() || !args[i].known()) {
+            all_known = false;
+            continue;
+        }
+        const Info& value = args[i];
+        bool equal = false;
+        bool known = false;
+        if (literal.kind == 1) {
+            double number = 0.0;
+            if (numeric_constant_of(value, number)) {
+                equal = number == static_cast<double>(literal.integer);
+                known = true;
+            }
+        } else if (literal.kind == 2) {
+            if (value.kind == Info::K::Bool && value.truth) {
+                equal = *value.truth == literal.boolean;
+                known = true;
+            }
+        } else if (literal.kind == 3) {
+            if (value.kind == Info::K::Str && !value.id_key.empty()) {
+                equal = value.id_key == "s:" + literal.string;
+                known = true;
+            }
+        } else if (literal.kind == 4) {
+            double number = 0.0;
+            if (float_constant_of(value, number)) {
+                equal = number == literal.floating;
+                known = true;
+            }
+        }
+        if (known && !equal)
+            return Tri::False;
+        if (!known)
+            all_known = false;
+    }
+    return all_known ? Tri::True : Tri::Unknown;
+}
 
 Tri negate_tri(Tri t) {
     if (t == Tri::Unknown)
@@ -757,6 +842,9 @@ private:
 
     void narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead);
     void narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* dead);
+    void narrow_is(const Expr& cond, FactsMap& facts, bool wanted, bool* dead);
+    void assume_pattern(const Expr& subject_expr, const Pattern& pat, const Info& subject,
+                        FactsMap& facts, bool* dead);
     void narrow_int_literal(FactsMap& facts, const Expr& path_expr, const std::string& op,
                             long long literal, bool* dead);
     void narrow_float_literal(FactsMap& facts, const Expr& path_expr, const std::string& op,
@@ -1238,6 +1326,13 @@ Info Engine::eval(const Expr& e, FactsMap& facts) {
             return copy;
         }
         Info out = unknown_with_type(e.ty);
+        if (e.ctor_type && e.ctor_variant) {
+            out.has_variant = true;
+            out.variant = e.ctor_variant->name;
+        } else if (e.text == "None" && e.ty && e.ty->kind == Type::Kind::Option) {
+            out.has_variant = true;
+            out.variant = "None";
+        }
         if (!p.empty()) {
             out.id_key = key_of_path(p);
             if (is_int_kind(out.kind)) {
@@ -1809,6 +1904,9 @@ Tri Engine::compare(const Info& a, const Info& b, const std::string& op) const {
             return eq ? Tri::False : Tri::True;
         return Tri::Unknown;
     }
+    if ((op == "==" || op == "!=") && a.has_variant && b.has_variant &&
+        a.variant != b.variant)
+        return op == "==" ? Tri::False : Tri::True;
     if (a.kind == Info::K::Str && b.kind == Info::K::Str) {
         if (!a.id_key.empty() && a.id_key == b.id_key) {
             if (op == "==" || op == "<=" || op == ">=")
@@ -2288,6 +2386,9 @@ Info Engine::eval_record_lit(const Expr& e, FactsMap& facts) {
                     stored.has_len_form = true;
                     stored.len_form = value.len_form;
                 }
+            } else if (value.has_variant || !variant_names_of(value.ty).empty()) {
+                stored = value;
+                stored.ty = field->type;
             } else {
                 continue;
             }
@@ -2324,10 +2425,18 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     }
 
     if (e.ctor_type) {
-        for (auto& a : e.args)
-            if (a)
-                eval(*a, facts);
-        return unknown_with_type(e.ty);
+        Info out = unknown_with_type(e.ty);
+        for (auto& a : e.args) {
+            if (!a)
+                continue;
+            Info arg = eval(*a, facts);
+            out.variant_args.push_back(std::move(arg));
+        }
+        if (e.ctor_variant) {
+            out.has_variant = true;
+            out.variant = e.ctor_variant->name;
+        }
+        return out;
     }
 
     if (callee && !callee->type_params.empty())
@@ -2338,6 +2447,17 @@ Info Engine::eval_call(const Expr& e, FactsMap& facts) {
     for (size_t i = 0; i < e.args.size(); i++) {
         if (e.args[i])
             arg_infos[i] = eval(*e.args[i], facts);
+    }
+
+    if (!callee && e.ty) {
+        bool option_ctor = name == "Some" && e.ty->kind == Type::Kind::Option;
+        bool result_ctor =
+            (name == "Success" || name == "Error") && e.ty->kind == Type::Kind::Result;
+        if ((option_ctor || result_ctor) && e.args.size() == 1) {
+            result.has_variant = true;
+            result.variant = name;
+            result.variant_args = arg_infos;
+        }
     }
 
     if (e.method_call && !e.args.empty() && e.args[0]) {
@@ -2695,6 +2815,15 @@ Info join_infos(const Info& a, const Info& b) {
         }
         return out;
     }
+    if (a.has_variant && b.has_variant && a.variant == b.variant) {
+        out.has_variant = true;
+        out.variant = a.variant;
+        if (a.variant_args.size() == b.variant_args.size()) {
+            out.variant_args.reserve(a.variant_args.size());
+            for (size_t i = 0; i < a.variant_args.size(); i++)
+                out.variant_args.push_back(join_infos(a.variant_args[i], b.variant_args[i]));
+        }
+    }
     if (!is_container_kind(a.kind))
         return out;
     if (a.has_len_form && b.has_len_form && a.len_form.same(b.len_form)) {
@@ -2715,6 +2844,17 @@ Info join_infos(const Info& a, const Info& b) {
 }
 
 void apply_summary(Info& result, const Info& summary) {
+    if (summary.has_variant) {
+        if (!result.has_variant) {
+            result.has_variant = true;
+            result.variant = summary.variant;
+            result.variant_args = summary.variant_args;
+        } else if (result.variant != summary.variant) {
+            result.has_variant = false;
+            result.variant.clear();
+            result.variant_args.clear();
+        }
+    }
     if (is_int_kind(result.kind) && is_int_kind(summary.kind) && summary.has_iv) {
         Interval iv = clamp_interval(result.ty, summary.iv);
         if (!result.has_iv) {
@@ -2937,34 +3077,29 @@ Info Engine::eval_if(const Expr& e, FactsMap& facts) {
 Info Engine::eval_match(const Expr& e, FactsMap& facts) {
     if (!e.lhs)
         return unknown_with_type(e.ty);
-    eval(*e.lhs, facts);
-    Info out = unknown_with_type(e.ty);
-    std::optional<bool> all_truth;
-    bool all_arms = true;
+    Info subject = eval(*e.lhs, facts);
+    Info out;
+    bool have = false;
     for (auto& arm : e.arms) {
+        if (!arm.body)
+            continue;
         FactsMap copy = facts;
-        for (auto& b : arm.pat.binders)
-            if (!b.empty() && b != "_")
-                copy.insert_or_assign(b, unknown_with_type(nullptr));
-        if (!arm.body) {
-            all_arms = false;
+        bool dead = false;
+        assume_pattern(*e.lhs, arm.pat, subject, copy, &dead);
+        if (dead)
             continue;
-        }
         Info value = eval(*arm.body, copy);
-        if (value.kind != Info::K::Bool || !value.truth) {
-            all_arms = false;
-            continue;
+        if (!have) {
+            out = value;
+            have = true;
+        } else {
+            out = join_infos(out, value);
         }
-        if (!all_truth)
-            all_truth = *value.truth;
-        else if (*all_truth != *value.truth)
-            all_arms = false;
     }
-    if (all_arms && all_truth) {
-        out.set = true;
-        out.kind = Info::K::Bool;
-        out.truth = *all_truth;
-    }
+    if (!have)
+        out = unknown_with_type(e.ty);
+    if (e.ty)
+        out.ty = e.ty;
     return out;
 }
 
@@ -3005,12 +3140,32 @@ Info Engine::eval_try(const Expr& e, FactsMap& facts) {
 }
 
 Info Engine::eval_is(const Expr& e, FactsMap& facts) {
+    Info subject;
     if (e.lhs)
-        eval(*e.lhs, facts);
+        subject = eval(*e.lhs, facts);
     Info out;
     out.set = true;
     out.kind = Info::K::Bool;
     out.ty = t_bool();
+
+    std::string target = pattern_variant_name(e.pattern);
+    if (target.empty() || !subject.has_variant)
+        return out;
+    if (subject.variant != target) {
+        out.truth = false;
+        return out;
+    }
+    Tri literals = pattern_matches_values(e.pattern, subject.variant_args);
+    if (literals == Tri::False) {
+        out.truth = false;
+        return out;
+    }
+    if (literals == Tri::True) {
+        bool dead = false;
+        assume_pattern(*e.lhs, e.pattern, subject, facts, &dead);
+        if (!dead)
+            out.truth = true;
+    }
     return out;
 }
 
@@ -3186,6 +3341,103 @@ void Engine::narrow_len_literal(FactsMap& facts, const Expr& len_expr, const std
         info.has_len = true;
         info.has_len_form = false;
     }
+}
+
+void Engine::assume_pattern(const Expr& subject_expr, const Pattern& pat, const Info& subject,
+                            FactsMap& facts, bool* dead) {
+    std::string target = pattern_variant_name(pat);
+    if (target.empty())
+        return;
+    if (subject.has_variant && subject.variant != target) {
+        *dead = true;
+        return;
+    }
+    Tri literals = pattern_matches_values(pat, subject.variant_args);
+    if (literals == Tri::False) {
+        *dead = true;
+        return;
+    }
+
+    Info next = subject;
+    next.set = true;
+    next.has_variant = true;
+    next.variant = target;
+    if (subject.has_variant && subject.variant == target)
+        next.variant_args = subject.variant_args;
+    else
+        next.variant_args.clear();
+    if (!next.ty)
+        next.ty = subject_expr.ty;
+
+    std::string path = path_of(subject_expr);
+    if (!path.empty())
+        facts.insert_or_assign(path, next);
+
+    for (size_t i = 0; i < pat.binders.size(); i++) {
+        if (pat.binders[i].empty() || pat.binders[i] == "_")
+            continue;
+        Info payload;
+        if (i < next.variant_args.size())
+            payload = next.variant_args[i];
+        else if (i < pat.binder_types.size())
+            payload = unknown_with_type(pat.binder_types[i]);
+        facts.insert_or_assign(pat.binders[i], std::move(payload));
+    }
+}
+
+void Engine::narrow_is(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) {
+    if (!cond.lhs)
+        return;
+    const std::string& target = pattern_variant_name(cond.pattern);
+    if (target.empty())
+        return;
+
+    std::string path = path_of(*cond.lhs);
+    Info subject;
+    if (!path.empty()) {
+        auto it = facts.find(path);
+        if (it != facts.end())
+            subject = it->second;
+    }
+    if (!subject.known() && !subject.has_variant)
+        subject = eval(*cond.lhs, facts);
+
+    if (wanted) {
+        assume_pattern(*cond.lhs, cond.pattern, subject, facts, dead);
+        return;
+    }
+
+    if (subject.has_variant) {
+        if (subject.variant == target) {
+            Tri literals = pattern_matches_values(cond.pattern, subject.variant_args);
+            if (literals == Tri::True)
+                *dead = true;
+        }
+        return;
+    }
+
+    if (!cond.pattern.literals.empty())
+        return;
+    if (path.empty())
+        return;
+    std::vector<std::string> names = variant_names_of(subject.ty);
+    if (names.size() != 2)
+        return;
+    bool found = false;
+    std::string other;
+    for (auto& name : names) {
+        if (name == target)
+            found = true;
+        else
+            other = name;
+    }
+    if (!found || other.empty())
+        return;
+    subject.set = true;
+    subject.has_variant = true;
+    subject.variant = other;
+    subject.variant_args.clear();
+    facts.insert_or_assign(path, std::move(subject));
 }
 
 void Engine::narrow_atom(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) {
@@ -3463,6 +3715,9 @@ void Engine::narrow(const Expr& cond, FactsMap& facts, bool wanted, bool* dead) 
             narrow(*cond.lhs, facts, !wanted, dead);
             return;
         }
+        return;
+    case Expr::Kind::Is:
+        narrow_is(cond, facts, wanted, dead);
         return;
     case Expr::Kind::Binary: {
         if (cond.op == "&&") {
@@ -4255,18 +4510,22 @@ void Engine::walk_if(const Expr& e, Frame& fr) {
 }
 
 void Engine::walk_match_stmt(const Expr& e, Frame& fr) {
+    Info subject;
     if (e.lhs)
-        eval(*e.lhs, fr.facts);
+        subject = eval(*e.lhs, fr.facts);
     FactsMap merged;
     bool any_continue = false;
     for (auto& arm : e.arms) {
         Frame arm_frame;
         arm_frame.facts = fr.facts;
-        for (auto& b : arm.pat.binders) {
-            if (b.empty() || b == "_")
-                continue;
-            arm_frame.facts.insert_or_assign(b, unknown_with_type(nullptr));
-        }
+        bool dead = false;
+        if (e.lhs)
+            assume_pattern(*e.lhs, arm.pat, subject, arm_frame.facts, &dead);
+        if (dead)
+            continue;
+        for (auto& b : arm.pat.binders)
+            if (!b.empty() && b != "_" && !arm_frame.facts.count(b))
+                arm_frame.facts.insert_or_assign(b, unknown_with_type(nullptr));
         const Block* body =
             arm.body && arm.body->kind == Expr::Kind::Block ? arm.body->block.get() : nullptr;
         if (body)
